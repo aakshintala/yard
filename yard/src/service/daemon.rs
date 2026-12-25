@@ -678,7 +678,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
         move |repo, pr, sha| {
             let live = live_ports(&read_config.get(), &read_yard, Some(repo), &read_tokens).ok()?;
             let text = crate::ports::github::GitHub::merged_pr(
-                &live.github,
+                &live.code_host,
                 repo,
                 &crate::types::CommitSha(sha.to_string()),
                 pr.map(crate::types::PrNumber),

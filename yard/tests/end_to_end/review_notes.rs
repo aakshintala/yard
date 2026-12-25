@@ -9,7 +9,7 @@ use yard::store::FindingState;
 
 /// The PR comments that list a review pass's notes.
 fn note_comments(world: &World) -> Vec<(IssueNumber, String)> {
-    let comments = world.github.comments();
+    let comments = world.code_host.comments();
     let notes = comments.into_iter();
     notes
         .filter(|(_, text)| text.starts_with("<!-- yard:review-notes "))
@@ -142,7 +142,7 @@ fn notes_made_before_the_pr_opens_are_posted_on_it_once_at_publish() {
         .script(JobKind::Behaviour, succeeded, review(&[], &[first, second]));
     // CI has not finished when the PR opens: the first pass ends waiting on
     // it, after both reviews and the publish.
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
 
     let report = world.run(ticket);
     assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
@@ -158,8 +158,8 @@ fn notes_made_before_the_pr_opens_are_posted_on_it_once_at_publish() {
     assert!(!comments[1].1.contains(first), "{comments:?}");
 
     // CI goes green; the pass that merges posts nothing more.
-    let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(note_comments(&world), comments);
 }
@@ -176,9 +176,9 @@ fn a_failed_post_of_earlier_notes_at_publish_is_retried_before_the_pr_counts_as_
     world
         .jobs
         .script(JobKind::Behaviour, succeeded, review(&[], &[note]));
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     // The one post at publish fails.
-    world.github.fail_next_upsert_comment();
+    world.code_host.fail_next_upsert_comment();
 
     let first = world.conductor("lane-a").run(ticket);
     assert!(first.is_err(), "{first:?}");

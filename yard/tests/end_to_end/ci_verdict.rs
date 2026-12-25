@@ -34,7 +34,7 @@ pub(super) fn verdict_conductor(world: &World) -> Conductor<'_> {
 /// `widget::holds_four` unless it is in `failed`.
 pub(super) fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
     put_run_at(
-        &world.github,
+        &world.code_host,
         commit,
         RunAttempt { run, attempt: 1 },
         event,
@@ -45,7 +45,7 @@ pub(super) fn put_run(world: &World, commit: &str, run: i64, event: &str, failed
 
 /// [`put_run`] at an attempt, with `flaky` tests that passed on nextest's retry.
 fn put_run_at(
-    github: &FakeGitHub,
+    github: &FakeCodeHost,
     commit: &str,
     at: RunAttempt,
     event: &str,
@@ -109,14 +109,14 @@ pub(super) fn main_at(world: &World, head: &str, run: i64, failed: &[&str]) {
     } else {
         CommitCi::Ended("failure".to_string())
     };
-    world.github.set_history(vec![(sha(head), ci)]);
+    world.code_host.set_history(vec![(sha(head), ci)]);
     put_run(world, head, run, "push", failed);
 }
 
 /// The PR at `c1` with its test job failed on run 1, failing `failed`.
 fn pr_failing(world: &World, failed: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(
         world.run(ticket).outcome,
         Outcome::Wait {
@@ -124,16 +124,16 @@ fn pr_failing(world: &World, failed: &[&str]) -> TicketId {
             ..
         }
     ));
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     snapshot.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     put_run(world, "c1", 1, "pull_request", failed);
     ticket
 }
 
 pub(super) fn statuses(world: &World) -> Vec<(String, String)> {
     world
-        .github
+        .code_host
         .ci_statuses()
         .into_iter()
         .map(|(head, state, _)| (head.0, state))
@@ -145,9 +145,9 @@ fn stale_pending_checks_record_the_verdict_test_and_stop_a_repeat() {
     let world = World::new();
     main_at(&world, "main", 9, &[]);
     let ticket = pr_failing(&world, &["widget::holds_four"]);
-    let mut pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    let mut pending = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
     pending.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
@@ -164,9 +164,9 @@ fn stale_pending_checks_record_the_verdict_test_and_stop_a_repeat() {
         serde_json::json!(["widget::holds_four"])
     );
 
-    let mut pending = FakeGitHub::snapshot(&sha("m1"), CheckState::Pending);
+    let mut pending = FakeCodeHost::snapshot(&sha("m1"), CheckState::Pending);
     pending.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     put_run(&world, "m1", 2, "pull_request", &["widget::holds_four"]);
     world.git.set_merge_main(MergeMain::Merged(sha("m2")));
     conductor.run(ticket).unwrap();
@@ -195,7 +195,7 @@ fn a_head_failing_only_what_main_fails_now_passes_and_merges() {
         statuses(&world),
         [("c1".to_string(), "success".to_string())]
     );
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
     let record = world.record(ticket);
     assert!(record.contains(&"verdict.posted".to_string()), "{record:?}");
@@ -227,7 +227,7 @@ fn a_forgiven_head_is_judged_again_at_the_merge_and_a_main_gone_green_merges_mai
     // this PR merges: the failure is the PR's now.
     put_run(&world, "m-green", 10, "push", &[]);
     world
-        .github
+        .code_host
         .set_history_after_next_read(vec![(sha("m-green"), CommitCi::Green)]);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     // CI on the head with main merged in passes.
@@ -249,7 +249,7 @@ fn a_forgiven_head_is_judged_again_at_the_merge_and_a_main_gone_green_merges_mai
         "{record:?}"
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn a_same_commit_rerun_of_main_turning_green_is_not_forgiven_at_the_merge() {
     // After the verdict read main, its run 9 is rerun on the same commit
     // and passes: the merge-time read (the second) must not reuse the old
     // list.
-    world.github.after_history_read(2, |github| {
+    world.code_host.after_history_read(2, |github| {
         put_run_at(
             github,
             "m-red",
@@ -294,16 +294,16 @@ fn flaky_head(world: &World) -> TicketId {
     main_at(world, "m-green", 9, &[]);
     let ticket = pr_failing(world, &[]);
     put_run_at(
-        &world.github,
+        &world.code_host,
         "c1",
         RunAttempt { run: 1, attempt: 1 },
         "pull_request",
         &[],
         &["widget::flaky_clock"],
     );
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
     snapshot.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     ticket
 }
 
@@ -337,7 +337,7 @@ fn a_forgiven_failure_is_listed_in_full_in_the_pr_body() {
     let ticket = pr_failing(&world, &["widget::flaky_clock"]);
     let conductor = verdict_conductor(&world);
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
-    let body = world.github.body(PrNumber(1)).unwrap();
+    let body = world.code_host.body(PrNumber(1)).unwrap();
     assert!(body.contains("## Known failing on main"), "{body}");
     assert!(
         body.contains("yard/test (linux): yard::end_to_end widget::flaky_clock"),
@@ -352,12 +352,12 @@ fn a_build_only_failure_records_what_main_was_and_the_runner_seconds() {
     let ticket = pr_failing(&world, &[]);
     // A non-test job failed on the head: the verdict fails, and main's
     // state is recorded for measure 1.
-    world.github.set_run_jobs(
+    world.code_host.set_run_jobs(
         RunAttempt { run: 1, attempt: 1 },
         &[(JOB, "success"), ("clippy", "failure")],
     );
     world
-        .github
+        .code_host
         .set_run_job_seconds(RunAttempt { run: 1, attempt: 1 }, 600);
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
@@ -377,7 +377,7 @@ fn a_main_red_only_on_a_build_job_is_recorded_red_with_no_failing_tests() {
     let world = World::new();
     // main's decided head: every test passed, its build job failed.
     main_at(&world, "m-red", 9, &[]);
-    world.github.put_commit_run(
+    world.code_host.put_commit_run(
         "m-red",
         CommitRun {
             workflow: "yard".to_string(),
@@ -387,12 +387,12 @@ fn a_main_red_only_on_a_build_job_is_recorded_red_with_no_failing_tests() {
             conclusion: Some("failure".to_string()),
         },
     );
-    world.github.set_run_jobs(
+    world.code_host.set_run_jobs(
         RunAttempt { run: 9, attempt: 1 },
         &[(JOB, "success"), ("build", "failure")],
     );
     let ticket = pr_failing(&world, &[]);
-    world.github.set_run_jobs(
+    world.code_host.set_run_jobs(
         RunAttempt { run: 1, attempt: 1 },
         &[(JOB, "success"), ("clippy", "failure")],
     );
@@ -416,7 +416,7 @@ fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
     // rerun, attempt 2, failed its test job and uploaded none.
     let ticket = pr_failing(&world, &["widget::flaky_clock"]);
     let second = RunAttempt { run: 1, attempt: 2 };
-    world.github.put_commit_run(
+    world.code_host.put_commit_run(
         "c1",
         CommitRun {
             workflow: "yard".to_string(),
@@ -426,7 +426,7 @@ fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
             conclusion: Some("failure".to_string()),
         },
     );
-    world.github.set_run_jobs(second, &[(JOB, "failure")]);
+    world.code_host.set_run_jobs(second, &[(JOB, "failure")]);
     verdict_conductor(&world).run(ticket).unwrap();
     let events = world.store.events(ticket).unwrap();
     let posted = events
@@ -441,10 +441,10 @@ fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
 fn forgiven_failure_after_rerun_is_not_sighted_as_a_flake() {
     let world = World::new();
     main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
-    world.github.set_main_red("m-red", &[JOB]);
+    world.code_host.set_main_red("m-red", &[JOB]);
     let ticket = pr_failing(&world, &["widget::flaky_clock", "widget::holds_four"]);
     world
-        .github
+        .code_host
         .set_failed_tests(&sha("c1"), &["widget::flaky_clock", "widget::holds_four"]);
     let conductor = verdict_conductor(&world);
     assert_eq!(
@@ -454,11 +454,11 @@ fn forgiven_failure_after_rerun_is_not_sighted_as_a_flake() {
             on: Wait::Rerun,
         }
     );
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     put_run_at(
-        &world.github,
+        &world.code_host,
         "c1",
         RunAttempt { run: 1, attempt: 2 },
         "pull_request",
@@ -500,7 +500,7 @@ fn rerun_sights_only_the_one_of_seven_that_passed() {
     for policy in [FlakePolicy::PassOnRerun, FlakePolicy::Fail] {
         let world = World::new();
         main_at(&world, "m-red", 9, &failed);
-        world.github.set_main_red("m-red", &[JOB]);
+        world.code_host.set_main_red("m-red", &[JOB]);
         let ticket = pr_failing(&world, &original);
         let closed_flake = world
             .store
@@ -517,7 +517,7 @@ fn rerun_sights_only_the_one_of_seven_that_passed() {
             .unwrap()
             .id;
         world.store.close_ticket(closed_flake).unwrap();
-        world.github.set_failed_tests(&sha("c1"), &original);
+        world.code_host.set_failed_tests(&sha("c1"), &original);
         let mut conductor = verdict_conductor(&world);
         conductor.repo_mut().flake = policy;
         assert!(matches!(
@@ -527,11 +527,11 @@ fn rerun_sights_only_the_one_of_seven_that_passed() {
                 ..
             }
         ));
-        let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+        let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
         again.checks[0].name = JOB.to_string();
-        world.github.set_pr(PrNumber(1), again).unwrap();
+        world.code_host.set_pr(PrNumber(1), again).unwrap();
         put_run_at(
-            &world.github,
+            &world.code_host,
             "c1",
             RunAttempt { run: 1, attempt: 2 },
             "pull_request",
@@ -566,7 +566,7 @@ fn rerun_with_every_failure_forgiven_passes_without_flakes() {
         main_at(&world, "m-green", 9, &[]);
         let ticket = pr_failing(&world, &["widget::one", "widget::two"]);
         world
-            .github
+            .code_host
             .set_failed_tests(&sha("c1"), &["widget::one", "widget::two"]);
         let mut conductor = verdict_conductor(&world);
         conductor.repo_mut().flake = policy;
@@ -578,11 +578,11 @@ fn rerun_with_every_failure_forgiven_passes_without_flakes() {
             }
         ));
         main_at(&world, "m-red", 10, &["widget::one", "widget::two"]);
-        let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+        let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
         again.checks[0].name = JOB.to_string();
-        world.github.set_pr(PrNumber(1), again).unwrap();
+        world.code_host.set_pr(PrNumber(1), again).unwrap();
         put_run_at(
-            &world.github,
+            &world.code_host,
             "c1",
             RunAttempt { run: 1, attempt: 2 },
             "pull_request",
@@ -617,10 +617,10 @@ fn rerun_with_every_failure_forgiven_passes_without_flakes() {
 fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
     let world = World::new();
     main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
-    world.github.set_main_red("m-red", &[JOB]);
+    world.code_host.set_main_red("m-red", &[JOB]);
     let ticket = pr_failing(&world, &["widget::flaky_clock", "widget::holds_four"]);
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), JOB, "widget::holds_four FAILED");
     let conductor = verdict_conductor(&world);
     let rerun = Outcome::Wait {
@@ -628,12 +628,12 @@ fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
         on: Wait::Rerun,
     };
     assert_eq!(conductor.run(ticket).unwrap().outcome, rerun);
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     let second = RunAttempt { run: 1, attempt: 2 };
     put_run_at(
-        &world.github,
+        &world.code_host,
         "c1",
         second,
         "pull_request",
@@ -669,15 +669,15 @@ fn a_ci_failure_lists_which_new_entries_are_jobs() {
     let conductor = verdict_conductor(&world);
     let jobs = [(JOB, "failure"), ("mutants", "failure")];
     world
-        .github
+        .code_host
         .set_run_jobs(RunAttempt { run: 1, attempt: 1 }, &jobs);
     conductor.run(ticket).unwrap();
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     let second = RunAttempt { run: 1, attempt: 2 };
-    put_run_at(&world.github, "c1", second, "pull_request", &[TEST], &[]);
-    world.github.set_run_jobs(second, &jobs);
+    put_run_at(&world.code_host, "c1", second, "pull_request", &[TEST], &[]);
+    world.code_host.set_run_jobs(second, &jobs);
 
     conductor.run(ticket).unwrap();
 
@@ -745,11 +745,11 @@ fn a_branchs_own_repeated_failure_does_not_reopen_the_closed_fix_ticket() {
         on: Wait::Rerun,
     };
     assert_eq!(conductor.run(ticket).unwrap().outcome, rerun);
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     put_run_at(
-        &world.github,
+        &world.code_host,
         "c1",
         RunAttempt { run: 1, attempt: 2 },
         "pull_request",
@@ -782,9 +782,9 @@ fn a_failure_again_on_the_merge_head_is_only_noted() {
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
-    let mut merged = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    let mut merged = FakeCodeHost::snapshot(&sha("m1"), CheckState::Failed);
     merged.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
     put_run(&world, "m1", 2, "pull_request", &["widget::holds_four"]);
 
     conductor.run(ticket).unwrap();
@@ -820,17 +820,19 @@ fn a_repeated_failure_reopens_when_mains_result_is_not_known() {
     main_at(&world, "m-green", 9, &[]);
     // main is green, but its run has no job of that test.
     let main_run = RunAttempt { run: 9, attempt: 1 };
-    world.github.set_run_jobs(main_run, &[("lint", "success")]);
+    world
+        .code_host
+        .set_run_jobs(main_run, &[("lint", "success")]);
     let fixed = closed_fix(&world);
     let ticket = pr_failing(&world, &["widget::holds_four"]);
     world.git.add_commit("c1", "fix-commit");
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     put_run_at(
-        &world.github,
+        &world.code_host,
         "c1",
         RunAttempt { run: 1, attempt: 2 },
         "pull_request",
@@ -848,7 +850,7 @@ fn a_repeated_failure_reopens_when_mains_result_is_not_known() {
 /// A second workflow's run on `c1`, at `attempt`, with no test job.
 fn put_app_run(world: &World, attempt: u32, conclusion: &str) {
     let at = RunAttempt { run: 2, attempt };
-    world.github.put_commit_run(
+    world.code_host.put_commit_run(
         "c1",
         CommitRun {
             workflow: "app".to_string(),
@@ -858,7 +860,7 @@ fn put_app_run(world: &World, attempt: u32, conclusion: &str) {
             conclusion: Some(conclusion.to_string()),
         },
     );
-    world.github.set_run_jobs(at, &[("lint", conclusion)]);
+    world.code_host.set_run_jobs(at, &[("lint", conclusion)]);
 }
 
 // The test failed once, in run 1: only the other workflow's run is new.
@@ -872,9 +874,9 @@ fn another_workflows_new_attempt_is_no_rerun_of_the_test_and_reopens() {
     put_app_run(&world, 1, "failure");
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     put_app_run(&world, 2, "success");
 
     conductor.run(ticket).unwrap();
@@ -907,7 +909,7 @@ fn a_repeated_failure_reopens_when_mains_passing_job_did_not_run_the_test() {
         "<testsuites name=\"nextest-run\"><testsuite name=\"{BINARY}\"><testcase name=\"widget::holds_three\"/></testsuite></testsuites>"
     );
     let binaries = format!(r#"{{"rust-binaries": {{"{BINARY}": {{"binary-id": "{BINARY}"}}}}}}"#);
-    world.github.put_artifact(
+    world.code_host.put_artifact(
         RunAttempt { run: 9, attempt: 1 },
         ARTIFACT,
         &[
@@ -920,11 +922,11 @@ fn a_repeated_failure_reopens_when_mains_passing_job_did_not_run_the_test() {
     world.git.add_commit("c1", "fix-commit");
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
-    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
-    world.github.set_pr(PrNumber(1), again).unwrap();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
     put_run_at(
-        &world.github,
+        &world.code_host,
         "c1",
         RunAttempt { run: 1, attempt: 2 },
         "pull_request",

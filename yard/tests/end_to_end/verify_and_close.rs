@@ -235,8 +235,8 @@ fn a_verify_whose_claim_is_lost_closes_no_finding() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
-    let caught_up = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    let caught_up = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), caught_up).unwrap();
 
     assert!(claim_lost(outlasted(&world, ticket, JobKind::Verify)));
     assert_eq!(world.store.open_findings(ticket).unwrap().len(), 1);
@@ -331,10 +331,10 @@ fn a_pass_that_dies_after_opening_the_pr_finds_that_pr_again() {
     // An earlier pass opened the PR for the branch and died before it could
     // append `open_pr.done`.
     let worktree = world.git.worktree(REPO, ticket).unwrap();
-    let pr = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
+    let pr = world.code_host.open_pr(&open_pr(&worktree, "c1")).unwrap();
 
     assert_eq!(world.run(ticket), done());
-    assert_eq!(world.github.opened().len(), 1);
+    assert_eq!(world.code_host.opened().len(), 1);
     let events = world.store.events(ticket).unwrap();
     let opened = events.iter().find(|event| event.name == "open_pr.done");
     assert_eq!(
@@ -343,7 +343,7 @@ fn a_pass_that_dies_after_opening_the_pr_finds_that_pr_again() {
     );
 
     // Once that PR is no longer open, the branch gets a new one.
-    let again = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
+    let again = world.code_host.open_pr(&open_pr(&worktree, "c1")).unwrap();
     assert_ne!(again, pr);
 }
 
@@ -357,10 +357,10 @@ fn a_pr_merged_or_closed_outside_is_seen_even_at_a_head_that_was_not_pushed() {
         assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
 
         // Someone merges or closes the PR as it stands, at c1.
-        let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+        let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
         snapshot.state = state;
         snapshot.checks.clear();
-        world.github.set_pr(PrNumber(1), snapshot).unwrap();
+        world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
 
         match (state, world.run(ticket).outcome) {
             (PrState::Merged, Outcome::Done) => {
@@ -377,7 +377,7 @@ fn a_pr_merged_or_closed_outside_is_seen_even_at_a_head_that_was_not_pushed() {
 /// The fake GitHub with a rate limit a test turns on and off: on opening the
 /// PR, or on reading it.
 pub(super) struct Limited<'a> {
-    pub(super) inner: &'a FakeGitHub,
+    pub(super) inner: &'a FakeCodeHost,
     pub(super) on_open: Cell<bool>,
     pub(super) on_read: Cell<bool>,
     /// Merges GitHub refuses with a 405 before it lets one through.
@@ -537,7 +537,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(1),
@@ -550,7 +550,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         fresh: None,
         hosts: None,
         others: None,
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
 
@@ -584,7 +584,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
         let world = World::publish_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let github = Limited {
-            inner: &world.github,
+            inner: &world.code_host,
             on_open: Cell::new(on_open),
             on_read: Cell::new(!on_open),
             refusals: Cell::new(0),
@@ -597,7 +597,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             fresh: None,
             hosts: None,
             others: None,
-            github: &github,
+            code_host: &github,
             ..world.conductor("lane-a")
         };
 
@@ -632,7 +632,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
         let world = World::new();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let github = Limited {
-            inner: &world.github,
+            inner: &world.code_host,
             on_open: Cell::new(false),
             on_read: Cell::new(false),
             refusals: Cell::new(1),
@@ -645,7 +645,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             fresh: None,
             hosts: None,
             others: None,
-            github: &github,
+            code_host: &github,
             ..world.conductor("lane-a")
         };
         let first = conductor.run(ticket).unwrap().outcome;
@@ -659,10 +659,10 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             ),
             "{first:?}"
         );
-        let mut read = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+        let mut read = world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap();
         read.behind = true;
         let head = read.head.clone();
-        world.github.set_pr(PrNumber(1), read).unwrap();
+        world.code_host.set_pr(PrNumber(1), read).unwrap();
 
         if capped {
             // Two merges of main on the head: the conflict cap is spent.
@@ -690,7 +690,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(1),
@@ -703,21 +703,21 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         fresh: None,
         hosts: None,
         others: None,
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
     conductor.run(ticket).unwrap();
-    let mut read = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    let mut read = world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap();
     read.behind = true;
     read.checks[0].state = CheckState::Failed;
     let head = read.head.clone();
-    world.github.set_pr(PrNumber(1), read).unwrap();
+    world.code_host.set_pr(PrNumber(1), read).unwrap();
     world.git.set_merge_main(MergeMain::UpToDate);
 
     let report = conductor.run(ticket).unwrap();
     assert_ne!(report, done());
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
-    assert_eq!(world.github.reruns(), [head]);
+    assert_eq!(world.code_host.reruns(), [head]);
 }
 
 pub(super) const ISSUE: IssueNumber = IssueNumber(9);
@@ -791,16 +791,16 @@ fn a_merged_ticket_gets_one_note_without_its_decisions_its_issue_closed_and_its_
     // The decisions stay in yard: the issue is public (descriptions.md,
     // amendment 2).
     let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
-    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(world.code_host.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::Completed)]
     );
     assert_eq!(world.git.removed(), [world.worktree(ticket)]);
 
     // A finished ticket publishes nothing again.
     assert_eq!(world.run(ticket), done());
-    assert_eq!(world.github.comments().len(), 1);
+    assert_eq!(world.code_host.comments().len(), 1);
 }
 
 #[test]
@@ -826,11 +826,11 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
     assert_eq!(world.run(ticket), done());
 
     assert!(world.jobs.started().is_empty());
-    assert!(world.github.opened().is_empty());
+    assert!(world.code_host.opened().is_empty());
     let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
-    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(world.code_host.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::NotPlanned)]
     );
     assert_eq!(world.git.removed(), [world.worktree(ticket)]);
@@ -861,7 +861,7 @@ fn a_ticket_closed_with_no_worktree_in_the_record_still_has_any_worktree_removed
         },
     );
     assert_eq!(world.run(ticket), done());
-    assert_eq!(world.github.comments().len(), 1);
+    assert_eq!(world.code_host.comments().len(), 1);
     assert_eq!(world.git.removed(), [world.worktree(ticket)]);
     assert_eq!(after_merge(&world, ticket)[1..], ALL_SUB_STEPS);
 }
@@ -953,7 +953,7 @@ fn asked_to_close(world: &World, reason: &str, recorded: bool) -> TicketId {
     );
     world.append(ticket, &Event::Pushed { commit: sha("c1") });
     let pr = world
-        .github
+        .code_host
         .open_pr(&open_pr(&world.worktree(ticket), "c1"))
         .unwrap();
     if recorded {
@@ -975,17 +975,19 @@ fn asked_to_close(world: &World, reason: &str, recorded: bool) -> TicketId {
 fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
     let world = World::new();
     let ticket = asked_to_close(&world, "won't do.", false);
-    world.github.set_pr_created(PrNumber(1), Timestamp(1_000));
+    world
+        .code_host
+        .set_pr_created(PrNumber(1), Timestamp(1_000));
 
     assert_eq!(world.run(ticket), done());
 
     let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
-        world.github.pr_comments(),
+        world.code_host.pr_comments(),
         [(PrNumber(1), body.to_string())]
     );
     assert_eq!(
-        world.github.fetch_pr(REPO, PrNumber(1)).unwrap().state,
+        world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap().state,
         PrState::Closed
     );
     assert!(
@@ -995,7 +997,7 @@ fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
     );
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::NotPlanned)]
     );
 }
@@ -1006,7 +1008,7 @@ fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
 fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
     let world = World::new();
     let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
-    world.github.merge_during_next_close();
+    world.code_host.merge_during_next_close();
 
     assert_eq!(world.run(ticket), done());
 
@@ -1017,9 +1019,9 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
     );
     assert!(world.record(ticket).contains(&"merge.done".to_string()));
     let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
-    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(world.code_host.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::Completed)]
     );
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
@@ -1088,10 +1090,10 @@ fn a_ticket_closed_without_a_merge_posts_no_decision_post_or_reason_to_github() 
     assert_eq!(world.run(ticket), done());
 
     let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
-    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(world.code_host.comments(), [(ISSUE, note.to_string())]);
     let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
-        world.github.pr_comments(),
+        world.code_host.pr_comments(),
         [(PrNumber(1), body.to_string())]
     );
 }
@@ -1100,11 +1102,11 @@ fn a_ticket_closed_without_a_merge_posts_no_decision_post_or_reason_to_github() 
 fn a_ticket_closed_as_its_pr_merges_posts_no_decision_post_or_reason_to_github() {
     let world = World::new();
     let ticket = decided_and_asked_to_close(&world);
-    world.github.merge_during_next_close();
+    world.code_host.merge_during_next_close();
 
     assert_eq!(world.run(ticket), done());
 
-    let notes = world.github.comments();
+    let notes = world.code_host.comments();
     assert_eq!(notes.len(), 1);
     let note = &notes[0].1;
     assert!(
@@ -1115,7 +1117,13 @@ fn a_ticket_closed_as_its_pr_merges_posts_no_decision_post_or_reason_to_github()
     let posted = notes
         .into_iter()
         .map(|(_, text)| text)
-        .chain(world.github.pr_comments().into_iter().map(|(_, text)| text))
+        .chain(
+            world
+                .code_host
+                .pr_comments()
+                .into_iter()
+                .map(|(_, text)| text),
+        )
         .collect::<Vec<_>>();
     for text in &posted {
         for said in [
@@ -1188,7 +1196,7 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request(
     assert!(world.git.removed().is_empty());
     assert!(world.git.deleted_branches().is_empty());
     assert!(world.git.has_worktree(ticket));
-    assert!(world.github.closed_issues().is_empty());
+    assert!(world.code_host.closed_issues().is_empty());
     assert_ne!(
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
@@ -1323,16 +1331,16 @@ fn a_retried_close_saves_the_worktree_again_before_removing_it() {
 fn close_ignores_a_merged_pr_from_before_the_ticket() {
     let world = World::new();
     let old_lane = world.worktree(TicketId(1));
-    let pr = world.github.open_pr(&open_pr(&old_lane, "old")).unwrap();
-    world.github.set_pr_created(pr, Timestamp(0));
+    let pr = world.code_host.open_pr(&open_pr(&old_lane, "old")).unwrap();
+    world.code_host.set_pr_created(pr, Timestamp(0));
     world
-        .github
+        .code_host
         .set_pr(
             pr,
             PrSnapshot {
                 state: PrState::Merged,
                 merge_commit: Some(sha("old-merge")),
-                ..FakeGitHub::snapshot(&sha("old"), CheckState::Passed)
+                ..FakeCodeHost::snapshot(&sha("old"), CheckState::Passed)
             },
         )
         .unwrap();
@@ -1365,8 +1373,8 @@ fn close_finds_an_older_pr_on_a_moved_tickets_own_branch() {
     let branch = "imported/widget";
     let mut request = open_pr(&world.worktree(TicketId(1)), "old");
     request.branch = branch.to_string();
-    let pr = world.github.open_pr(&request).unwrap();
-    world.github.set_pr_created(pr, Timestamp(0));
+    let pr = world.code_host.open_pr(&request).unwrap();
+    world.code_host.set_pr_created(pr, Timestamp(0));
     let ticket = world.moved(Moved {
         branch: Some(branch.to_string()),
         ..Moved::default()
@@ -1381,7 +1389,7 @@ fn close_finds_an_older_pr_on_a_moved_tickets_own_branch() {
 
     assert_eq!(world.run(ticket), done());
     assert_eq!(
-        world.github.fetch_pr(REPO, pr).unwrap().state,
+        world.code_host.fetch_pr(REPO, pr).unwrap().state,
         PrState::Closed
     );
     assert!(
@@ -1399,9 +1407,9 @@ fn a_close_of_a_pr_merged_by_hand_saves_nothing_and_does_not_park_on_a_failed_sa
     let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
     let merged = PrSnapshot {
         state: PrState::Merged,
-        ..FakeGitHub::snapshot(&sha("c1"), CheckState::Passed)
+        ..FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed)
     };
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
     world.git.fail_next_save();
 
     assert_eq!(world.run(ticket), done());
@@ -1470,10 +1478,10 @@ fn a_close_request_closes_the_open_pr_without_its_reason_then_deletes_the_branch
 
     let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
-        world.github.pr_comments(),
+        world.code_host.pr_comments(),
         [(PrNumber(1), body.to_string())]
     );
-    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    let pr = world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap();
     assert_eq!(pr.state, PrState::Closed);
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
     let mut want = vec!["close.saved", "after_merge.pr_closed"];
@@ -1481,7 +1489,7 @@ fn a_close_request_closes_the_open_pr_without_its_reason_then_deletes_the_branch
     // After claim, push, the PR and the close request.
     assert_eq!(after_merge(&world, ticket)[4..], want);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::NotPlanned)]
     );
     assert_eq!(
@@ -1491,7 +1499,7 @@ fn a_close_request_closes_the_open_pr_without_its_reason_then_deletes_the_branch
 
     // Finished: nothing is closed, commented or deleted again.
     assert_eq!(world.run(ticket), done());
-    assert_eq!(world.github.pr_comments().len(), 1);
+    assert_eq!(world.code_host.pr_comments().len(), 1);
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
 }
 
@@ -1501,13 +1509,13 @@ fn a_pr_already_closed_without_a_merge_gets_no_comment_and_its_branch_is_deleted
     let ticket = asked_to_close_with_an_open_pr(&world, "split.");
     let closed = PrSnapshot {
         state: PrState::Closed,
-        ..FakeGitHub::snapshot(&sha("c1"), CheckState::Passed)
+        ..FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed)
     };
-    world.github.set_pr(PrNumber(1), closed).unwrap();
+    world.code_host.set_pr(PrNumber(1), closed).unwrap();
 
     assert_eq!(world.run(ticket), done());
 
-    assert!(world.github.pr_comments().is_empty());
+    assert!(world.code_host.pr_comments().is_empty());
     assert!(
         world
             .record(ticket)
@@ -1515,7 +1523,7 @@ fn a_pr_already_closed_without_a_merge_gets_no_comment_and_its_branch_is_deleted
     );
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::NotPlanned)]
     );
 }

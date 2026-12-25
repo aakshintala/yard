@@ -130,7 +130,7 @@ impl Drop for KeyFile {
 }
 
 struct Harness {
-    github: LiveGitHub,
+    code_host: LiveGitHub,
     store: Rc<Store>,
     clock: Arc<FakeClock>,
     slept: Rc<RefCell<Vec<Duration>>>,
@@ -178,7 +178,7 @@ fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> H
     )
     .with_sleep(Box::new(move |wait| sleeps.borrow_mut().push(wait)));
     Harness {
-        github,
+        code_host: github,
         store,
         clock,
         slept,
@@ -309,15 +309,15 @@ fn a_token_is_made_once_and_renewed_before_its_hour_ends() {
     let h = harness(&stub, "renewal");
     let commit = CommitSha("c1".to_string());
 
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
     h.clock.advance(Duration::from_secs(30 * 60));
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
     h.clock.advance(Duration::from_secs(21 * 60));
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
 
@@ -392,7 +392,7 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let h = harness_on(&stub, "jwt-401", store, clock);
     let commit = CommitSha("c1".to_string());
 
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
 
@@ -424,7 +424,7 @@ fn a_401_whose_body_cannot_be_read_is_retried_with_a_fresh_jwt() {
     let h = harness(&stub, "jwt-401-cut");
     let commit = CommitSha("c1".to_string());
 
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
 
@@ -444,7 +444,7 @@ fn a_401_on_a_cached_token_whose_body_cannot_be_read_is_retried_with_a_new_token
     let h = harness(&stub, "token-401-cut");
     let commit = CommitSha("c1".to_string());
 
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
 
@@ -471,7 +471,7 @@ fn a_jwt_refused_twice_fails_the_call() {
     let commit = CommitSha("c1".to_string());
 
     let err = h
-        .github
+        .code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap_err();
 
@@ -492,7 +492,7 @@ fn a_401_on_a_cached_token_is_retried_once_with_a_new_token() {
     let h = harness(&stub, "token-401");
     let commit = CommitSha("c1".to_string());
 
-    h.github
+    h.code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap();
 
@@ -518,7 +518,7 @@ fn a_second_401_on_a_cached_token_fails_the_call() {
     let commit = CommitSha("c1".to_string());
 
     let err = h
-        .github
+        .code_host
         .post_status(REPO, &commit, ReviewStatus::Approved)
         .unwrap_err();
 

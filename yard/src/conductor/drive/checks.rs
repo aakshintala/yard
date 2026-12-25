@@ -93,7 +93,7 @@ impl Conductor<'_> {
             .failed_test_pattern()
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let mut tests = Vec::new();
         // A measure never holds a park: logs that cannot be read name no test.
         for FailedLog { job, log, .. } in

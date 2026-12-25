@@ -774,7 +774,7 @@ pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Ou
 pub struct Env<'a> {
     pub store: &'a Store,
     pub config: &'a Config,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
 }
@@ -1565,7 +1565,7 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let env = Env {
         store: &store,
         config: &config,
-        github: &live.github,
+        code_host: &live.code_host,
         jobs: &live.jobs,
         git: &live.git,
     };
@@ -1631,14 +1631,14 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         let config = Arc::new(env.config.clone());
         conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
             Ok::<_, CliError>(Some(
-                env.github
+                env.code_host
                     .fetch_pr(repo, pr)
                     .map_err(ConductorError::from)?,
             ))
         })?;
         conductor::check_main_green_add(&config, when, |repo, shas, counted| {
             Ok::<_, CliError>(
-                conductor::main_since(env.github, repo, shas, counted)
+                conductor::main_since(env.code_host, repo, shas, counted)
                     .map_err(ConductorError::from)?,
             )
         })?;
@@ -1657,19 +1657,25 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         }) => {
             let by = named(by)?;
             let rows = conductor::adopt(
-                env.store, env.git, env.github, *ticket, by, note, *rewritten,
+                env.store,
+                env.git,
+                env.code_host,
+                *ticket,
+                by,
+                note,
+                *rewritten,
             )?;
             adopted(&rows, *rewritten)
         }
         Command::Import { command } => {
-            import_command(command, env.store, env.config, env.github, stdin)
+            import_command(command, env.store, env.config, env.code_host, stdin)
         }
         Command::Export(ExportArgs {
             command: Some(_), ..
         })
         | Command::Ticket {
             command: TicketCommand::Return(_),
-        } => move_out(command, env.store, env.config, env.git, env.github),
+        } => move_out(command, env.store, env.config, env.git, env.code_host),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -1701,7 +1707,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
     };
     let redactor = Redactor::from_config(env.config, Box::new(issued));
     let github = Redacting {
-        github: env.github,
+        code_host: env.code_host,
         redactor: &redactor,
     };
     let clean = |text: &str| github.clean(text);

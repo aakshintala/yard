@@ -55,7 +55,7 @@ fn rerun_post(run: i64, status: u16, body: &str) -> Reply {
 
 fn rerun_c1(stub: &Stub, test: &str) -> Rerun {
     let h = harness(stub, test);
-    h.github
+    h.code_host
         .rerun_failed(REPO, &CommitSha("c1".to_string()))
         .unwrap()
 }
@@ -193,7 +193,7 @@ fn ci_reads_failed_jobs_with_the_repos_failed_test_pattern() {
         r"^app\.test\.js: FAIL (.+)$".to_string(),
         r"^FAIL (headless Chrome):".to_string(),
     ]);
-    let github = h.github.with_failed_test_patterns(HashMap::from([(
+    let github = h.code_host.with_failed_test_patterns(HashMap::from([(
         REPO.to_string(),
         patterns.compile().unwrap(),
     )]));
@@ -341,7 +341,7 @@ fn past_reruns_reads_the_runs_past_their_first_attempt_and_asks_for_nothing() {
     ]);
     let h = harness(&stub, "past-reruns");
     let found = h
-        .github
+        .code_host
         .past_reruns(REPO, &CommitSha("c1".to_string()))
         .unwrap();
     assert_eq!(found.runs, [RunAttempt { run: 3, attempt: 2 }]);
@@ -371,7 +371,7 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
     ));
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch-run");
-    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    let checks = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
     let attempt = Some(RunAttempt { run: 9, attempt: 2 });
     assert_eq!(
         checks,
@@ -410,7 +410,7 @@ fn a_failed_actions_check_names_the_platform_its_job_runs_on() {
     ));
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch-platform");
-    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    let checks = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
     assert_eq!(checks[0].platform.as_deref(), Some("ubuntu-latest"));
     assert_eq!(checks[0].named(), "test (run 9 on ubuntu-latest)");
 }
@@ -451,7 +451,7 @@ fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
     ]);
     let stub = Stub::start(script);
     let h = harness(&stub, "pending-runs");
-    let pending = h.github.pending_runs(REPO, "c1").unwrap();
+    let pending = h.code_host.pending_runs(REPO, "c1").unwrap();
     let named: Vec<String> = pending.iter().map(Check::named).collect();
     assert_eq!(
         named,
@@ -498,7 +498,7 @@ fn an_in_progress_actions_check_of_a_finished_run_is_finished() {
     ]);
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch-finished-run");
-    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    let checks = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
     let states: Vec<_> = checks.iter().map(|c| c.state).collect();
     assert_eq!(states, [CheckState::Passed, CheckState::Pending]);
 }
@@ -537,7 +537,7 @@ fn failed_logs_reads_a_job_of_a_finished_run_whatever_its_status() {
     ]);
     let h = harness(&stub, "failed-logs-finished-run");
     let logs = h
-        .github
+        .code_host
         .failed_logs(REPO, &CommitSha("c1".to_string()))
         .unwrap();
     assert_eq!(logs.len(), 2);
@@ -575,7 +575,7 @@ fn commit_runs_reads_every_page() {
         runs_on_c1(2, &[(101, 1, "completed", FAILURE)]),
     ]);
     let h = harness(&stub, "commit-runs-pages");
-    let runs = h.github.commit_runs(REPO, "c1").unwrap();
+    let runs = h.code_host.commit_runs(REPO, "c1").unwrap();
     assert_eq!(runs.len(), 101);
     let last = runs.last().unwrap();
     assert_eq!(
@@ -594,7 +594,8 @@ fn run_read(status: u16, body: &str) -> Reply {
 
 fn cancel_run_7(stub: &Stub, test: &str) -> Result<RunAttempt, PortError> {
     let h = harness(stub, test);
-    h.github.cancel_run(REPO, RunAttempt { run: 7, attempt: 1 })
+    h.code_host
+        .cancel_run(REPO, RunAttempt { run: 7, attempt: 1 })
 }
 
 #[test]
@@ -661,7 +662,7 @@ fn a_pending_job_of_a_run_that_finished_cancelled_carries_that_conclusion() {
     ]);
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch-cancelled-run");
-    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    let checks = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
     assert_eq!(checks[0].state, CheckState::Failed);
     assert_eq!(checks[0].conclusion.as_deref(), Some("cancelled"));
 }
@@ -689,14 +690,14 @@ fn attempt_jobs(run: i64, attempt: u32, jobs: &[(i64, &str, &str)]) -> Reply {
 
 fn rerun_jobs_c1(stub: &Stub, test: &str, runs: &[RunAttempt]) -> Rerun {
     let h = harness(stub, test);
-    h.github
+    h.code_host
         .rerun_failed_jobs(REPO, &CommitSha("c1".to_string()), runs)
         .unwrap()
 }
 
 fn failed_runs_c1(stub: &Stub, test: &str) -> FailedRuns {
     let h = harness(stub, test);
-    h.github
+    h.code_host
         .failed_runs(REPO, &CommitSha("c1".to_string()))
         .unwrap()
 }

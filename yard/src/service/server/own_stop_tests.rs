@@ -205,7 +205,7 @@ fn a_job_stop_of_a_queued_check_ends_it_and_parks_its_ticket() {
             let store = Store::open(&config.database, clock).unwrap();
             let ports = crate::service::Ports {
                 store: &store,
-                github: &crate::ports::github::fake::FakeGitHub::new(),
+                code_host: &crate::ports::github::fake::FakeCodeHost::new(),
                 jobs: &FakeJobRunner::new(),
                 git: &crate::ports::git::fake::FakeGit::new(),
             };

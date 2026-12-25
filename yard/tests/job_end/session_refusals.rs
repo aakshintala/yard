@@ -8,7 +8,7 @@
 
 use serde_json::json;
 use yard::conductor::{Outcome, Wait};
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{LanePlace, Store};
@@ -203,8 +203,8 @@ fn a_refused_resume_with_its_retry_spent_still_drops_the_lane_session() {
             else {
                 break;
             };
-            let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
-            world.github.set_pr(PR, green).unwrap();
+            let green = FakeCodeHost::snapshot(pushed, CheckState::Passed);
+            world.code_host.set_pr(PR, green).unwrap();
             report = world.run(ticket);
         }
         report
