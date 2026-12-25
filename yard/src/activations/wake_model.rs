@@ -67,6 +67,41 @@ fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
         .filter(|model| model.recorded() != normal.recorded())
 }
 
+/// The reason of this run, independently of its model or cache settings.
+pub(super) fn run_reason(
+    store: &Store,
+    row: &Activation,
+    subject: Subject,
+) -> Result<String, String> {
+    let failed = |error: StoreError| error.to_string();
+    if row.standup.is_some() {
+        return Ok("standup".into());
+    }
+    if subject.kind == SubjectKind::Improve {
+        return Ok("improve".into());
+    }
+    if let (SubjectKind::Post | SubjectKind::Topic, Some(id)) = (subject.kind, subject.id)
+        && store.post_is_second_review(id).map_err(failed)?
+    {
+        return Ok("second_review".into());
+    }
+    Ok(match (subject.kind, subject.id, subject.wake) {
+        (SubjectKind::Post, _, _) => "post".into(),
+        (SubjectKind::Topic, _, _) => "topic".into(),
+        (SubjectKind::Alerts, _, _) => "alert".into(),
+        (SubjectKind::Status, _, _) => "status".into(),
+        (SubjectKind::Park, Some(seq), _) => {
+            let event = crate::brief::park_event(store, seq).map_err(|e| e.to_string())?;
+            crate::store::stop_reason(&event.name, &event.payload)
+                .map(|r| format!("park.{r}"))
+                .unwrap_or_else(|| "unknown".into())
+        }
+        (SubjectKind::Due, _, Some(Wake::Post | Wake::Event | Wake::Ticket)) => "wake_on".into(),
+        (SubjectKind::Due, _, _) => "reminder".into(),
+        _ => "unknown".into(),
+    })
+}
+
 /// The `wake_models` key of the wake that queued `row`, or `None` for one
 /// that always runs on the role's `model`.
 fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<String>, String> {

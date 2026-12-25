@@ -137,6 +137,17 @@ fn extra(key: &str) -> &'static str {
 }
 
 #[test]
+fn cache_wakes_are_independent_of_model_wakes() {
+    for key in KEYS {
+        let cache_key = if key == "post" { "topic" } else { key };
+        let mut h = harness(&format!("{}wake_cache.{cache_key} = \"5m\"\n", extra(key)));
+        let id = wake(&mut h, key);
+        assert_eq!(h.row(id).wake_reason.as_deref(), Some(cache_key), "{key}");
+        assert_eq!(h.row(id).prompt_cache.as_deref(), Some("5m"), "{key}");
+    }
+}
+
+#[test]
 fn with_no_table_every_wake_starts_on_the_roles_model() {
     for key in KEYS {
         let mut h = harness(extra(key));
@@ -217,6 +228,7 @@ fn a_second_review_alert_and_its_reminder_start_on_the_normal_model() {
         later(&h);
         let row = h.rows().pop().expect("a run");
         assert_on(&h, row.id, NORMAL);
+        assert_eq!(row.wake_reason.as_deref(), Some("second_review"));
     }
 }
 
@@ -487,8 +499,13 @@ fn a_fresh_park_session_is_judged_by_whether_its_owners_words_are_new() {
         (Seen::Given, "model-b-park-job_failed", "park.job_failed"),
         (Seen::Never, NORMAL, "normal"),
     ] {
-        let mut h = harness(&every_key());
+        let mut h = harness(&format!(
+            "{}wake_cache.park.job_failed = \"5m\"\n",
+            every_key()
+        ));
         let (id, reply) = park_with_owners_reply(&mut h, seen);
+        assert_eq!(h.row(id).prompt_cache.as_deref(), Some("5m"));
+        assert_eq!(h.row(id).wake_reason.as_deref(), Some("park.job_failed"));
         let launched = launched_with(&h, reply);
         assert!(launched.starts_with(model), "{launched} is not {model}");
         assert_on(&h, id, model);

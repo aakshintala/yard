@@ -5,6 +5,34 @@
 use super::standup::{OTHER, improve_settled, opens, turn, two};
 use super::*;
 
+#[test]
+fn wake_cache_applies_without_wake_models_and_records_reason() {
+    let mut h = harness("");
+    let parsed = Config::parse(
+        &(crate::config::testing::text("yard.db")
+            + &format!("\n[roles.{ROLE}.wake_cache]\npost = \"5m\"\ntopic = \"1h\"\n")),
+        Path::new(""),
+    )
+    .unwrap();
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .wake_cache = parsed.role(ROLE).wake_cache;
+    let note = h.post("owner", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(id).wake_reason.as_deref(), Some("post"));
+    assert_eq!(h.row(id).prompt_cache.as_deref(), Some("5m"));
+    h.post(ROLE, "", PostKind::Post, Some(note));
+    h.tick();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [topic] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(topic).wake_reason.as_deref(), Some("topic"));
+    assert_eq!(h.row(topic).prompt_cache.as_deref(), Some("1h"));
+}
+
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// A reload that sets `role`'s `prompt_cache`.

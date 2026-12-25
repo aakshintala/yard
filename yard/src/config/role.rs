@@ -141,6 +141,43 @@ pub struct Role {
     /// session").
     #[serde(default)]
     pub wake_models: WakeModels,
+    /// Cache lifetimes by the wake of each run.
+    #[serde(default)]
+    pub wake_cache: WakeCache,
+}
+
+/// Cache settings by wake, including topics independently of posts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WakeCache {
+    pub reminder: Option<String>,
+    pub alert: Option<String>,
+    pub status: Option<String>,
+    pub post: Option<String>,
+    pub topic: Option<String>,
+    pub wake_on: Option<String>,
+    pub park: BTreeMap<String, String>,
+}
+
+impl WakeCache {
+    pub fn entries(&self) -> Vec<(String, &str)> {
+        [
+            ("reminder", &self.reminder),
+            ("alert", &self.alert),
+            ("status", &self.status),
+            ("post", &self.post),
+            ("topic", &self.topic),
+            ("wake_on", &self.wake_on),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.as_deref().map(|v| (key.to_string(), v)))
+        .chain(
+            self.park
+                .iter()
+                .map(|(key, value)| (format!("park.{key}"), value.as_str())),
+        )
+        .collect()
+    }
 }
 
 /// `[roles.<name>.wake_models]`: each entry has the form of `model`. A wake
@@ -259,6 +296,7 @@ impl Default for Role {
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
             prompt_cache: None,
             wake_models: WakeModels::default(),
+            wake_cache: WakeCache::default(),
         }
     }
 }
@@ -472,6 +510,20 @@ impl Role {
                  (the reasons are {})",
                 reasons.join(", ")
             ));
+        }
+        for (key, value) in self.wake_cache.entries() {
+            if let Some(reason) = key.strip_prefix("park.")
+                && !reasons.iter().any(|known| known == reason)
+            {
+                return Err(format!(
+                    "[roles.{name}] wake_cache.{key}: {reason:?} is no park reason"
+                ));
+            }
+            if !PROMPT_CACHE_VALUES.contains(&value) {
+                return Err(format!(
+                    "[roles.{name}] wake_cache.{key} is {value:?}: it is \"5m\" or \"1h\""
+                ));
+            }
         }
         if self.max_parallel == 0 {
             return Err(format!(
