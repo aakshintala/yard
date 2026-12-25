@@ -109,6 +109,7 @@ pub fn brief_files() -> Vec<String> {
             crate::briefs::HANDED_UP_FILE,
             crate::briefs::HANDED_UP_WHY_FILE,
             crate::briefs::HANDED_UP_MESSAGES_FILE,
+            crate::briefs::HANDED_UP_OWNER_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::status_note::PREAMBLE_FILE,

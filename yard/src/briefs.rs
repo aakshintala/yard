@@ -75,6 +75,8 @@ pub const HANDED_UP_FILE: &str = "handed-up.md";
 pub const HANDED_UP_WHY_FILE: &str = "handed-up-why.md";
 /// The line before the messages that arrived while it ran.
 pub const HANDED_UP_MESSAGES_FILE: &str = "handed-up-messages.md";
+/// Names the owner's posts among them, which are given as their own messages.
+pub const HANDED_UP_OWNER_FILE: &str = "handed-up-owner.md";
 
 /// Brief file `name` of `[jobs] briefs` (`dir`), which activations read.
 pub fn shared(dir: &Path, name: &str) -> Result<String, String> {

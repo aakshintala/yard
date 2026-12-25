@@ -10,7 +10,6 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::commitments::CommitmentState;
 use super::lessons::{Subject, SubjectKind, Wake};
 use super::posts::OWNER;
 use super::{Activation, ActivationState, Post, PostKind, Store, StoreError};
@@ -237,7 +236,8 @@ impl Store {
     }
 
     /// Run `row` on a reminder or alert batch is over and the normal model
-    /// takes what it left: a new batch of the members still open, at once.
+    /// takes what it left: a new batch of the members still open, at once,
+    /// with none open too.
     pub(in crate::store) fn hand_over_batch(
         &self,
         row: &Activation,
@@ -248,13 +248,9 @@ impl Store {
         };
         // A batch no sweep made: its boundary is one no clock reaches.
         const SWEEP_AT: &str = "-600000 * (COALESCE(MAX(id), 0) + 1)";
-        let messages = !self.handed_messages(row.id)?.is_empty();
         let next = if subject.kind == SubjectKind::Alerts {
             let open = self.current_alert_batch_members(id)?;
             self.end_alert_batch(id)?;
-            if open.is_empty() && !messages {
-                return Ok(());
-            }
             let sweep_at: i64 = self.conn.query_row(
                 &format!("SELECT {SWEEP_AT} FROM alert_batches"),
                 [],
@@ -265,9 +261,6 @@ impl Store {
         } else if subject.wake == Some(Wake::Reminders) {
             let open = self.current_reminders(id)?;
             self.end_reminder_batch(id)?;
-            if open.is_empty() && !messages {
-                return Ok(());
-            }
             let sweep_at: i64 = self.conn.query_row(
                 &format!("SELECT {SWEEP_AT} FROM reminder_batches"),
                 [],
@@ -299,10 +292,6 @@ impl Store {
             }
         } else {
             // One timed reminder's own run.
-            let state = self.commitment(id)?.state;
-            if !matches!(state, CommitmentState::Open | CommitmentState::Fired) && !messages {
-                return Ok(());
-            }
             subject
         };
         let next =
@@ -319,13 +308,14 @@ impl Store {
     }
 
     /// The messages that arrived during run `id` and are the normal model's,
-    /// as they were framed, oldest first.
-    pub fn handed_messages(&self, id: i64) -> Result<Vec<String>, StoreError> {
+    /// each the post it gives and its text as it was framed, oldest first.
+    pub fn handed_messages(&self, id: i64) -> Result<Vec<(i64, String)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT text FROM sends WHERE activation = ?1 AND hand_over = 1 ORDER BY id",
+            "SELECT CAST(substr(item, 3) AS INTEGER), text FROM sends
+             WHERE activation = ?1 AND hand_over = 1 ORDER BY id",
         )?;
         Ok(statement
-            .query_map([id], |row| row.get(0))?
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?)
     }
 }

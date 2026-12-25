@@ -180,7 +180,9 @@ impl Inbox {
         true
     }
 
-    /// A turn ended. True while a written message is unread: the channel
+    /// A turn ended. A marked message not seen to be read is answered `held`
+    /// and dropped: it keeps no channel open. True while another written
+    /// message is unread: the channel
     /// stays open and the harness reads it in a further turn. Otherwise the
     /// channel is dropped, so the attempt can end, and with nothing waiting
     /// the inbox closes in the same step, unless the turn failed in a way
@@ -189,6 +191,12 @@ impl Inbox {
     pub(crate) fn turn_ended(&self, resumes: bool) -> bool {
         let mut state = self.lock();
         state.flush();
+        state.written.retain_mut(|message| {
+            if !message.again {
+                message.answer(Sent::Held);
+            }
+            message.again
+        });
         if !state.written.is_empty() {
             return true;
         }
@@ -284,6 +292,30 @@ mod tests {
         inbox.detach();
         assert_eq!(answer.recv().unwrap(), Sent::Held);
         assert_eq!(inbox.take_waiting(), None);
+    }
+
+    /// A turn that ends before a marked message is seen read gives it no
+    /// further one: it is `held`, and the channel goes. A message beside it
+    /// without the mark still keeps the channel open.
+    #[test]
+    fn a_marked_message_unread_at_a_turns_end_keeps_no_channel_open() {
+        let marked = format!("{NO_MORE_TURN}a");
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Box::new(|_| Ok(())));
+        let answer = inbox.submit(&marked);
+        assert!(!inbox.turn_ended(false));
+        assert_eq!(answer.try_recv(), Ok(Sent::Held));
+        assert_eq!(inbox.submit("late").recv().unwrap(), Sent::Ended);
+
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Box::new(|_| Ok(())));
+        let answer = inbox.submit(&marked);
+        let plain = inbox.submit("b");
+        assert!(inbox.turn_ended(false));
+        assert_eq!(answer.try_recv(), Ok(Sent::Held));
+        assert!(plain.try_recv().is_err());
+        inbox.detach();
+        assert_eq!(inbox.take_waiting(), Some(vec!["b".to_string()]));
     }
 
     #[test]
