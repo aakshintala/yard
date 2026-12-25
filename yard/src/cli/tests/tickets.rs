@@ -782,7 +782,7 @@ fn show_puts_the_filer_after_the_whole_tier_line() {
     assert!(
         shown
             .text
-            .contains("\ntier: deep (set normal, raised by the conductor)\nfiled by: surveyor"),
+            .contains("\ntier: normal, review deep (raised by the conductor)\nfiled by: surveyor"),
         "{}",
         shown.text
     );

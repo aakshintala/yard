@@ -15,6 +15,7 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod claude;
+pub mod codex;
 pub mod fiber;
 pub mod grok;
 mod inbox;

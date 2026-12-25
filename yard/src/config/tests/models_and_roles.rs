@@ -752,6 +752,24 @@ fn review_family_is_different_unless_the_file_says_prefer_different() {
     );
 }
 
+#[test]
+fn wake_cache_validates_keys_reasons_and_values() {
+    let parse = |entry: &str| {
+        Config::parse(
+            &(testing::full("yard.db") + &format!("\n[roles.surveyor.wake_cache]\n{entry}\n")),
+            Path::new(""),
+        )
+    };
+    assert!(parse("post = \"5m\"\ntopic = \"1h\"\npark.questions = \"5m\"").is_ok());
+    for bad in [
+        "unknown = \"5m\"",
+        "park.not_a_reason = \"5m\"",
+        "post = \"10m\"",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
 /// `[roles.<n>.wake_models]` entries are checked as `model` is, and name
 /// only wake keys and park reasons.
 #[test]

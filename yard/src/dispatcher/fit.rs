@@ -203,13 +203,11 @@ impl Dispatcher {
         // A row that does not parse is logged and counted, and left out.
         let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
         let facts = Facts::fold(&events);
-        let tier = facts.tier(ticket.tier);
-        // A diagnosis a role ran again walks the `deep` list (D-155-1).
-        let diagnose = match facts.diagnose_deep {
-            true => crate::types::Tier::Deep,
-            false => tier,
-        };
-        Ok(Tiers { tier, diagnose })
+        Ok(Tiers {
+            set: ticket.tier,
+            raised: facts.raised,
+            diagnose_deep: facts.diagnose_deep,
+        })
     }
 
     /// Whether `host` can run an entry of every step of `ticket`'s pipeline,
