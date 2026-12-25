@@ -131,6 +131,7 @@ fn app(dir: &Path, url: &str, old: &str, main_rs: &str) -> PathBuf {
         &app.join("Cargo.toml"),
         &real.replace(pin_url, url).replace(&pin_rev, old),
     );
+    write(&app.join("package-linux-rune-rev"), &format!("{old}\n"));
     write(
         &app.join("rust-toolchain.toml"),
         &std::fs::read_to_string(app_dir().join("rust-toolchain.toml")).unwrap(),
@@ -249,6 +250,10 @@ fn a_bump_moves_the_pin_checks_each_platform_and_reports() {
         "{manifest}"
     );
     assert!(!manifest.contains("winit ="));
+    assert_eq!(
+        std::fs::read_to_string(app.join("package-linux-rune-rev")).unwrap(),
+        format!("{new}\n")
+    );
     // What surrounds the table stays.
     assert!(manifest.contains("# Cargo does not inherit a dependency's patches"));
     assert!(manifest.contains("\n# As Rune's own workspace"));

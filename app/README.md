@@ -53,6 +53,59 @@ apt-get install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-
 
 ## Install
 
+### Linux packages
+
+From the repository root, on x86-64 or ARM64 Linux:
+
+```sh
+bash app/package-linux.sh
+```
+
+This builds the release app and Rune's packager at the commit in `Cargo.toml`,
+then writes a `.deb` and a `.tar.gz` under `app/target/package-linux/`.
+It needs the pinned Rust toolchain, Cargo, Zig, `cargo-zigbuild`, a C compiler (`cc`), `pkg-config`, Git,
+Python 3, `dpkg-deb` and GNU tar. It names missing commands before building,
+needs no sudo and installs nothing. The release build uses `cargo-zigbuild` and
+Zig to target glibc 2.39, so a newer build host does not raise the Ubuntu 24.04
+runtime floor. Install these build tools yourself before running the script
+(for example `cargo install cargo-zigbuild --locked` and a Zig release supported
+by it); the script never installs them. The checked combination is Zig 0.15.2
+and `cargo-zigbuild` 0.20.1. Cargo needs access to the pinned sources
+and dependencies (or a populated cache). The version comes from `Cargo.toml`.
+
+On Ubuntu 24.04+ or Debian 13+, install the file for your processor:
+
+```sh
+sudo apt install ./yard-app_0.1.0_amd64.deb   # ARM64: *_arm64.deb
+```
+
+Yard appears in the app menu with its icon. The package installs the Linux
+libraries above and recommends `fonts-noto-cjk` and `fonts-noto-color-emoji`;
+keep those recommendations to avoid boxes for CJK and emoji. To update, quit
+Yard and install the newer file the same way. Remove with
+`sudo apt remove yard-app`; settings are retained. No service, login item or package source is
+installed.
+
+On other distributions, install equivalent libraries and fonts, unpack the
+`.tar.gz`, and run `<unpacked>/usr/bin/yard-app`. Replace that directory after
+quitting to update; delete it to remove. The archive has the same files as the
+package, under `usr/`, but does not guarantee compatibility with an older libc.
+
+The package check uses a small stand-in binary, not a release build (and needs
+neither Zig nor `cargo-zigbuild`):
+
+```sh
+python3 -m unittest discover -s app/tests -p 'package_linux.py'
+```
+
+It invokes the real pinned Rune packager and checks both archives, dependency
+fields, desktop entry, icon dimensions and matching pins. `--binary FILE` on
+the package script is the test path for supplying an already-built binary.
+Rune currently omits dependency fields and extra icon sizes; the script adds
+those to Rune's output and repacks it (design: app.md, Install).
+
+### Mac and iPhone
+
 `install.py` builds the app, signs it for development with the owner's certificate and profile, and installs it: on the Mac into `/Applications`, on an iPhone over the cable or the network.
 
 ```sh
@@ -126,7 +179,7 @@ Rune has no release; the app pins one commit of its `dev` branch (`Cargo.toml`).
 python3 app/bump-rune.py            # to the tip of dev; or name a commit
 ```
 
-It moves every Rune `rev` in `Cargo.toml` to the commit, makes `[patch.crates-io]` the list in Rune's own `Cargo.toml` there (and removes the table when Rune lists none), and sets `rust-toolchain.toml` to Rune's version. Then it builds for this host and, on a Mac, for the iPhone and its simulator, runs clippy, and runs the tests with `UPDATE_SCREENS=1`, so a screen that moved is rewritten in `screens/` rather than failing. On a Mac it runs the start check, `yard-app --start-check`, once a file under `src/` names that flag and the host build passed (`yard/docs/design/app.md`, ticket 9): it checks that Rune's application delegate can still take the app's two push-address methods. Run it on a Mac, so every platform is built; on another host it skips what needs a Mac, says the bump is incomplete, and exits 3.
+It moves every Rune `rev` in `Cargo.toml` and `package-linux-rune-rev` (the Linux packager's commit) to the commit, makes `[patch.crates-io]` the list in Rune's own `Cargo.toml` there (and removes the table when Rune lists none), and sets `rust-toolchain.toml` to Rune's version. Then it builds for this host and, on a Mac, for the iPhone and its simulator, runs clippy, and runs the tests with `UPDATE_SCREENS=1`, so a screen that moved is rewritten in `screens/` rather than failing. On a Mac it runs the start check, `yard-app --start-check`, once a file under `src/` names that flag and the host build passed (`yard/docs/design/app.md`, ticket 9): it checks that Rune's application delegate can still take the app's two push-address methods. Run it on a Mac, so every platform is built; on another host it skips what needs a Mac, says the bump is incomplete, and exits 3.
 
 It writes `target/rune-bump.md` for the pull request's body: each step's result, what changed in the app's pin, the diff of the rendered screens, and what changed in Rune between the two commits (the compare link, the count of commits, the lines its `CHANGELOG.md` gained, and each file `changelog/` gained by its first heading, newest first). The report is at most 60,000 characters, under GitHub's cap on a body; titles that do not fit are counted in its last line, `and K more`, with the compare link. `target/rune-bump-full.md` holds the whole: each changelog file's text and every commit. Say in the pull request why each screen moved.
 

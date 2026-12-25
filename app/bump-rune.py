@@ -387,6 +387,10 @@ def main(argv: list[str]) -> int:
     # The app's order is kept, so an unchanged list leaves an unchanged table.
     patches = [n for n in before_patches if n in patches] + [n for n in patches if n not in before_patches]
     manifest_path.write_text(rewrite_manifest(manifest, url, new, patches))
+    # Linux's rune-cli must move with the app, never an independently installed Rune.
+    packager_pin = app / "package-linux-rune-rev"
+    if packager_pin.exists():
+        packager_pin.write_text(new + "\n")
     for path in (toolchain_path, yard_toolchain_path):
         text = path.read_text()
         if channel and channel != toolchain(text):
