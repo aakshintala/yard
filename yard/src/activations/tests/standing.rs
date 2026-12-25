@@ -1,5 +1,6 @@
-//! Each role's standing topic with the owner (roles.md section 10; ticket
-//! R17), through the engine: `flywheel`, and `surveyor` to tag.
+//! The owner's Direct notes to a role through the engine: each its own
+//! thread and session (roles.md section 10; t-1928), and what still holds
+//! for an old standing topic. `flywheel`, and `surveyor` to tag.
 
 use super::*;
 
@@ -40,6 +41,19 @@ fn note(
     h.store.new_post_placed(&new, tags, work, None).unwrap()
 }
 
+/// The owner's note in `flywheel`'s old standing topic, as before t-1928.
+fn old_note(h: &Harness, root: i64) -> crate::store::Post {
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some(ROLE.to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "a note".to_string(),
+    };
+    h.store.new_post_placed(&new, &[], None, None).unwrap()
+}
+
 #[test]
 fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes() {
     let (h, root) = standing();
@@ -69,44 +83,43 @@ fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes
     assert!(h.store.topic(root).unwrap().open);
 }
 
+/// t-1928, rules 1 and 2: each note is its own thread with its own
+/// session, neither waits for the other, and a reply in one resumes its own.
 #[test]
-fn two_owner_notes_an_hour_apart_are_two_activations_of_one_dm_session() {
+fn two_owner_notes_are_two_threads_whose_sessions_do_not_wait_for_each_other() {
     let (h, root) = standing();
     h.jobs.resumable();
-    let first_note = note(&h, None, &[], None);
-    assert_eq!(
-        (
-            first_note.kind,
-            first_note.topic,
-            first_note.addressee.as_str()
-        ),
-        (PostKind::Post, Some(root), ROLE)
-    );
     h.jobs.hold(true);
-    let [first] = h.tick().try_into().unwrap();
-    assert_eq!(h.row(first).subject, format!("topic:{root}"));
-    assert!(
-        h.row(first).uncapped,
-        "the owner's note is uncapped as before"
-    );
-    h.post(ROLE, "", PostKind::Post, Some(root));
+    let one = note(&h, None, &[], None);
+    let two = note(&h, None, &[], None);
+    for post in [&one, &two] {
+        assert_eq!((post.topic, post.addressee.as_str()), (None, ROLE));
+    }
+    assert_eq!(h.store.topic(root).unwrap().replies.len(), 0);
+    let [first, second] = h.tick().try_into().unwrap();
+    let key = |id: i64| {
+        let row = h.row(id);
+        assert_eq!(row.state, ActivationState::Running);
+        assert!(row.uncapped, "the owner's note is uncapped");
+        let session = h.store.role_session(row.session_id.unwrap()).unwrap();
+        (session.kind, session.id)
+    };
+    let (a, b) = (key(first), key(second));
+    // As in a channel, a thread's first run is on its root post, and the
+    // runs on its replies take that session up.
+    assert_eq!((a.0.as_str(), b.0.as_str()), ("post", "post"));
+    assert_ne!(a.1, b.1);
+
+    h.post(ROLE, "", PostKind::Post, Some(one.id));
+    h.post(ROLE, "", PostKind::Post, Some(two.id));
     h.jobs.hold(false);
     h.tick();
-    assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
     h.clock.advance(Duration::from_secs(3600));
-    let second_note = note(&h, None, &[], None);
-    assert_eq!(second_note.topic, Some(root));
+    h.post("owner", "", PostKind::Post, Some(one.id));
     h.jobs.hold(true);
-    let [second] = h.tick().try_into().unwrap();
-    let (a, b) = (h.row(first), h.row(second));
-    assert!(a.session_id.is_some());
-    assert_eq!(a.session_id, b.session_id);
-    assert_eq!((b.resumes, b.resumed), (Some(first), true));
-    let session = h.store.role_session(b.session_id.unwrap()).unwrap();
-    assert_eq!(
-        (session.kind.as_str(), session.key),
-        ("dm", format!("dm:{ROLE}"))
-    );
+    let [third] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(third).subject, format!("topic:{}", one.id));
+    assert_eq!(h.row(third).session_id, Some(a.1));
 }
 
 #[test]
@@ -168,7 +181,7 @@ fn a_triage_note_keeps_out_of_the_standing_topic() {
 #[test]
 fn restore_of_the_dm_session_ends_asking_for_open_matters_to_be_split_into_topics() {
     let (h, root) = standing();
-    note(&h, None, &[], None);
+    old_note(&h, root);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     let restored = h.restore(id, "m1");
@@ -227,7 +240,7 @@ fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
     let (h, root) = standing();
     // The role tags another role into its standing topic.
     h.jobs.resumable();
-    note(&h, None, &[], None);
+    old_note(&h, root);
     let tag = NewPost {
         sender: ROLE.to_string(),
         addressee: None,
@@ -240,7 +253,7 @@ fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
         .new_post_placed(&tag, &[OTHER.to_string()], None, None)
         .unwrap();
     assert_eq!(h.store.subscribers(root).unwrap().len(), 3);
-    let later = note(&h, None, &[], None);
+    let later = old_note(&h, root);
     assert_eq!((later.topic, later.addressee.as_str()), (Some(root), ROLE));
     assert!(h.store.topic(root).unwrap().unread_by(ROLE));
 }
@@ -268,7 +281,7 @@ fn the_standing_topic_is_between_the_owner_and_the_role_though_yardd_opened_it()
     // topic is the owner's and the role's.
     let reply = h.post(ROLE, "", PostKind::Post, Some(root));
     assert_eq!(h.store.post(reply).unwrap().addressee, "owner");
-    let note = note(&h, None, &[], None);
+    let note = old_note(&h, root);
     assert_eq!(
         (note.topic, note.addressee.as_str(), &note.tags[..]),
         (Some(root), ROLE, &[ROLE.to_string()][..])

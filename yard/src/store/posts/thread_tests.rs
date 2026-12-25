@@ -64,9 +64,12 @@ fn events(store: &Store, root: i64) -> Vec<String> {
         .collect()
 }
 
-/// The owner's note to surveyor, which then tags flywheel in.
+/// The owner's note to surveyor outside Direct, which then tags flywheel in.
 fn three(store: &Store, clock: &FakeClock) -> (i64, Post) {
-    let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+    let root = store
+        .outside_standing(|| store.new_post(&note("owner", "surveyor")))
+        .unwrap()
+        .id;
     clock.advance(Duration::from_millis(1));
     let tagged = store
         .new_post_tagged(&reply("surveyor", root), &names(&["flywheel"]))
@@ -167,7 +170,7 @@ fn a_roles_tag_of_an_unbudgeted_role_is_refused_and_the_owners_is_not() {
 #[test]
 fn a_reply_goes_to_all_whoever_is_subscribed() {
     let (store, clock) = store();
-    let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+    let root = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
     clock.advance(Duration::from_millis(1));
     // Two subscribers: the reply still goes to all, not to the other one.
     assert_eq!(

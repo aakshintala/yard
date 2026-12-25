@@ -1,9 +1,10 @@
 use super::*;
 use crate::store::testing::store;
 
-/// A post from `sender` answering `reply_to`, or a note from the owner to
-/// `flywheel` that lands top-level in its standing topic with none.
+/// A post from `sender` answering `reply_to`, or with none a note from the
+/// owner to `flywheel`: top-level in its standing topic, when it has one.
 fn say(store: &Store, sender: &str, reply_to: Option<i64>) -> Post {
+    let reply_to = reply_to.or(store.standing_topic("flywheel").unwrap());
     store
         .new_post(&NewPost {
             sender: sender.to_string(),
