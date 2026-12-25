@@ -616,6 +616,11 @@ mod tests {
         assert!(!replaced);
         let steps = work.taken().1 - before;
         assert!(steps < 2, "replacement lookup took {steps}k steps");
+        let plan = crate::store::testing::query_plan(&store, &sql);
+        assert!(
+            plan.iter().any(|line| line.contains("posts_replaces")),
+            "{plan:?}"
+        );
     }
 
     /// t-1010: a verdict line names a decision by `DECISION-<word>-<n>` as

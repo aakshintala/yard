@@ -42,6 +42,11 @@ pub const FOR_HEADLINE: &str = "The owner answered: a record is for you";
 /// The headline of the one alert listing a role's old records that hold.
 pub const OLD_RECORDS_HEADLINE: &str = "Your old owner records now read as once";
 
+/// Whether a record from before lives is still to be marked. Its condition is
+/// that of the index `decisions_old_records`: every open of the store asks.
+const OLD_RECORDS_PENDING: &str = "SELECT EXISTS (SELECT 1 FROM decisions
+     WHERE kind = 'owner_session' AND life IS NULL)";
+
 const DAY_MS: i64 = 86_400_000;
 
 /// How long a record holds.
@@ -823,12 +828,9 @@ impl Store {
     /// every old record `once`, which is how it reads. A record whose
     /// words state a rule is recorded again with `--life standing`.
     pub(super) fn alert_old_records(&self) -> Result<(), StoreError> {
-        let pending: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM decisions
-                            WHERE kind = 'owner_session' AND life IS NULL)",
-            [],
-            |row| row.get(0),
-        )?;
+        let pending: bool = self
+            .conn
+            .query_row(OLD_RECORDS_PENDING, [], |row| row.get(0))?;
         if !pending {
             return Ok(());
         }
@@ -1318,6 +1320,24 @@ mod tests {
         assert!(sent[0].1.contains(&holds.name()), "{}", sent[0].1);
         assert!(!sent[0].1.contains(&gone.name()), "{}", sent[0].1);
         assert!(sent[0].1.contains("--life standing"), "{}", sent[0].1);
+    }
+
+    /// Every open of the store asks whether an old record is left: the
+    /// records that have a life cost it nothing (t-1989).
+    #[test]
+    fn asking_for_old_records_reads_no_record_that_has_a_life() {
+        let (mut store, _clock) = store();
+        crate::store::testing::seed_settled_rows(&store, 2_000);
+        let work = crate::store::testing::count_work(&mut store);
+        store.alert_old_records().unwrap();
+        let steps = work.taken().1;
+        assert!(steps < 2, "{steps}k steps with no old record");
+        let plan = crate::store::testing::query_plan(&store, OLD_RECORDS_PENDING);
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("decisions_old_records")),
+            "{plan:?}"
+        );
     }
 
     /// A record whose life runs out before it is confirmed is `expired`, not

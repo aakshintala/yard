@@ -808,4 +808,38 @@ mod tests {
             assert!(sent[0].contains(&format!("P-{}", post.id)), "{sent:?}");
         }
     }
+
+    /// One pass of the deliverer, which runs every 2 s, costs what the
+    /// running jobs and their tickets' decisions cost, however many posts,
+    /// decisions and ended jobs the store holds (t-1989).
+    #[test]
+    fn a_deliverer_pass_costs_the_same_in_a_larger_store() {
+        let pass = |settled: i64| {
+            let (mut store, clock) = store();
+            crate::store::testing::seed_settled_rows(&store, settled);
+            let mut jobs = Vec::new();
+            for n in 0..3 {
+                let t = ticket(&store, &format!("running {n}"), &[]).id;
+                for _ in 0..10 {
+                    store.new_post(&decision(t, "Use the old crate.")).unwrap();
+                }
+                clock.advance(Duration::from_secs(1));
+                jobs.push((t, running(&store, t, JobKind::Build)));
+            }
+            clock.advance(Duration::from_secs(1));
+            let new = store
+                .new_post(&decision(jobs[0].0, "Use the new crate."))
+                .unwrap();
+            let work = crate::store::testing::count_work(&mut store);
+            queue_ticket_sends(&store).unwrap();
+            let steps = work.taken().1;
+            let queued: Vec<_> = store.pending_sends().unwrap();
+            assert_eq!(queued.len(), 1, "{queued:?}");
+            assert_eq!(queued[0].job, jobs[0].1.key);
+            assert_eq!(queued[0].item, format!("P-{}", new.id));
+            steps
+        };
+        let (small, large) = (pass(100), pass(2_000));
+        assert!(large <= small + 2, "{small}k steps grew to {large}k");
+    }
 }

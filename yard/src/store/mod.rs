@@ -1172,6 +1172,83 @@ pub(crate) mod testing {
         store.conn.execute(sql, params).unwrap();
     }
 
+    /// Add `n` of each row that the deliverer's pass and the store's open
+    /// have no work for: jobs that ended, posts, park notices, park threads
+    /// that are settled, open threads, and owner's answers with a life.
+    pub(crate) fn seed_settled_rows(store: &Store, n: i64) {
+        let old = ticket(store, "settled rows", &[]).id;
+        let run = store.start_run(old, "lane-host").unwrap();
+        let rows = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)";
+        let post = "INSERT INTO posts (at, sender, addressee, kind, ticket, body)";
+        store
+            .atomically(|| {
+                execute(
+                    store,
+                    &format!(
+                        "INSERT INTO jobs (run_id, kind, key, handle, state, started_at, ended_at)
+                         {rows} SELECT ?2, 'build', 'settled-' || i, 'settled-' || i, 'done', 1, 2
+                         FROM n"
+                    ),
+                    [n, run.0],
+                );
+                for (kind, body) in [
+                    ("post", "ordinary"),
+                    ("park", "stopped in build: a notice"),
+                    ("park", "stopped in build: a thread"),
+                    ("post", "a thread"),
+                ] {
+                    execute(
+                        store,
+                        &format!(
+                            "{post} {rows} SELECT 1, 'yardd', 'flywheel', '{kind}', ?2, '{body}'
+                             FROM n"
+                        ),
+                        [n, old.0],
+                    );
+                }
+                execute(
+                    store,
+                    "INSERT INTO topic_roots (root)
+                     SELECT id FROM posts WHERE ticket = ?1 AND body LIKE '%a thread'",
+                    [old.0],
+                );
+                execute(
+                    store,
+                    "INSERT INTO posts (at, sender, addressee, kind, reply_to, topic, body, detail)
+                     SELECT 1, 'yardd', 'all', 'event', id, id, 'Resolved', 'card resolved'
+                     FROM posts WHERE ticket = ?1 AND kind = 'park' AND body LIKE '%a thread'",
+                    [old.0],
+                );
+                execute(
+                    store,
+                    &format!(
+                        "INSERT INTO decisions (ticket_id, n, kind, text, at, recorded_by,
+                                                said_at, life)
+                         {rows} SELECT ?2, i, 'owner_session', 'Yes.', 1, 'surveyor', 1, 'once'
+                         FROM n"
+                    ),
+                    [n, old.0],
+                );
+                Ok::<_, super::StoreError>(())
+            })
+            .unwrap();
+    }
+
+    /// How SQLite runs `sql`, whose parameters are all bound to 1: a line for
+    /// each table it reads, naming the index it uses.
+    pub(crate) fn query_plan(store: &Store, sql: &str) -> Vec<String> {
+        let mut explain = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let ones = vec![1; explain.parameter_count()];
+        explain
+            .query_map(rusqlite::params_from_iter(ones), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
     /// activation's start will.
     pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
