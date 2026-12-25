@@ -1,17 +1,30 @@
 //! How long the tick running now has run and what it is doing, in memory
 //! shared with `yard status` (pipeline.md, "Tick cadence"), so a dispatcher
-//! stuck in one step is seen without that step writing anything.
+//! stuck in one step is seen without that step writing anything. A tick
+//! that runs over [`SLOW`] also logs one line when it ends, with the wall
+//! and processor time of its steps (`docs/design/pipeline.md`, section 7).
 //!
-//! Holds: The running tick's start and step, and when it counts as long.
+//! Holds: The running tick's start, step and the time each step took, the
+//! line a slow tick logs, and when a tick counts as long.
 //!
-//! Edit it for: How a tick's progress is noted or read.
+//! Edit it for: How a tick's progress is noted, read or logged.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+use crate::ports::clock::Clock;
 
 /// Minutes a tick runs before `yard status` says so: ten times the default
 /// `[service] tick_secs` (D-1694-1).
 pub const LONG_TICK_MINUTES: u64 = 5;
+
+/// A tick that runs longer than this logs one line when it ends. A constant,
+/// not a config key.
+pub const SLOW: Duration = Duration::from_secs(1);
+
+/// A step whose total over the tick is less than this is summed into the
+/// line's last part, not named.
+pub const NAMED: Duration = Duration::from_millis(50);
 
 /// A tick that has run [`LONG_TICK_MINUTES`] or more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,30 +35,75 @@ pub struct LongTick {
     pub step: &'static str,
 }
 
+/// Where a tick's line goes.
+type Sink = Box<dyn Fn(&str) + Send>;
+
 /// The tick running now, `None` between ticks.
-#[derive(Default)]
-pub struct TickProgress(Mutex<Option<Running>>);
+pub struct TickProgress {
+    running: Mutex<Option<Running>>,
+    /// Where a slow tick's line goes: stderr unless a test asks otherwise.
+    sink: Mutex<Sink>,
+}
+
+impl Default for TickProgress {
+    fn default() -> Self {
+        TickProgress {
+            running: Mutex::new(None),
+            sink: Mutex::new(Box::new(|line| eprintln!("yardd: {line}"))),
+        }
+    }
+}
 
 struct Running {
     /// The clock's monotonic reading as the tick began.
     started: Duration,
+    /// The thread's processor time as the tick began.
+    cpu_started: Duration,
+    /// The step the tick is in, and when and at what processor time it began.
     step: &'static str,
+    step_started: Duration,
+    step_cpu: Duration,
+    /// The steps that have ended, one entry per step name.
+    done: Vec<Part>,
+}
+
+/// One step's time over a tick: every run of it, summed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    name: &'static str,
+    wall: Duration,
+    cpu: Duration,
+    count: u32,
 }
 
 impl TickProgress {
-    /// Note that a tick began at `now`, a monotonic reading. It ends when
+    /// Note that a tick began, on `clock`'s monotonic reading. It ends when
     /// the returned guard drops, so also on an error or a panic.
-    pub fn begin(&self, now: Duration) -> TickRunning<'_> {
-        self.set(Some(Running {
+    pub fn begin(&self, clock: Arc<dyn Clock>) -> TickRunning<'_> {
+        let now = clock.monotonic();
+        let cpu = thread_cpu();
+        *self.running() = Some(Running {
             started: now,
+            cpu_started: cpu,
             step: "starting",
-        }));
-        TickRunning(self)
+            step_started: now,
+            step_cpu: cpu,
+            done: Vec::new(),
+        });
+        TickRunning {
+            progress: self,
+            clock,
+        }
+    }
+
+    /// Send a slow tick's line to `sink` instead of stderr.
+    pub fn log_to(&self, sink: impl Fn(&str) + Send + 'static) {
+        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = Box::new(sink);
     }
 
     /// The tick running at `now`, a monotonic reading, once it is long.
     pub fn long(&self, now: Duration) -> Option<LongTick> {
-        let running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let running = self.running();
         let running = running.as_ref()?;
         let ran = now.saturating_sub(running.started);
         (ran >= Duration::from_secs(LONG_TICK_MINUTES * 60)).then_some(LongTick {
@@ -54,26 +112,260 @@ impl TickProgress {
         })
     }
 
-    fn set(&self, running: Option<Running>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = running;
+    fn running(&self) -> MutexGuard<'_, Option<Running>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// A tick under way, over when this drops.
-pub struct TickRunning<'a>(&'a TickProgress);
+pub struct TickRunning<'a> {
+    progress: &'a TickProgress,
+    clock: Arc<dyn Clock>,
+}
 
 impl TickRunning<'_> {
-    /// The tick goes on to `step`, said in plain words.
+    /// The tick goes on to `step`, said in plain words. A step that runs
+    /// again later in the tick adds to its entry, and counts once more.
     pub fn step(&self, step: &'static str) {
-        let mut running = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(running) = running.as_mut() {
+        let now = self.clock.monotonic();
+        let cpu = thread_cpu();
+        if let Some(running) = self.progress.running().as_mut() {
+            running.close(now, cpu);
             running.step = step;
+            running.step_started = now;
+            running.step_cpu = cpu;
         }
     }
 }
 
 impl Drop for TickRunning<'_> {
     fn drop(&mut self) {
-        self.0.set(None);
+        let now = self.clock.monotonic();
+        let cpu = thread_cpu();
+        let line = self.progress.running().take().and_then(|mut running| {
+            running.close(now, cpu);
+            let wall = now.saturating_sub(running.started);
+            let cpu_all = cpu.saturating_sub(running.cpu_started);
+            timing_line(wall, cpu_all, &running.done)
+        });
+        if let Some(line) = line {
+            (self
+                .progress
+                .sink
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner))(&line);
+        }
+    }
+}
+
+impl Running {
+    /// The current step ended at `now`, at processor time `cpu`.
+    fn close(&mut self, now: Duration, cpu: Duration) {
+        let wall = now.saturating_sub(self.step_started);
+        let cpu = cpu.saturating_sub(self.step_cpu);
+        match self.done.iter_mut().find(|part| part.name == self.step) {
+            Some(part) => {
+                part.wall += wall;
+                part.cpu += cpu;
+                part.count += 1;
+            }
+            None => self.done.push(Part {
+                name: self.step,
+                wall,
+                cpu,
+                count: 1,
+            }),
+        }
+    }
+}
+
+/// The line a tick over [`SLOW`] logs, `None` for one that is not:
+/// `tick took 2.41 s (cpu 0.10 s): reading main's CI 2.00 s (cpu 0.01 s),
+/// launching tickets 0.20 s (cpu 0.05 s, 3 times), 40 short steps 0.21 s
+/// (cpu 0.02 s)`. Steps come longest first; the short ones are one sum.
+fn timing_line(wall: Duration, cpu: Duration, parts: &[Part]) -> Option<String> {
+    if wall <= SLOW {
+        return None;
+    }
+    let mut named: Vec<&Part> = parts.iter().filter(|part| part.wall >= NAMED).collect();
+    named.sort_by_key(|part| std::cmp::Reverse(part.wall));
+    let mut texts: Vec<String> = named
+        .iter()
+        .map(|part| {
+            let times = match part.count {
+                1 => String::new(),
+                count => format!(", {count} times"),
+            };
+            format!(
+                "{} {} (cpu {}{times})",
+                part.name,
+                secs(part.wall),
+                secs(part.cpu)
+            )
+        })
+        .collect();
+    let short: Vec<&Part> = parts.iter().filter(|part| part.wall < NAMED).collect();
+    if !short.is_empty() {
+        let (wall, cpu) = short
+            .iter()
+            .fold((Duration::ZERO, Duration::ZERO), |sum, part| {
+                (sum.0 + part.wall, sum.1 + part.cpu)
+            });
+        let noun = if short.len() == 1 {
+            "short step"
+        } else {
+            "short steps"
+        };
+        texts.push(format!(
+            "{} {noun} {} (cpu {})",
+            short.len(),
+            secs(wall),
+            secs(cpu)
+        ));
+    }
+    Some(format!(
+        "tick took {} (cpu {}): {}",
+        secs(wall),
+        secs(cpu),
+        texts.join(", ")
+    ))
+}
+
+fn secs(time: Duration) -> String {
+    format!("{:.2} s", time.as_secs_f64())
+}
+
+/// The processor time this thread has used, or zero where the system does
+/// not say. A wait on the network is not processor time.
+#[cfg(unix)]
+fn thread_cpu() -> Duration {
+    let mut spec = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `spec` is a `timespec`, which the call fills.
+    let code = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spec) };
+    if code != 0 {
+        return Duration::ZERO;
+    }
+    let secs = u64::try_from(spec.tv_sec).unwrap_or(0);
+    let nanos = u32::try_from(spec.tv_nsec).unwrap_or(0);
+    Duration::new(secs, nanos)
+}
+
+#[cfg(not(unix))]
+fn thread_cpu() -> Duration {
+    Duration::ZERO
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+
+    fn logged(progress: &TickProgress) -> Arc<Mutex<Vec<String>>> {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        progress.log_to(move |line| sink.lock().unwrap().push(line.to_string()));
+        lines
+    }
+
+    fn clock() -> (Arc<FakeClock>, Arc<dyn Clock>) {
+        let fake = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        (fake, clock)
+    }
+
+    #[test]
+    fn a_slow_tick_logs_its_steps_longest_first_and_a_repeated_step_once() {
+        let (fake, clock) = clock();
+        let progress = TickProgress::default();
+        let lines = logged(&progress);
+        {
+            let tick = progress.begin(clock);
+            fake.advance(Duration::from_millis(10)); // "starting"
+            tick.step("launching tickets");
+            fake.advance(Duration::from_millis(400));
+            tick.step("reading main's CI");
+            fake.advance(Duration::from_millis(600));
+            tick.step("launching tickets");
+            fake.advance(Duration::from_millis(300));
+            tick.step("reading the hosts");
+            fake.advance(Duration::from_millis(20));
+            tick.step("reading the free lanes");
+            fake.advance(Duration::from_millis(20));
+        }
+        let lines = lines.lock().unwrap();
+        let [line] = &lines[..] else {
+            panic!("{lines:?}")
+        };
+        // The processor time is the real thread's, so only the wall figures
+        // and the order are checked.
+        assert!(line.starts_with("tick took 1.35 s (cpu "), "{line}");
+        let launching = line.find("launching tickets 0.70 s (cpu ");
+        let main_ci = line.find(", 2 times), reading main's CI 0.60 s (cpu ");
+        assert!(launching.is_some() && main_ci > launching, "{line}");
+        assert!(line.contains(", 3 short steps 0.05 s (cpu "), "{line}");
+    }
+
+    #[test]
+    fn a_quick_tick_logs_nothing() {
+        let (fake, clock) = clock();
+        let progress = TickProgress::default();
+        let lines = logged(&progress);
+        {
+            let tick = progress.begin(clock);
+            tick.step("launching tickets");
+            fake.advance(Duration::from_secs(1));
+        }
+        assert!(lines.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tick_that_ends_in_an_error_still_logs_its_line() {
+        let (fake, clock) = clock();
+        let progress = TickProgress::default();
+        let lines = logged(&progress);
+        let ended: Result<(), &str> = (|| {
+            let tick = progress.begin(clock);
+            tick.step("reading main's CI");
+            fake.advance(Duration::from_secs(2));
+            Err("no space left")?;
+            Ok(())
+        })();
+        assert!(ended.is_err());
+        let lines = lines.lock().unwrap();
+        assert!(
+            lines[0].starts_with("tick took 2.00 s (cpu ")
+                && lines[0].contains("reading main's CI 2.00 s"),
+            "{lines:?}"
+        );
+        assert!(progress.long(Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn a_step_is_named_only_from_its_limit_and_the_rest_is_one_sum() {
+        let ms = Duration::from_millis;
+        let parts = [
+            Part {
+                name: "a",
+                wall: ms(49),
+                cpu: ms(1),
+                count: 1,
+            },
+            Part {
+                name: "b",
+                wall: ms(50),
+                cpu: ms(2),
+                count: 1,
+            },
+        ];
+        let line = timing_line(ms(1_500), ms(3), &parts).unwrap();
+        assert_eq!(
+            line,
+            "tick took 1.50 s (cpu 0.00 s): b 0.05 s (cpu 0.00 s), 1 short step 0.05 s (cpu 0.00 s)"
+        );
+        assert_eq!(timing_line(ms(1_000), ms(3), &parts), None);
     }
 }
