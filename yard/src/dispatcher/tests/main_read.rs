@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::github::live::stub::{Reply, Stub, reply};
 use crate::ports::github::live::tests::key_file;
 use crate::ports::github::live::{AppConfig, LiveConfig, LiveGitHub, TokenSource};
@@ -171,9 +171,9 @@ fn answer(repo: &str, phase: Phase, line: &str) -> Reply {
 /// Whether a merge into `repo` is held, as the merge step's port reads the
 /// dispatcher's state.
 fn merge_held(shared: &Shared, repo: &str) -> bool {
-    let fake = FakeGitHub::new();
+    let fake = FakeCodeHost::new();
     let hold = HoldMerges {
-        github: &fake,
+        code_host: &fake,
         shared,
         wait: Duration::from_secs(60),
         pass: None,

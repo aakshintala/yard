@@ -164,7 +164,7 @@ fn live_ports_built_twice_share_one_token() {
     let tokens = TokenCache::default();
     for _ in 0..2 {
         let live = live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
-        live.github
+        live.code_host
             .find_pr("example/widgets", "yard/t-1", None)
             .unwrap();
     }
@@ -905,7 +905,7 @@ fn topic_place_over_the_socket_refuses_a_destination_that_is_not_exactly_one() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };

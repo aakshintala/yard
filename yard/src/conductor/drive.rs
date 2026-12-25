@@ -155,7 +155,7 @@ pub struct HostFacts {
 
 pub struct Conductor<'a> {
     pub store: &'a Store,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
     /// The name this conductor claims tickets under. One per lane.

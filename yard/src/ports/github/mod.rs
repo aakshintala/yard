@@ -1099,7 +1099,7 @@ impl dyn GitHub + '_ {
     /// This port with every call tagged with `ticket` in the call log.
     pub fn for_ticket(&self, ticket: TicketId) -> ForTicket<'_> {
         ForTicket {
-            github: self,
+            code_host: self,
             ticket,
         }
     }
@@ -1107,15 +1107,15 @@ impl dyn GitHub + '_ {
 
 /// A [`GitHub`] whose calls are made for one ticket.
 pub struct ForTicket<'a> {
-    github: &'a dyn GitHub,
+    code_host: &'a dyn GitHub,
     ticket: TicketId,
 }
 
 impl ForTicket<'_> {
     fn scoped<T>(&self, call: impl FnOnce(&dyn GitHub) -> T) -> T {
-        self.github.set_ticket(Some(self.ticket));
-        let result = call(self.github);
-        self.github.set_ticket(None);
+        self.code_host.set_ticket(Some(self.ticket));
+        let result = call(self.code_host);
+        self.code_host.set_ticket(None);
         result
     }
 }

@@ -249,7 +249,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
     };
     let ports = Ports {
         store: &lane.store,
-        github: &lane.github,
+        code_host: &lane.code_host,
         jobs: &jobs,
         git: &lane.git,
     };

@@ -9,10 +9,10 @@ pub(super) fn pr_green(world: &World, ticket: TicketId) {
     };
     let pr = yard::types::PrNumber(last("open_pr.done", "pr").as_i64().unwrap());
     let head = yard::types::CommitSha(last("push.done", "commit").as_str().unwrap().to_string());
-    let passed = FakeGitHub::snapshot(&head, CheckState::Passed);
+    let passed = FakeCodeHost::snapshot(&head, CheckState::Passed);
     world
         .lanes
-        .github
+        .code_host
         .lock()
         .unwrap()
         .set_pr(pr, passed)
@@ -223,7 +223,7 @@ fn with_red_main_holding_no_merges_a_green_head_merges_and_one_failing_mains_che
     world.lanes.green.store(false, Ordering::SeqCst);
     world
         .lanes
-        .github
+        .code_host
         .lock()
         .unwrap()
         .set_main_red("m-red", &["ci"]);
@@ -261,10 +261,10 @@ fn with_red_main_holding_no_merges_a_green_head_merges_and_one_failing_mains_che
         .last()
         .cloned()
         .unwrap();
-    let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    let failed = FakeCodeHost::snapshot(&head, CheckState::Failed);
     world
         .lanes
-        .github
+        .code_host
         .lock()
         .unwrap()
         .set_pr(yard::types::PrNumber(2), failed)
@@ -272,7 +272,7 @@ fn with_red_main_holding_no_merges_a_green_head_merges_and_one_failing_mains_che
     world.clock.advance(WAIT);
     world.tick();
     assert_eq!(waits_with(&world, failing).0, "main_red");
-    assert!(world.lanes.github.lock().unwrap().reruns().is_empty());
+    assert!(world.lanes.code_host.lock().unwrap().reruns().is_empty());
     let jobs = world.lanes.jobs.lock().unwrap().started();
     assert!(
         !jobs.iter().any(|spec| spec.kind == JobKind::Fix),

@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::ports::PortError;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
-use crate::ports::github::{CommitCi, fake::FakeGitHub};
+use crate::ports::github::{CommitCi, fake::FakeCodeHost};
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::Connection;
 use crate::service::MovePorts;
@@ -62,7 +62,7 @@ impl Lanes for Repo {
         unreachable!("no jobs")
     }
     fn move_ports(&self, _: &str) -> Result<MovePorts, ConductorError> {
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let ended = CommitCi::Ended("failure".to_string());
         github.set_history(vec![
             (CommitSha(HEAD.into()), CommitCi::Running("queued".into())),

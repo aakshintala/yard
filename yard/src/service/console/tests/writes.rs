@@ -2130,11 +2130,11 @@ fn a_pass_starting_its_job_as_stop_is_pressed_starts_it_before_the_park_then_sto
     // job; Stop is pressed as the job starts.
     let passing = std::thread::spawn(move || {
         let store = Store::open(&config.database, clock).unwrap();
-        let github = crate::ports::github::fake::FakeGitHub::new();
+        let github = crate::ports::github::fake::FakeCodeHost::new();
         let git = crate::ports::git::fake::FakeGit::new();
         let ports = crate::service::Ports {
             store: &store,
-            github: &github,
+            code_host: &github,
             jobs: &runner,
             git: &git,
         };

@@ -797,8 +797,8 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
 /// `yard review trust-on` is refused while one does.
 #[test]
 fn doctor_reports_a_repo_that_allows_auto_merge() {
-    use crate::ports::github::fake::FakeGitHub;
-    let github = FakeGitHub::new();
+    use crate::ports::github::fake::FakeCodeHost;
+    let github = FakeCodeHost::new();
     github.set_allows_auto_merge("example/open", true);
     let repos = [
         (

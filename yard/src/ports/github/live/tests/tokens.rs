@@ -262,7 +262,7 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
         Vec::new(),
     );
     let github = crate::ports::github::redact::Redacting {
-        github: &h.github,
+        code_host: &h.github,
         redactor: &redactor,
     };
     // The first call makes the token; the second carries it in its text.

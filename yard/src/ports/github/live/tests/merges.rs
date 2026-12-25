@@ -67,7 +67,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         hosts: None,
         others: None,
         store: &h.store,
-        github: &h.github,
+        code_host: &h.github,
         jobs: &jobs,
         git: &git,
         holder: "lane-a".to_string(),

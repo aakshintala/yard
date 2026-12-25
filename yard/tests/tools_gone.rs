@@ -12,7 +12,7 @@ use yard::conductor::{Conductor, Event, Outcome, ParkReason};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
@@ -81,7 +81,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         })
         .unwrap()
         .id;
-    let (github, git) = (FakeGitHub::new(), FakeGit::new());
+    let (github, git) = (FakeCodeHost::new(), FakeGit::new());
     let jobs = Gone {
         inner: FakeJobRunner::new(),
     };
@@ -90,7 +90,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         hosts: None,
         others: None,
         store: &store,
-        github: &github,
+        code_host: &github,
         jobs: &jobs,
         git: &git,
         holder: "lane-a".to_string(),

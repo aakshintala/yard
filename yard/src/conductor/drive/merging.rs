@@ -525,7 +525,7 @@ impl Conductor<'_> {
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
                 let mut read =
-                    self.github
+                    self.code_host
                         .for_ticket(ticket.id)
                         .read_pr(&ticket.repo, pr, pushed)?;
                 // A conflicting PR gets no checks, so it waits on none.

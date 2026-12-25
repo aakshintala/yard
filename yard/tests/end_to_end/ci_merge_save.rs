@@ -4,17 +4,17 @@ use super::*;
 
 fn failing_branch(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2),
         )
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "ci", "test widgets::count ... FAILED");
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     ticket

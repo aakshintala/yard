@@ -670,7 +670,7 @@ pub(super) fn run_pass(
     };
     let redactor = Redactor::from_config(env.config, Box::new(issued));
     let github = Redacting {
-        github: env.github,
+        code_host: env.code_host,
         redactor: &redactor,
     };
     // This path hears no worker: the hosts a diagnosis may name are read
@@ -684,7 +684,7 @@ pub(super) fn run_pass(
         hosts: Some(&hosts),
         others: None,
         store: env.store,
-        github: &github,
+        code_host: &github,
         jobs: env.jobs,
         git: env.git,
         holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
