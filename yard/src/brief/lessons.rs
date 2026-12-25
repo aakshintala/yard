@@ -136,7 +136,7 @@ pub(super) fn commitments(
                     "- {} ({}) when {}: {}\n",
                     commitment.name(),
                     if fired { "fired" } else { "open" },
-                    commitment.trigger,
+                    crate::store::shown_trigger(&commitment.trigger),
                     plain(&commitment.text)
                 );
             }
@@ -153,7 +153,7 @@ pub(super) fn commitments(
             format!(
                 "- {} (open) when {}{ticket}: {first}\n",
                 commitment.name(),
-                commitment.trigger,
+                crate::store::shown_trigger(&commitment.trigger),
             )
         })
         .collect();

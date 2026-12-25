@@ -217,7 +217,15 @@ impl Store {
             params![id, state, self.now().0],
         )?;
         match (answer, send.ticket, send.activation) {
-            (harness::Sent::Ended, _, Some(activation)) if rearm => self.rearm(activation)?,
+            (harness::Sent::Ended, _, Some(activation)) if rearm => {
+                match send.item.strip_prefix("P-").and_then(|id| id.parse().ok()) {
+                    Some(post) => {
+                        let post = self.post(post)?;
+                        self.caused_by(&post, || self.rearm(activation))?;
+                    }
+                    None => self.rearm(activation)?,
+                }
+            }
             (harness::Sent::Ended, _, _) => {}
             (_, ticket, activation) => {
                 // An activation's delivery is in its ticket's record, when
@@ -604,7 +612,7 @@ impl Store {
                 continue;
             }
             self.conn.execute(
-                "UPDATE activations SET again = 0 WHERE id = ?1",
+                "UPDATE activations SET again = 0, owner_again = 0 WHERE id = ?1",
                 [activation],
             )?;
             self.conn
@@ -621,6 +629,9 @@ impl Store {
             ActivationState::Running => {
                 self.conn
                     .execute("UPDATE activations SET again = 1 WHERE id = ?1", [id])?;
+                if self.owner_wake.get() {
+                    self.mark_owner_caused(id)?;
+                }
             }
             _ => {
                 let subject = activation.subject()?;
@@ -771,7 +782,7 @@ mod tests {
 
     /// A routing under which `ROLE` has activations on.
     fn activating() -> crate::store::ParkRouting {
-        let mut routing = crate::store::ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             ROLE.to_string(),
             crate::store::Activating {

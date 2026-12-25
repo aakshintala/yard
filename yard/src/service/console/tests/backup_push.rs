@@ -37,7 +37,7 @@ fn pushes(value: &Value) -> Vec<(String, Value, Value)> {
 
 #[test]
 fn api_system_reads_the_nightly_push_and_its_trouble_from_the_events() {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nbackup_push = [\"rclone:offsite:yard\", \"vault:yard\"]\n",
         1,
@@ -114,7 +114,7 @@ fn api_system_reads_the_newest_hourly_copy_of_any_ending_as_the_last_backup() {
 /// starts again with nothing in memory still gives it.
 #[test]
 fn api_system_keeps_the_nightly_push_across_a_restart() {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nbackup_push = [\"vault:yard\"]\n",
         1,

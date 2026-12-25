@@ -5,7 +5,7 @@ use super::*;
 use crate::subjects::Subjects;
 
 fn with_keys(keys: &str) -> String {
-    testing::text("yard.db").replacen(
+    testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         &format!("[repos.\"example/widgets\"]\n{keys}\n"),
         1,
@@ -20,7 +20,7 @@ fn subjects(text: &str) -> Result<Subjects, String> {
 
 #[test]
 fn custom_pr_title_and_commit_message_load_and_absent_keys_keep_the_defaults() {
-    let defaults = subjects(&testing::text("yard.db")).unwrap();
+    let defaults = subjects(&testing::full("yard.db")).unwrap();
     assert_eq!(defaults, Subjects::default());
     let custom = subjects(&with_keys(
         "pr_title = \"feat: {title}\"\ncommit_message = \"PROJ-{issue}: {title}\"",

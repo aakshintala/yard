@@ -64,7 +64,7 @@ pub fn token_command(
                 && config.grants(role).is_none()
             {
                 return Err(refused(&format!(
-                    "{name} cannot hold a token: {role} is not a built-in role and the \
+                    "{name} cannot hold a token: {role} is not a role: the \
                      config has no [roles.{role}]"
                 )));
             }

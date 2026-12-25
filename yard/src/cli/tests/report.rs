@@ -10,7 +10,7 @@ title = "Widgets"
 "#;
 
 fn world(name: &str) -> World {
-    World::on(name, &(testing::text("yard.db") + SETTING))
+    World::on(name, &(testing::full("yard.db") + SETTING))
 }
 
 fn write(world: &World, from: &str, file: &str) -> Result<Output, CliError> {

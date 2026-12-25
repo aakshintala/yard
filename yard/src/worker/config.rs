@@ -16,7 +16,7 @@ use super::*;
 /// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
 /// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`, `clear_below_gb`,
 /// `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
-/// `remote` and `[skills]` are optional, each with the default its field
+/// `remote`, `[role]` and `[skills]` are optional, each with the default its field
 /// names; every other key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -157,6 +157,10 @@ pub struct WorkerConfig {
     /// is another user's or open to others (identities.md, ticket 16).
     #[serde(default)]
     pub bare: Option<PathBuf>,
+    /// Optional: this is a role's runner config, and no worker's
+    /// (`docs/design/worker.md` section 7).
+    #[serde(default)]
+    pub role: Option<crate::worker::runner::RoleRunner>,
 }
 
 pub(super) fn api_url<'de, D: serde::Deserializer<'de>>(
@@ -274,6 +278,9 @@ impl WorkerConfig {
         if let Some(socket) = &mut config.socket {
             *socket = base.join(&*socket);
         }
+        if let Some(role) = &mut config.role {
+            role.rebase(base);
+        }
         for disk in &mut config.disks {
             disk.path = base.join(&disk.path);
         }
@@ -305,7 +312,11 @@ impl WorkerConfig {
     pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
             builds: None,
-            lease: Some((self.lease(), self.lease_check)),
+            // Only a worker writes a lease, and a role runner has none.
+            lease: self
+                .role
+                .is_none()
+                .then(|| (self.lease(), self.lease_check)),
             yard: self.yard.clone(),
             path: self.path.clone().into(),
             state: self.state.clone(),
@@ -338,6 +349,7 @@ impl WorkerConfig {
             api_url: None,
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
+            sender_uid: self.role.as_ref().map(|role| role.uid),
             cache_max_gb: None,
             measure_build: false,
             test_threads: self.test_threads,

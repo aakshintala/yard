@@ -24,7 +24,8 @@ fn states(world: &World) -> Value {
 }
 
 /// A role has a state only with a `[roles.<name>]` table and `activations`
-/// on, which is the default; `surveyor` is a role here with no table.
+/// on, which is the default; `surveyor` has no table here, so it is
+/// no role.
 #[test]
 fn only_a_role_with_a_table_and_activations_on_has_a_state() {
     let world = world_config(

@@ -23,7 +23,9 @@ fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts
     let dir = temp_dir("down-since");
     let shared = Shared::new(1);
     let config = yard_config(&dir, "127.0.0.1:1");
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(config.park_routing());
     let started = shared.workers.started();
     // No ticket placed and its worker never connected: not down.
     assert_eq!(
@@ -262,7 +264,11 @@ fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
          max_tokens_per_day = 100000000\n",
         charter.display().to_string()
     );
-    Config::parse(&(text + &crate::config::testing::authority(dir)), dir).unwrap()
+    crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&(text + &crate::config::testing::authority(dir))),
+        dir,
+    )
+    .unwrap()
 }
 
 /// console-api.md Amendment 15: a host's alert goes to the role when the
@@ -542,7 +548,9 @@ fn a_host_card_names_the_set_up_role_in_place_of_one_that_is_not() {
 fn a_wait_left_open_by_the_last_run_does_not_count_after_a_restart() {
     let dir = temp_dir("waiters-restart");
     let config = yard_config(&dir, "127.0.0.1:1");
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(config.park_routing());
     store.waiter_opened("switchyard", None).unwrap();
     assert!(store.connected("switchyard", None).unwrap());
     store.waiters_reset().unwrap();
@@ -580,7 +588,9 @@ fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
     let dir = temp_dir("host-card-restart");
     let shared = Shared::new(1);
     let config = yard_config(&dir, "127.0.0.1:1");
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(config.park_routing());
     // A card from before the restart; no ticket is placed on the host now
     // and no worker has connected, so the host reads as not down.
     let card = crate::store::cards::host_card(
@@ -610,7 +620,9 @@ fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker
     let dir = temp_dir("host-card-legacy");
     let shared = Arc::new(Shared::new(1));
     let (config, addr) = listen(&dir, shared.clone());
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(config.park_routing());
     let started = shared.workers.started();
     let ticket = store
         .new_ticket(&NewTicket {

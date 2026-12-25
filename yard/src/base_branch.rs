@@ -41,7 +41,7 @@ mod tests {
     use crate::config::testing;
 
     fn develop(base: &Path) -> Config {
-        let text = testing::text("yard.db").replacen(
+        let text = testing::full("yard.db").replacen(
             "base_branch = \"main\"",
             "base_branch = \"develop\"",
             1,
@@ -96,7 +96,7 @@ mod tests {
             other => reply("", 404, &format!("unexpected `{other}`")),
         });
         let key = key_file("base-branch-import");
-        let text = testing::text("yard.db")
+        let text = testing::full("yard.db")
             .replacen("base_branch = \"main\"", "base_branch = \"develop\"", 1)
             .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
             .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1)

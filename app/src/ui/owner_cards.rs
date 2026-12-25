@@ -259,9 +259,7 @@ fn cannot(ticket: &str, offer: Option<&str>) -> String {
 /// "Ask <role>": the role's page, its box quoting the card's first line.
 fn ask_role(st: &mut State, role: &str, quote: &str) {
     // A thread drawn over the main column would hide the role's page and its box.
-    if super::rail_covers(st) {
-        super::back(st);
-    }
+    super::uncover_main(st);
     channel::open(st, Place::Role(role.to_owned()));
     if let Some((_, Screen::Channel(c))) = st.screens.last_mut() {
         c.draft.quote(quote);

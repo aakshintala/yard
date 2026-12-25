@@ -3,6 +3,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "support/team.rs"]
+mod team;
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -93,7 +95,7 @@ impl World {
                 .unwrap()
                 .with_routing(yard::store::ParkRouting {
                     repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
-                    ..yard::store::ParkRouting::default()
+                    ..team::team()
                 }),
             github: FakeGitHub::new(),
             git: FakeGit::new(),
@@ -408,6 +410,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        sender_uid: None,
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
@@ -854,7 +857,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
             "surveyor".to_string(),
         ],
         parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
-        ..ParkRouting::default()
+        ..team::team()
     };
     let mut world = World::new("routed");
     let plain = std::mem::replace(
@@ -926,7 +929,7 @@ fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
             ("stopped".to_string(), "switchyard".to_string()),
             ("job_failed".to_string(), "switchyard".to_string()),
         ]),
-        ..ParkRouting::default()
+        ..team::team()
     };
     let widgets = Some("example/widgets");
     assert_eq!(routed.taker_in("stopped", None, widgets), "switchyard");
@@ -934,7 +937,7 @@ fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
         roles,
         repo_roles,
         parks: BTreeMap::from([("job_failed".to_string(), "switchyard".to_string())]),
-        ..ParkRouting::default()
+        ..team::team()
     };
     assert_eq!(unrouted.taker_in("stopped", None, widgets), "flywheel");
 
@@ -977,7 +980,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
             "surveyor".to_string(),
         ],
         parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
-        ..ParkRouting::default()
+        ..team::team()
     });
     let run = world.store.start_run(ticket, "test-host").unwrap();
     world.store.new_job(run, ticket, JobKind::Build).unwrap();

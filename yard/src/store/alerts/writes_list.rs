@@ -494,7 +494,7 @@ mod tests {
                 .chain(takers)
                 .map(|r| r.to_string())
                 .collect(),
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         };
         routing.alerts.activation_failed = crate::config::RoleList::of(takers);
         routing.activating.insert(

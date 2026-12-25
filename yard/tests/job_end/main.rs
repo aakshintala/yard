@@ -26,5 +26,7 @@ mod hermetic;
 mod retries;
 mod reviewers;
 mod session_refusals;
+#[path = "../support/team.rs"]
+mod team;
 mod verify_resume;
 mod world;

@@ -2154,7 +2154,7 @@ mod tests {
         let socket = root.join("yardd.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let config = root.join("yard.toml");
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             .replace("socket = \"yardd.sock\"", &format!("socket = {:?}", socket));
         std::fs::write(&config, text).unwrap();
         let (tx, rx) = mpsc::channel();
@@ -2203,7 +2203,7 @@ mod tests {
     fn a_freer_stops_when_yardd_says_the_key_is_unknown_or_freed() {
         let root = crate::testing::TempDir::new("freer", "real-free");
         let config =
-            crate::config::Config::parse(&crate::config::testing::text("yard.db"), root.path())
+            crate::config::Config::parse(&crate::config::testing::full("yard.db"), root.path())
                 .unwrap();
         let (store, _) = crate::store::testing::store();
         let shared = crate::service::Shared::new(1);
@@ -2270,7 +2270,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let config = root.join("yard.toml");
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             .replace("socket = \"yardd.sock\"", &format!("socket = {:?}", socket));
         std::fs::write(&config, text).unwrap();
         let mut child = Child(
