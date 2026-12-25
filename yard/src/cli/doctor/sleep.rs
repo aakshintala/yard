@@ -206,7 +206,14 @@ mod tests {
                     self.fdesetup
                 }
                 "defaults" => {
-                    assert_eq!(args[0], "read");
+                    assert_eq!(
+                        args,
+                        [
+                            "read",
+                            "/Library/Preferences/com.apple.SoftwareUpdate",
+                            "AutomaticallyInstallMacOSUpdates",
+                        ]
+                    );
                     self.defaults
                 }
                 other => panic!("doctor ran {other}, not a stand-in"),
