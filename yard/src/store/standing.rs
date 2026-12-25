@@ -157,22 +157,36 @@ impl Store {
     }
 
     /// Records that the thread of root `post` is Direct, when it is: a note
-    /// between the owner and one role, or a role's question to the owner,
-    /// with no ticket (t-1928, rules 1 and 8). The thread keeps the role
-    /// whoever is tagged or subscribed later. The caller has checked that it
-    /// is in no channel.
+    /// between the owner and one role or a role's question to the owner, with
+    /// no ticket, and any other root that the two alone make Direct in the
+    /// console (t-1928, rules 1 and 8). The thread keeps the role whoever is
+    /// tagged or subscribed later. The caller has checked that it is in no
+    /// channel.
     pub(super) fn record_direct(&self, post: &Post) -> Result<(), StoreError> {
-        let opens = matches!(post.kind, PostKind::Post | PostKind::Question)
-            && post.ticket.is_none()
-            && post.topic.is_none()
-            && !self.no_standing.get();
-        let role = match (post.sender.as_str(), post.addressee.as_str()) {
-            (OWNER, role) | (role, OWNER) => role,
-            _ => return Ok(()),
-        };
-        if !opens || !self.is_role(role) || !self.is_root(post)? {
+        if post.topic.is_some() || self.no_standing.get() || !self.is_root(post)? {
             return Ok(());
         }
+        let sent =
+            matches!(post.kind, PostKind::Post | PostKind::Question) && post.ticket.is_none();
+        let named = match (post.sender.as_str(), post.addressee.as_str()) {
+            (OWNER, role) | (role, OWNER) if sent => Some(role.to_string()),
+            _ => None,
+        };
+        let role = match named {
+            Some(role) => Some(role),
+            None => self
+                .conn
+                .query_row(
+                    "SELECT direct_role FROM topic_last WHERE root = ?1",
+                    [post.id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten(),
+        };
+        let Some(role) = role.filter(|role| self.is_role(role)) else {
+            return Ok(());
+        };
         self.conn.execute(
             "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
             params![post.id, role],
@@ -267,6 +281,34 @@ mod tests {
             .outside_standing(|| store.new_post(&note(OWNER, "flywheel")))
             .unwrap();
         assert_eq!(store.split_direct_role(triaged.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_decision_or_ticket_root_of_the_two_alone_stays_direct_with_a_role_tagged_in() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
+        let decision = NewPost {
+            kind: PostKind::Decision,
+            ..note(OWNER, "flywheel")
+        };
+        let on_ticket = NewPost {
+            ticket: Some(ticket),
+            ..note(OWNER, "flywheel")
+        };
+        for new in [decision, on_ticket] {
+            let root = store.new_post(&new).unwrap().id;
+            let reply = NewPost {
+                addressee: None,
+                reply_to: Some(root),
+                ..note(OWNER, "flywheel")
+            };
+            store
+                .new_post_tagged(&reply, &["surveyor".to_string()])
+                .unwrap();
+            let role = store.split_direct_role(root).unwrap();
+            assert_eq!(role.as_deref(), Some("flywheel"), "{:?}", new.kind);
+            assert_eq!(store.direct_page("flywheel", None, 1).unwrap(), [root]);
+        }
     }
 
     #[test]

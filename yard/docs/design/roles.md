@@ -1332,7 +1332,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 
 - A post from `owner` to the role with no ticket, no `reply_to` and no work opens its own topic, Direct with that role. So does the role's own new post to the owner. One with a ticket goes to the ticket's session. No standing topic is opened for a role.
 - The topic has a `topic` session, as any other, and no new `dm` session is made. Two Direct threads with one role run without waiting for each other.
-- The first post records the role in `direct_splits`, so the thread stays Direct with it whoever is tagged in later, until it is placed in a channel. It is never shown as General. Placing it is a plain placement and keeps its session.
+- The first post records the role in `direct_splits`, so the thread stays Direct with it whoever is tagged in later, until it is placed in a channel. It is never shown as General. So does any other root the two alone make Direct, a decision or a post with a ticket among them, when it is written and in the move below. Placing it is a plain placement and keeps its session.
 - An answer is `yard post --reply-to <post>` on any post of the thread. A role's reply in a Direct thread is to the owner, so no other role's `post:<kind>` wake matches it (t-1147). A role tagged into it is still subscribed and sent the post.
 
 **The conversation's recent posts.** A follow-up sometimes comes as a new message (P-13002), so every full brief of a Direct thread also holds a block of the role's other Direct posts, in the subject (section 3, part 6; `src/brief/direct.rs`). A boundary prompt does not repeat it.

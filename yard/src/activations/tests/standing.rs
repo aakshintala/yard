@@ -122,6 +122,44 @@ fn two_owner_notes_are_two_threads_whose_sessions_do_not_wait_for_each_other() {
     assert_eq!(h.row(third).session_id, Some(a.1));
 }
 
+/// t-1928, rule 7: placing a Direct thread in a channel is a plain
+/// placement, and the next run on it takes up the same session.
+#[test]
+fn a_direct_thread_placed_in_a_channel_keeps_its_session() {
+    let (h, _) = standing();
+    h.jobs.resumable();
+    h.jobs.hold(true);
+    let post = note(&h, None, &[], None);
+    let [first] = h.tick().try_into().unwrap();
+    let session = |id: i64| {
+        let id = h.row(id).session_id.unwrap();
+        let session = h.store.role_session(id).unwrap();
+        (session.id, session.key)
+    };
+    let before = session(first);
+    h.post(ROLE, "", PostKind::Post, Some(post.id));
+    h.jobs.hold(false);
+    h.tick();
+    h.store
+        .open_work(&crate::store::NewWork {
+            slug: "fuel".to_string(),
+            name: "Fuel".to_string(),
+            scope: "Fuel".to_string(),
+            keeper: None,
+            by: "owner".to_string(),
+        })
+        .unwrap();
+    h.store.place_topic(post.id, Some("fuel"), "owner").unwrap();
+    assert_eq!(h.store.split_direct_role(post.id).unwrap(), None);
+
+    h.clock.advance(Duration::from_secs(3600));
+    h.post("owner", "", PostKind::Post, Some(post.id));
+    h.jobs.hold(true);
+    let [next] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(next).subject, format!("topic:{}", post.id));
+    assert_eq!(session(next), before);
+}
+
 #[test]
 fn a_note_with_a_ticket_goes_to_the_tickets_session_not_the_standing_topic() {
     let (h, root) = standing();

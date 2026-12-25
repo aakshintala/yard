@@ -189,12 +189,14 @@ impl Store {
         if threaded.is_none() && conversation >= top {
             post = post.max(top);
         }
-        // Only a reaction goes by the time, and it went by the
-        // conversation's.
-        let at = looked
-            .row
-            .map_or(0, |(_, at)| at)
-            .max(looked.settled.map_or(0, |(_, at)| at));
+        // Only a reaction goes by the time: the newest look at the thread or
+        // the conversation.
+        let at = [own, looked.row, looked.settled]
+            .into_iter()
+            .flatten()
+            .map(|(_, at)| at)
+            .max()
+            .unwrap_or(0);
         if own.is_some() || post > 0 || at > 0 {
             self.conn.execute(
                 "INSERT INTO reads (topic, post, at) VALUES (?1, ?2, ?3)
@@ -231,9 +233,8 @@ impl Store {
         let threads: Vec<(i64, String)> = self
             .conn
             .prepare(
-                "SELECT l.root, l.direct_role FROM topic_last l JOIN posts p ON p.id = l.root
-                 WHERE l.direct_role IS NOT NULL AND l.work IS NULL AND p.ticket IS NULL
-                   AND p.kind IN ('post', 'question')
+                "SELECT l.root, l.direct_role FROM topic_last l
+                 WHERE l.direct_role IS NOT NULL AND l.work IS NULL
                    AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
                    AND NOT EXISTS (SELECT 1 FROM direct_splits s WHERE s.root = l.root)",
             )?

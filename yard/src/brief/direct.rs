@@ -90,6 +90,7 @@ pub(super) fn block(
     // Newest first, so with less room the oldest messages go first.
     let mut full = false;
     for (message, reply) in &recent.messages {
+        // Held whether or not it fits: a dropped pair is not shown in part.
         held.push(message.id);
         held.extend(reply.iter().map(|reply| reply.id));
         let answer = match reply {
@@ -108,20 +109,18 @@ pub(super) fn block(
         }
     }
     // What room is left, for the other posts: whole or not at all.
-    if !full {
-        for id in recent.posts.iter().filter(|id| !held.contains(id)) {
-            let post = store.post(*id)?;
-            let text = shown(&post, None);
-            if text.len() > room {
-                break;
-            }
-            room -= text.len();
-            entries.push(Entry {
-                first: *id,
-                posts: 1,
-                text,
-            });
+    for id in recent.posts.iter().filter(|id| !held.contains(id)) {
+        let post = store.post(*id)?;
+        let text = shown(&post, None);
+        if text.len() > room {
+            break;
         }
+        room -= text.len();
+        entries.push(Entry {
+            first: *id,
+            posts: 1,
+            text,
+        });
     }
     let left_out = total - entries.iter().map(|entry| entry.posts).sum::<usize>();
     entries.sort_by_key(|entry| entry.first);

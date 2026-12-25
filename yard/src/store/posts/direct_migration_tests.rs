@@ -213,6 +213,23 @@ fn a_message_the_owner_never_read_stays_unread_when_its_replies_were_read() {
 }
 
 #[test]
+fn a_reaction_seen_with_the_thread_stays_read() {
+    let (store, clock) = store();
+    let old = store.open_standing_topic(ROLE).unwrap();
+    let top = say(&store, OWNER, old);
+    let reply = say(&store, ROLE, top);
+    store.mark_read(old, reply).unwrap();
+    clock.advance(std::time::Duration::from_secs(60));
+    store.react(top, ROLE, "+1").unwrap();
+    clock.advance(std::time::Duration::from_secs(60));
+    store.mark_read(top, reply).unwrap();
+    let looked = store.read_of(top).unwrap().unwrap().1;
+    store.move_direct_threads().unwrap();
+    assert_eq!(store.read_of(top).unwrap().unwrap().1, looked);
+    assert!(store.reacted_to_owner_at(top).unwrap().unwrap() < looked);
+}
+
+#[test]
 fn a_running_activations_late_reply_lands_in_the_thread_it_answers() {
     let (mut store, _) = store();
     let old = store.open_standing_topic(ROLE).unwrap();
@@ -347,10 +364,25 @@ fn a_thread_direct_by_its_members_is_recorded_so_it_stays_direct() {
         .outside_standing(|| store.new_post_tagged(&new(ROLE), &["surveyor".to_string()]))
         .unwrap()
         .id;
+    let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
+    let others = [
+        NewPost {
+            kind: PostKind::Decision,
+            ..new(ROLE)
+        },
+        NewPost {
+            ticket: Some(ticket),
+            ..new(ROLE)
+        },
+    ]
+    .map(|new| store.outside_standing(|| store.new_post(&new)).unwrap().id);
     store.move_direct_threads().unwrap();
-    assert_eq!(
-        store.split_direct_role(root).unwrap().as_deref(),
-        Some(ROLE)
-    );
+    for root in [root, others[0], others[1]] {
+        assert_eq!(
+            store.split_direct_role(root).unwrap().as_deref(),
+            Some(ROLE),
+            "{root}"
+        );
+    }
     assert_eq!(store.split_direct_role(triaged).unwrap(), None);
 }

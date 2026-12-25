@@ -150,6 +150,23 @@ fn five_pairs_over_the_cuts_fit_at_the_default_and_a_lower_budget_drops_the_olde
 }
 
 #[test]
+fn room_left_after_dropped_pairs_goes_to_another_recent_post() {
+    let (store, _) = store();
+    let other = say(&store, ROLE, None, "a short one of mine.");
+    let long = "é".repeat(2_000);
+    for _ in 0..5 {
+        let top = say(&store, OWNER, None, &long);
+        say(&store, ROLE, Some(top), &long);
+    }
+    let note = say(&store, OWNER, None, "the new one");
+    let text = block(&store, ROLE, note, 12_000).unwrap();
+    at(&text, &format!("P-{other} from flywheel, "));
+    // The three pairs that do not fit are counted, two posts each.
+    at(&text, "6 other posts left out;");
+    assert!(text.len() <= 4_000);
+}
+
+#[test]
 fn a_thread_in_a_channel_is_not_in_the_block_and_gets_none() {
     let (store, _) = store();
     store
