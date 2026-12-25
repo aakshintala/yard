@@ -427,6 +427,24 @@ fn a_question_is_redacted_by_field_so_json_escapes_and_paths_cannot_slip_through
 }
 
 #[test]
+fn github_tokens_are_removed_by_shape_as_well_as_by_value_from_a_post() {
+    let (store, _) = store();
+    let store = store
+        .with_redactor(Known::new(vec![], None, vec![]))
+        .with_held_tokens(crate::ports::github::live::TokenCache::default());
+    let token = format!("ghs_{}", "a1B2".repeat(9));
+    let note = store
+        .new_post(&post(
+            "surveyor",
+            "owner",
+            PostKind::Post,
+            &format!("token {token} here"),
+        ))
+        .unwrap();
+    assert_eq!(store.post(note.id).unwrap().body, "token [redacted] here");
+}
+
+#[test]
 fn a_github_token_yardd_holds_is_redacted_from_a_post() {
     let (store, _) = store();
     let tokens = crate::ports::github::live::TokenCache::default();

@@ -274,3 +274,46 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
     assert_eq!(sent["body"], "the job saw [redacted].");
 }
+
+#[test]
+fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() {
+    let patch = |status| {
+        reply(
+            "PATCH /repos/example/widgets/pulls/7",
+            status,
+            r#"{"number": 7, "state": "open"}"#,
+        )
+    };
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        patch(200),
+        token(2),
+        patch(200),
+        patch(401),
+        token(3),
+        patch(200),
+    ]);
+    let h = harness(&stub, "retired-token");
+    let cache = TokenCache::default();
+    let github = h.github.with_cache(cache.clone());
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let held = || {
+        let mut held = cache.held(h.clock.now());
+        held.sort();
+        held
+    };
+
+    github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
+    h.clock.advance(minutes(50));
+    github.set_pr_body(REPO, PrNumber(7), "renewed").unwrap();
+    assert_eq!(held(), ["tok-1", "tok-2"]);
+    github.set_pr_body(REPO, PrNumber(7), "dropped").unwrap();
+    assert_eq!(held(), ["tok-1", "tok-2", "tok-3"]);
+
+    // tok-1 was made 70 minutes ago, tok-2 20.
+    h.clock.advance(minutes(20));
+    assert_eq!(held(), ["tok-2", "tok-3"]);
+    h.clock.advance(minutes(50));
+    assert_eq!(held(), ["tok-3"]);
+}

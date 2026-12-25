@@ -1334,6 +1334,13 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_in_synced_issues() {
         "{body}"
     );
     assert!(github.issue_writes().is_empty());
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-"))
+    );
+    assert_eq!(replaced_notices(&store), 0);
 }
 
 #[test]
