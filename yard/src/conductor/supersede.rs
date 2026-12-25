@@ -21,7 +21,8 @@ impl Facts {
     /// head raised, and this one did not, are closed as superseded: for good,
     /// as a settled one is, so no verify counts or reopens them. A review of
     /// another head closes nothing; a head change already runs every review
-    /// again (`clear_reviews`) and a verify judges the old findings.
+    /// again (`clear_reviews`) and a verify judges the old findings. Nor does
+    /// a review close what was raised before a `ticket.placed`.
     pub(super) fn supersede(
         &mut self,
         kind: ReviewKind,
@@ -102,6 +103,23 @@ mod tests {
         let facts = Facts::fold(&events);
         assert_eq!(facts.open_findings, [FindingId(2)]);
         assert_eq!(facts.settled, [FindingId(1)]);
+    }
+
+    #[test]
+    fn a_review_after_a_placement_keeps_the_findings_raised_before_it() {
+        let events = [
+            review(3, "c1", None, &[1]),
+            Event::TicketPlaced {
+                after_job: Some(JobId(3)),
+                node: "code_review".to_string(),
+                by: "flywheel".to_string(),
+                decision: "D-1-1".to_string(),
+            },
+            review(4, "c1", None, &[]),
+        ];
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.open_findings, [FindingId(1)]);
+        assert_eq!(facts.settled, Vec::new());
     }
 
     #[test]

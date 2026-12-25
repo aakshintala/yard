@@ -19,8 +19,9 @@ use super::fix_quotes;
 use super::measure::measure;
 use super::pipeline::{Brief, FIX_CI_NODE, Node, NodeType, Pipeline, Session};
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
-    Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
+    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, PlacedReview, Position,
+    REPAIRED_MERGE_FAILED, Repaired, Shape, environment_seen, failed_checks, next_step, place,
+    spec_gap_seen, stuck_seen,
 };
 use super::review_gate::{self, Act, ReviewGate};
 use super::settings::Settings;
@@ -40,6 +41,7 @@ use crate::ports::job_runner::{
     SessionStop, Usage,
 };
 use crate::store::LaneSession;
+use crate::store::MergeStop;
 use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,

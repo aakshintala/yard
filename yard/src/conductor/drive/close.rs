@@ -297,12 +297,19 @@ impl Conductor<'_> {
     /// merge is not made over a check that runs, and the call is the pass's
     /// last act, so no check starts after this. The record's write also
     /// writes any job end the pass held, so a job left open here is one no
-    /// pass is waiting on (t-1221).
+    /// pass is waiting on (t-1221). `false`, with nothing begun, when a role
+    /// placed the ticket since `facts` was read (t-1773).
     #[inline(never)]
-    pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
+    pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<bool, Halt> {
         self.check_merge_hold(ticket.id)?;
-        match self.store.begin_merge(self.held(ticket.id)) {
-            Ok(Some(hold)) => return Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+        match self
+            .store
+            .begin_merge(self.held(ticket.id), facts.placements)
+        {
+            Ok(Some(MergeStop::Placed)) => return Ok(false),
+            Ok(Some(MergeStop::Held(hold))) => {
+                return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+            }
             Ok(None) => {}
             Err(StoreError::Blocked { by, .. }) => {
                 return Err(Halt::Wait(
@@ -319,7 +326,7 @@ impl Conductor<'_> {
             Err(error) => return Err(ConductorError::Store(error).into()),
         }
         self.stop_open(ticket, facts, Some(JobKind::Check), MERGE_CHECK_STOP)?;
-        Ok(())
+        Ok(true)
     }
 
     /// Stop and end each unfinished job of the ticket of `kind` (any kind
@@ -444,10 +451,31 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
+        match self.job_read(step, run, spec, on, None)? {
+            Some(done) => Ok(done),
+            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+        }
+    }
+
+    /// [`Self::job`] for a review, as [`Self::run_job_read`] is: `None` when
+    /// the ticket was placed since the pass read the `read` placements its
+    /// order carries, so the next step reads the record again (t-1773).
+    pub(super) fn job_read(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+        read: Option<u32>,
+    ) -> Result<Option<(JobId, JobResult)>, Halt> {
         loop {
-            let (job, state, result, retried) = self.run_job(step, run, spec, on, true)?;
+            let Some((job, state, result, retried)) =
+                self.run_job_read(step, run, spec, on, true, read)?
+            else {
+                return Ok(None);
+            };
             if state == JobState::Succeeded {
-                return Ok((job, result));
+                return Ok(Some((job, result)));
             }
             if retried {
                 continue;
