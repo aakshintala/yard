@@ -8,6 +8,25 @@ use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, until};
 
 #[test]
+fn direct_row_shows_unread_count_when_nothing_needs_the_owner() {
+    let mut rt = opened(kept(KEPT), MAC);
+    rt.update(|st, _| {
+        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+            panic!("read")
+        };
+        for role in &mut l.nav.direct {
+            role.unread = 0;
+            role.needs_you = 0;
+        }
+        let role = l.nav.direct.first_mut().expect("a Direct role");
+        role.unread = 27;
+    });
+    rt.frame(1.0 / 60.0);
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(texts.iter().any(|text| text == "27"), "unread count missing: {texts:?}");
+}
+
+#[test]
 fn pull_while_down_shows_busy_and_does_not_start_a_second_read() {
     let fake = Arc::new(Fake::console());
     let mut rt = running(&fake);
