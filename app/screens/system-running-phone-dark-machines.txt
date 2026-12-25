@@ -30,7 +30,7 @@ system-panel "" 0 177 390 435 bg=#000000 ink=#e0e0e0 label="Machines"
 - "box" 28 238 23 20 bg=#000000 ink=#e0e0e0
 - "connected" 59 242 55 12 bg=#000000 ink=#e0e0e0
 - "Lanes" 28 264 64 12 bg=#000000 ink=#c0c0c0
-- "+2 waiting" 282 264 54 12 bg=#000000 ink=#e0c0a0
+- "+2 waiting" 282 264 54 12 bg=#000000 ink=#e0a060
 - "Builds" 28 282 64 12 bg=#000000 ink=#c0c0c0
 - "Jobs" 28 300 64 12 bg=#000000 ink=#c0c0c0
 - "Disk" 28 318 64 12 bg=#000000 ink=#c0c0c0
@@ -54,7 +54,7 @@ home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#202020 ink=#e0c0a0
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
 - "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
 bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0

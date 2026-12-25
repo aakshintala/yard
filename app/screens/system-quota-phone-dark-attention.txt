@@ -40,7 +40,7 @@ glance-machines "" 16 432 358 50 bg=#000000 ink=#e0e0e0 label="Machines, 2 of 4 
 - "no reading from mac" 133 462 108 12 bg=#000000 ink=#c0c0c0
 glance-fuel "" 16 482 358 52 bg=#000000 ink=#e0e0e0 label="Fuel, 2 of 6 run out before their reset"
 - "Fuel" 28 490 334 20 bg=#000000 ink=#e0e0e0
-- "2 of 6 run out before their reset" 47 513 163 12 bg=#000000 ink=#e0c0a0
+- "2 of 6 run out before their reset" 47 513 163 12 bg=#000000 ink=#e0a060
 system-version "" 16 550 358 41 bg=#000000 ink=#e0e0e0
 - "Version" 16 550 51 21 bg=#000000 ink=#e0e0e0
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 579 358 12 bg=#000000 ink=#c0c0c0
@@ -48,7 +48,7 @@ home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#202020 ink=#e0c0a0
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
 - "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
 bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0

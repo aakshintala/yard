@@ -1,13 +1,13 @@
 home "" 0 28 300 772 bg=#000000 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
-home-health "" 54 44 14 14 bg=#a0e0c0 ink=#000000 label="Yard running"
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
 side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
 - "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
 - "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 647 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
-- "4" 277 121 7 12 bg=#000000 ink=#e0c0a0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
 - "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
@@ -19,13 +19,13 @@ needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
 - "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
 - "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
-working-coordinator "" 30 447 11 11 bg=#000000 ink=#a0e0c0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
 - "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
 idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
 - "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
-working-flywheel "" 30 523 11 11 bg=#000000 ink=#a0e0c0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
 - "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
-stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0c0c0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
 - "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
 - "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
 - "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0

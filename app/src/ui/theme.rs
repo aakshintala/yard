@@ -181,13 +181,8 @@ impl Theme {
             let border = mix(base, hue, 0.35);
             let mut fg = legible_on_all(hue, &[bg, page, layer, deep], STATE_TEXT);
             // And the contrast neutral dark gives its state's text on each of those.
-            let (nb, np, nl, nd) = (
-                plain.bg,
-                neutral.c.page,
-                neutral.c.layer_01,
-                neutral.c.bg_deep,
-            );
-            for (u, n) in [(bg, nb), (page, np), (layer, nl), (deep, nd)] {
+            let (nb, np, nl) = (plain.bg, neutral.c.page, neutral.c.layer_01);
+            for (u, n) in [(bg, nb), (page, np), (layer, nl)] {
                 let want = contrast(&neutral, plain.fg, n) + 0.02;
                 fg = legible_on_all(fg, &[over(u, page)], want);
             }
