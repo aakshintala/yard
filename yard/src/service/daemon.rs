@@ -22,6 +22,24 @@ use super::*;
 /// How often the local hosts' reserver asks whether the deploy has ended.
 const CONFIRM_POLL: Duration = Duration::from_secs(1);
 
+/// The longest thread name Linux keeps, in bytes.
+const THREAD_NAME: usize = 15;
+
+/// Start a thread of `yardd` under `name`, which `top -H`, `perf` and
+/// `/proc/<pid>/task/*/comm` show: without one they all read `yardd`, and
+/// nothing says which loop is busy (t-1748). Panics when the host refuses a
+/// thread, as `std::thread::spawn` does.
+pub(crate) fn named_thread<T: Send + 'static>(
+    name: &str,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    debug_assert!(name.len() <= THREAD_NAME, "{name} is cut on Linux");
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(run)
+        .unwrap_or_else(|error| panic!("start the {name} thread: {error}"))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error(transparent)]
@@ -348,7 +366,7 @@ impl gate::HoldLedger for StoreHolds {
             return false;
         }
         let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
-        std::thread::spawn(move || {
+        named_thread("hold-expiry", move || {
             let left = shared
                 .upgrade()
                 .and_then(|shared| super::slot::expire_on_worker(&shared, &hold.host, &hold));
@@ -377,7 +395,7 @@ impl gate::HoldLedger for StoreHolds {
         }
         let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
         let expiring = self.expiring.clone();
-        std::thread::spawn(move || {
+        named_thread("hold-check", move || {
             if let Some(shared) = shared.upgrade() {
                 drop_if_unlisted(&config, &shared, &hold);
             }
@@ -456,7 +474,7 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
         return;
     }
     let (config, yard, shared) = (config.clone(), yard.to_path_buf(), shared.clone());
-    std::thread::spawn(move || {
+    named_thread("reserver", move || {
         loop {
             let done = Store::open_configured(&config, Arc::new(SystemClock))
                 .map_err(ServiceError::from)
@@ -562,11 +580,11 @@ pub fn main() -> Result<(), ServiceError> {
         lanes: lanes.clone(),
         busy: Default::default(),
     };
-    std::thread::spawn(move || deliverer.run());
+    named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
     start_deploys(&current, &args.config, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
-    std::thread::spawn(move || dispatcher.run());
+    named_thread("dispatcher", move || dispatcher.run());
     let server = server::Server {
         config: current,
         clock,
@@ -596,7 +614,7 @@ pub(super) fn start_pusher(
         &Store::open_configured(&config, clock.clone())?,
     )?
     .following(current.clone());
-    std::thread::spawn(move || pusher.run());
+    named_thread("pusher", move || pusher.run());
     Ok(())
 }
 
@@ -615,7 +633,7 @@ pub(super) fn start_deploys(
         clock.clone(),
         shared.clone(),
     );
-    std::thread::spawn(move || engine.run());
+    named_thread("deploys", move || engine.run());
 }
 
 /// Start the deployer, which pins worker builds and deploys tools: its own
@@ -637,7 +655,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
             Some((text.title, text.body))
         },
     ));
-    std::thread::spawn(move || deployer.run());
+    named_thread("tools", move || deployer.run());
 }
 
 /// Start the worker listener and the console, when the config asks for
@@ -662,7 +680,7 @@ pub(super) fn start_listeners(
 
             register_timeout: workers::REGISTER_TIMEOUT,
         };
-        std::thread::spawn(move || workers.serve(tcp));
+        named_thread("workers", move || workers.serve(tcp));
     }
     if let Some(console) = &config.console {
         let addr = console.listen;
@@ -677,7 +695,7 @@ pub(super) fn start_listeners(
             lanes: lanes.clone(),
             timeout: Duration::from_secs(5),
         };
-        std::thread::spawn(move || console.serve(tcp));
+        named_thread("console", move || console.serve(tcp));
     }
     Ok(())
 }
@@ -744,6 +762,14 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::slots::Expired;
     use crate::store::SlotHold;
+
+    #[test]
+    fn a_thread_of_yardd_carries_its_name() {
+        let name = named_thread("dispatcher", || {
+            std::thread::current().name().map(str::to_string)
+        });
+        assert_eq!(name.join().unwrap().as_deref(), Some("dispatcher"));
+    }
 
     /// A worker that did not answer at expiry (disconnected), or whose guard
     /// still held the slot's lock, leaves the hold, so the slot and its

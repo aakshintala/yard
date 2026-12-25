@@ -569,7 +569,7 @@ fn begins_checks_wait(name: &str) -> bool {
 /// the clock runs from the step that began the wait, not from the push: a
 /// head that waited on reviews is not late on its checks. `None` with no
 /// such record.
-fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
+pub(crate) fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
     rows.iter()
         .rev()
         .find(|row| begins_checks_wait(&row.name))

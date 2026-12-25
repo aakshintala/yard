@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -603,6 +603,9 @@ impl Dispatcher {
                 true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
+            if !running.contains(&id) && self.checks_hold_stall(id, &events, now)? {
+                continue;
+            }
             if let Some(detail) = stall(&events, job, now, wait) {
                 holds.insert(format!("stall:{id}"), detail);
             }
@@ -647,6 +650,25 @@ impl Dispatcher {
 }
 
 impl Dispatcher {
+    /// Whether a read under [`STALL_MINUTES`] old showed a check of `ticket`'s
+    /// head running (t-1767). One still running once the wait is `[waits]
+    /// ci_minutes` old holds nothing back: `ci:<repo>` names it then.
+    fn checks_hold_stall(
+        &self,
+        ticket: TicketId,
+        events: &[EventRow],
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let Some(seen) = self.store.check_sighting(ticket)? else {
+            return Ok(false);
+        };
+        let minutes = |since: Timestamp| (now.0 - since.0) / 60_000;
+        let limit = i64::from(self.config.waits.ci_minutes);
+        let hung = seen.still_running
+            && crate::conductor::wait_since(events).is_some_and(|since| minutes(since) >= limit);
+        Ok(!hung && minutes(seen.running_at) < STALL_MINUTES)
+    }
+
     /// Whether a `lane_cap` `wait` stands over a merge wait that has not
     /// ended (t-1383): a full host replaces the stored merge wait, so the
     /// record's open overlap, or a merge hold on a ticket whose next step is

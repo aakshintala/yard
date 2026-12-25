@@ -1418,3 +1418,19 @@ fn churn_after_a_roles_ruling_newer_than_the_green_head_does_not_alert() {
         watched.alerts()
     );
 }
+
+/// t-1767: a check seen running holds no stall of a running job.
+#[test]
+fn a_running_job_quiet_for_45_minutes_stalls_whatever_the_checks_show() {
+    let (mut watched, _dir) = Watched::new("watch-running-checks");
+    let id = ticket(&watched.store, "a ticket", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    watched.run_job(id);
+    watched.fake.advance(Duration::from_secs(44 * 60));
+    watched.store.see_checks(id, true).unwrap();
+    watched.tick_after(1);
+    assert_eq!(watched.open(), [format!("stall:{id}")]);
+}

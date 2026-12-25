@@ -117,11 +117,18 @@ impl Store {
     /// its split parent's. Read the relationship afresh at each boundary.
     pub(crate) fn decision_sources(&self, ticket: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let mut sources = vec![ticket];
-        for row in self.events(ticket)? {
-            if row.name == super::TICKET_SPLIT
-                && let Some(parent) = row.payload["parent"]
-                    .as_str()
-                    .and_then(|id| id.parse::<TicketId>().ok())
+        // Asked for every running job every 2 s: the split alone, never the
+        // ticket's whole record (t-1748).
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT payload FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name = '{}' ORDER BY seq",
+            super::TICKET_SPLIT
+        ))?;
+        for payload in statement.query_map([ticket.0], |row| row.get::<_, String>(0))? {
+            let payload: serde_json::Value = serde_json::from_str(&payload?)?;
+            if let Some(parent) = payload["parent"]
+                .as_str()
+                .and_then(|id| id.parse::<TicketId>().ok())
                 && parent != ticket
             {
                 sources.push(parent);
@@ -374,15 +381,15 @@ impl Store {
     /// pending when its job ended, or was answered `ended`, is one.
     pub fn lane_notes_waiting(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts p
-             WHERE kind = 'post' AND addressee = ?2 AND ticket = ?1 AND lane = 0
+            "SELECT {COLUMNS} FROM posts p INDEXED BY posts_lane_notes
+             WHERE kind = 'post' AND addressee = '{LANE}' AND ticket = ?1 AND lane = 0
                AND NOT EXISTS (SELECT 1 FROM sends s
                                WHERE s.item = 'P-' || p.id AND s.kind = 'note'
                                  AND (s.state IN ('sent', 'held', 'briefed')
                                       OR (s.state = 'pending' AND s.sending = 1)))
              ORDER BY id"
         ))?;
-        let rows = statement.query_map(params![ticket.0, LANE], row_post)?;
+        let rows = statement.query_map([ticket.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1122,5 +1129,50 @@ mod tests {
             json!({"job": activation.job_key(), "how": "mid_run",
                    "activation": activation.id, "post": post_id(&send.item)})
         );
+    }
+
+    /// The deliverer asks these for each running job every 2 s, so the cost
+    /// is the ticket's own notes and split, not the board's posts nor the
+    /// ticket's record (t-1748).
+    #[test]
+    fn a_running_jobs_poll_reads_neither_the_board_nor_the_tickets_record() {
+        let (mut store, _clock) = store();
+        let work = crate::store::testing::count_work(&mut store);
+        let parent = ticket(&store, "parent", &[]).id;
+        let t = ticket(&store, "a", &[]).id;
+        let other = ticket(&store, "b", &[]).id;
+        let note = |ticket| {
+            store.new_post(&NewPost {
+                sender: ROLE.to_string(),
+                addressee: Some(super::super::LANE.to_string()),
+                kind: PostKind::Post,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "Mind the gap.".to_string(),
+            })
+        };
+        let first = note(t).unwrap().id;
+        store
+            .atomically(|| {
+                for n in 0..1_500 {
+                    note(other)?;
+                    store.append_event(t, "other", &json!({ "n": n }))?;
+                }
+                store.append_event(
+                    t,
+                    crate::store::TICKET_SPLIT,
+                    &json!({ "parent": parent.to_string() }),
+                )
+            })
+            .unwrap();
+        let second = note(t).unwrap().id;
+        let before = work.taken().1;
+        let waiting = store.lane_notes_waiting(t).unwrap();
+        let sources = store.decision_sources(t).unwrap();
+        let steps = work.taken().1 - before;
+        let ids: Vec<i64> = waiting.iter().map(|post| post.id).collect();
+        assert_eq!(ids, [first, second]);
+        assert_eq!(sources, [t, parent]);
+        assert!(steps <= 2, "{steps}k steps for two notes and one split");
     }
 }
