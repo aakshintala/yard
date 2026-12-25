@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+// Opens the web bundle `build-web.sh` made in headless Chromium, waits for the sample Home to draw,
+// and fails on a panic or any error in the browser's console. Usage: node web-test.mjs DIR.
+// CHROME names the browser when none of the usual commands is on PATH. No packages: it talks to the
+// browser's DevTools protocol itself.
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+// What only a drawn Home says, each from a different sample read: a work in `nav.json`'s sidebar
+// and a thread of the General channel beside it.
+const HOME = ["Fiber cutover", "The failing check is the socket test on Linux"];
+const DRAW_MS = 60_000;
+// How long the drawn page is watched: the reads and the timers a start sets off run after it.
+const SETTLE_MS = 5_000;
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
+
+const root = resolve(process.argv[2] ?? "");
+if (!process.argv[2]) throw new Error("usage: node web-test.mjs DIR");
+
+const chrome = [process.env.CHROME, "google-chrome", "chromium", "chromium-browser", "chrome-headless-shell"]
+  .find((name) => name && spawnSync(name, ["--version"]).status === 0);
+if (!chrome) throw new Error("no Chromium found: set CHROME to its path");
+
+const server = createServer((req, res) => {
+  const { pathname } = new URL(req.url, "http://localhost");
+  const file = join(root, pathname === "/" ? "index.html" : pathname);
+  try {
+    if (!file.startsWith(root + sep)) throw new Error("outside the bundle");
+    const body = readFileSync(file);
+    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+
+const profile = mkdtempSync(join(tmpdir(), "web-test-"));
+// No sandbox: CI's Ubuntu refuses it, and the only page opened is our own.
+const browser = spawn(
+  chrome,
+  ["--headless", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+    "--window-size=1280,800", "about:blank"],
+  { stdio: ["ignore", "ignore", "pipe"] },
+);
+
+const errors = [];
+let socket;
+try {
+  const port = await new Promise((done, fail) => {
+    let said = "";
+    browser.stderr.on("data", (chunk) => {
+      said += chunk;
+      const found = said.match(/DevTools listening on ws:\/\/[^:]+:(\d+)\//);
+      if (found) done(found[1]);
+    });
+    browser.on("exit", () => fail(new Error(`the browser exited:\n${said}`)));
+  });
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  socket = new WebSocket(pages.find((page) => page.type === "page").webSocketDebuggerUrl);
+  await new Promise((done, fail) => {
+    socket.onopen = done;
+    socket.onerror = () => fail(new Error("no DevTools connection"));
+  });
+
+  const waiting = new Map();
+  let sent = 0;
+  const call = (method, params = {}) =>
+    new Promise((done, fail) => {
+      waiting.set(++sent, { done, fail });
+      socket.send(JSON.stringify({ id: sent, method, params }));
+      setTimeout(() => fail(new Error(`no answer to ${method}: the page hangs`)), DRAW_MS).unref();
+    });
+  socket.onmessage = ({ data }) => {
+    const { id, result, error, method, params } = JSON.parse(data);
+    if (id) {
+      const { done, fail } = waiting.get(id);
+      return error ? fail(new Error(error.message)) : done(result);
+    }
+    if (method === "Runtime.exceptionThrown") {
+      const thrown = params.exceptionDetails;
+      errors.push(`uncaught: ${thrown.exception?.description ?? thrown.text}`);
+    } else if (method === "Runtime.consoleAPICalled" && ["error", "assert"].includes(params.type)) {
+      errors.push(`console.${params.type}: ${params.args.map((a) => a.value ?? a.description).join(" ")}`);
+    } else if (method === "Log.entryAdded" && params.entry.level === "error") {
+      errors.push(`browser: ${params.entry.text} ${params.entry.url ?? ""}`);
+    } else if (method === "Inspector.targetCrashed") {
+      errors.push("the page crashed");
+    }
+  };
+
+  const evaluate = async (expression) =>
+    (await call("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+
+  await call("Runtime.enable");
+  await call("Log.enable");
+  await call("Inspector.enable");
+  await call("Page.enable");
+  await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+
+  // The app draws on a canvas; its accessibility mirror holds the words.
+  const text = () => evaluate(`document.querySelector("[data-rune-a11y]")?.innerHTML ?? ""`);
+  const start = Date.now();
+  let seen = "";
+  while (errors.length === 0 && !HOME.every((word) => seen.includes(word))) {
+    if (Date.now() - start > DRAW_MS) {
+      errors.push(`no sample Home after ${DRAW_MS / 1000} s; the page holds: ${seen.slice(0, 2000)}`);
+      break;
+    }
+    await sleep(200);
+    seen = await text();
+  }
+  const drawn = Date.now() - start;
+  await sleep(SETTLE_MS);
+  if (await evaluate(`!!document.querySelector("[data-rune-panicked], [data-rune-error]")`)) {
+    errors.push("the app panicked");
+  }
+  if (process.env.SHOT) {
+    const shot = await call("Page.captureScreenshot");
+    (await import("node:fs")).writeFileSync(process.env.SHOT, Buffer.from(shot.data, "base64"));
+  }
+  if (errors.length === 0) console.log(`ok: the sample Home drew in ${drawn} ms with no error`);
+} finally {
+  socket?.close();
+  if (browser.exitCode === null) {
+    const gone = new Promise((done) => browser.once("exit", done));
+    browser.kill();
+    await gone;
+  }
+  server.close();
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+}
+
+if (errors.length > 0) {
+  console.error(errors.join("\n"));
+  process.exit(1);
+}

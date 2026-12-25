@@ -128,10 +128,8 @@ pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
 /// A name for a copy no other has.
 fn unique() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("{nanos}-{}", N.fetch_add(1, Ordering::Relaxed))
+    let now = crate::profile::now_ms();
+    format!("{now}-{}", N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Where the files of the draft kept under `draft` are kept.
