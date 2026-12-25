@@ -34,7 +34,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -898,6 +898,22 @@ fn config_check(cli: &Cli) -> Result<Output, CliError> {
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     run_in(cli, &|name| std::env::var(name).ok())
+}
+
+/// Set the zone a `--direct` or `--backup` command prints its times in: the
+/// config's `[console] time_zone`, else the host's. Every other command's
+/// text is `yardd`'s, in its zone. Call it before any thread starts.
+pub fn use_config_zone(cli: &Cli) -> Result<(), CliError> {
+    if !cli.direct && cli.backup.is_none() {
+        return Ok(());
+    }
+    // A config that does not load is for `run` to report.
+    let config = cli.config.as_deref().map(Config::load);
+    let config = config.and_then(Result::ok);
+    let zone = config
+        .as_ref()
+        .and_then(|c| c.console.as_ref()?.time_zone.as_deref());
+    crate::store::cards::set_process_zone(zone).map_err(CliError::Usage)
 }
 
 /// [`run`], with `env` standing for the process environment where it decides
@@ -2229,6 +2245,7 @@ pub fn execute_store_on(
             let row = store.move_park(*ticket, to, by, ruling.as_deref(), guard)?;
             let mut text = event_line(&row);
             if let Some(trigger) = row.payload["dropped_until"].as_str() {
+                let trigger = crate::store::shown_trigger(trigger);
                 text +=
                     &format!("\nthe stop's `--until {trigger}` is dropped: the new taker decides");
             }

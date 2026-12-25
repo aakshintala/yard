@@ -21,7 +21,7 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use super::commitments::{YARDD, format_at};
+use super::commitments::YARDD;
 use super::lessons::{Scope, check_lesson_text};
 use super::posts::{OWNER, check_sender};
 use super::{
@@ -1773,7 +1773,7 @@ impl Store {
                 return Err(refused(format!(
                     "{} is not due until {}",
                     entry.name(),
-                    due.map_or("-".to_string(), format_at)
+                    due.map_or("-".to_string(), super::shown_at)
                 )));
             }
         }

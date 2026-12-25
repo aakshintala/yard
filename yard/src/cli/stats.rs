@@ -16,36 +16,48 @@ pub enum StatsCommand {
         #[arg(long)]
         repo: Option<String>,
         /// The trial's start: `YYYY-MM-DD`, that day's midnight in the
-        /// owner's time zone, or `YYYY-MM-DDTHH:MMZ`, UTC; four weeks before
-        /// now when not given.
-        #[arg(long, value_parser = parse_start)]
+        /// owner's time zone; `YYYY-MM-DDTHH:MM`, in that zone; or
+        /// `YYYY-MM-DDTHH:MMZ`, UTC. Four weeks before now when not given.
+        #[arg(long, value_parser = check_start)]
         since: Option<String>,
     },
 }
 
-/// Refuse text that is neither `YYYY-MM-DD` nor `YYYY-MM-DDTHH:MMZ`. It
-/// stays text: a bare date is a day in the owner's time zone, which is known
-/// where the command runs, not where it is typed.
-pub(crate) fn parse_start(text: &str) -> Result<String, String> {
-    let read = match text.len() {
-        10 => crate::store::parse_day(text),
-        _ => crate::store::parse_at(text),
+/// Refuse a `--since` of no form it takes. The text goes on as written:
+/// only `yardd` knows the zone a time without `Z` is in.
+fn check_start(text: &str) -> Result<String, String> {
+    let full = match text.len() {
+        10 => format!("{text}T00:00Z"),
+        16 => format!("{text}Z"),
+        _ => text.to_string(),
     };
-    read.map(|_| text.to_string())
-        .ok_or_else(|| not_a_date(text))
+    crate::store::parse_at(&full)
+        .map(|_| text.to_string())
+        .ok_or_else(|| {
+            format!(
+                "\"{text}\" is not a date: write YYYY-MM-DD or YYYY-MM-DDTHH:MM, with a final \
+                 Z for UTC"
+            )
+        })
 }
 
-fn not_a_date(text: &str) -> String {
-    format!("\"{text}\" is not a date: write YYYY-MM-DD or YYYY-MM-DDTHH:MMZ")
-}
-
-/// The instant `--since` names.
+/// The instant `--since` names: a bare day is its midnight in the owner's
+/// time zone, and a time without `Z` is read in that zone.
 fn start(store: &Store, text: &str) -> Result<Timestamp, CliError> {
-    let at = match text.len() {
-        10 => store.day_named(text).map(|day| day.start),
-        _ => crate::store::parse_at(text),
-    };
-    at.ok_or_else(|| CliError::Usage(not_a_date(text)))
+    let parse = crate::store::parse_at;
+    let unreadable = || CliError::Usage(format!("\"{text}\" is not a date"));
+    match text.len() {
+        10 => store
+            .day_named(text)
+            .map(|day| day.start)
+            .ok_or_else(unreadable),
+        16 => {
+            let wall = parse(&format!("{text}Z")).ok_or_else(unreadable)?;
+            crate::store::instant_of(wall)
+                .ok_or_else(|| StoreError::SkippedTime(text.to_string()).into())
+        }
+        _ => parse(text).ok_or_else(unreadable),
+    }
 }
 
 fn hours(secs: Option<i64>) -> String {
@@ -110,7 +122,7 @@ pub(super) fn stats_command(
     if since > now {
         return Err(CliError::Usage(format!(
             "--since {} is after now",
-            crate::store::format_at(since)
+            crate::store::shown_at(since)
         )));
     }
     let stats = store.pipeline_stats(repo.as_deref(), since)?;

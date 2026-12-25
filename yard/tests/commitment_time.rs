@@ -12,7 +12,7 @@ use yard::dispatcher::Dispatcher;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::github::BaseCi;
 use yard::service::{Lanes, Shared};
-use yard::store::{CommitmentState, PostFilter, PostKind, Store};
+use yard::store::{CommitmentState, PostFilter, PostKind, Store, shown_at};
 use yard::types::{TicketId, Timestamp};
 
 /// No ticket exists, so no pass runs.
@@ -87,10 +87,12 @@ fn a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time() {
     let posts = due();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].sender, "yardd");
+    // 2026-12-03T02:00Z, in this host's zone.
+    let fired = shown_at(Timestamp(1_796_263_200_000));
     assert_eq!(
         posts[0].body,
         format!(
-            "surveyor has owed a reply here for 2 hours\n\nC-{}: check the build\ntrigger: at:2026-12-03T02:00Z\ntime: 2026-12-03T02:00Z",
+            "surveyor has owed a reply here for 2 hours\n\nC-{}: check the build\ntrigger: at:{fired}\ntime: {fired}",
             added.id
         )
     );
