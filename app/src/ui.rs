@@ -657,6 +657,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::fade(st, now);
     changed |= image::tick(st, now, tx);
     changed |= system::reveal(st, tx);
+    changed |= system::retry(st, now, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     changed |= channel::dwell(st, now, tx);

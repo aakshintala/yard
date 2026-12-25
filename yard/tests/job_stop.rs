@@ -408,6 +408,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        sender_uid: None,
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.

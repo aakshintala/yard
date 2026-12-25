@@ -52,6 +52,7 @@ fn runner_with(
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        sender_uid: None,
         test_threads: 1,
         yard: env!("CARGO_BIN_EXE_yardd").into(),
         path: "/usr/bin:/bin".into(),
