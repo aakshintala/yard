@@ -1,28 +1,24 @@
-//! An open report (console-api.md, "Reports"): The week (`week.rs`) or a repo's standing report
-//! (`standing.rs`). On the Mac it opens where a thread does, beside the list or over it on a
-//! window too narrow for both (`ui::open_thread`); on iPhone it is pushed over the list.
+//! A repo's standing report, open (console-api.md, "Reports"; `standing.rs`), and The week that
+//! System's Reports tab draws (`week.rs`). On the Mac the standing report opens where a thread
+//! does, beside System or over it on a window too narrow for both (`ui::open_thread`); on iPhone
+//! it is pushed over the tab.
 
 mod standing;
-mod week;
+pub(super) mod week;
 
 use rune::{El, ScrollSpec, col};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::settings::note;
 use super::{Device, Screen, State};
-use crate::client::reports::{self, Range};
+use crate::client::reports;
 use crate::ui::Fit as _;
 
 /// A report is at most this wide (console-api.md, "Reports").
-const MOST: f32 = 760.0;
+pub(super) const MOST: f32 = 760.0;
 
 pub struct Report {
-    pub(super) kind: Kind,
-}
-
-pub(super) enum Kind {
-    Week(week::Week),
-    Standing(standing::Standing),
+    pub(super) standing: standing::Standing,
 }
 
 pub(super) enum Read<T> {
@@ -31,29 +27,13 @@ pub(super) enum Read<T> {
     Failed,
 }
 
-/// Opens The week on this week, and reads it.
-pub fn open_week(st: &mut State) {
-    if st.kept().is_none() {
-        return;
-    }
-    let new = week::Week::new();
-    let token = new.token;
-    super::open_thread(
-        st,
-        Screen::Report(Report {
-            kind: Kind::Week(new),
-        }),
-    );
-    week::fetch(st, Range::Week, token);
-}
-
 /// Opens `repo`'s standing report, named `title` until it is read, and reads it whole.
 pub fn open_standing(st: &mut State, repo: &str, title: &str) {
     let Some(origin) = st.kept() else { return };
     super::open_thread(
         st,
         Screen::Report(Report {
-            kind: Kind::Standing(standing::Standing::new(repo, title)),
+            standing: standing::Standing::new(repo, title),
         }),
     );
     read_standing(st, &origin, repo);
@@ -80,7 +60,7 @@ fn read_standing(st: &mut State, origin: &str, repo: &str) {
 }
 
 /// Reads again what an open report shows, on the lists' schedule: the standing list is read by
-/// [`super::reports::tick`], and here each open week and open standing report.
+/// [`super::reports::tick`], and here The week and each open standing report.
 pub(super) fn tick(st: &mut State) -> bool {
     let mut started = week::again(st);
     let open: Vec<String> = standings(st)
@@ -96,12 +76,10 @@ pub(super) fn tick(st: &mut State) -> bool {
     started
 }
 
-/// Every open week.
+/// The open Reports tab's week.
 fn weeks(st: &mut State) -> impl Iterator<Item = &mut week::Week> {
     st.screens.iter_mut().filter_map(|(_, s)| match s {
-        Screen::Report(Report {
-            kind: Kind::Week(w),
-        }) => Some(w),
+        Screen::System(s) => s.reports.as_mut().map(|r| &mut r.week),
         _ => None,
     })
 }
@@ -109,18 +87,13 @@ fn weeks(st: &mut State) -> impl Iterator<Item = &mut week::Week> {
 /// Every open standing report.
 fn standings(st: &mut State) -> impl Iterator<Item = &mut standing::Standing> {
     st.screens.iter_mut().filter_map(|(_, s)| match s {
-        Screen::Report(Report {
-            kind: Kind::Standing(r),
-        }) => Some(r),
+        Screen::Report(r) => Some(&mut r.standing),
         _ => None,
     })
 }
 
 pub fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
-    let title = match &r.kind {
-        Kind::Week(_) => "The week".to_owned(),
-        Kind::Standing(s) => s.title().to_owned(),
-    };
+    let title = r.standing.title().to_owned();
     let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(
@@ -131,18 +104,11 @@ pub fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
                 .key("back"),
         );
     }
-    let quiet = match &r.kind {
-        Kind::Week(_) => "Weekly report".to_owned(),
-        Kind::Standing(s) => format!("Standing report, {}", s.repo),
-    };
     bar = bar.child(super::card::words(
         super::card::title(title, device, k).fit(k),
-        super::card::quiet(quiet, device, k),
+        super::card::quiet(format!("Standing report, {}", r.standing.repo), device, k),
     ));
-    let body = match &r.kind {
-        Kind::Week(w) => week::view(w, k, device),
-        Kind::Standing(s) => standing::view(s, k, device),
-    };
+    let body = standing::view(&r.standing, k, device);
     col()
         .key("report")
         .w_full()
@@ -170,10 +136,7 @@ fn failed(k: &Kit) -> El {
 #[cfg(test)]
 pub(crate) fn settled(st: &State) -> bool {
     match st.top() {
-        Screen::Report(r) => match &r.kind {
-            Kind::Week(w) => !matches!(w.read, Read::Loading),
-            Kind::Standing(s) => !matches!(s.read, Read::Loading),
-        },
+        Screen::Report(r) => !matches!(r.standing.read, Read::Loading),
         _ => false,
     }
 }

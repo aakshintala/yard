@@ -6,7 +6,7 @@
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, Kit};
 
-use super::{Device, Screen, State, system_page, system_tabs, tabbed};
+use super::{Device, Screen, State, reports, system_page, system_tabs, tabbed};
 use crate::client::picture::WriteError;
 use crate::client::rounds::Rounds;
 use crate::client::system as client;
@@ -41,6 +41,8 @@ pub struct System {
     pub(super) unanswered: Option<bool>,
     /// The open tab and fold, as the app keeps them.
     pub(super) kept: system_tabs::Kept,
+    /// What the Reports tab has read, while it is the open tab.
+    pub(super) reports: Option<reports::Reports>,
     /// The check times' rows that are open, by repo and machine.
     pub(super) checks_rows: Vec<(String, String)>,
     /// What the tabbed page last measured.
@@ -151,6 +153,7 @@ pub fn open(st: &mut State) {
             to_section: None,
             unanswered: None,
             kept,
+            reports: None,
             checks_rows: Vec::new(),
             room: tabbed::Room::default(),
             rounds,
@@ -164,6 +167,7 @@ pub fn open(st: &mut State) {
             reading: false,
         }),
     );
+    reports::start(st);
     refresh(st);
 }
 

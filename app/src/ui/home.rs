@@ -1,4 +1,4 @@
-//! Home: Channels, Direct and the "Yard" list (Tickets, System, Reports) under "Yard" and the
+//! Home: Channels, Direct and the "Yard" list (Tickets, System) under "Yard" and the
 //! health dot. Under 900 points it is a screen with the bottom bar, "Yard" as its large title, the
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
 //! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
@@ -528,7 +528,6 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         Screen::System(_) => "system".to_owned(),
         Screen::Needs(_) => "inbox".to_owned(),
         Screen::Tickets(_) => "tickets".to_owned(),
-        Screen::Reports(_) => "reports".to_owned(),
         _ => return,
     };
     let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
@@ -586,6 +585,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
             let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
         }
         "tickets" => super::tickets::open(st),
+        // Reports was a place of its own; it is System's tab now.
         "reports" => super::reports::open(st),
         _ => channel::open(st, place.unwrap_or(general)),
     }
@@ -937,7 +937,7 @@ fn health_of(home: &Home) -> Option<Health> {
 
 /// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
 /// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused or down, and Reports.
+/// paused or down.
 fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
     let mut tickets = press_row(
         "home-tickets".into(),
@@ -960,18 +960,11 @@ fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
             .child(super::system_page::mark(h.mark(), k).a11y_hidden())
             .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
     }
-    let reports = press_row(
-        "home-reports".into(),
-        "Reports".into(),
-        super::reports::open,
-    )
-    .child(text("Reports").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     col()
         .w_full()
         .child(heading("Yard", k))
         .child(tickets)
         .child(system)
-        .child(reports)
 }
 
 /// The side of the "+": 52 points, or its line when the text is larger than that.

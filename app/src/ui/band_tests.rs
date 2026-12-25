@@ -202,7 +202,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("reports", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::reports::open(st));
-    rt.update(|st, _| crate::ui::report::open_week(st));
+    rt.update(|st, _| crate::ui::report::open_standing(st, "example/yard", "Where yard stands"));
     until(&mut rt, |st| {
         crate::ui::reports::settled(st) && crate::ui::report::settled(st)
     });
@@ -399,7 +399,6 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Passkey(_) => "passkey",
                     Screen::Picture(_) => "picture",
                     Screen::Report(_) => "report",
-                    Screen::Reports(_) => "reports",
                     Screen::Search(_) => "search",
                     Screen::Section(_) => "section",
                     Screen::Session(_) => "session",
@@ -421,7 +420,12 @@ fn no_screen_draws_anything_in_the_band() {
                 });
                 // From 900 points Home is the left column, with General open beside it.
                 let beside = name == "home" && size.0 >= crate::ui::WIDE;
-                let expected = if beside { "channel" } else { name };
+                let expected = match name {
+                    _ if beside => "channel",
+                    // The Reports tab is System's.
+                    "reports" => "system",
+                    _ => name,
+                };
                 assert_eq!(opened, expected, "the screen opened at {size:?}");
                 let image = name == "image";
                 // The image covers the window with the buttons over it (D-430-1): it has no

@@ -34,8 +34,6 @@ home-tickets "" 0 647 300 36 empty label="Tickets"
 - "11" 275 659 9 12 empty
 home-system "" 0 683 300 36 empty label="System"
 - "System" 16 691 268 20 empty
-home-reports "" 0 719 300 36 empty label="Reports"
-- "Reports" 16 727 268 20 empty
 side-settings "" 5 376 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 800 392 bg=#e0e0e0 ink=#202020
 back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
