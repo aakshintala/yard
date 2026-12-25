@@ -171,6 +171,96 @@ fn standing_root_hidden_words_are_not_search_results() {
     assert!(ids(&answer).is_empty(), "hidden root matched: {answer}");
 }
 
+/// Each kind of thread result carries its own place (t-1947): the
+/// conversation with a role is `direct`, and a message inside it, found by
+/// its own word, is placed with the role.
+#[test]
+fn each_kind_of_result_has_its_place_and_a_conversation_itself_is_direct() {
+    let world = world("search-places", Duration::from_secs(5));
+    open_work(&world, "eval");
+    let standing = world.store.open_standing_topic("flywheel").unwrap();
+    let channel = placed(&world, "eval", "The marmoset in the channel.");
+    let general = post(
+        &world,
+        "flywheel",
+        Some("surveyor"),
+        None,
+        "The marmoset between roles.",
+    );
+    let direct = post(
+        &world,
+        "owner",
+        Some("surveyor"),
+        None,
+        "The marmoset for one role.",
+    );
+    let message = post(
+        &world,
+        "owner",
+        None,
+        Some(standing),
+        "The marmoset in the conversation.",
+    );
+    post(
+        &world,
+        "flywheel",
+        None,
+        Some(message),
+        "An ocelot in its thread.",
+    );
+    let places = |query: &str| {
+        let answer = search(&world, query);
+        let mut places: Vec<(i64, Value)> = answer["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| (result["id"].as_i64().unwrap(), result["place"].clone()))
+            .collect();
+        places.sort_by_key(|(id, _)| *id);
+        places
+    };
+    let role = |name: &str| json!({"kind": "role", "name": name, "slug": null, "hidden": false});
+    assert_eq!(
+        places("q=marmoset"),
+        [
+            (
+                channel,
+                json!({"kind": "work", "name": "The eval channel", "slug": "eval", "hidden": false})
+            ),
+            (
+                general,
+                json!({"kind": "general", "name": "General", "slug": null, "hidden": false})
+            ),
+            (direct, role("surveyor")),
+            (message, role("flywheel")),
+        ]
+    );
+    // A reply's word finds the thread it is in, inside the conversation.
+    assert_eq!(places("q=ocelot"), [(message, role("flywheel"))]);
+    assert_eq!(
+        places("q=marmoset&in=role%3Aflywheel"),
+        [(message, role("flywheel"))]
+    );
+    // Only a title a rename stored finds the conversation itself.
+    world
+        .store
+        .rename_topic(standing, "owner", "Heron plans")
+        .unwrap();
+    for query in ["q=heron", "q=heron&in=role%3Aflywheel"] {
+        let answer = search(&world, query);
+        assert_eq!(ids(&answer), [standing.to_string()], "{answer}");
+        let result = &answer["results"][0];
+        assert_eq!(
+            result["place"],
+            json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false})
+        );
+        assert_eq!(result["title"], "flywheel");
+        assert_eq!(result["line"]["text"], "Heron plans");
+        assert_eq!(result["in_title"], true);
+    }
+    assert!(ids(&search(&world, "q=standing+topic")).is_empty());
+}
+
 #[test]
 fn every_word_must_match_the_last_as_a_prefix_without_case_or_accents() {
     let world = world("search-words", Duration::from_secs(5));
