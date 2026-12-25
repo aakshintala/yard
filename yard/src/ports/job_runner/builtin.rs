@@ -70,7 +70,9 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::activation_tmp;
-use super::live::{CHECK_ID, ORDER, Order, Reaper, adopt_orphans, end_started, leads_session};
+use super::live::{
+    CHECK_ID, ORDER, Order, Reaper, adopt_orphans, end_started, leads_session, mark_started,
+};
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -264,6 +266,7 @@ pub fn run(
     let ends_all = driver != harness::Driver::Fiber && leads_session();
     if ends_all {
         adopt_orphans();
+        mark_started(dir);
         spec.env
             .push((CHECK_ID.into(), dir.to_string_lossy().into_owned()));
     }
@@ -343,7 +346,7 @@ pub fn run(
     let began = Instant::now();
     let reaper = ends_all.then(|| {
         let handle = handle.clone();
-        Reaper::start(move || handle.harness_pid())
+        Reaper::start(dir.to_path_buf(), move || handle.harness_pid())
     });
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not

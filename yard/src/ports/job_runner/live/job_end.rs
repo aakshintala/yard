@@ -7,8 +7,8 @@
 //! started Fiber's hub, which runs other jobs' sessions, so here every
 //! process is told from the hub's before it is killed.
 //!
-//! Holds: finding hub processes, sorting what a job started, the kills,
-//! and the reaper that runs while the harness does.
+//! Holds: the job's inherited mark, finding hub processes, sorting what a
+//! job started, the kills, and the watch that runs while the harness does.
 //!
 //! Edit it for: what the end of a model job kills, spares or names.
 
@@ -17,8 +17,9 @@ use super::*;
 /// How long the end of a model job keeps killing.
 const JOB_END_WAIT: Duration = Duration::from_secs(2);
 
-/// How often an adopted orphan that ended is reaped while the harness runs.
-const REAP_EVERY: Duration = Duration::from_secs(1);
+/// How often a running job is looked over: its ended orphans are reaped and
+/// a hub it started loses the job's mark.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
 
 /// Whether this process leads its own session, as a supervisor does. Only
 /// then is everything below it and in its session the job's: a test that
@@ -28,25 +29,118 @@ pub(in crate::ports::job_runner) fn leads_session() -> bool {
     unsafe { libc::getsid(0) == libc::getpid() }
 }
 
-/// Reaps the orphans a model job leaves to this process while its harness
-/// runs, so none stays a zombie that `kill(pid, 0)` still finds.
+/// Mark this supervisor, and so everything the job in `dir` starts, with a
+/// soft `RLIMIT_LOCKS` of the job's own. Linux enforces no such limit, and a
+/// process keeps it through `setsid`, a cleared environment and the loss of
+/// its parent. A hub has it taken off ([`unmark_hubs`]), so what the hub
+/// starts after that does not carry it. Not set where there is no such
+/// limit, or a hard limit is below it.
+pub(in crate::ports::job_runner) fn mark_started(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: rlimit is plain integers, and both calls only read or
+        // write the one passed.
+        unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_LOCKS, &mut limit) == 0 {
+                limit.rlim_cur = mark_of(dir);
+                libc::setrlimit(libc::RLIMIT_LOCKS, &limit);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = dir;
+}
+
+/// The limit that marks what the job in `dir` started.
+#[cfg(target_os = "linux")]
+fn mark_of(dir: &Path) -> libc::rlim_t {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    dir.hash(&mut hasher);
+    // High enough to be no real limit, and below "unlimited".
+    (hasher.finish() >> 2) | (1 << 62)
+}
+
+/// The soft and hard `RLIMIT_LOCKS` of `pid`.
+#[cfg(target_os = "linux")]
+fn locks_limit(pid: i32) -> Option<libc::rlimit> {
+    // SAFETY: rlimit is plain integers; prlimit sets nothing when the new
+    // limit is null and writes only the old one.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        let read = libc::prlimit(pid, libc::RLIMIT_LOCKS, std::ptr::null(), &mut limit);
+        (read == 0).then_some(limit)
+    }
+}
+
+/// Whether `pid` carries the mark of the job in `dir`.
+#[cfg(target_os = "linux")]
+fn carries(pid: i32, dir: &Path) -> bool {
+    locks_limit(pid).is_some_and(|limit| limit.rlim_cur == mark_of(dir))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn carries(_pid: i32, _dir: &Path) -> bool {
+    false
+}
+
+/// Take the job's mark off each of `hubs` and everything below it, never off
+/// this process `me` or what is below it.
+fn unmark_hubs(table: &[Row], me: i32, hubs: &[i32], dir: &Path) {
+    let without_me: Vec<Row> = table.iter().filter(|row| row.0 != me).copied().collect();
+    for &hub in hubs.iter().filter(|hub| **hub != me) {
+        for pid in [vec![hub], descendants(&without_me, hub)].concat() {
+            if !carries(pid, dir) {
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(mut limit) = locks_limit(pid) {
+                limit.rlim_cur = limit.rlim_max;
+                // SAFETY: prlimit reads the new limit and writes nothing
+                // when the old one is null.
+                unsafe {
+                    libc::prlimit(pid, libc::RLIMIT_LOCKS, &limit, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+}
+
+/// Take the job's mark off a hub among what runs below this supervisor. A
+/// look that fails is left to the next one, and to the job's end.
+fn unmark_started_hubs(dir: &Path) {
+    let me = std::process::id() as i32;
+    if let Ok(table) = table()
+        && let Ok(hubs) = hubs_among(&descendants(&table, me))
+    {
+        unmark_hubs(&table, me, &hubs, dir);
+    }
+}
+
+/// Watches a model job while its harness runs: reaps the orphans it leaves
+/// to this process, so none stays a zombie that `kill(pid, 0)` still finds,
+/// and takes the job's mark off a hub as soon as one listens.
 pub(in crate::ports::job_runner) struct Reaper(Arc<Mutex<bool>>);
 
 impl Reaper {
     /// `harness` gives the running harness's pid, whose status its driver
     /// reads, or `None` while there is none: nothing is reaped then.
-    pub fn start(harness: impl Fn() -> Option<u32> + Send + 'static) -> Reaper {
+    pub fn start(dir: PathBuf, harness: impl Fn() -> Option<u32> + Send + 'static) -> Reaper {
         let over = Arc::new(Mutex::new(false));
         let shared = Arc::clone(&over);
         thread::spawn(move || {
             loop {
-                thread::sleep(REAP_EVERY);
+                thread::sleep(WATCH_EVERY);
                 let over = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 if *over {
                     return;
                 }
                 if let Some(pid) = harness() {
                     reap_orphans(pid);
+                    if cfg!(target_os = "linux") {
+                        unmark_started_hubs(&dir);
+                    }
                 }
             }
         });
@@ -124,8 +218,9 @@ fn end_with(
                 )));
             }
         };
-        let older = |pid| hubs.iter().all(|&hub| began_before(pid, hub));
-        let sorted = sort(&table, me, &found, &hubs, older, inside);
+        unmark_hubs(&table, me, &hubs, dir);
+        let known = |pid| carries(pid, dir) || hubs.iter().all(|&hub| began_before(pid, hub));
+        let sorted = sort(&table, me, &found, &hubs, known, inside);
         if sorted.kill.is_empty() || Instant::now() >= deadline {
             let unread: Vec<i32> = unread
                 .into_iter()
@@ -180,8 +275,9 @@ struct Sorted {
 /// When the job itself started a hub, a command that detached from one of
 /// the hub's sessions, maybe another job's, is handed to this supervisor as
 /// the job's own orphans are. A process is then the job's for certain when it
-/// is in the supervisor's session and no hub is, when it began before every
-/// hub (`older`), when it works in the job's worktree (`inside`) and nothing
+/// is in the supervisor's session and no hub is, when it carries the job's
+/// mark or began before every hub (`known`), when it works in the job's
+/// worktree (`inside`) and nothing
 /// below a hub does, or when it is below one that is. The rest are left and
 /// named.
 fn sort(
@@ -189,7 +285,7 @@ fn sort(
     me: i32,
     found: &Found,
     hubs: &[i32],
-    older: impl Fn(i32) -> bool,
+    known: impl Fn(i32) -> bool,
     inside: impl Fn(i32) -> bool,
 ) -> Sorted {
     let mut all = found.all(me);
@@ -223,7 +319,7 @@ fn sort(
     let mut certain: Vec<i32> = Vec::new();
     for &pid in &all {
         if (session_tells && found.session.contains(&pid))
-            || older(pid)
+            || known(pid)
             || (worktree_tells && inside(pid))
         {
             certain.push(pid);

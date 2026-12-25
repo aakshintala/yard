@@ -482,8 +482,8 @@ fn a_dead_supervisors_model_job_ends_a_detached_child_by_its_mark() {
 
 /// t-1757: Fiber's shared hub, started by the job itself in a `FIBER_HOME`
 /// only the job knows, outlives it, while the job's children from before and
-/// after it are ended. One from after it that works outside the worktree,
-/// which could be a command of another job's session, is left and named.
+/// after it are ended, wherever they work. An orphan of the hub's own, which
+/// could be a command of another job's session, is left and named.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_model_jobs_end_spares_a_hub_it_started() {
@@ -491,8 +491,8 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
     setup.record("DONE", "built");
     let home = setup.root.join("f");
     fs::create_dir_all(home.join("run")).unwrap();
-    let [before, hub, after, away] =
-        ["before", "hub", "after", "away"].map(|name| setup.root.join(name));
+    let [before, hub, after, away, theirs] =
+        ["before", "hub", "after", "away", "theirs"].map(|name| setup.root.join(name));
     let script = setup.root.join("hub.py");
     fs::write(
         &script,
@@ -503,33 +503,50 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
          s.listen(8)\n\
          open(sys.argv[2] + '.tmp', 'w').write(str(os.getpid()))\n\
          os.rename(sys.argv[2] + '.tmp', sys.argv[2])\n\
+         time.sleep(2)\n\
+         child = os.fork()\n\
+         if child == 0:\n\
+         \x20   if os.fork() == 0:\n\
+         \x20       os.setsid()\n\
+         \x20       s.close()\n\
+         \x20       os.chdir('/')\n\
+         \x20       open(sys.argv[3] + '.tmp', 'w').write(str(os.getpid()))\n\
+         \x20       os.rename(sys.argv[3] + '.tmp', sys.argv[3])\n\
+         \x20       time.sleep(300)\n\
+         \x20   os._exit(0)\n\
+         os.waitpid(child, 0)\n\
          time.sleep(300)\n",
     )
     .unwrap();
     // The hub begins at least two clock ticks after the first child.
     let pre = format!(
         "{first}; sleep 0.1; export FIBER_HOME='{home}'; \
-         python3 '{script}' \"$FIBER_HOME/run/hub\" '{hub}' >/dev/null 2>&1 & \
-         while [ ! -e '{hub}' ]; do sleep 0.05; done; {last}; (cd / && {away})",
+         python3 '{script}' \"$FIBER_HOME/run/hub\" '{hub}' '{theirs}' >/dev/null 2>&1 & \
+         while [ ! -e '{theirs}' ]; do sleep 0.05; done; {last}; (cd / && {away})",
         first = escaped_sleeper(&before, true),
         last = escaped_sleeper(&after, true),
         away = escaped_sleeper(&away, true),
         script = script.display(),
         home = home.display(),
         hub = hub.display(),
+        theirs = theirs.display(),
     );
     fs::write(setup.bin("claude.pre"), pre).unwrap();
     let runner = LiveJobRunner::new(setup.harnessed(&[]));
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let named = fs::read_to_string(&away).unwrap();
-    let (before, hub, after, away) = (reap(&before), reap(&hub), reap(&after), reap(&away));
+    let named = fs::read_to_string(&theirs).unwrap();
+    let [before, hub, after, away, theirs] = [before, hub, after, away, theirs].map(|p| reap(&p));
     let log = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
     assert!(hub, "the job's end killed the shared hub: {log}");
     assert!(!before, "a child from before the hub still runs: {log}");
     assert!(!after, "a child in the job's worktree still runs: {log}");
-    assert!(away, "a child that may be another job's was killed: {log}");
+    assert!(
+        !away,
+        "a child outside the job's worktree still runs: {log}"
+    );
+    assert!(theirs, "the hub's own orphan was killed: {log}");
     assert!(log.contains(named.trim()), "{named} is not named: {log}");
 }
 
