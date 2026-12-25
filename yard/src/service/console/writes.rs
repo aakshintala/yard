@@ -1359,7 +1359,15 @@ fn reply_write(
             let root = scope.root.id;
             let found = match super::topics::dm::standing_of(store, &scope)? {
                 Some(_) => root == quoted || scope.replies.iter().any(|post| post.id == quoted),
-                None => in_topic(store, root, quoted)?,
+                None => {
+                    // An app that read the conversation before its messages
+                    // became threads names its old root with the post.
+                    let moved = match store.moved_role(root)? {
+                        Some(role) => store.in_direct_with(quoted, &role)?,
+                        None => false,
+                    };
+                    moved || in_topic(store, root, quoted)?
+                }
             };
             if !found {
                 return Err(Refusal::new(

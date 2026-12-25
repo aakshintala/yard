@@ -76,7 +76,7 @@ impl Store {
     /// old conversation is no standing topic any more: its root, `yardd`'s
     /// note, is hidden as a turn message is, and its session stays readable.
     /// For the migration's transaction; does nothing when run again.
-    pub(in crate::store) fn move_direct_threads(&self) -> Result<(), StoreError> {
+    pub(crate) fn move_direct_threads(&self) -> Result<(), StoreError> {
         let standing: Vec<(String, i64)> = self
             .conn
             .prepare("SELECT role, topic FROM standing_topics ORDER BY topic")?
@@ -473,6 +473,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Whether post `id` is in a thread that is Direct with `role`.
+    pub fn in_direct_with(&self, id: i64, role: &str) -> Result<bool, StoreError> {
+        let root = match self.post(id) {
+            Ok(post) => post.topic.unwrap_or(post.id),
+            Err(StoreError::NoPost(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        Ok(self.direct_thread_role(root)?.as_deref() == Some(role))
     }
 
     /// Whether `role` has or had one Direct conversation with the owner: how

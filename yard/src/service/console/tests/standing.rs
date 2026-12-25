@@ -187,15 +187,15 @@ fn a_reply_to_a_direct_message_starts_its_thread_and_reads_apart() {
 
 /// A role's Direct conversation with two subjects: the standing topic, each
 /// subject's message by the owner, and a reply to each by the role.
-struct Subjects {
-    standing: i64,
-    first: i64,
-    first_answer: i64,
-    second: i64,
-    second_answer: i64,
+pub(super) struct Subjects {
+    pub(super) standing: i64,
+    pub(super) first: i64,
+    pub(super) first_answer: i64,
+    pub(super) second: i64,
+    pub(super) second_answer: i64,
 }
 
-fn two_subjects(world: &super::World) -> Subjects {
+pub(super) fn two_subjects(world: &super::World) -> Subjects {
     world
         .store
         .open_standing_topics(&world.config.role_names())
