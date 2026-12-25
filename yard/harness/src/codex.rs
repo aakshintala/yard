@@ -52,15 +52,21 @@ impl Parser {
                 }
                 _ => self.unreadable = true,
             },
-            "item.completed" if v["item"]["type"] == "agent_message" => {
-                match v["item"]["text"].as_str() {
+            "item.completed" => match v
+                .get("item")
+                .and_then(|item| item.get("type"))
+                .and_then(Value::as_str)
+            {
+                Some("agent_message") => match v["item"]["text"].as_str() {
                     Some(text) => {
                         self.text = Some(text.to_string());
                         events.push(Event::Said(text.to_string()));
                     }
                     None => self.unreadable = true,
-                }
-            }
+                },
+                Some(_) => {}
+                None => self.unreadable = true,
+            },
             "turn.completed" => {
                 self.completed = true;
                 if let Some(value) = v.get("usage") {
@@ -156,20 +162,27 @@ fn usage(value: &Value) -> Option<Usage> {
     })
 }
 
-// Only recognize a status where it is labelled, not an unrelated number.
+// Codex's two provider-error formats, as in delegate's status_in_message.
 fn status(message: &str) -> Option<u16> {
-    let lower = message.to_ascii_lowercase();
-    for marker in ["status code", "status", "http"] {
-        if let Some((_, rest)) = lower.split_once(marker) {
-            let digits = rest.trim_start_matches(|c: char| !c.is_ascii_digit());
-            let n: String = digits.chars().take_while(char::is_ascii_digit).collect();
-            if n.len() == 3
-                && let Ok(code) = n.parse::<u16>()
-                && (400..=599).contains(&code)
+    let mut best: Option<(usize, u16)> = None;
+    for marker in ["unexpected status ", "last status: "] {
+        let mut from = 0;
+        while let Some(found) = message[from..].find(marker) {
+            let pos = from + found;
+            let tail = &message[pos + marker.len()..];
+            let digits: String = tail.chars().take(3).collect();
+            if digits.len() == 3
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && tail.chars().nth(3).is_none_or(|c| !c.is_ascii_digit())
+                && let Ok(code) = digits.parse::<u16>()
             {
-                return Some(code);
+                if best.is_none_or(|(previous, _)| pos < previous) {
+                    best = Some((pos, code));
+                }
+                break;
             }
+            from = pos + marker.len();
         }
     }
-    None
+    best.map(|(_, code)| code)
 }
