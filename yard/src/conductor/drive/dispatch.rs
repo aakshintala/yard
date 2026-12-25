@@ -566,7 +566,6 @@ impl Conductor<'_> {
         let StepRun {
             step,
             ticket,
-            facts,
             authors,
             ..
         } = at;
