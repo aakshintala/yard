@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::conductor::position::CiFix;
+use crate::store::Handoff;
 
 /// What a lane's session is given again after the harness compacts it: the
 /// ticket's id, title and body with its done-when list, every decision on
@@ -430,28 +431,97 @@ pub(super) fn free_evidence_note(free: Option<&(JobId, String)>) -> String {
     }
 }
 
-/// The verify brief's section for a verify sent no finding: a role placed
-/// the ticket at fix under `decision` (its name and text) with none open,
-/// so the verify judges the fix against that decision and has no id to
-/// name (t-1237). Nothing when a finding was sent.
-pub(super) fn no_findings_note(sent_any: bool, decision: Option<(&str, &str)>) -> String {
-    if sent_any {
-        return String::new();
+/// The verify brief's section for the CI fixes it reads (t-1774): their
+/// lines, what it may raise on them, the failed checks they answer and each
+/// job's claims. `range` is `<head before the first>..<head>`, and `fixes`
+/// gives each job's failed checks and handoff.
+pub(super) fn ci_verify_note(range: &str, fixes: &[(JobId, &[String], Option<Handoff>)]) -> String {
+    let mut note = format!(
+        "CI failed and a fix job changed the branch. No reviewer has read that change. Its \
+         lines are those of `git diff {range}`: the CI fix and any repair of it. On a line \
+         that diff added, changed or deleted, and on no other line, give in `new`:\n\n\
+         1. a new P1 (wrong results, a crash, lost data or a security hole);\n\
+         2. a change that gets CI to pass by weakening, skipping or deleting a test or \
+         check, or by hiding the failure instead of fixing its cause, unless the ticket or \
+         a recorded decision asks for it.\n\n\
+         A defect on any other line goes in `elsewhere`. Do not judge the whole ticket \
+         again: the reviews approved it."
+    );
+    for (job, checks, handoff) in fixes {
+        note.push_str(&format!(
+            "\n\n### CI fix job {job}\n\nThe failed checks it answers:\n"
+        ));
+        if checks.is_empty() {
+            note.push_str("\n(the record names none)");
+        }
+        for check in *checks {
+            note.push_str(&format!("\n- `{check}`"));
+        }
+        let Some(handoff) = handoff else {
+            note.push_str("\n\nIt recorded no handoff.");
+            continue;
+        };
+        note.push_str("\n\nIts handoff, claims to check and not facts:");
+        for name in crate::store::REVIEWER_CLAIMS {
+            let text = match handoff.text(name).trim() {
+                "" => "(empty)",
+                text => text,
+            };
+            note.push_str(&format!("\n\n`{name}`:\n\n{text}"));
+        }
     }
-    let placed = match decision {
-        Some((name, text)) => format!(
-            "A role placed the ticket at fix under decision {name}, with no finding open: \
-             {text}\n\nJudge the fix against that decision."
+    note
+}
+
+/// The verify brief's closing sections. A verify sent no finding has no id
+/// to name: a role placed the ticket at fix under `decision` (its name and
+/// text) with none open, so the verify judges the fix against that decision
+/// (t-1237), or it reads a CI fix alone (`alone`), against `ci`'s rule.
+/// `ci` is [`ci_verify_note`]'s text, a section of its own beside any other.
+/// Nothing when a finding was sent and no CI fix is read.
+pub(super) fn no_findings_note(
+    sent_any: bool,
+    decision: Option<(&str, &str)>,
+    ci: Option<&str>,
+    alone: bool,
+) -> String {
+    let ci_section = ci
+        .map(|ci| format!("\n\n## The CI fix\n\n{ci}"))
+        .unwrap_or_default();
+    if sent_any {
+        return ci_section;
+    }
+    let (judged, ends) = match (decision, ci) {
+        (None, Some(ci)) if alone => (
+            format!("This verify reads a CI fix.\n\n{ci}"),
+            (
+                "neither item holds on a line of the CI fix",
+                "one does, give each case",
+                "",
+            ),
         ),
-        None => "Judge the fix against the ticket and its decisions.".to_string(),
+        _ => (
+            match decision {
+                Some((name, text)) => format!(
+                    "A role placed the ticket at fix under decision {name}, with no finding \
+                     open: {text}\n\nJudge the fix against that decision."
+                ),
+                None => "Judge the fix against the ticket and its decisions.".to_string(),
+            },
+            (
+                "the fix does what was asked",
+                "it does not, give each way it falls short",
+                &*ci_section,
+            ),
+        ),
     };
+    let (done, short, after) = ends;
     format!(
-        "\n\n## No finding was sent\n\nNo open finding was sent to this verify. {placed} \
-         There is no finding id to name: give `findings` as `{{}}`. When the fix does what \
-         was asked, end with `approved`: `{{\"findings\": {{}}}}`. When it does not, give \
-         each way it falls short in `new`, one string each, citing its `<path>:<line>` \
-         where there is one, and end with `findings`: \
-         `{{\"findings\": {{}}, \"new\": [\"...\"]}}`."
+        "\n\n## No finding was sent\n\nNo open finding was sent to this verify. {judged}\n\n\
+         There is no finding id to name: give `findings` as `{{}}`. When {done}, end with \
+         `approved`: `{{\"findings\": {{}}}}`. When {short} in `new`, one string each, citing \
+         its `<path>:<line>` where there is one, and end with `findings`: \
+         `{{\"findings\": {{}}, \"new\": [\"...\"]}}`.{after}"
     )
 }
 

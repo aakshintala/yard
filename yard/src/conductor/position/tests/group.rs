@@ -157,3 +157,26 @@ fn a_ticket_placed_at_a_member_starts_at_its_group() {
     });
     assert_eq!(walked(&events), Step::Review);
 }
+
+#[test]
+fn a_ci_fix_goes_through_the_group_and_is_verified() {
+    let mut events = to_the_reviews();
+    events.push(reviewed(&[]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    events.push(Event::CiFailed {
+        commit: sha("c1"),
+        checks: vec!["ci".to_string()],
+        rerun_failed: false,
+        new: Vec::new(),
+        jobs: Vec::new(),
+        tests: Vec::new(),
+    });
+    let mut fixed = round(1).remove(0);
+    if let Event::Fixed { node, .. } = &mut fixed {
+        *node = Some("fix_ci".to_string());
+    }
+    events.push(fixed);
+    assert_eq!(walked(&events), Step::Check);
+    events.push(checked("f1"));
+    assert_eq!(walked(&events), Step::Verify);
+}

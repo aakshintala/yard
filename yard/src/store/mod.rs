@@ -256,8 +256,8 @@ pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOP
 pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
-    earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
+    SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
 pub use host_workers::HostWorker;

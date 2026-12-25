@@ -1455,7 +1455,26 @@ impl Conductor<'_> {
         if base == &commit {
             self.set_pr_body(ticket, facts)?;
         }
+        // The CI fixes this verify reads (t-1774).
+        let ci = facts.ci_fix_verify.as_ref();
+        let ci_note = match ci {
+            Some(ci) => {
+                let fixes = ci
+                    .fixes
+                    .iter()
+                    .map(|(job, checks)| Ok((*job, &checks[..], self.store.handoff(*job)?)))
+                    .collect::<Result<Vec<_>, StoreError>>()?;
+                Some(ci_verify_note(&format!("{}..{commit}", ci.from), &fixes))
+            }
+            None => None,
+        };
+        let ci_alone = ci.is_some_and(|ci| ci.alone);
+        let findings = self.store.open_findings(ticket.id)?;
         let diff = match base == &commit {
+            _ if ci_alone && findings.is_empty() => format!(
+                "`git diff {base}..{commit}`: the CI fix and any repair of it. The section \
+                 about it below says what `new` takes."
+            ),
             true => format!(
                 "The fix changed no file: the head is still {commit} and the diff is \
                  empty. Judge each refutation on the evidence in the fix report."
@@ -1464,7 +1483,8 @@ impl Conductor<'_> {
                 "`git diff {base}..{commit}`: judge the findings against it, and add \
                  only a new P1 on a line this diff added or changed. When no finding \
                  was sent, the section \"No finding was sent\" below says what else \
-                 `new` takes."
+                 `new` takes. Where a section about a CI fix is below, it says what \
+                 else `new` takes on that fix's lines, deleted ones included."
             ),
         };
         // The fix's claims, from its form.
@@ -1476,12 +1496,11 @@ impl Conductor<'_> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         };
-        let findings = self.store.open_findings(ticket.id)?;
         let claims = self.author_claims(ticket)?;
         // A fix a placement sent no finding: the verify judges it against
         // the placing decision, and names no id (t-1237).
         let decision = match (&facts.placed_decision, findings.is_empty()) {
-            (Some(name), true) => self
+            (Some(name), true) if !ci_alone => self
                 .store
                 .decisions(ticket.id)?
                 .into_iter()
@@ -1495,6 +1514,8 @@ impl Conductor<'_> {
             decision
                 .as_ref()
                 .map(|(name, text)| (name.as_str(), text.as_str())),
+            ci_note.as_deref(),
+            ci_alone,
         );
         let brief = format!(
             "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \

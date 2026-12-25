@@ -229,6 +229,10 @@ pub struct Facts {
     /// A fix was made since the findings were last judged.
     /// Never set with no `fix_base`: a verify needs one (t-1696).
     pub fix_unverified: bool,
+    /// The CI fixes among what the verify owed at `fix_base` reads. It
+    /// lasts as long as that base does, and means nothing while
+    /// `fix_unverified` is not set.
+    pub ci_fix_verify: Option<CiFixVerify>,
     /// Each finding the last verify left open, with how many verifies in a
     /// row have left it open, counted from the verify that added it. An
     /// `unparked` after a `finding_stuck` park starts the counts again.
@@ -476,6 +480,19 @@ pub struct Facts {
     pub flake_asked: Option<CommitSha>,
     /// The runs that ask named, each at the attempt it was on before it.
     pub flake_asked_runs: Vec<RunAttempt>,
+}
+
+/// The CI fixes no review has read: `fix_ci` jobs that changed a head the
+/// reviews had read (t-1774).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFixVerify {
+    /// The head before the first of them: their lines, and any repair of
+    /// theirs, are the diff from here to the head.
+    pub from: CommitSha,
+    /// No other fix waits on the same verify.
+    pub alone: bool,
+    /// Each fix's job, with the failed checks it answered.
+    pub fixes: Vec<(JobId, Vec<String>)>,
 }
 
 /// A CI failure that stood on `commit` after wait_ci's own rerun.
