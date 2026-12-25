@@ -526,13 +526,51 @@ fn with_no_ratifier_the_next_role_of_the_list_takes_it() {
 /// When the ratifier is down too, the owner has it, saying so.
 #[test]
 fn the_owner_gets_it_when_the_ratifier_is_down_too() {
-    let h = harness("[alerts]\nactivation_failed = \"flywheel\"\n");
+    let mut h = harness("[alerts]\nactivation_failed = \"flywheel\"\n");
+    set_up(&mut h, &["flywheel", "surveyor"]);
     fails_twice(&h);
     let [alert] = h.alerts().try_into().unwrap();
     assert!(
         alert.contains("Surveyor would have had this and is not running."),
         "{alert}"
     );
+}
+
+/// The owner's card of a role that failed twice names only a set-up role, and
+/// never the one that failed (console-api.md, Alerts a role acts on).
+#[test]
+fn a_failed_twice_card_names_only_a_set_up_role_that_did_not_fail() {
+    for (roles, looker) in [
+        (vec!["coordinator"], Some("coordinator")),
+        (vec!["design", "flywheel"], Some("design")),
+        (vec!["flywheel"], None),
+        (vec!["flywheel", "surveyor"], Some("surveyor")),
+    ] {
+        let mut h = harness("");
+        set_up(&mut h, &roles);
+        fails_twice(&h);
+        let [card] = h.alerts().try_into().unwrap();
+        match looker {
+            Some(role) => {
+                let shown = format!("{}{}", role[..1].to_uppercase(), &role[1..]);
+                assert!(card.contains(&format!("{shown} looks at why.")), "{card}");
+                assert!(card.contains(&format!("Ask {role}: ")), "{card}");
+            }
+            None => {
+                assert!(!card.contains("looks at why"), "{card}");
+                assert!(!card.contains("Ask "), "{card}");
+                assert!(
+                    card.contains("Yard will not start it again by itself."),
+                    "{card}"
+                );
+            }
+        }
+        if !roles.contains(&"surveyor") {
+            assert!(!card.contains("Surveyor"), "{card}");
+            assert!(!card.contains("Switchyard"), "{card}");
+            assert!(card.contains("No role is set up for this."), "{card}");
+        }
+    }
 }
 
 /// A fire of a repeating commitment is refused `--settled` while the

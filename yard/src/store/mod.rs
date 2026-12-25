@@ -947,11 +947,15 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config with no `[roles]` table whose one repo,
-    /// `example/widgets` as in `yard.example.toml`, names flywheel its
-    /// role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of a config whose `[roles]` table sets up the built-in
+    /// roles with nothing changed, so a card to the owner names them, and
+    /// whose one repo, `example/widgets` as in `yard.example.toml`, names
+    /// flywheel its role: a park on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
+            set_up: ["flywheel", "surveyor", "switchyard"]
+                .map(String::from)
+                .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
             ..Default::default()
         }

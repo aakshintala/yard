@@ -93,7 +93,9 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
     let dir = temp_dir("host-card-closes");
     let shared = Arc::new(Shared::new(1));
     let (config, addr) = listen(&dir, shared.clone());
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(crate::store::testing::routing());
     let started = shared.workers.started();
     let ticket = store
         .new_ticket(&NewTicket {
@@ -163,7 +165,9 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
     let dir = temp_dir("host-alert-away");
     let shared = Arc::new(Shared::new(1));
     let (config, addr) = listen(&dir, shared.clone());
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(crate::store::testing::routing());
     let alert_ms = config.service.host_alert_secs as i64 * 1000;
     let registered = |shared: &Shared| {
         wait_until("the worker to register", || {
@@ -364,7 +368,9 @@ fn a_host_alert_after_a_restart_does_not_count_a_waiter_from_an_address() {
     let dir = temp_dir("host-alert-restart-away");
     let shared = Shared::new(1);
     let config = yard_config(&dir, "127.0.0.1:1");
-    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(crate::store::testing::routing());
     place_ticket_on(&store, "lane-host");
     store.waiter_opened("switchyard", Some("10.0.0.9")).unwrap();
     assert_eq!(shared.workers.addr("lane-host"), None);
@@ -400,10 +406,12 @@ fn a_host_alert_names_the_role_by_its_display_name_only_to_the_owner() {
     let shared = Shared::new(1);
     let mut config = yard_config(&dir, "127.0.0.1:1");
     config.alerts.host = crate::config::RoleList::of(&["switchyard", "surveyor"]);
+    let mut routing = config.park_routing();
+    routing.set_up = crate::store::testing::routing().set_up;
     let clock = Arc::new(FakeClock::new(SystemClock.now()));
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
-        .with_routing(config.park_routing());
+        .with_routing(routing);
     store
         .set_role_name("switchyard", "Lantern", &["switchyard", "surveyor"])
         .unwrap();
@@ -436,6 +444,80 @@ fn a_host_alert_names_the_role_by_its_display_name_only_to_the_owner() {
     assert_eq!(card.addressee, "owner");
     let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
     assert!(all.contains("Beacon forgets it."), "{all}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A host's alert names the host, though the redactor masks its name for
+/// GitHub, on the role's alert and on the owner's card.
+#[test]
+fn a_dead_host_is_named_in_the_roles_alert_and_the_owners() {
+    use crate::ports::github::redact::Known;
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-named");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::routing())
+        .with_redactor(Known::new(vec![], None, vec!["lane-host".to_string()]));
+    place_ticket_on(&store, "lane-host");
+    store.waiter_opened("switchyard", None).unwrap();
+    let down = shared.workers.started() + config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, down);
+    let [alert] = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "switchyard",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()
+        .try_into()
+        .unwrap();
+    clock.advance(Duration::from_secs(60 * 60));
+    let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    assert_eq!(card.addressee, "owner");
+    for post in [alert, card] {
+        assert!(
+            post.body
+                .starts_with("Lane-host has been unreachable since "),
+            "{}",
+            post.body
+        );
+        let all = format!("{}\n{}", post.body, post.detail.unwrap_or_default());
+        assert!(!all.contains("[host]"), "{all}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// With only `coordinator` set up, the host card names it where it would name
+/// the default role, and neither of the roles this install does not have.
+#[test]
+fn a_host_card_names_the_set_up_role_in_place_of_one_that_is_not() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-coordinator");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let mut routing = config.park_routing();
+    routing.set_up = vec!["coordinator".to_string()];
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(routing);
+    place_ticket_on(&store, "lane-host");
+    let down = shared.workers.started() + config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, down);
+    let root = store.open_card("host lane-host").unwrap().expect("a card");
+    let card = store.post(root).unwrap();
+    let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
+    assert!(all.contains("No role is set up for this."), "{all}");
+    assert!(
+        all.contains("If it is gone, coordinator forgets it."),
+        "{all}"
+    );
+    assert!(all.contains("Ask coordinator: "), "{all}");
+    assert!(!all.contains("Switchyard"), "{all}");
+    assert!(!all.contains("Surveyor"), "{all}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -492,7 +574,7 @@ fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
         crate::types::Timestamp(1),
         crate::types::Timestamp(2),
         1,
-        "switchyard",
+        Some("switchyard"),
         &Default::default(),
     )
     .keyed("host lane-host");

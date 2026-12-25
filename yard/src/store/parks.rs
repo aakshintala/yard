@@ -186,6 +186,10 @@ pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParkRouting {
     pub roles: Vec<String>,
+    /// The roles with a table in `[roles]` or `roles.d`, in name order: the
+    /// only ones a card to the owner names (console-api.md, "Alerts a role
+    /// acts on"). A built-in name with no table is not one.
+    pub set_up: Vec<String>,
     pub parks: BTreeMap<String, String>,
     pub workflows: Vec<String>,
     /// The role `[tickets] unknown_filer` names: it takes the missing-part
@@ -250,6 +254,7 @@ impl Default for ParkRouting {
     fn default() -> ParkRouting {
         ParkRouting {
             roles: crate::config::DEFAULT_ROLES.map(String::from).to_vec(),
+            set_up: Vec::new(),
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
@@ -1074,7 +1079,10 @@ impl Store {
             kind,
             ticket,
             reply_to: topic,
-            body: super::headed(&self.redacted(headline), body),
+            body: super::headed(
+                &self.keeping_hosts_of(YARDD, || self.redacted(headline)),
+                body,
+            ),
             topic,
             tags: Vec::new(),
             fyi: Vec::new(),

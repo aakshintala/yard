@@ -44,6 +44,8 @@ On a first install there is no `yard` user, config or `yardd` yet, so pick the n
 )
 ```
 
+From here on, follow the `deploy/INSTALL.md` of the commit the block checked out: the guide you started with may be newer than the build and name files or settings it doesn't have.
+
 On a host that already runs `yardd` (the Upgrade section), build the commit `yard deploy pick` prints. Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
 ```sh
@@ -204,7 +206,9 @@ The example's values are placeholders. Change these:
 - Models: replace `model-a-small`, `model-a`, `model-a-large` and `model-b` everywhere in `[models]` and in each harness's `models` list with real model names. Every review, behaviour and verify list needs a model whose `family` differs from every build and fix model's.
 - Harnesses: keep a `[harness.<name>]` table for each harness you installed (section 4) and delete the rest. Each model must be served by exactly one.
 
-A single-host install (no worker) also deletes the host's `worker_token` line and `[service] worker_listen`, leaves `socket_group` unset, and adds the table below, without which `yard doctor` fails with "no address for yardd's network API". It then skips section 9.
+A single-host install (no worker) also deletes the host's `worker_token` line and `[service] worker_listen`, and leaves `socket_group` unset. It then skips section 9.
+
+Every install, with a worker or without, sets `[console] listen` or `[client] url`, the address a job `yardd` starts as its own child reaches its network API at. Role activations run in `yardd` on every install (section 4), so without one no role can start a session, and `yard doctor` fails with "no address for yardd's network API" once a role is configured. Unless the config already has a `[client] url`, add:
 
 ```toml
 [console]
@@ -602,7 +606,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
 ### On yardd's host, as root
 
 1. `[service] worker_listen` is yardd's host's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules.
-2. Turn on the network API, which the Mac's worker, git and jobs use. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules.
+2. Turn on the network API, which the Mac's worker, git and jobs use. In `/etc/yard/yard.toml` set `[console]` as below, adding to the table section 7 may already have made (a second `[console]` table fails the load), restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules.
 
    ```toml
    [console]

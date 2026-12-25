@@ -1562,4 +1562,20 @@ fn the_doctor_fails_a_worker_only_config_with_a_role_and_no_api_address() {
     assert!(config.job_api_url().is_err());
     let problem = job_api_check(&config).problem;
     assert!(problem.is_some(), "a role cannot start, and doctor passes");
+
+    let listening = "[console]\nlisten = \"127.0.0.1:7878\"\n";
+    fs::write(
+        &path,
+        format!("{remote}\n{listening}\n[roles.coordinator]\n"),
+    )
+    .unwrap();
+    let check = job_api_check(&Config::load(&path).unwrap());
+    assert_eq!(check.problem, None);
+    assert_eq!(check.note.as_deref(), Some("http://127.0.0.1:7878"));
+
+    fs::write(&path, &remote).unwrap();
+    let check = job_api_check(&Config::load(&path).unwrap());
+    assert_eq!(check.problem, None);
+    assert!(check.note.unwrap().starts_with("not applicable"));
+    let _ = fs::remove_dir_all(&dir);
 }
