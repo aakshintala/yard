@@ -473,7 +473,12 @@ impl Store {
             true => self.current_reminders(batch)?.is_empty(),
             false => self.current_alert_batch_members(batch)?.is_empty(),
         };
-        if !empty {
+        // A run owed messages runs with none of its batch left open.
+        let owed = match self.hand_over(id)?.handed_from {
+            Some(from) => !self.handed_messages(from)?.is_empty(),
+            None => false,
+        };
+        if !empty || owed {
             return Ok(false);
         }
         self.conn.execute(

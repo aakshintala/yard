@@ -1214,7 +1214,7 @@ Three rules say when a session moves up and which owner posts count (D-1795-1):
 2. A run takes `model` when the owner's post, answer or decision caused it, even if an earlier session was given that post, or when its prompt gives an owner's post that no session of the role was given before, as a message or in yard's text. One given again because the earlier run did not take it, a `held` one included, counts as new. An older owner post marked "already given to an earlier session of yours" does not count by itself. This is judged when the run starts and its prompt is built, not when the wake is queued.
 3. A commitment or `wake_on` match fired by the owner's own answer or decision takes `model`, and one such member puts its whole batch there. The same trigger fired by a role's answer or decision keeps its `reminder` or `wake_on` key.
 
-A post that reaches a run already going does not change its model; when it causes a following run, that run takes rule 2.
+A run already going keeps its model. A cheaper one hands its subject to `model`, by itself or because of what arrives while it runs (Boundaries, below).
 
 ### Two kinds of state
 
@@ -1242,6 +1242,18 @@ State reaches a live session at a boundary, with one exception: the posts of an 
 | The restart of a `timeout` or `failed` end | One line saying why it stopped and what settles the subject (section 3, How an activation ends), then the `met` commitments not yet listed (section 2a), then the boundary prompt only when an event came on the subject while it ran |
 | A later activation | The boundary prompt: the pieces of the fixed part that changed; what is new on its subject (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
 | After a compaction | The brief again with a short subject header in place of part 6 (After a compaction, below) |
+
+**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with no `wake_models`. On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once.
+
+**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above):
+
+1. It is sent as any other post (harness.md section 2).
+2. With it goes one line from yard, outside the sender's text (`briefs/hand-over-message.md`): `model` takes this from here; do not answer or act on it and start nothing new; finish or leave the step in hand, and end with `yard activation hand-up`, saying what is done and what is half done.
+3. The session moves to `model` as the message arrives, and one run of the subject on `model` is queued when the current run ends, however it ends (handed up, `settled`, `waiting`, `unsettled`, `failed`, `timeout`, stopped) and whether the send came back `sent`, `held` or `ended`. It takes the place of the restart or resume, never beside it. Several messages make one run.
+4. The new run starts fresh, with the full brief, the earlier final text, any hand-up line, and each of those messages whole, as unanswered. A `held` one gives the old session no further turn.
+5. A run already on `model` is sent messages as before.
+
+A decision to ratify and a second-review alert are each a topic of their own, so one that arrives while a cheaper run is on another subject is not sent into it: it starts its own run on `model`.
 
 What changed since `shown_seq`, in a boundary prompt:
 - Corrections first: each delivered post whose revision rose since its delivery, whole and marked `edited`, alongside each decision recorded after `shown_seq` that replaces a decision this session recorded, or replies to one of its posts, as "corrects your <id>" with its first 400 bytes. These are never cut for the budget. A resumed session holds its own earlier conclusion word for word, so this is where it most needs the correction.

@@ -97,7 +97,9 @@ pub fn takes_decisions(kind: JobKind) -> bool {
         )
 }
 
-const SEND_COLUMNS: &str = "id, job, ticket, activation, item, kind, text, state";
+/// The columns [`row_send`] reads; the text of a message for the normal
+/// model is given the harness's mark in front (D-1777-2).
+const SEND_COLUMNS: &str = "id, job, ticket, activation, item, kind, text, state, hand_over";
 
 fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
     Ok(QueuedSend {
@@ -107,7 +109,10 @@ fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
         activation: row.get(3)?,
         item: row.get(4)?,
         kind: row.get(5)?,
-        text: row.get(6)?,
+        text: match (row.get(8)?, row.get::<_, String>(6)?) {
+            (true, text) => format!("{}{text}", harness::NO_MORE_TURN),
+            (false, text) => text,
+        },
         state: row.get(7)?,
     })
 }
@@ -197,7 +202,7 @@ impl Store {
         let send = self.conn.query_row(
             &format!("SELECT {SEND_COLUMNS}, rearm FROM sends WHERE id = ?1"),
             [id],
-            |row| Ok((row_send(row)?, row.get::<_, bool>(8)?)),
+            |row| Ok((row_send(row)?, row.get::<_, bool>(9)?)),
         );
         let (send, rearm) = match send {
             Ok(found) => found,
@@ -580,7 +585,23 @@ impl Store {
                         "UPDATE sends SET revision = ?2 WHERE id = ?1",
                         [send, post.revision],
                     )?;
-                    sent.push((send, activation.id, activation.again));
+                    // For a run on another model, what needs the normal one
+                    // is not its to take: one normal-model run follows,
+                    // however the send and the run end.
+                    if self.hand_over(activation.id)?.wake_model
+                        && (self.owners_own(post)?
+                            || self.post_needs_normal_model(post.id, &activation.role)?)
+                    {
+                        self.conn
+                            .execute("UPDATE sends SET hand_over = 1 WHERE id = ?1", [send])?;
+                        self.conn.execute(
+                            "UPDATE activations SET to_normal = 1 WHERE id = ?1",
+                            [activation.id],
+                        )?;
+                        self.move_session_to_normal(activation.id)?;
+                    } else {
+                        sent.push((send, activation.id, activation.again));
+                    }
                 }
             }
         }

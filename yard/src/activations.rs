@@ -594,6 +594,105 @@ fn activation_handoff(store: &Store, before: &Activation) -> Result<(String, Opt
     Ok((handoff, carried))
 }
 
+/// The run a new one of `row` goes by, and the run it takes over from: the
+/// `unsettled` end it restarts, else its session's last, unless it starts
+/// fresh because a cheaper run handed to it.
+fn run_before(
+    store: &Store,
+    row: &Activation,
+    unsettled: Option<&Activation>,
+) -> Result<(Option<Activation>, Option<i64>), String> {
+    let handed_from = store
+        .hand_over(row.id)
+        .map_err(|error| error.to_string())?
+        .handed_from;
+    let before = match unsettled {
+        Some(earlier) => Some(earlier.clone()),
+        None if handed_from.is_some() => None,
+        None => store
+            .session_before(row)
+            .map_err(|error| error.to_string())?,
+    };
+    Ok((before, handed_from))
+}
+
+/// Record whether run `id` is on a cheaper model, as it starts, and take
+/// the brief's note of one out when it moved to the normal model.
+fn keep_model_note(
+    store: &Store,
+    config: &Config,
+    id: i64,
+    wake_key: &str,
+    brief: &mut String,
+) -> Result<(), String> {
+    let cheaper = wake_key != wake_model::NORMAL;
+    if !cheaper {
+        let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
+        *brief = brief.replace(&note, "");
+    }
+    store
+        .set_on_wake_model(id, cheaper)
+        .map_err(|error| error.to_string())
+}
+
+/// The handoff text of a run: of `before`, when the session starts fresh
+/// past its age, and ahead of it that of the run `handed_from` it takes
+/// over from.
+fn start_handoff(
+    store: &Store,
+    config: &Config,
+    before: Option<&Activation>,
+    handed_from: Option<i64>,
+) -> Result<(String, Option<i64>), String> {
+    let (handoff, carried) = match before {
+        Some(before) => activation_handoff(store, before)?,
+        None => (String::new(), None),
+    };
+    let Some(from) = handed_from else {
+        return Ok((handoff, carried));
+    };
+    let (taken_over, taken) = handed_over(store, config, from)?;
+    let handoff = format!("{taken_over}\n\n{handoff}").trim_end().to_string();
+    Ok((handoff, carried.or(taken)))
+}
+
+/// `text`, saying that the run is on a cheaper model when `wake_key` is not
+/// the normal one.
+fn note_cheaper(config: &Config, text: String, wake_key: &str) -> Result<String, String> {
+    if wake_key == wake_model::NORMAL {
+        return Ok(text);
+    }
+    let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
+    Ok(format!("{}\n\n{note}", text.trim_end()))
+}
+
+/// What a run is told of the run `from` it takes over from (D-1777-1 point
+/// 3, D-1777-2): that run's final text and open findings, what it left open,
+/// and each message that arrived for the normal model, whole.
+fn handed_over(store: &Store, config: &Config, from: i64) -> Result<(String, Option<i64>), String> {
+    let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
+    let before = store.activation(from).map_err(|error| error.to_string())?;
+    let (handoff, carried) = activation_handoff(store, &before)?;
+    let hand = store.hand_over(from).map_err(|error| error.to_string())?;
+    let mut parts = vec![handoff, read(crate::briefs::HANDED_UP_FILE)?];
+    if let Some(why) = hand.hand_up {
+        parts.push(read(crate::briefs::HANDED_UP_WHY_FILE)?.replace("{{why}}", &why));
+    }
+    let messages = store
+        .handed_messages(from)
+        .map_err(|error| error.to_string())?;
+    if !messages.is_empty() {
+        parts.push(read(crate::briefs::HANDED_UP_MESSAGES_FILE)?);
+        parts.extend(messages);
+    }
+    let parts: Vec<&str> = parts
+        .iter()
+        .map(|part| part.trim_end())
+        .filter(|part| !part.is_empty())
+        .collect();
+    Ok((parts.join("\n\n"), carried))
+}
+
 /// The job of an activation: what it is told and nothing of a ticket's.
 fn activation_spec(worktree: PathBuf, brief: String, activation: ActivationJob) -> JobSpec {
     JobSpec {
@@ -822,12 +921,9 @@ fn start(
             }
             _ => false,
         });
-    let before = match unsettled.clone() {
-        Some(earlier) => Some(earlier),
-        None => store
-            .session_before(row)
-            .map_err(|error| error.to_string())?,
-    };
+    // A run that takes over from a cheaper one goes on from none of its
+    // session's: it starts fresh from the full brief (D-1777-2).
+    let (before, handed_from) = run_before(store, row, unsettled.as_ref())?;
     // A batch's run is counted as having delivered each of its reminders, so
     // those its brief has no room for leave the batch before it is built.
     leave_over_reminders(store, &role, subject)?;
@@ -973,10 +1069,11 @@ fn start(
     // text whole and the PR's unsettled findings, not the cut final text
     // alone of the returning-subject block: the brief leaves that copy out
     // (`carried`), so the text is not sent twice.
-    let (handoff, carried) = match (&before, age) {
-        (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
-        _ => (String::new(), None),
+    let handed = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => Some(before),
+        _ => None,
     };
+    let (handoff, carried) = start_handoff(store, config, handed, handed_from)?;
     // The fixed part between its two lines, as after every compaction.
     let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
     let brief = activation_brief(
@@ -1000,6 +1097,7 @@ fn start(
         true => text,
         false => format!("{}\n\n{handoff}", text.trim_end()),
     };
+    let text = note_cheaper(config, text, &wake_key)?;
     let text = brief.owners.close(text);
     let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
@@ -1255,6 +1353,7 @@ fn start(
         attempt = None;
         wake_key = wake_model::NORMAL.to_string();
     }
+    keep_model_note(store, config, row.id, &wake_key, &mut spec.brief)?;
     let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line, owners)| {
         // The one line shows no decision: the session has read what the
         // earlier activation had, no more. The horizon moves before the

@@ -105,6 +105,7 @@ pub fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
             command:
                 ActivationCommand::Show { .. }
                 | ActivationCommand::Brief { .. }
+                | ActivationCommand::HandUp { .. }
                 | ActivationCommand::CompactNote
                 | ActivationCommand::Restore
                 | ActivationCommand::Restored { .. },

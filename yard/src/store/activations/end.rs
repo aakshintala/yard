@@ -127,6 +127,34 @@ pub struct Ended {
 impl Eq for Ended {}
 
 impl Store {
+    /// `yard activation hand-up` (D-1777-1 point 3): running activation
+    /// `id` leaves its subject to the normal model, which follows its clean
+    /// exit. Refused from a run already on it.
+    pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        let refused = |why: String| Err(StoreError::Activation(why));
+        let why = why.trim();
+        if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
+            return refused(format!(
+                "--why is one line of 1 to {DECLARED_WHY_MAX} bytes"
+            ));
+        }
+        let tx = self.transaction()?;
+        if self.activation(id)?.state != ActivationState::Running {
+            return refused(format!("A-{id} is not running"));
+        }
+        if !self.hand_over(id)?.wake_model {
+            return refused(format!(
+                "A-{id} is on your role's normal model: decide it here"
+            ));
+        }
+        self.conn.execute(
+            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
+            params![id, why],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// `yard activation end` (section 3; D-1156-1): running activation `id`
     /// declares its own end, with a one-line `why`. The last declaration
     /// stands. `--settled` is refused, saying what is open, while the store
@@ -420,7 +448,9 @@ impl Store {
         if matches!(reason, EndReason::Settled | EndReason::Waiting) {
             self.end_failing(&row.role)?;
             // Any other end lists them again in the next brief (D-1475-1).
-            self.use_met_listings(id)?;
+            if !self.hand_over(id)?.moves() {
+                self.use_met_listings(id)?;
+            }
         }
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).
@@ -443,6 +473,12 @@ impl Store {
             }
             _ => None,
         };
+        // A run that handed up, or was sent what needs the normal model, is
+        // followed by one run on it, in place of any restart or resume.
+        let hand = self.hand_over(id)?;
+        if hand.moves() {
+            self.move_session_to_normal(id)?;
+        }
         // Alert and reminder runs are never restarted: what they leave
         // returns to a later sweep.
         let reminders = self.is_reminder_run(subject)?;
@@ -457,7 +493,9 @@ impl Store {
                 let post = self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
                 self.continue_card(&post, &more)?;
             }
-            if reminders {
+            if hand.moves() {
+                self.hand_over_batch(&row, subject)?;
+            } else if reminders {
                 self.end_reminder_run(subject, reason)?;
             } else {
                 self.end_alert_batch(subject.id.unwrap_or_default())?;
@@ -533,7 +571,7 @@ impl Store {
                         // alert's topic, before the end is recorded (D-527-1).
                         self.continue_card(&post, &more)?;
                     }
-                    if !attached {
+                    if !attached && !hand.moves() {
                         // A restart is of the same stand-up (section 4).
                         let next = self.insert_activation(
                             &row.role,
@@ -545,13 +583,17 @@ impl Store {
                             row.standup,
                         )?;
                         self.carry_owner_cause(id, next, true)?;
+                        // It takes over the same earlier run.
+                        if let Some(from) = hand.handed_from {
+                            self.set_handed_from(next, from)?;
+                        }
                     }
                     // The restart reads the new event too.
                     follow_up = false;
                 }
             }
         }
-        if follow_up && !attached {
+        if (follow_up || hand.moves()) && !attached {
             let next = self.insert_activation(
                 &row.role,
                 subject,
@@ -562,6 +604,9 @@ impl Store {
                 row.standup,
             )?;
             self.carry_owner_cause(id, next, false)?;
+            if hand.moves() {
+                self.set_handed_from(next, id)?;
+            }
         }
         // A run's lesson changes with no stand-up, and an objection's
         // exchange (section 4).
@@ -735,6 +780,10 @@ impl Store {
         // exit the last declaration stands, whatever it wrote after it
         // (D-1156-1, 2). `--settled` was refused while the store still held
         // the subject open.
+        // A hand-up is how the run ends: its subject is the next one's.
+        if succeeded && self.hand_over(row.id)?.hand_up.is_some() {
+            return Ok(EndReason::Settled);
+        }
         if succeeded && let Some(declared) = &row.declared {
             return Ok(declared.end);
         }

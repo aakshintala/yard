@@ -65,6 +65,22 @@ pub const ROLE_NAMES_FILE: &str = "role_names.md";
 /// The most bytes the role names part takes of part 1's budget (roles.md,
 /// section 6), its sentence and list together.
 pub const ROLE_NAMES_MAX_BYTES: usize = 1000;
+/// What a run on a cheaper model is told (roles.md section 10).
+pub const CHEAPER_RUN_FILE: &str = "cheaper-run.md";
+/// The line sent with a message such a run is not to act on.
+pub const HAND_OVER_MESSAGE_FILE: &str = "hand-over-message.md";
+/// The heading of what a run is told of the one that handed to it.
+pub const HANDED_UP_FILE: &str = "handed-up.md";
+/// What that run left open, at `{{why}}`.
+pub const HANDED_UP_WHY_FILE: &str = "handed-up-why.md";
+/// The line before the messages that arrived while it ran.
+pub const HANDED_UP_MESSAGES_FILE: &str = "handed-up-messages.md";
+
+/// Brief file `name` of `[jobs] briefs` (`dir`), which activations read.
+pub fn shared(dir: &Path, name: &str) -> Result<String, String> {
+    let path = dir.join(name);
+    std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+}
 
 /// The longest path the budget of part 1 leaves out: `{{cards}}` is filled
 /// with one, and a briefs directory of any length the host allows is valid.
