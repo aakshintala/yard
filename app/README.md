@@ -29,6 +29,20 @@ It builds for the simulator, wraps the binary in `target/ios/Yard.app`, and inst
 
 The app asks for the console's address at first launch and keeps its origin. Settings live in `prefs.json` under `~/Library/Application Support/dev.yard.app`; delete the file to see the first launch again.
 
+## Web
+
+The app also builds for a browser. It opens on sample data (the console's fixtures) and does not talk to a Yard yet: every write answers "not available yet".
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock> --locked
+./build-web.sh /tmp/yard-web      # the release bundle; prints its size
+python3 -m http.server 8000 -d /tmp/yard-web   # then open http://localhost:8000
+node web-test.mjs /tmp/yard-web   # headless Chromium (CHROME=<path> if none is on PATH), Node 22 or newer
+```
+
+The build needs `clang` (on a Mac, one that targets wasm32, such as Homebrew's `llvm`).
+
 ## Linux
 
 Rune loads `libxkbcommon` and `libwayland-client` at run time and needs no headers to build. To open a window or run Rune's keyboard tests on Debian or Ubuntu:

@@ -1458,6 +1458,25 @@ fn a_set_repo_alert_key_wins_over_the_repos_role() {
     assert_eq!(outside.names(), ["ops"]);
 }
 
+/// t-1721: a failed listed workflow is the repo's role's, unless
+/// `[alerts] workflow_failed` names others.
+#[test]
+fn a_failed_listed_workflow_goes_to_the_repos_role_unless_its_key_is_set() {
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n",
+        testing::text("yard.db")
+    );
+    let to = |text: &str| {
+        let routing = Config::parse(text, Path::new("")).unwrap().park_routing();
+        let name = "workflow:example/widgets:nightly.yml:7.1";
+        let roles = routing.alerts.condition(name, |_| "surveyor".to_string());
+        roles.unwrap().names().to_vec()
+    };
+    assert_eq!(to(&text), ["surveyor"]);
+    let set = format!("{text}\n[alerts]\nworkflow_failed = [\"ops\", \"design\"]\n");
+    assert_eq!(to(&set), ["ops", "design"]);
+}
+
 /// t-1597: a config with no `[roles.flywheel]` table and the three repo
 /// alert keys unset loads, and none of the three alerts goes to flywheel.
 /// flywheel is a built-in role, so it stays a role name without a table

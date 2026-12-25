@@ -40,6 +40,8 @@ mod close_issue;
 mod diagnose_hosts;
 #[path = "end_to_end/file_size_failures.rs"]
 mod file_size_failures;
+#[path = "end_to_end/fix_again.rs"]
+mod fix_again;
 #[path = "end_to_end/fix_cancel.rs"]
 mod fix_cancel;
 #[path = "end_to_end/fix_ci.rs"]
@@ -78,6 +80,8 @@ mod models_and_titles;
 mod no_verdict_retries;
 #[path = "end_to_end/nodes_and_second_review.rs"]
 mod nodes_and_second_review;
+#[path = "end_to_end/placed_reviews.rs"]
+mod placed_reviews;
 #[path = "end_to_end/prefer_different.rs"]
 mod prefer_different;
 #[path = "end_to_end/publish_first.rs"]
@@ -121,8 +125,8 @@ use close_and_reruns::{
 use job_retries::{LoseClaimOnResult, checked, count, refused, retries, unpark};
 use merge_conflicts::{conflicting_at_merge, restart_yardd};
 use merge_lock::{
-    FORMAT_PIPELINE, MERGE_LOCK, build_named, format_pipelines, gone_at_build, merge_checked,
-    repo_of,
+    FORMAT_PIPELINE, MERGE_LOCK, build_named, format_pipelines, gone_at_build,
+    main_moves_before_the_merge, merge_checked, repo_of,
 };
 use merge_repairs::{EditAtPick, file_world};
 use models_and_titles::{
@@ -138,6 +142,7 @@ use receipts::{
     unpark_ruling, unparked_after_a_repair_that_changed_nothing,
 };
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
+use ruled_parks::place_at;
 use verify_and_close::{
     ALL_SUB_STEPS, Hooked, ISSUE, Limited, after_merge, asked_to_close_with_an_open_pr, claim_lost,
     died, one_finding, outlasted,

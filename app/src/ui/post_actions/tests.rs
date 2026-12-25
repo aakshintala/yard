@@ -1370,6 +1370,33 @@ fn copy_text_on_a_stand_ups_cut_entry_takes_its_summary_not_its_root() {
 }
 
 #[test]
+fn share_and_forward_on_a_stand_ups_entry_name_who_wrote_its_text() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = general_with(&fake, TALL, |t| {
+        t["root_text"] = json!("All is well.");
+        t["root_more"] = json!(false);
+        t["standup"] = json!({"post": 76, "post_sender": "flywheel", "post_at": 2});
+    });
+    let name = crate::ui::home::name("flywheel");
+    hover(&mut rt, "acts-entry-75");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-more");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "menu-share");
+    until(&mut rt, |st| !st.acts.shared.is_empty());
+    let shared = read(&mut rt, |st| st.acts.shared[0].clone());
+    assert!(shared.contains(&format!("— {name}, in")), "{shared}");
+    hover(&mut rt, "acts-entry-75");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-forward");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "forward-general");
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if c.draft.edit.text.contains("Forwarded from Flywheel in"))
+        })
+    });
+}
+
+#[test]
 fn forward_of_a_cut_entry_quotes_the_whole_post() {
     let whole = format!("{}THE END", "mid ".repeat(300));
     let fake = Arc::new(Fake::console());

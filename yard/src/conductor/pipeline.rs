@@ -16,10 +16,11 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use super::event::{Event, default_review_node};
-use super::position::{CheckFailed, Facts, Shape};
+use super::position::{CheckFailed, Facts, PlacedReview, Shape};
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};
 use crate::store::ReviewKind;
+use crate::types::TicketId;
 
 /// The pipeline node of the second review for named paths.
 pub const SECOND_REVIEW: &str = "second_review";
@@ -624,7 +625,7 @@ impl Pipeline {
     pub fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         let unread = |node: &Node| {
             matches!(node.kind, NodeType::Review(_))
-                && !facts.reviewed_nodes.contains(&node.name)
+                && !self.has_read(&node.name, facts)
                 // A second review is its own step (`second_review_step`), not
                 // one of the reviews this names.
                 && node.when != Some(When::SecondReview)
@@ -953,8 +954,7 @@ impl Pipeline {
             // and after the findings already open are fixed. Once run, its
             // findings and their verifies follow the rule of every review.
             NodeType::Review(_)
-                if node.when == Some(When::SecondReview)
-                    && !facts.reviewed_nodes.contains(&node.name) =>
+                if node.when == Some(When::SecondReview) && !self.has_read(&node.name, facts) =>
             {
                 if !facts.second_review_runs() {
                     State::Done("approved")
@@ -965,7 +965,7 @@ impl Pipeline {
                 }
             }
             NodeType::Review(_)
-                if !facts.reviewed_nodes.contains(&node.name) || !facts.resolution.is_empty() =>
+                if !self.has_read(&node.name, facts) || !facts.resolution.is_empty() =>
             {
                 State::Run(Step::Review)
             }
@@ -1092,12 +1092,7 @@ impl Pipeline {
         if !facts.resolution.is_empty() {
             return self.review_node(ReviewKind::Merge).to_string();
         }
-        if facts.second_review_runs()
-            && !facts
-                .reviewed_nodes
-                .iter()
-                .any(|node| node == SECOND_REVIEW)
-        {
+        if facts.second_review_runs() && !self.has_read(SECOND_REVIEW, facts) {
             return SECOND_REVIEW.to_string();
         }
         let kind = match behaviour {
@@ -1171,7 +1166,129 @@ impl Pipeline {
             .iter()
             .filter(|node| matches!(node.kind, NodeType::Review(_)))
             .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
-            .all(|node| facts.reviewed_nodes.contains(&node.name))
+            .all(|node| self.has_read(&node.name, facts))
+    }
+
+    /// Whether the review of `node` on record stands for the head: it ended,
+    /// and again since every placement that covers it. The walk and the merge
+    /// guard both ask this, so a review a role placed the ticket at is never
+    /// passed by.
+    pub fn has_read(&self, node: &str, facts: &Facts) -> bool {
+        facts.reviewed_nodes.iter().any(|read| read == node)
+            && self.owing(node, facts).next().is_none()
+    }
+
+    /// The placements the review of `node` is still owed to: each covers it,
+    /// and no review of it has begun and ended since.
+    pub fn owing<'f>(
+        &self,
+        node: &str,
+        facts: &'f Facts,
+    ) -> impl Iterator<Item = &'f PlacedReview> {
+        facts.placed_reviews.iter().filter(move |placed| {
+            !placed.read.iter().any(|read| read == node) && self.covers(&placed.node, node)
+        })
+    }
+
+    /// Whether a placement at `placed` runs the review `review` again: it is
+    /// the node placed at, a member of the group placed at, or a code or
+    /// behaviour review the walk comes to after it before any job. A
+    /// `second_review` node is covered only when it is itself placed at: its
+    /// own rule says when it runs (D-1773-1). A placement at any other node
+    /// covers none.
+    fn covers(&self, placed: &str, review: &str) -> bool {
+        let Some(start) = self.node(placed) else {
+            return false;
+        };
+        if !matches!(start.kind, NodeType::Review(_) | NodeType::Group) {
+            return false;
+        }
+        if placed == review {
+            return true;
+        }
+        if self
+            .node(review)
+            .is_none_or(|node| node.when == Some(When::SecondReview))
+        {
+            return false;
+        }
+        // A member has no edges: its group's later members come after it,
+        // then what follows the group.
+        let from = match self.group_of(placed) {
+            Some(group) => {
+                let mut later = self
+                    .members(group)
+                    .skip_while(|member| member.name != placed);
+                if later.any(|member| member.name == review) {
+                    return true;
+                }
+                group
+            }
+            None => start,
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        let mut queue = vec![from];
+        while let Some(node) = queue.pop() {
+            if seen.contains(&node.name.as_str()) {
+                continue;
+            }
+            seen.push(&node.name);
+            // The group of a member placed at was read above.
+            let whole = node.name != from.name || from.name == placed;
+            if whole && self.members(node).any(|m| m.name == review) {
+                return true;
+            }
+            if node.name == review {
+                return true;
+            }
+            queue.extend(node.edges.iter().filter_map(|(outcome, to)| {
+                let to = self.node(to)?;
+                let reads = matches!(to.kind, NodeType::Review(_) | NodeType::Group);
+                let failed = matches!(outcome.as_str(), "findings" | "fail");
+                let job = matches!(to.kind, NodeType::Job(_));
+                (!job && (reads || !failed)).then_some(to)
+            }));
+        }
+        false
+    }
+
+    /// Why a placement at `node` cannot run its review on the head, when it
+    /// is a second review the head is not due (D-1773-1): the placement is
+    /// refused with this. `None` for every other node, and where the review
+    /// runs.
+    pub fn placement_refused(&self, ticket: TicketId, node: &str, facts: &Facts) -> Option<String> {
+        let second = self
+            .node(node)
+            .is_some_and(|node| node.when == Some(When::SecondReview));
+        if !second || facts.second_review_runs() {
+            return None;
+        }
+        let due = facts
+            .second_review
+            .as_ref()
+            .filter(|due| Some(&due.head) == facts.head.as_ref());
+        let Some(due) = due else {
+            return Some(format!(
+                "{ticket} is not due a {node} on this head: the merge step has recorded no \
+                 second_review.due for it. Yard runs that review by itself if the merge step \
+                 finds the head touches a named path"
+            ));
+        };
+        let head = &due.head;
+        let approved = facts
+            .approvals
+            .iter()
+            .find(|(role, at)| (*role == due.role || role == crate::store::ADMIN) && at == head);
+        Some(match approved {
+            Some((role, _)) => format!(
+                "{role} has approved {ticket} at {head}, and that approval stands in for the {node}"
+            ),
+            None => format!(
+                "{ticket} is due a {node} on {head} only for a change to a required check, which \
+                 only {}'s approval satisfies: yard approve {ticket} --head {head}",
+                due.role
+            ),
+        })
     }
 
     /// Whether the ticket has passed every review node: each has read the

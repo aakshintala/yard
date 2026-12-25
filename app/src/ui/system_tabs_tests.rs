@@ -1,4 +1,4 @@
-//! System's four tabs and Work's "Rounds and waits" fold (console-api.md, "System"): each tab in
+//! System's five tabs and Work's "Rounds and waits" fold (console-api.md, "System"): each tab in
 //! each state of Yard, what is kept, when the rounds report is read, and where links open.
 
 use rune::Runtime;
@@ -12,11 +12,12 @@ use crate::fixtures::rounds::ROUNDS;
 use crate::fixtures::system::{PAUSED, SYSTEM};
 use crate::ui_tests::{PHONE, WIDE, has, on_screen, texts, until};
 
-const TABS: [(&str, &str, &str); 4] = [
+const TABS: [(&str, &str, &str); 5] = [
     ("overview", "Overview", "system-version"),
     ("work", "Work", "system-work"),
     ("machines", "Machines", "system-machines"),
     ("fuel", "Fuel", "system-fuel"),
+    ("reports", "Reports", "reports-list"),
 ];
 
 fn shows(rt: &Runtime<State>, words: &str) -> bool {
@@ -105,7 +106,8 @@ fn each_tab_in_each_state_of_yard_on_the_phone_and_the_mac() {
                 assert_eq!(has(&rt, "system-start"), silent, "{at}");
                 assert_eq!(
                     texts(&rt).iter().any(|t| t.contains("as of ")),
-                    silent,
+                    // Reports' sections are not the page's read, and carry no time.
+                    silent && name != "reports",
                     "{at}: {:?}",
                     texts(&rt)
                 );
@@ -262,5 +264,69 @@ fn a_machine_not_connected_shows_in_at_a_glance_and_in_machines() {
             "{:?}",
             texts(&rt)
         );
+    }
+}
+
+/// How often anything of the Reports tab's was asked for.
+fn tab_reads(fake: &Fake) -> usize {
+    fake.asked()
+        .iter()
+        .filter(|url| url.contains("/api/reports"))
+        .count()
+}
+
+#[test]
+fn reports_reads_only_while_it_is_the_open_tab() {
+    for size in [PHONE, WIDE] {
+        let (fake, mut rt) = system(SYSTEM, size);
+        rt.frame(11.0);
+        until(&mut rt, settled);
+        assert_eq!(tab_reads(&fake), 0, "read with another tab open");
+        tab(&mut rt, "reports");
+        until(&mut rt, crate::ui::reports::settled);
+        assert_eq!(tab_reads(&fake), 2, "the standing list and the week");
+        tab(&mut rt, "overview");
+        rt.frame(11.0);
+        until(&mut rt, settled);
+        assert_eq!(tab_reads(&fake), 2, "read after leaving the tab");
+    }
+}
+
+#[test]
+fn a_reports_read_that_fails_leaves_the_head_and_the_other_tabs() {
+    for size in [PHONE, WIDE] {
+        let (fake, mut rt) = system(SYSTEM, size);
+        fake.serve("/api/reports/standing", "not json");
+        fake.serve("/api/reports?range=week", "not json");
+        tab(&mut rt, "reports");
+        until(&mut rt, crate::ui::reports::settled);
+        rt.frame(1.0 / 60.0);
+        assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
+        assert!(has(&rt, "system-sentence") && has(&rt, "system-vitals"));
+        assert!(!shows(&rt, "No reports yet"));
+        tab(&mut rt, "work");
+        assert!(has(&rt, "system-work"), "{:?}", texts(&rt));
+    }
+}
+
+#[test]
+fn every_tab_can_be_reached_at_the_largest_text_size_on_the_phone() {
+    let (_, mut rt) = system(SYSTEM, PHONE);
+    rt.set_system_text_scale(3.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    for (name, label, _) in TABS.into_iter().rev() {
+        let key = format!("system-tab-{name}");
+        let target = key.clone();
+        rt.update(move |_, tx| tx.scroll_into_view_in("system-tabs", &target));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let [x, _, w, _] = crate::ui_tests::rect(&rt, &key);
+        assert!(x >= 0.0 && x + w <= PHONE.0 + 0.5, "{label}: {x} + {w}");
+        crate::ui_tests::click(&mut rt, &key);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(open_tab(&rt).as_deref(), Some(label));
     }
 }

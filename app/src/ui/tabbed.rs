@@ -83,6 +83,8 @@ pub(super) struct Page {
     /// The widest the one column goes, its sides included, and the space at each side.
     pub width: f32,
     pub side: f32,
+    /// The space at each side of the open tab's content: 0 for content that brings its own.
+    pub panel_side: f32,
     /// Opens the tab at this place in the row.
     pub select: fn(&mut State, u64, usize, &mut Tx),
     pub measure: fn(&mut State, u64, Measure, &mut Tx),
@@ -156,12 +158,13 @@ pub(super) fn page(
 ) -> El {
     let (at, measure) = (p.at, p.measure);
     let (width, side) = (p.width, p.side);
-    let column = move |inner: El| {
+    let column_with = move |inner: El, side: f32| {
         row()
             .w_full()
             .justify_center()
             .child(col().w_full().max_w(width).px(side).child(inner))
     };
+    let column = move |inner: El| column_with(inner, side);
     let name = pills[open].name;
     let head =
         column(head)
@@ -176,7 +179,7 @@ pub(super) fn page(
         .on_layout_tx(move |st: &mut State, [_, _, _, height], tx| {
             measure(st, at, Measure::Tabs(height), tx)
         });
-    let panel = column(body)
+    let panel = column_with(body, p.panel_side)
         .key(p.panel)
         .role("tabpanel")
         .label(name)

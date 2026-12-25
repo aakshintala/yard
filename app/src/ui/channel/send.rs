@@ -103,9 +103,7 @@ pub(super) fn prove(fetch: &dyn crate::client::Fetch, origin: &str, page: &Page,
 
 /// Now, in milliseconds since 1970 UTC.
 pub(super) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    crate::profile::now_ms()
 }
 
 /// Sends the box: uploads each file attached, then starts the thread its picks give with them

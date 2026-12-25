@@ -4,12 +4,17 @@
 //! once per attempt, and keeps what the newest counting run says in memory
 //! ([`Release`]). A red run opens `release:<repo>`, which alerts flywheel at
 //! once; a later counting run that passes closes it.
+//!
+//! The same read, on the same clock, covers a repo's `alert_workflows`,
+//! which `workflow_alerts` judges: this file lists the runs, caches their
+//! jobs and keeps the `github` conditions for both.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use super::Dispatcher;
-use crate::config::ReleaseHold;
+use crate::conductor::ConductorError;
+use crate::config::{ReleaseHold, Repo};
 use crate::ports::github::{RunAttempt, RunJob, WORKFLOW_RUNS, WorkflowRun};
 use crate::service::hold::{RedRun, Release};
 
@@ -17,7 +22,7 @@ use crate::service::hold::{RedRun, Release};
 pub const READ_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// The conclusions of a run, or a job, that make it red.
-const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
+pub(super) const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
 
 /// What the dispatcher keeps between reads: when each repo was last read,
 /// and the jobs of each completed run attempt it has read.
@@ -46,37 +51,66 @@ pub fn decide<E>(
     hold: &ReleaseHold,
     branch: &str,
     runs: &[WorkflowRun],
-    mut jobs_of: impl FnMut(&WorkflowRun) -> Result<Vec<RunJob>, E>,
+    jobs_of: impl FnMut(&WorkflowRun) -> Result<Vec<RunJob>, E>,
 ) -> Result<Option<Decided>, E> {
-    let mut runs: Vec<&WorkflowRun> = runs.iter().collect();
-    runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
-    for run in runs.into_iter().take(WORKFLOW_RUNS) {
-        if run.branch != branch || !hold.events.contains(&run.event) || run.status != "completed" {
-            continue;
-        }
-        let red = match run.conclusion.as_deref() {
-            Some("success") => false,
-            Some(conclusion) if RED.contains(&conclusion) => true,
-            _ => continue,
-        };
-        if !hold.jobs.is_empty() {
-            let jobs = jobs_of(run)?;
-            let did = |name: &String| {
-                jobs.iter().any(|job| {
-                    job.name.starts_with(name.as_str())
-                        && job.conclusion.as_deref() != Some("skipped")
-                })
-            };
-            if !hold.jobs.iter().all(did) {
+    let counting = Counting {
+        events: &hold.events,
+        jobs: &hold.jobs,
+        red_needs_jobs: true,
+    };
+    counting.decide(branch, runs, jobs_of)
+}
+
+/// Which runs of one workflow count.
+pub(super) struct Counting<'a> {
+    pub events: &'a [String],
+    pub jobs: &'a [String],
+    /// Whether a red run too must have done `jobs`: a release hold's must, a
+    /// listed workflow's need not, since an early failure skips what follows.
+    pub red_needs_jobs: bool,
+}
+
+impl Counting<'_> {
+    /// [`decide`], by these terms.
+    pub(super) fn decide<E>(
+        &self,
+        branch: &str,
+        runs: &[WorkflowRun],
+        mut jobs_of: impl FnMut(&WorkflowRun) -> Result<Vec<RunJob>, E>,
+    ) -> Result<Option<Decided>, E> {
+        let mut runs: Vec<&WorkflowRun> = runs.iter().collect();
+        runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
+        for run in runs.into_iter().take(WORKFLOW_RUNS) {
+            if run.branch != branch
+                || !self.events.contains(&run.event)
+                || run.status != "completed"
+            {
                 continue;
             }
+            let red = match run.conclusion.as_deref() {
+                Some("success") => false,
+                Some(conclusion) if RED.contains(&conclusion) => true,
+                _ => continue,
+            };
+            if !self.jobs.is_empty() && (self.red_needs_jobs || !red) {
+                let jobs = jobs_of(run)?;
+                let did = |name: &String| {
+                    jobs.iter().any(|job| {
+                        job.name.starts_with(name.as_str())
+                            && job.conclusion.as_deref() != Some("skipped")
+                    })
+                };
+                if !self.jobs.iter().all(did) {
+                    continue;
+                }
+            }
+            return Ok(Some(Decided {
+                run: run.clone(),
+                red,
+            }));
         }
-        return Ok(Some(Decided {
-            run: run.clone(),
-            red,
-        }));
+        Ok(None)
     }
-    Ok(None)
 }
 
 /// The names of the jobs that failed, in the order listed.
@@ -112,35 +146,99 @@ impl Dispatcher {
         }
     }
 
-    /// Read the release runs of each repo with a `release_hold` whose read
-    /// is due, and keep what they say. A read that fails changes nothing:
-    /// the last state read stands. A repo with no setting is never read.
+    /// Read the runs of each repo with a `release_hold` or
+    /// `alert_workflows` whose read is due, and keep what they say. A read
+    /// that fails changes nothing: the last state read stands. A repo with
+    /// neither is never read.
     pub(super) fn read_releases(&mut self) {
+        self.close_unlisted_workflows();
         let now = self.clock.monotonic();
-        let due: Vec<(String, String, ReleaseHold)> = self
+        let due: Vec<(String, Repo)> = self
             .config
             .repos
             .iter()
-            .filter_map(|(repo, settings)| {
-                let hold = settings.release_hold.clone()?;
-                let last = self.releases.last.get(repo);
-                last.is_none_or(|last| now >= *last + READ_EVERY)
-                    .then(|| (repo.clone(), settings.base_branch.clone(), hold))
+            .filter(|(repo, settings)| {
+                let last = self.releases.last.get(*repo);
+                settings.reads_runs() && last.is_none_or(|last| now >= *last + READ_EVERY)
             })
+            .map(|(repo, settings)| (repo.clone(), settings.clone()))
             .collect();
-        for (repo, branch, hold) in due {
+        for (repo, settings) in due {
             self.releases.last.insert(repo.clone(), now);
-            match self.read_release(&repo, &branch, &hold) {
-                Ok(release) => {
-                    self.keep_release(&repo, release);
-                    self.read_answered(&repo);
+            let branch = &settings.base_branch;
+            // Every run a listing showed, for the job cache.
+            let mut listed = Vec::new();
+            let mut failed = false;
+            if let Some(hold) = &settings.release_hold {
+                match self.read_release(&repo, branch, hold, &mut listed) {
+                    Ok(release) => self.keep_release(&repo, release),
+                    Err(error) => {
+                        eprintln!("yardd: reading the release runs of {repo}: {error}");
+                        failed = true;
+                    }
                 }
-                Err(error) => {
-                    eprintln!("yardd: reading the release runs of {repo}: {error}");
-                    self.read_failed(&repo);
+            }
+            for entry in &settings.alert_workflows {
+                if let Err(error) = self.read_workflow(&repo, branch, entry, &mut listed) {
+                    let workflow = &entry.workflow;
+                    eprintln!("yardd: reading the runs of {workflow} of {repo}: {error}");
+                    failed = true;
+                }
+            }
+            match failed {
+                true => self.read_failed(&repo),
+                false => {
+                    self.forget_jobs(&repo, &listed);
+                    self.read_answered(&repo);
                 }
             }
         }
+    }
+
+    /// The jobs of a run attempt no longer listed are not needed again.
+    fn forget_jobs(&mut self, repo: &str, listed: &[RunAttempt]) {
+        self.releases.jobs.retain(|(of, run, attempt), _| {
+            of != repo
+                || listed.contains(&RunAttempt {
+                    run: *run,
+                    attempt: *attempt,
+                })
+        });
+    }
+
+    /// The runs of `workflow` on `branch`, each attempt added to `listed`.
+    pub(super) fn list_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+        listed: &mut Vec<RunAttempt>,
+    ) -> Result<Vec<WorkflowRun>, ConductorError> {
+        let runs = self.lanes.workflow_runs(repo, workflow, branch)?;
+        listed.extend(runs.iter().map(|run| RunAttempt {
+            run: run.id,
+            attempt: run.attempt,
+        }));
+        Ok(runs)
+    }
+
+    /// The jobs of `run`, read once per attempt.
+    pub(super) fn jobs_of(
+        &mut self,
+        repo: &str,
+        run: &WorkflowRun,
+    ) -> Result<Vec<RunJob>, ConductorError> {
+        let attempt = RunAttempt {
+            run: run.id,
+            attempt: run.attempt,
+        };
+        let key = (repo.to_string(), run.id, run.attempt);
+        if let Some(jobs) = self.releases.jobs.get(&key) {
+            return Ok(jobs.clone());
+        }
+        let jobs = self.lanes.run_jobs(repo, attempt)?;
+        self.releases.jobs.insert(key, jobs.clone());
+        Ok(jobs)
     }
 
     /// A failed read is the `github` condition's, as any read's: `github`
@@ -177,42 +275,13 @@ impl Dispatcher {
         repo: &str,
         branch: &str,
         hold: &ReleaseHold,
-    ) -> Result<Release, crate::conductor::ConductorError> {
-        let runs = self.lanes.workflow_runs(repo, &hold.workflow, branch)?;
-        // The jobs of a run attempt no longer listed are not needed again.
-        let listed: Vec<RunAttempt> = runs
-            .iter()
-            .map(|run| RunAttempt {
-                run: run.id,
-                attempt: run.attempt,
-            })
-            .collect();
-        self.releases.jobs.retain(|(of, run, attempt), _| {
-            of != repo
-                || listed.contains(&RunAttempt {
-                    run: *run,
-                    attempt: *attempt,
-                })
-        });
-        let lanes = self.lanes.clone();
-        let cache = &mut self.releases.jobs;
-        let mut jobs_of = |run: &WorkflowRun| {
-            let attempt = RunAttempt {
-                run: run.id,
-                attempt: run.attempt,
-            };
-            let key = (repo.to_string(), run.id, run.attempt);
-            if let Some(jobs) = cache.get(&key) {
-                return Ok(jobs.clone());
-            }
-            let jobs = lanes.run_jobs(repo, attempt)?;
-            cache.insert(key, jobs.clone());
-            Ok::<_, crate::conductor::ConductorError>(jobs)
-        };
-        let decided = decide(hold, branch, &runs, &mut jobs_of)?;
+        listed: &mut Vec<RunAttempt>,
+    ) -> Result<Release, ConductorError> {
+        let runs = self.list_runs(repo, &hold.workflow, branch, listed)?;
+        let decided = decide(hold, branch, &runs, |run| self.jobs_of(repo, run))?;
         Ok(match decided {
             Some(Decided { run, red: true }) => {
-                let failed = failed_jobs(&jobs_of(&run)?);
+                let failed = failed_jobs(&self.jobs_of(repo, &run)?);
                 let since = match self.shared.lock().release_red(repo) {
                     Some(held) => held.since,
                     None => self.clock.now(),

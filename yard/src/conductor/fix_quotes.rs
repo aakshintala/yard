@@ -1,11 +1,15 @@
 //! A verify's reason for keeping a finding open, carried into the next fix
 //! (t-292): the fix brief shows the latest verify's `quotes[id]` (file, line
 //! and `why`) under the finding, and a fix that answers it without quoting
-//! the `why` is recorded as a `pipeline.smell`.
+//! the `why` is recorded as a `pipeline.smell`. Also which findings of a fix
+//! survived an earlier one (t-1816).
+
+use std::collections::HashSet;
 
 use serde_json::Value;
 
 use super::describe;
+use super::event::Event;
 
 use crate::ports::job_runner::Quote;
 use crate::store::Finding;
@@ -49,11 +53,35 @@ fn form_quote(form: &Value, id: FindingId) -> Option<Quote> {
     (!quote.why.trim().is_empty()).then_some(quote)
 }
 
+/// Of `sent`, the findings an earlier fix was sent and a verify that ran
+/// after that fix left open, with or without a quote; `events` are the
+/// ticket's, oldest first (t-1816). A finding a verify added is not one until
+/// a fix has been sent it.
+pub(super) fn survived_fix(events: &[Event], sent: &[FindingId]) -> Vec<FindingId> {
+    let mut tried: HashSet<FindingId> = HashSet::new();
+    let mut survived: HashSet<FindingId> = HashSet::new();
+    for event in events {
+        match event {
+            Event::Fixed { findings, .. } => tried.extend(findings),
+            Event::Verified { open, .. } => {
+                survived.extend(open.iter().filter(|id| tried.contains(*id)));
+            }
+            _ => {}
+        }
+    }
+    sent.iter()
+        .copied()
+        .filter(|id| survived.contains(id))
+        .collect()
+}
+
 /// `findings` with, under each a verify kept open, that verify's file, line
-/// and `why` as it wrote them. A finding no verify quoted is left as it is.
+/// and `why` as it wrote them. One of `survived` that no verify quoted gets a
+/// line saying a verify kept it open; any other is left as it is.
 pub(super) fn with_quotes(
     findings: Vec<Finding>,
     quotes: &[(FindingId, JobId, Quote)],
+    survived: &[FindingId],
 ) -> Vec<Finding> {
     findings
         .into_iter()
@@ -67,6 +95,8 @@ pub(super) fn with_quotes(
                     describe::quoted(&quote.line, "    "),
                     describe::quoted(&quote.why, "    "),
                 );
+            } else if survived.contains(&finding.id) {
+                finding.body = format!("{}\n  - A verify kept it open.", finding.body);
             }
             finding
         })
@@ -186,7 +216,7 @@ mod tests {
     #[test]
     fn a_finding_a_verify_kept_open_carries_its_file_line_and_why_verbatim() {
         let quotes = vec![(FindingId(1039), JobId(2545), quote(WHY))];
-        let findings = with_quotes(vec![finding(1039, "The smoke test races.")], &quotes);
+        let findings = with_quotes(vec![finding(1039, "The smoke test races.")], &quotes, &[]);
         let body = &findings[0].body;
         assert!(body.starts_with("The smoke test races.\n"), "{body}");
         assert!(body.contains("Verify job 2545"), "{body}");
@@ -201,7 +231,7 @@ mod tests {
     #[test]
     fn a_finding_no_verify_has_seen_shows_only_its_own_text() {
         let quotes = vec![(FindingId(1039), JobId(2545), quote(WHY))];
-        let findings = with_quotes(vec![finding(8, "Only its text.")], &quotes);
+        let findings = with_quotes(vec![finding(8, "Only its text.")], &quotes, &[]);
         assert_eq!(findings[0].body, "Only its text.");
     }
 

@@ -142,21 +142,10 @@ fn cards(size: (f32, f32)) -> Vec<Pane> {
     all
 }
 
-/// Reports' list, a card on its own.
-fn reports(size: (f32, f32)) -> Pane {
-    let rt = crate::ui::report::tests::list(&Arc::new(Fake::console()), size);
-    Pane {
-        name: "reports",
-        rt,
-        card: "main-card",
-        rule: "main-rule",
-    }
-}
-
-/// A report opened from Reports' list, the second card beside it.
+/// A standing report opened from System's Reports tab, the second card beside it.
 fn report(size: (f32, f32)) -> Pane {
     let mut rt = crate::ui::report::tests::list(&Arc::new(Fake::console()), size);
-    crate::ui::report::tests::open(&mut rt, "reports-week");
+    crate::ui::report::tests::open(&mut rt, "reports-example-yard");
     Pane {
         name: "report",
         rt,
@@ -165,11 +154,10 @@ fn report(size: (f32, f32)) -> Pane {
     }
 }
 
-/// Every card the render tests draw: [`cards`], Reports and an open report. The scroll tests use
-/// [`cards`] alone (Reports' own scroll is tested in `report/tests.rs`, in windows of its own).
+/// Every card the render tests draw: [`cards`] and an open report. The scroll tests use
+/// [`cards`] alone (a report's own scroll is tested in `report/tests.rs`, in windows of its own).
 fn drawn(size: (f32, f32)) -> Vec<Pane> {
     let mut all = cards(size);
-    all.push(reports(size));
     all.push(report(size));
     all
 }
@@ -443,7 +431,7 @@ fn each_header_holds_its_title_and_one_quiet_line_after_it() {
 
 /// Puts the pane's own read back to Loading, or to Failed: what its screen shows until it lands.
 fn unread(pane: &mut Pane, failed: bool) {
-    use crate::ui::{channel, reports, system, thread, ticket, tickets};
+    use crate::ui::{channel, system, thread, ticket, tickets};
     pane.rt.update(|st, _| match st.top_mut() {
         Screen::Channel(c) => {
             c.read = if failed {
@@ -480,13 +468,6 @@ fn unread(pane: &mut Pane, failed: bool) {
                 system::Read::Loading
             }
         }
-        Screen::Reports(r) => {
-            r.read = if failed {
-                reports::Read::Failed
-            } else {
-                reports::Read::Loading
-            }
-        }
         _ => panic!("no pane with a read on top"),
     });
     frames(&mut pane.rt, 3);
@@ -494,10 +475,10 @@ fn unread(pane: &mut Pane, failed: bool) {
 
 /// console-api.md, "A card": a header holds one quiet line at every moment, so while the read is
 /// not in it says "Loading", or that it failed, after the title (channel, thread, Tickets, a
-/// ticket, Reports and System).
+/// ticket and System).
 #[test]
 fn a_header_keeps_one_quiet_line_while_its_read_is_loading_or_has_failed() {
-    let panes: [fn((f32, f32)) -> Pane; 6] = [channel, thread, tickets, ticket, reports, system];
+    let panes: [fn((f32, f32)) -> Pane; 5] = [channel, thread, tickets, ticket, system];
     for make in panes {
         for (failed, words) in [(false, "Loading"), (true, "Could not read it")] {
             let mut pane = make(WIDE);
