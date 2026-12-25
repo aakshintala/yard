@@ -97,6 +97,7 @@ impl LiveJobRunner {
                 check.phase = Some(super::super::CheckPhase::Build);
             }
             check.failed_first = spec.failed_first.clone();
+            check.compare_base = spec.compare_base;
             order.check = Some(check);
             order.slot = spec.slot;
             order.head = spec.head.clone();
@@ -623,8 +624,12 @@ impl LiveJobRunner {
         // so no base run is made for it (D-241-1).
         // Scans alone run on the base all the same: they take seconds, and a
         // repeat on the merge of main is repaired unless main fails it.
+        // A group's check runs on the base too: its failure may go to a fix
+        // with findings and no merge, which must know main's from its own
+        // (D-1736-1).
         let lane = self.lane(key)?;
         if !scans_only
+            && !self.recorded_check_order(key)?.compare_base
             && self
                 .git_for(key)
                 .lacks_base(&lane, &self.config.base_branch)?

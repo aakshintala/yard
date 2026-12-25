@@ -1709,6 +1709,7 @@ mod tests {
             token_limit: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         }
     }
 

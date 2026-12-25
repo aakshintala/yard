@@ -21,6 +21,7 @@ fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) ->
         cache_max_gb: None,
         phase: None,
         failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 
@@ -92,6 +93,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         test_report: None,
         phase: None,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
     assert_eq!(runner.check_order(), order);

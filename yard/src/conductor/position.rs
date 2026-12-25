@@ -318,6 +318,15 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     Position::Run(Step::Fix)
                 }
             }
+            // A group's failed check with no finding open is a check-only
+            // fix: no round, so no limit and no acknowledgement hold it.
+            Step::Fix
+                if facts.open_findings.is_empty()
+                    && facts.fix_owed != Some(ParkReason::CiFailed)
+                    && shape.pipeline.group_failure(facts).is_some() =>
+            {
+                Position::Run(Step::Fix)
+            }
             // A finding the host or a tool caused is no fix either: it waits
             // on the tooling role's repair, then on the verify run again. It
             // parks first: that verify decides whether a spec gap still

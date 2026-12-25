@@ -1396,6 +1396,7 @@ impl LiveJobRunner {
             split: config.check_split.clone(),
             phase: None,
             failed_first: Vec::new(),
+            compare_base: false,
         }
     }
 }

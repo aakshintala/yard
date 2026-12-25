@@ -151,6 +151,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();

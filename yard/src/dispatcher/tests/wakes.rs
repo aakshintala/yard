@@ -204,6 +204,7 @@ fn job_spec() -> JobSpec {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 

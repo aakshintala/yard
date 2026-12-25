@@ -805,6 +805,9 @@ pub struct CheckOrder {
     /// [`JobSpec::failed_first`], passed as `YARD_FAILED_FIRST`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_first: Vec<String>,
+    /// [`JobSpec::compare_base`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compare_base: bool,
 }
 
 impl LiveConfig {

@@ -709,6 +709,7 @@ impl LiveLanes {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         jobs.pick(&spec)
     }

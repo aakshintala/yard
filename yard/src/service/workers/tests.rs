@@ -1671,6 +1671,7 @@ fn a_receipt_comes_only_from_the_review_workers_matching_answer() {
         token_limit: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
     let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();
