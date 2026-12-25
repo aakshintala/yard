@@ -196,8 +196,8 @@ const NO_KEY: &[u8] = b"not-connected";
 /// Refuse to start where a pass could not run: a directory yardd writes
 /// that it cannot, or a brief it cannot read.
 /// Read each App's key once, so a `key_credential` that systemd did not
-/// load stops yardd at startup instead of failing the first pass. The key
-/// is dropped at once: it is read again for each signature. Returns the
+/// load, or that cannot sign, stops yardd at startup instead of failing the
+/// first pass. The key is dropped at once: it is read again for each signature. Returns the
 /// Apps whose key was read: none with no `[github]`.
 pub(super) fn load_keys(config: &Config) -> Result<Vec<String>, String> {
     let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
@@ -227,6 +227,8 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
                 crate::cli::check_perms::CREDENTIALS
             ));
         }
+        crate::ports::github::live::check_key(&key)
+            .map_err(|why| format!("[github.{name}] key {}: {why}", path.display()))?;
         loaded.push(name.to_string());
     }
     Ok(loaded)

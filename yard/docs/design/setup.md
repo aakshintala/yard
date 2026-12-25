@@ -649,7 +649,7 @@ So an install runs with no App and no repo. `[github]` may be left out while `[r
 
 Adding or removing the whole `[github]` table takes a restart: a reload that does either is refused, as one that changes `database` is, says to restart `yardd`, and changes nothing. It says so before any missing-key error, and also when the same edit adds a repo. The start after it reads the file and connects. A change inside an existing table is a reload like any other.
 
-A key that is configured and missing, unreadable or malformed stops `yardd`. `yardd.service` keeps both `LoadCredential=` lines and adds `SetCredential=agents.pem:not-connected` and `SetCredential=reviewer.pem:not-connected`, which systemd uses only when that file is not there, so a configured key that reads `not-connected` is a missing one.
+A `key_credential` that is configured and missing, unreadable or malformed (no PEM RSA private key) stops `yardd` at start and refuses a reload; a `key_path` file is read only when it signs (the table's first row). `yardd.service` keeps both `LoadCredential=` lines and adds `SetCredential=agents.pem:not-connected` and `SetCredential=reviewer.pem:not-connected`, which systemd uses only when that file is not there, so a configured key that reads `not-connected` is a missing one.
 
 ## Rejected
 

@@ -26,7 +26,25 @@ fn yardd_will_not_start_without_a_key_credential_systemd_loaded() {
     assert!(unset.contains("$CREDENTIALS_DIRECTORY is unset"), "{unset}");
     let missing = load_keys_in(&config, Some(&dir)).unwrap_err();
     assert!(missing.contains("[github.agents] key "), "{missing}");
-    std::fs::write(dir.join("agents.pem"), "key").unwrap();
+    // There, and no key to sign with: not PEM, cut short, or not an RSA key.
+    let key = crate::ports::github::live::tests::key_file("start");
+    let pem = std::fs::read_to_string(&*key).unwrap();
+    // The first line and whole lines of base64, so it decodes.
+    let cut: Vec<&str> = pem.lines().take(10).collect();
+    for (text, why) in [
+        ("garbage", "not a PEM file"),
+        (&cut.join("\n"), "not an RSA private key"),
+        (
+            "-----BEGIN PRIVATE KEY-----\nZ2FyYmFnZQ==\n-----END PRIVATE KEY-----\n",
+            "not an RSA private key",
+        ),
+    ] {
+        std::fs::write(dir.join("agents.pem"), text).unwrap();
+        let malformed = load_keys_in(&config, Some(&dir)).unwrap_err();
+        assert!(malformed.contains("[github.agents] key "), "{malformed}");
+        assert!(malformed.contains(why), "{malformed}");
+    }
+    std::fs::write(dir.join("agents.pem"), &pem).unwrap();
     assert_eq!(load_keys_in(&config, Some(&dir)).unwrap(), ["agents"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -66,7 +84,8 @@ fn yardd_needs_a_key_only_where_one_is_configured() {
     let missing = load(&credentials, &dir).unwrap_err();
     assert!(missing.contains("[github.agents] key "), "{missing}");
     // What `yardd.service` gives where the file is not there.
-    std::fs::write(dir.join("agents.pem"), "key").unwrap();
+    let key = crate::ports::github::live::tests::key_file("unconnected");
+    std::fs::copy(&*key, dir.join("agents.pem")).unwrap();
     std::fs::write(dir.join("reviewer.pem"), "not-connected\n").unwrap();
     let missing = load(&credentials, &dir).unwrap_err();
     for said in [
