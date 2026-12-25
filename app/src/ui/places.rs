@@ -92,9 +92,10 @@ pub(super) struct Places {
     under: Option<Under>,
     /// The channel's list an image or a text file was opened over on a wide window, when scrolled up.
     list: Option<channel::Covered>,
-    /// The thread a role's sheet was opened from, by its uid, and where its posts were scrolled up
-    /// to. Apart from `under`: a picture opened from the sheet records its own.
-    behind: Option<(u64, f32)>,
+    /// The threads a role's sheet was opened from, each by its uid, and where its posts were
+    /// scrolled up to: under 900 points one can be under another. Apart from `under`: a picture
+    /// opened from the sheet records its own.
+    behind: Vec<(u64, f32)>,
 }
 
 /// Where the pane under a full-size image was scrolled. The image takes the whole window, so on
@@ -134,36 +135,37 @@ pub(super) fn drop_sheet(st: &mut State) {
 /// Before a role's sheet opens in the place of the thread on top, or over it: keeps where a
 /// thread the owner had scrolled up was, for [`reveal`].
 pub(super) fn conceal(st: &mut State) {
-    st.places.behind = match st.top() {
-        Screen::Thread(t) => thread::keep::offset(t).map(|y| (t.uid(), y)),
-        _ => None,
+    let Screen::Thread(t) = st.top() else {
+        return;
     };
+    let (uid, y) = (t.uid(), thread::keep::offset(t));
+    drop_behind(st, uid);
+    st.places.behind.extend(y.map(|y| (uid, y)));
 }
 
-/// The thread on top is to open at a post of its own, not where it was.
-pub(super) fn drop_behind(st: &mut State) {
-    st.places.behind = None;
+/// Forgets where the thread `uid` was: it is to open at a post of its own.
+pub(super) fn drop_behind(st: &mut State, uid: u64) {
+    st.places.behind.retain(|(u, _)| *u != uid);
 }
 
-/// Once the sheet opened from a thread has closed, however it did, has the thread scrolled to
-/// where it was. Held while the thread is under the sheet. Returns whether anything changed.
+/// Once a sheet opened from a thread has closed, however it did, has the thread scrolled to
+/// where it was. Held while the thread is under another screen. Returns whether anything changed.
 fn reveal(st: &mut State) -> bool {
-    let Some((uid, y)) = st.places.behind else {
-        return false;
-    };
-    let ours = |s: &Screen| matches!(s, Screen::Thread(t) if t.uid() == uid);
-    if !st.open().any(ours) {
-        st.places.behind = None;
-        return false;
-    }
+    let mut behind = std::mem::take(&mut st.places.behind);
+    behind.retain(|(uid, _)| {
+        st.open()
+            .any(|s| matches!(s, Screen::Thread(t) if t.uid() == *uid))
+    });
+    st.places.behind = behind;
     let Screen::Thread(t) = st.top() else {
         return false;
     };
-    if t.uid() != uid {
+    let uid = t.uid();
+    let Some(&(_, y)) = st.places.behind.iter().find(|(u, _)| *u == uid) else {
         return false;
-    }
+    };
     let _ = thread::keep::rewind(t);
-    st.places.behind = None;
+    drop_behind(st, uid);
     st.places.scroll = Some((uid, Some(y)));
     true
 }

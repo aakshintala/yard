@@ -384,9 +384,8 @@ fn under_900_points_the_conversations_row_opens_the_page_and_back_returns_to_the
     }
 }
 
-/// The tab's other rows open their thread in its home, as from the Direct page.
-#[test]
-fn another_row_of_the_threads_tab_opens_its_thread_and_leaves_no_sheet_beside_it() {
+/// The fixtures with a list of threads for flywheel that holds thread 11, a copy of thread 10.
+fn with_another_thread() -> Arc<Fake> {
     let fake = talked();
     let mut list: serde_json::Value = serde_json::from_str(&standing_list()).unwrap();
     list["topics"][0]["id"] = json!(11);
@@ -396,6 +395,13 @@ fn another_row_of_the_threads_tab_opens_its_thread_and_leaves_no_sheet_beside_it
         serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
     body["id"] = json!(11);
     fake.serve("/api/topics/11", body.to_string());
+    fake
+}
+
+/// The tab's other rows open their thread in its home, as from the Direct page.
+#[test]
+fn another_row_of_the_threads_tab_opens_its_thread_and_leaves_no_sheet_beside_it() {
+    let fake = with_another_thread();
     for size in [WIDE, PHONE] {
         let mut rt = at(&fake, size, "channel-general");
         open_thread(&mut rt, 10);
@@ -406,5 +412,44 @@ fn another_row_of_the_threads_tab_opens_its_thread_and_leaves_no_sheet_beside_it
         frames(&mut rt);
         assert_eq!(thread_on_top(&mut rt), Some(11), "{size:?}");
         assert!(has(&rt, "thread-posts"));
+    }
+}
+
+#[test]
+fn a_second_thread_and_its_sheet_leave_the_first_scrolled_where_it_was() {
+    let fake = with_another_thread();
+    for size in [PHONE, NARROW] {
+        for scrolled in [false, true] {
+            let mut rt = at(&fake, size, "channel-general");
+            open_thread(&mut rt, 10);
+            let first = scrolled_with_a_draft(&mut rt);
+            follow(&mut rt, FLYWHEEL);
+            press(&mut rt, "sheet-tab-threads");
+            press(&mut rt, "sheet-thread-11");
+            until(&mut rt, thread_read(11));
+            frames(&mut rt);
+            if scrolled {
+                scrolled_with_a_draft(&mut rt);
+                // Not as far up as the first, so the two places differ.
+                let [x, y, w, h] = rect(&rt, "thread-posts");
+                rt.wheel(x + w / 2.0, y + h / 2.0, -100.0);
+                frames(&mut rt);
+            }
+            let second = posts(&mut rt);
+            follow(&mut rt, "thread-subscriber-5");
+            back(&mut rt);
+            frames(&mut rt);
+            assert_eq!(thread_on_top(&mut rt), Some(11), "{size:?}");
+            // Not asked of a second thread that was scrolled up: it shows its foot here, as it
+            // did before the first thread's place was kept apart from it.
+            if !scrolled {
+                assert_eq!(posts(&mut rt), second, "{size:?}");
+            }
+            back(&mut rt);
+            back(&mut rt);
+            frames(&mut rt);
+            assert_eq!(thread_on_top(&mut rt), Some(10), "{size:?}");
+            assert_eq!(posts(&mut rt), first, "{size:?} {scrolled}");
+        }
     }
 }
