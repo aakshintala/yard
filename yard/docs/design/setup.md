@@ -71,7 +71,7 @@ It also stops, with nothing changed, when it is run as root (the person's own ac
 | 5a | Packages: git, curl, zstd, and python3 for the update helper | Yes | One line per step from here on: `[done]`, or `[already done]` |
 | 5b | The groups, accounts and folders, the chief's included | Yes | |
 | 5c | The programs and briefs, and the tool, into `/usr/local` | Yes | |
-| 5d | `/etc/yard`: `yard.toml` and a copy of it, `yard.toml.good` (section 5), `worker.toml`, `authority.md`, `auto-mode.json`, and the chief's table and charter in `roles.d` | Yes | |
+| 5d | `/etc/yard`: `yard.toml` and a copy of it, `yard.toml.good` (section 5), `worker.toml`, `authority.md`, `auto-mode.json`, the chief's table and charter in `roles.d`, and an empty `repos.d` | Yes | |
 | 5e | The services, started with no repo and no GitHub; then the worker's token and the chief's | Yes | |
 | 5f | The update helper, and its `--check` | Yes | |
 | 5g | The rule that lets the person open the chief (section 2), and the spare file (section 6) | Yes | |
@@ -128,6 +128,7 @@ A script stopped in the middle, by Ctrl-C or a power cut, leaves whole steps and
 | 7. Config | `yard.toml`: database, folders, `[jobs]`, `[service]`, the host, `[console]`, `[models]`, harness tables, alerts | Script, 5d. Model choices: interview, step 3 |
 | | Starter authority file and auto-mode rules, `[roles] authority` and `auto_mode_rules` | Script, 5d |
 | | `/etc/yard/roles.d` | Script, 5d |
+| | `/etc/yard/repos.d`, with the same owner and mode (repo-policy.md section 2) | Script, 5d |
 | | Per-repo keys: base branch, role, checks, required checks, deep paths | Interview, by adding a repo |
 | | `standup_chair` | Interview, by adding a repo, when it brings a second role |
 | | Moving a role out of `yard.toml` | Not needed: a new install starts with `roles.d` |
@@ -313,7 +314,7 @@ A step the person skips is recorded as skipped and listed at the end, with the w
 
 Changes to `yard.toml` go one way. The chief writes a proposed file in `notes/`, and the person runs `sudo yard-setup config <file>`, which shows the difference, asks, checks it and installs it (section 5). Operator settings that `yard set` takes need neither.
 
-A new store starts with launching paused (seen in `yard status` on a fresh store), so no work starts by surprise before step 9. Step 9 is `yard resume --why "the first repo is ready"`, which the chief may run after the person's yes: a role may lift any pause but one the owner set.
+A new store starts with launching paused (seen in `yard status` on a fresh store), so no work starts by surprise before step 9. Step 9 is `yard resume --why "the first repo is ready"`, which the chief may run after the person's yes to `yard repo on` (repo-add.md section 8): a role may lift any pause but one the owner set.
 
 ### Step 3, one family or two
 
@@ -342,7 +343,7 @@ GitHub can also make an App from a prepared form in one click. That would replac
 
 ### Step 8, the first repo
 
-It calls the same commands that add any later repo. How they work is the add-a-repo tickets' matter. Between the two:
+It calls the same commands that add any later repo: `yard repo look`, `add`, `try` and `status`, and `yard-setup tool`, `role` and `login`. How they work, and which of its parts does each row of section 1, is in [repo-add.md](repo-add.md). Between the two:
 
 | | |
 |---|---|
@@ -356,7 +357,9 @@ The chief offers these defaults for each repo, and asks once whether to keep the
 - A review must pass before a merge.
 - The owner approves each merge.
 
-Turning one off loosens a permission, so the chief asks about that one by name and says what is lost. The approval gate and its card are the repo policy tickets' work. If the gate is not built when this is, the chief says so and does not claim it is on.
+Turning one off loosens a permission, so the chief asks about that one by name and says what is lost. What each rule does is in [repo-policy.md](repo-policy.md). If the approval gate is not built when this is, `yard repo on` refuses the rule, and the chief says so and does not claim it is on.
+
+The owner's approval needs a passkey, so a person who skipped step 5 is brought back to it here, or chooses that yard merges by itself. GitHub's merge block, and what to say when GitHub does not offer one, is repo-add.md section 6.
 
 ### Where progress is kept
 
@@ -389,7 +392,7 @@ A shell program, root's, at `/usr/local/sbin/yard-setup`. The person runs it wit
 | `token chief` | A new token for the chief |
 | `report` | Writes the services' state, the last 100 log lines of each, disk space and the helper's state to `/var/lib/yard-setup/report.txt`, which `yard-chief` may read |
 
-`/etc/yard/yard.toml.good` is the last config a running `yardd` accepted: a copy `yard-setup` makes after the script's first start and after each reload that passed. The add-a-repo commands do the same. Both files are `root:yard-clients`, 0640, so the chief can compare them.
+`/etc/yard/yard.toml.good` is the last config a running `yardd` accepted: a copy `yard-setup` makes after the script's first start and after each reload that passed. A repo's own file is not part of it: `yardd` checks it before it is put in force and keeps the one before in `repos.d/previous` (repo-policy.md section 2). Both files are `root:yard-clients`, 0640, so the chief can compare them.
 
 A file the chief proposes is read as data from someone else. `config` opens it without following links, and prints it with control characters made visible, so the difference the person reads is the file that is installed.
 
@@ -623,7 +626,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 4 | The script and `yard-setup base`, `status`, `login`: accounts, config, services, tokens, spare file | `deploy/setup/install.sh`, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. For a Mac, t-1804's tickets |
 | 5 | The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`, `deploy/setup/chief-session`, `deploy/setup/desk/`, `deploy/starter/chief.md` | 4 |
 | 6 | `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
-| 7 | The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`, `deploy/setup/yard-setup`, `deploy/starter/chief.md` | 5, 6; 3 for one App; the add-a-repo tickets for step 8; the t-1727 tickets for a role's own account on Linux |
+| 7 | The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`, `deploy/setup/yard-setup`, `deploy/starter/chief.md` | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
 | 8 | The unattended run on clean Ubuntu, the three failures included; then on a clean Mac | `deploy/setup/test/`, `.github/workflows/` for the parts with no model | 7; t-1804's tickets for the Mac |
 | 9 | Codex hosts the chief | `deploy/setup/chief-session`, `deploy/setup/yard-setup`, section 3 here | 8 |
 | 10 | Fiber | The same | 8 |
@@ -665,3 +668,4 @@ So no repo works, and no App does not. Ticket 2 makes `[github]` optional while 
 - worker.md section 9a: the chief deploys without `sudo`.
 - `AGENTS.md`, the owning docs.
 - When ticket 4 is built: `deploy/INSTALL.md`'s opening, to say the script comes first.
+- repo-add.md, repo-policy.md: what step 8 and step 9 call, and the defaults for a new repo.

@@ -16,7 +16,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 use super::channel::{self, Place};
 use crate::client::works::Change;
 use super::stub::Stub;
-use super::{Device, Screen, State, field, image, mark, needs, open_about};
+use super::{Device, Screen, State, field, image, mark, needs, open_about, system_panel};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
@@ -417,9 +417,11 @@ fn health_dot(health: Option<Health>, k: &Kit) -> El {
 }
 
 /// The header: "Yard" and the health dot after it. Under 900 points "Yard" is the large title
-/// and the Settings gear sits at the top right (console-api.md, "The phone, under 900px", Home
-/// and Settings); from 900 the left column's foot has the gear.
-fn header(home: &Home, phone: bool, k: &Kit) -> El {
+/// and `narrow` is the device it is drawn on, with the "System at a glance" glyph and the Settings
+/// gear at the top right (console-api.md, "The phone, under 900px", Home and Settings); from 900
+/// the left column's foot has both.
+fn header(home: &Home, narrow: Option<&Device>, k: &Kit) -> El {
+    let phone = narrow.is_some();
     let font = match phone {
         true => TextStyle {
             size: k.text_size(28.0),
@@ -438,14 +440,26 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
     if home.down || matches!(home.read, Read::Ready(_)) {
         top = top.child(health_dot(health_of(home), k));
     }
-    let mut top = top.child(el().grow(1.0));
-    if phone {
-        top = top.child(
-            super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
-                .on_press(super::settings::open)
-                .build(k)
-                .key("home-settings"),
-        );
+    if let Some(device) = narrow {
+        // The two glyphs stay together at the right, on a line of their own when the largest text
+        // sizes leave no room beside the title.
+        let glyphs = row()
+            .grow(1.0)
+            .gap(8.0)
+            .center_y()
+            .justify_end()
+            .child(system_panel::control(
+                device.system_panel,
+                system_panel::HOME,
+                k,
+            ))
+            .child(
+                super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
+                    .on_press(super::settings::open)
+                    .build(k)
+                    .key("home-settings"),
+            );
+        top = top.flex_wrap().child(glyphs);
     }
     // The gear's 44 point target is taller than the title's line: its padding comes off the top,
     // so the title stays where it was.
@@ -997,8 +1011,8 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     )
 }
 
-/// Home under 900 points: the large "Yard" with the health dot and the Settings gear, then
-/// Channels, Direct and the "Yard" list, and the floating "+". The bar under it is
+/// Home under 900 points: the large "Yard" with the health dot, the "System at a glance" glyph
+/// and the Settings gear, then Channels, Direct and the "Yard" list, and the floating "+". The bar under it is
 /// [`super::bar`]'s.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let health = health_of(home);
@@ -1008,7 +1022,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         (None, Read::Ready(lists)) => col()
             .w_full()
             .pb(foot)
-            .child(header(home, true, k))
+            .child(header(home, Some(device), k))
             .child(channels(&lists.nav, Some(home.more), k, !device.phone))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
@@ -1016,10 +1030,10 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         (Some(note), _) if health.is_some() => col()
             .w_full()
             .pb(foot)
-            .child(header(home, true, k))
+            .child(header(home, Some(device), k))
             .child(note)
             .child(yard(None, health, k)),
-        (Some(note), _) => col().w_full().child(header(home, true, k)).child(note),
+        (Some(note), _) => col().w_full().child(header(home, Some(device), k)).child(note),
         _ => unreachable!("not_ready covers the other reads"),
     };
     col()
@@ -1079,7 +1093,7 @@ fn search_capsule(k: &Kit) -> El {
 
 /// Home from 900 points: the left column (console-api.md, "The left column"). "Yard" and the
 /// health dot, the search capsule, Inbox with its count, Channels, Direct, the "Yard" rows, and
-/// the Settings gear at the foot. Inbox opens Needs you until Inbox is built.
+/// the Settings gear and the "System at a glance" glyph at the foot. Inbox opens Needs you until Inbox is built.
 pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
@@ -1125,7 +1139,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let column = col()
         .w_full()
         .min_h_frac(1.0)
-        .child(header(home, false, k))
+        .child(header(home, None, k))
         .child(search_capsule(k))
         .children(warning(device, k))
         .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0), k))
@@ -1142,7 +1156,12 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                     .on_press(super::settings::open)
                     .build(k)
                     .key("side-settings"),
-                ),
+                )
+                .child(system_panel::control(
+                    device.system_panel,
+                    system_panel::SIDE,
+                    k,
+                )),
         );
     col()
         .key("home")

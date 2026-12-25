@@ -332,6 +332,12 @@ pub trait HoldLedger: Send + Sync {
     /// free it. Nothing happens when the worker is not connected; the next
     /// sweep asks again.
     fn check_on_worker(&self, _hold: &crate::store::SlotHold) {}
+    /// Those of `keys` that name a job the store has as ended, less any whose
+    /// ticket has a start or a stop under way (worker.md section 5). None when
+    /// it cannot tell.
+    fn ended(&self, _keys: &[String]) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// How often the kept holds are read for one past its deadline or whose

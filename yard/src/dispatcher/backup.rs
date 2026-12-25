@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::{DAY_MS, DispatchError, Dispatcher, said};
+use super::{DispatchError, Dispatcher, said};
 use crate::config::{Config, Service};
 use crate::ports::clock::Clock;
 use crate::service::backup_push;
@@ -187,7 +187,7 @@ impl Dispatcher {
     /// tick never waits for it (t-1092). The schedule runs on the monotonic
     /// clock, read when the attempt ends: `backup_secs` after a backup
     /// written, `backup_retry_secs` after one that failed, however long the
-    /// failing one took. A failure alerts the owner, once a UTC day. The name
+    /// failing one took. A failure alerts the owner, once a day. The name
     /// carries the wall clock, so after the wall clock steps back the new
     /// backup sorts first, and the prune never deletes it.
     pub(super) fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
@@ -300,10 +300,9 @@ impl Dispatcher {
         };
         self.next_backup = Some(ended + Duration::from_secs(wait));
         if let Err(error) = &written {
-            let day = crate::store::format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
-            let key = format!("the store's backup on {}", &day[..10]);
+            let key = format!("the store's backup on {}", self.store.date_of(now));
             let body = format!(
-                "{key} (UTC) failed: {error}. yardd tries again every {} s and alerts once a day.",
+                "{key} failed: {error}. yardd tries again every {} s and alerts once a day.",
                 service.backup_retry_secs
             );
             if let Err(error) = self.store.alert_owner_once(None, &key, &body) {

@@ -297,7 +297,7 @@ fn comment(
                 format!("- blocked on #{issue}, held until that issue closes")
             }
             Hold::Date { until } => {
-                format!("- held until {}", &crate::store::format_at(until)[..10])
+                format!("- held until {}", store.hold_end(until))
             }
             Hold::Sighting => "- held until the next sighting".to_string(),
         });

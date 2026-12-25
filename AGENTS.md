@@ -29,6 +29,8 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Merges of main, check bypasses or lost work in the conductor: `yard/docs/design/conductor-holes.md`.
 - What a ticket or PR must say, and their templates: `yard/docs/design/descriptions.md`.
 - Per-repo settings, checks, build limits, or which brief file is added where: `yard/docs/design/repos.md`.
+- Who changes a repo's tests, review and merge approval, or the owner's yes to a merge (not built): `yard/docs/design/repo-policy.md`.
+- Adding a repo (not built): `yard/docs/design/repo-add.md`.
 - What yard asks of a code host such as GitHub, or the order its code moves to that interface: `yard/docs/design/code-hosts.md`.
 - Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
