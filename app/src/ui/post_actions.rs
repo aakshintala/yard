@@ -465,9 +465,10 @@ fn bar(at: At, k: &Kit) -> El {
     )
 }
 
-/// A reaction chip's height: the kit's Regular button, its default size. Its corners are half of
-/// it, so each chip is a pill as the hover bar's buttons are.
-const CHIP_H: f32 = 24.0;
+/// A radius no chip reaches, so the renderer clamps it to half each chip's own height. The kit's
+/// button grows with the text size, so a fixed radius of half the default height would stop
+/// being half the height at a larger size.
+const PILL: f32 = 999.0;
 
 /// The chips under a post: each emoji and its count, tinted when the owner is among those who
 /// reacted, naming them on hover. A press adds or takes away the owner's. Each is a pill with a
@@ -510,7 +511,7 @@ pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
                 .help(names)
                 .on_press(move |st: &mut State, tx: &mut Tx| react(st, at, emoji.clone(), tx))
                 .build(k)
-                .radius(CHIP_H / 2.0)
+                .radius(PILL)
                 .key(format!("{id}-chip-{i}"))
                 .label(label),
         );

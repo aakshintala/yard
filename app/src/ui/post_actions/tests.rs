@@ -72,6 +72,34 @@ fn radius(rt: &Runtime<State>, key: &str) -> Option<f32> {
         .map(|e| e.radius)
 }
 
+/// The height and the corner radius drawn on the element keyed `key`. The stored radius may be
+/// larger than half the height, which the renderer clamps, so the radius is the clamped one.
+fn pill(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+    let e = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .expect(key);
+    let [_, _, w, h] = e.rect;
+    (h, e.radius.min(w.min(h) / 2.0))
+}
+
+/// The colour rendered at `dx` points across from the middle of the element keyed `key` and `dy`
+/// points down from its top, as `[r, g, b]`.
+fn pixel(rt: &mut Runtime<State>, key: &str, dx: f32, dy: f32) -> [u8; 3] {
+    let screen = rect(rt, "kit-root");
+    let [x, y, w, _] = rect(rt, key);
+    let (pw, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = pw as f32 / screen[2];
+    let px = ((x + w / 2.0 + dx) * scale) as u32;
+    let py = ((y + dy) * scale) as u32;
+    let i = ((py * pw + px) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
 fn keys(rt: &Runtime<State>) -> Vec<String> {
     crate::ui_tests::on_screen(rt)
         .into_iter()
@@ -305,13 +333,59 @@ fn on_the_mac_hovering_a_chip_names_who_reacted() {
 }
 
 #[test]
-fn a_chip_is_a_pill_as_tall_as_the_kit_button_with_its_owners_tint_kept() {
+fn a_chip_is_a_pill_as_tall_as_its_button_at_every_text_size() {
     let fake = Arc::new(Fake::console());
-    let rt = opened(&fake, WIDE, 90);
-    // The owner's "+1" on post 90: a pill, its corners half its 24-point height.
-    let [_, _, _, h] = rect(&rt, "acts-90-chip-0");
-    assert_eq!(h, 24.0);
-    assert_eq!(radius(&rt, "acts-90-chip-0"), Some(12.0));
+    let mut rt = opened(&fake, WIDE, 90);
+    let (h0, _) = pill(&rt, "acts-90-chip-0");
+    // The owner's "+1" on post 90, at the default and at larger text sizes: the kit's button grows
+    // with the text, so its corners must follow its height, not a fixed 24 points.
+    for scale in [1.0, 1.5, 2.0] {
+        rt.set_system_text_scale(scale);
+        frames(&mut rt, 2);
+        let (h, r) = pill(&rt, "acts-90-chip-0");
+        assert_eq!(r, h / 2.0, "at text scale {scale}: height {h}, radius {r}");
+        if scale > 1.0 {
+            assert!(
+                h > h0,
+                "text scale {scale} did not grow the chip: {h} <= {h0}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chip_keeps_the_owners_tint_and_every_chip_has_the_same_hairline_ring() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = general_with(&fake, WIDE, |t| {
+        t["reactions"] = json!([
+            {"emoji": "+1", "by": ["owner"]},
+            {"emoji": "🎉", "by": ["design"]},
+        ]);
+    });
+    frames(&mut rt, 2);
+    let (mine, other) = ("acts-entry-75-chip-0", "acts-entry-75-chip-1");
+    let k = crate::ui::theme::kit(false);
+    // The owner's chip is the kit's neutral button, so its fill is the neutral button's colour.
+    assert_eq!(
+        pixel(&mut rt, mine, 0.0, 3.0),
+        rgb(k.c.bg_button_neutral),
+        "the owner's chip lost its fill"
+    );
+    // Both chips have the same hairline ring, a point inside the edge, and it shows against the fill.
+    let ring = pixel(&mut rt, mine, 0.0, 0.5);
+    assert_eq!(ring, pixel(&mut rt, other, 0.0, 0.5), "the rings differ");
+    assert_ne!(
+        ring,
+        rgb(k.c.bg_button_neutral),
+        "the owner's chip has no ring"
+    );
+}
+
+/// A kit colour as the `[r, g, b]` a render gives, its alpha dropped.
+fn rgb(c: Color) -> [u8; 3] {
+    let h = c.hex();
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).expect("a hex colour");
+    [byte(1), byte(3), byte(5)]
 }
 
 #[test]
@@ -330,9 +404,9 @@ fn on_the_iphone_many_chips_on_an_entry_are_pills_and_wrap_inside_the_row() {
     let mut lines: Vec<f32> = Vec::new();
     for i in 0..emoji.len() {
         let key = format!("acts-entry-75-chip-{i}");
-        let [x, y, w, h] = rect(&rt, &key);
-        assert_eq!(h, 24.0, "{key}");
-        assert_eq!(radius(&rt, &key), Some(12.0), "{key}");
+        let [x, y, w, _] = rect(&rt, &key);
+        let (h, r) = pill(&rt, &key);
+        assert_eq!(r, h / 2.0, "{key}: height {h}, radius {r}");
         assert!(
             x >= rx && x + w <= rx + rw,
             "{key} runs past the post: {x} {w} in {rx} {rw}"
