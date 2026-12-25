@@ -511,6 +511,25 @@ fn a_build_directory_under_the_target_is_cleaned_with_it() {
     assert_eq!(run(&a, &nested), "B", "a linked b's build of the crate");
 }
 
+/// t-2115: the app's live tests make `<target>/yard-live` to hold their lock
+/// before cargo runs there, and cargo writes `CACHEDIR.TAG` only into a
+/// directory it makes itself.
+#[test]
+fn a_build_directory_made_before_cargo_ran_is_cleaned_too() {
+    let root = scratch("made-before-cargo");
+    let (a, b, target) = (root.join("a"), root.join("b"), root.join("target"));
+    let nested = target.join("yard-live");
+    tree(&b, "A", None);
+    tree(&a, "B", None);
+    age(&a.join("src/main.rs"));
+    build(&b, &target);
+    fs::create_dir_all(&nested).unwrap();
+    assert_eq!(run(&b, &nested), "A");
+    assert!(!nested.join("CACHEDIR.TAG").exists());
+    build(&a, &target);
+    assert_eq!(run(&a, &nested), "B", "a linked b's build of the crate");
+}
+
 /// A tree like `tree`, whose binary prints what its workspace library crate
 /// `shared` (same name and version in every tree) says.
 pub(crate) fn shared_tree(dir: &Path, says: &str) {
