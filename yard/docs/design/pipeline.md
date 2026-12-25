@@ -290,7 +290,7 @@ yard job end question --form <file>
 yard job end blocked  --form <file>
 ```
 
-The form is a JSON file whose fields section 3 gives. `yardd` checks it against the node's form and either stores it and answers `recorded`, or refuses with one line per fault ("`changed`: 7 lines, at most 5"). The job corrects the file and runs the command again. The command is refused for any job but the caller's own, and after the first `recorded`.
+The form is a JSON file whose fields section 3 gives. `yardd` checks it against the node's form and either stores it and answers `recorded`, or refuses with one line per fault ("`changed`: 7 lines, at most 5"). The job corrects the file and runs the command again. The command is refused for any job but the caller's own. After the first `recorded`, an identical repeat for the same job, outcome and JSON form (after the same leak scan used when storing it) returns the recorded handoff without another write; a different outcome or form is refused.
 
 When the job's turn ends, the supervisor reads the result:
 

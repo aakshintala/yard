@@ -454,8 +454,8 @@ pub enum JobCommand {
     /// End the job you are running with an outcome and its handoff form, a
     /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
     /// the form against the job's node and stores it, or refuses with one
-    /// line per fault: correct the file and run it again. It runs once per
-    /// job, and only for the lane's own job.
+    /// line per fault: correct the file and run it again. An identical repeat
+    /// is accepted; only the lane's own job can end itself.
     End {
         /// `done`, `question` or `blocked` for an author's job.
         outcome: String,
