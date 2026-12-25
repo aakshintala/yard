@@ -90,6 +90,164 @@ fn the_cost_table_counts_a_session_resumed_once_once_whichever_shape_its_cost_ha
     }
 }
 
+#[test]
+fn resumed_cost_is_attributed_to_each_runs_wake() {
+    let h = harness("");
+    let first = settled_run(
+        &h,
+        Usage {
+            cost_usd: Some(0.10),
+            cost_per_session: Some(true),
+            ..Usage::default()
+        },
+    );
+    let missing = settled_run(
+        &h,
+        Usage {
+            cost_per_session: Some(true),
+            ..Usage::default()
+        },
+    );
+    crate::store::testing::set_resumed(&h.store, missing, first);
+    h.jobs.use_usage(Usage {
+        cost_usd: Some(0.25),
+        cost_per_session: Some(true),
+        ..Usage::default()
+    });
+    let t = ticket(&h.store, "one", &[]).id;
+    let park = h.settled_park(t);
+    crate::store::testing::set_resumed(&h.store, park, missing);
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    let post: f64 = day
+        .cost_by_wake_model
+        .iter()
+        .filter(|((wake, _), _)| wake == "post")
+        .map(|(_, c)| c)
+        .sum();
+    let park: f64 = day
+        .cost_by_wake_model
+        .iter()
+        .filter(|((wake, _), _)| wake.starts_with("park."))
+        .map(|(_, c)| c)
+        .sum();
+    assert!((post - 0.10).abs() < 1e-9);
+    assert!((park - 0.15).abs() < 1e-9);
+    assert_eq!(day.cost_missing, 1);
+    assert!(
+        (day.cost_by_wake_model.values().sum::<f64>() - day.cost_by_kind.values().sum::<f64>())
+            .abs()
+            < 1e-9
+    );
+}
+
+#[test]
+fn helper_model_and_old_rows_are_attributed_without_changing_totals() {
+    let h = harness("");
+    h.jobs.hold(true);
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let h = Harness {
+        store: h.store.with_activation(id, ROLE),
+        ..h
+    };
+    let helper = h.store.new_helper("another-model").unwrap();
+    h.store
+        .finish_helper(
+            helper.id,
+            JobState::Succeeded,
+            "",
+            (
+                Some(10),
+                &Usage {
+                    cost_usd: Some(0.5),
+                    ..Usage::default()
+                },
+            ),
+            None,
+        )
+        .unwrap();
+    h.jobs.use_usage(Usage {
+        cost_usd: Some(0.25),
+        ..Usage::default()
+    });
+    h.jobs.hold(false);
+    h.tick();
+    // A helper counts under its activation's reason, on its own model.
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!(
+        day.cost_by_wake_model
+            .get(&("post".into(), "another-model".into())),
+        Some(&0.5)
+    );
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE activations SET wake_reason = NULL WHERE id = ?1",
+        [id],
+    );
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!(
+        day.cost_by_wake_model
+            .get(&("unknown".into(), "another-model".into())),
+        Some(&0.5)
+    );
+    assert_eq!(day.cost_by_wake_model.values().sum::<f64>(), 0.75);
+    assert_eq!(day.cost_by_kind.values().sum::<f64>(), 0.75);
+    // `--json` gives the same pairs as a list, in the map's order.
+    let pairs: Vec<_> = day
+        .cost_by_wake_model
+        .iter()
+        .map(|((wake, model), cost)| {
+            serde_json::json!({"wake_reason": wake, "model": model, "cost_usd": cost})
+        })
+        .collect();
+    assert_eq!(pairs.len(), 2);
+    let value = serde_json::to_value(&day).unwrap();
+    assert_eq!(value["cost_by_wake_model"], serde_json::Value::from(pairs));
+    let none = crate::store::CostDay {
+        cost_by_wake_model: Default::default(),
+        ..day
+    };
+    let value = serde_json::to_value(&none).unwrap();
+    assert_eq!(value["cost_by_wake_model"], serde_json::json!([]));
+}
+
+#[test]
+fn a_helper_outside_any_activation_is_attributed_to_helper_and_its_model() {
+    let h = harness(
+        "max_tokens_per_day = 100000000\n\n[roles.chief]\nactivations = false\nchief = true\n",
+    );
+    let helper = run_caller_helper(
+        &h.store, &h.config, &h.jobs, "chief", "model-a", "Read.", None, false,
+    )
+    .unwrap();
+    h.store
+        .finish_helper(
+            helper.id,
+            JobState::Succeeded,
+            "",
+            (
+                Some(10),
+                &Usage {
+                    cost_usd: Some(0.5),
+                    ..Usage::default()
+                },
+            ),
+            None,
+        )
+        .unwrap();
+    let [day] = h
+        .store
+        .cost_days(&["chief"], 1)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        day.cost_by_wake_model,
+        [(("helper".to_string(), "model-a".to_string()), 0.5)].into()
+    );
+    assert_eq!(day.cost_by_kind.values().sum::<f64>(), 0.5);
+}
+
 /// A run in the middle of a resume chain that recorded no cost neither
 /// counts as zero nor hides the earlier total: the session is its latest
 /// figure, and the run with none is counted as missing.
@@ -116,6 +274,13 @@ fn the_cost_table_counts_a_resumed_session_once_across_a_run_with_no_cost() {
         let cost = today.cost_usd.unwrap();
         assert!((cost - last).abs() < 1e-9, "{last}: {cost}");
         assert_eq!((today.activations, today.cost_missing), (3, 1));
+        assert!(
+            (today.cost_by_wake_model.values().sum::<f64>()
+                - today.cost_by_kind.values().sum::<f64>())
+            .abs()
+                < 1e-9
+        );
+        assert!(crate::cli::cost_line(&today).contains("cost by wake and model"));
     }
 }
 
