@@ -860,6 +860,7 @@ pub(super) fn command(yard: &Path, dir: &Path) -> Command {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::sync::{Arc, Barrier};
 
     use super::*;
@@ -900,6 +901,54 @@ mod tests {
             .collect();
         assert_eq!(left, ["exit"], "no temp file is left behind");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A cgroup the check's end could not remove is named in its log. The
+    /// end kills every descendant of its process, so it runs in a second
+    /// copy of this test binary, filtered to this test.
+    #[test]
+    fn the_end_of_a_check_logs_a_cgroup_it_could_not_remove() {
+        const ROOT: &str = "YARD_TEST_END_ALL_ROOT";
+        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
+            let dir = root.join("job");
+            let cgroup = CheckCgroup::fake(&root.join("cg"), dir.as_os_str());
+            // A file in it, so it cannot be removed.
+            for made in fs::read_dir(root.join("cg")).unwrap() {
+                fs::write(made.unwrap().path().join("kept"), "").unwrap();
+            }
+            let argv = [
+                "--dir".as_ref(),
+                dir.as_os_str(),
+                "--merge-stderr".as_ref(),
+                "--".as_ref(),
+                "true".as_ref(),
+            ];
+            let args = parse(&argv.map(OsStr::to_os_string)).unwrap();
+            // The command's group, ended and reaped, as `spawn_wait` has it.
+            let mut child = crate::testing::command("true")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            child.wait().unwrap();
+            end_all(&args, child.id(), Duration::ZERO, Some(&cgroup));
+            return;
+        }
+        let root = crate::testing::temp_path("end-all-kept");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("job")).unwrap();
+        fs::create_dir_all(root.join("cg")).unwrap();
+        fs::write(root.join("job/stdout"), "").unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!("{module}::the_end_of_a_check_logs_a_cgroup_it_could_not_remove");
+        let status = crate::testing::command(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(ROOT, &root)
+            .status()
+            .unwrap();
+        let log = fs::read_to_string(root.join("job/stdout")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(status.success(), "{status}");
+        assert!(log.contains("could not remove the cgroups"), "{log:?}");
     }
 
     static SKEW: std::sync::Mutex<Vec<(PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());

@@ -9,6 +9,7 @@
 use std::ffi::{CString, OsStr};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,32 @@ fn own_cgroup() -> Option<PathBuf> {
     let text = fs::read_to_string("/proc/self/cgroup").ok()?;
     let line = text.lines().find_map(|line| line.strip_prefix("0::"))?;
     Some(Path::new(ROOT).join(line.trim_start_matches('/')))
+}
+
+/// Fake cgroup bases by job dir, standing in for this process's own cgroup
+/// in the tests of what a check's end writes.
+#[cfg(test)]
+static FAKES: std::sync::Mutex<Vec<(std::ffi::OsString, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The cgroup the one for the check whose job dir is `dir` is a child of.
+fn base(_dir: &OsStr) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some((_, base)) = FAKES.lock().unwrap().iter().find(|(at, _)| at == _dir) {
+        return Some(base.clone());
+    }
+    own_cgroup()
+}
+
+/// Let this user list and enter the directory again, where a check took
+/// that away: what is below it could not be seen, killed or removed.
+fn open_up(path: &Path) {
+    if let Ok(metadata) = fs::metadata(path) {
+        let mode = metadata.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
+        }
+    }
 }
 
 /// The name of the cgroup for the check whose job dir is `dir`.
@@ -54,8 +81,18 @@ impl CheckCgroup {
 
     /// The cgroup a recovering runner finds for `dir`, if one is left.
     pub(in crate::ports::job_runner) fn find(dir: &OsStr) -> Option<Self> {
-        let path = own_cgroup()?.join(name(dir));
+        let path = base(dir)?.join(name(dir));
         path.is_dir().then_some(Self { path })
+    }
+
+    /// A fake cgroup for `dir` under `base`, which [`Self::find`] then finds
+    /// in this test process.
+    #[cfg(test)]
+    pub(in crate::ports::job_runner) fn fake(base: &Path, dir: &OsStr) -> Self {
+        let mut fakes = FAKES.lock().unwrap();
+        fakes.push((dir.to_os_string(), base.to_path_buf()));
+        drop(fakes);
+        Self::make_under(base, dir).unwrap()
     }
 
     fn make_under(base: &Path, dir: &OsStr) -> Option<Self> {
@@ -95,6 +132,7 @@ impl CheckCgroup {
     /// order they can be removed in.
     fn tree(&self) -> Vec<PathBuf> {
         fn walk(path: &Path, found: &mut Vec<PathBuf>) {
+            open_up(path);
             for entry in fs::read_dir(path).into_iter().flatten().flatten() {
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     walk(&entry.path(), found);
@@ -251,5 +289,33 @@ mod tests {
         assert!(killed, "not killed");
         assert!(note.contains(innermost.to_str().unwrap()), "{note}");
         assert_eq!(cg.kept_note(), None);
+    }
+
+    /// A cgroup the check took the permissions from is still walked: what
+    /// the one below it lists is killed and counted, and it is named.
+    #[test]
+    fn a_kill_sees_into_a_nested_cgroup_made_unreadable() {
+        let root = crate::testing::temp_path("yard-cg-unreadable");
+        fs::create_dir_all(&root).unwrap();
+        let cg = CheckCgroup::make_under(&root, OsStr::new("/jobs/a")).unwrap();
+        let inner = cg.path.join("inner");
+        let innermost = inner.join("innermost");
+        fs::create_dir_all(&innermost).unwrap();
+        let mut child = crate::testing::command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        fs::write(innermost.join("cgroup.procs"), pid.to_string()).unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
+        let left = cg.kill(Duration::from_millis(300));
+        let note = cg.kept_note().unwrap_or_default();
+        let _ = child.kill();
+        let _ = child.wait();
+        open_up(&inner);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(left, vec![pid]);
+        assert!(note.contains(innermost.to_str().unwrap()), "{note}");
     }
 }

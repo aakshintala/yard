@@ -556,3 +556,27 @@ fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
     // Stopping again reads the stopped lock as no supervisor.
     runner.stop(key).unwrap();
 }
+
+/// A runner that ends a dead supervisor's check names the cgroup it could
+/// not remove in the check's log.
+#[test]
+fn a_recovered_check_logs_a_cgroup_it_could_not_remove() {
+    let setup = Setup::new("kept-cgroup");
+    let key = "t-3-check-1-1";
+    let dir = setup.root.join("state").join(key);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("kind"), "check").unwrap();
+    let base = setup.root.join("cg");
+    fs::create_dir_all(&base).unwrap();
+    super::super::CheckCgroup::fake(&base, dir.as_os_str());
+    // A file in it, so it cannot be removed.
+    for made in fs::read_dir(&base).unwrap() {
+        fs::write(made.unwrap().path().join("kept"), "").unwrap();
+    }
+
+    // No supervisor holds the job, as when one died and left no session.
+    setup.runner().end(key, "", "lost", "lost").unwrap();
+
+    let log = fs::read_to_string(dir.join("stdout")).unwrap();
+    assert!(log.contains("could not remove the cgroups"), "{log:?}");
+}
