@@ -30,6 +30,16 @@ fn shows(rt: &mut Runtime<State>, words: &str) {
 }
 
 #[test]
+fn sample_home_starts_its_read_on_launch() {
+    let size = (1200.0, 900.0);
+    let app = super::app(Arc::new(Sample), prefs(), device_for(size));
+    let mut rt = headless(app, size);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, _| assert!(st.attempt > 0, "Home must start its first read on launch"));
+}
+
+#[test]
 fn settings_tickets_a_ticket_a_channel_and_a_thread_open_on_the_sample_data() {
     let size = (1200.0, 900.0);
     let app = super::app(Arc::new(Sample), prefs(), device_for(size));
