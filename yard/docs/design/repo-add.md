@@ -83,7 +83,7 @@ The draft holds what the chief worked out:
 4. each part that is not done, with what that means;
 5. "Turn it on" and "Not yet".
 
-The press sets `on = true` if the draft is still the one shown, else it answers 409 and the chief asks again. "Not yet" leaves everything as it is.
+The press sets `on = true` only if the draft is still the one shown and, read again at that moment, every part that is needed to turn on (section 2) is `done` or `skipped` and this version of yard can carry out each rule. The parts live outside the draft: auto-merge may have been turned on since the card was made. Otherwise the press changes nothing and answers 409, naming what changed or each part not done (a part that cannot be read is not done), the card is withdrawn, and the chief asks again with `yard repo on`. "Not yet" leaves everything as it is.
 
 In setup there may be no console yet, since step 5 of the interview can be skipped. The yes is then given at the terminal (section 5).
 
@@ -98,7 +98,7 @@ In setup there may be no console yet, since step 5 of the interview can be skipp
 | `sudo yard-setup tool <name>` | Installs one tool from the list the release carries, such as `build-essential`, `node`, or `rust` for the lane user | A name not on the list, printing the list. The chief then writes the commands for that tool out, says what they do, and the person decides |
 | `sudo yard-setup role <name>` | Makes the role's account `yard-role-<name>` (t-1727's tickets), shows the charter the chief wrote for it and asks, then runs `yard role add` | A name that is taken; no charter for it in the chief's folder; an answer other than yes |
 | `sudo yard-setup login yard-role-<name> <tool>` | As for the other accounts | As there |
-| `sudo yard-setup repo on <owner/name>` | Shows what the card of section 4 shows and asks. On yes, turns it on as admin | What `yard repo on` refuses; an answer other than yes |
+| `sudo yard-setup repo on <owner/name>` | Shows what the card of section 4 shows and asks. On yes, checks again as a press does (section 4) and turns it on as admin | What `yard repo on` refuses, before the question and again after the yes; a draft changed since it was shown; an answer other than yes |
 | `sudo yard-setup repo rules <owner/name>` | Shows the open proposal's card text and asks. On yes, puts it in force | No open proposal; the proposal is out of date |
 
 The last two are the owner's yes with no passkey: only a person who can use `sudo` on the machine reaches them. They approve rules and never a merge.
