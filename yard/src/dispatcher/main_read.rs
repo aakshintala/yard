@@ -119,16 +119,14 @@ impl Dispatcher {
         }
         let (inside, outside): (Vec<_>, Vec<_>) =
             failed.iter().partition(|check| named.contains(&check.name));
-        let now = self.clock.now().0;
-        let day = crate::store::format_at(Timestamp(now - now.rem_euclid(DAY_MS)));
-        let day = &day[..10];
+        let day = self.store.today().date();
         for check in outside {
             // The news first (console-api.md, "First line"); the first line
             // up to the comma is the key that sends it once a day.
             // The names are cut so the first line stays within 140 bytes; the
             // body holds them whole.
             let key = format!(
-                "The check `{}` failed on main of {} on {day} (UTC)",
+                "The check `{}` failed on main of {} on {day}",
                 cut_name(&check.name, 30),
                 cut_name(repo, 25)
             );

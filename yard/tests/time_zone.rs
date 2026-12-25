@@ -86,10 +86,17 @@ fn times_are_shown_and_typed_in_the_configured_zone() {
         let path = dir.join(name);
         let console = format!("\n[console]\nlisten = \"127.0.0.1:7878\"\ntime_zone = \"{zone}\"\n");
         let text = example.replace("\n# [console]\n", &console);
-        // A role with a charter, so that it has a brief.
-        let role = "[roles]\nauthority = \"authority.md\"\n\n\
-                    [roles.surveyor]\ncharter = \"charter.md\"\n";
-        std::fs::write(&path, format!("{text}\n{role}")).unwrap();
+        // Give the example's surveyor a charter so that it has a brief.
+        let text = text
+            .replace(
+                "# authority = \"authority.md\"",
+                "authority = \"authority.md\"",
+            )
+            .replace(
+                "[roles.surveyor]\n",
+                "[roles.surveyor]\ncharter = \"charter.md\"\n",
+            );
+        std::fs::write(&path, text).unwrap();
         path
     };
     std::fs::create_dir_all(dir.join("briefs")).unwrap();

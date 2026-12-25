@@ -1575,6 +1575,110 @@ fn t941_opening_the_store_resolves_stale_parks_once() {
     assert_eq!(posts(&again), before);
 }
 
+/// What every open of the store looks for, with nothing to find, costs the
+/// same however many parks, threads, posts and answers the store holds
+/// (t-1989).
+#[test]
+fn a_store_opens_clean_at_the_same_cost_when_it_is_larger() {
+    let open = |settled: i64| {
+        let (mut store, _) = store();
+        crate::store::testing::seed_settled_rows(&store, settled);
+        let work = crate::store::testing::count_work(&mut store);
+        // The stale park threads first, then the parks to route.
+        store.route_backfilled().unwrap();
+        let parks = work.taken().1;
+        store.alert_old_records().unwrap();
+        (parks, work.taken().1 - parks)
+    };
+    let (small, large) = (open(100), open(2_000));
+    assert!(
+        large.0 <= small.0 + 1 && large.1 <= small.1 + 1,
+        "(parks, old records) in thousands of steps: {small:?} grew to {large:?}"
+    );
+}
+
+/// A park from before parks had takers gets its taker at the next open, and
+/// the open after that writes nothing.
+#[test]
+fn opening_the_store_routes_a_backfilled_park_once() {
+    let dir = crate::testing::TempDir::new("parks", "t1989-routed");
+    let dir = dir.to_path_buf();
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    let file =
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let read = |store: &Store, root: i64| -> (String, String) {
+        store
+            .conn
+            .query_row(
+                "SELECT addressee, body FROM posts WHERE id = ?1",
+                [root],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    let (id, root, taker) = {
+        let store = Store::open_configured(&file, clock.clone()).unwrap();
+        let id = ticket(&store, "old", &[]).id;
+        park(&store, id, "ci_failed", "red");
+        let taker = store.park_taker("ci_failed", id).unwrap();
+        let body = format!("stopped in build: red\n\n{BACKFILLED}");
+        let root = store.old_park_thread(id, "nobody", &[], &body).unwrap();
+        (id, root, taker)
+    };
+    let routed = (taker, format!("stopped in build: red\n\n{ROUTED}"));
+    assert_ne!(routed.0, "nobody");
+    for _ in 0..2 {
+        let store = Store::open_configured(&file, clock.clone()).unwrap();
+        assert_eq!(read(&store, root), routed);
+        assert_eq!(open_park_roots(&store, id), 1);
+    }
+}
+
+/// The migration lists the park threads an old store left open, and no
+/// settled one or notice, so the next open resolves the stale ones.
+#[test]
+fn the_migration_lists_the_open_park_threads_of_an_old_store() {
+    let (store, _) = store();
+    let closed = ticket(&store, "closed", &[]).id;
+    park(&store, closed, "ci_failed", "red");
+    store.close_ticket(closed).unwrap();
+    stale_root(&store, closed);
+    stale_root(&store, closed);
+    let listed = || -> Vec<i64> {
+        store
+            .conn
+            .prepare("SELECT root FROM open_park_roots ORDER BY root")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let open = listed();
+    assert_eq!(open.len(), 2);
+    store.resolve_topic(open[0], YARDD, Some("done")).unwrap();
+    assert_eq!(listed(), open[1..], "a settled thread leaves the list");
+    // The list as the migration makes it, from the same posts.
+    store
+        .conn
+        .execute("DELETE FROM open_park_roots", [])
+        .unwrap();
+    let (_, sql) = crate::store::MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == "202612251120_hot_reads")
+        .unwrap();
+    let fill = &sql[sql.find("INSERT INTO open_park_roots").unwrap()..];
+    let fill = &fill[..=fill.find(';').unwrap()];
+    store.conn.execute_batch(fill).unwrap();
+    assert_eq!(listed(), open[1..]);
+
+    store.resolve_stale_parks().unwrap();
+    assert_eq!(open_park_roots(&store, closed), 0);
+}
+
 /// A block, edit, hold, mark, note or priority change written after a
 /// questions park leaves it the last record, so `yard answer` finds it.
 #[test]

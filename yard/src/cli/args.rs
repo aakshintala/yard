@@ -1614,7 +1614,7 @@ pub enum ActivationCommand {
         #[arg(long)]
         fixed_hash: Option<String>,
     },
-    /// Per role and UTC day: the activations' tokens, wall time and cost,
+    /// Per role and day in the owner's time zone: the activations' tokens, wall time and cost,
     /// the count of unprompted notes, and the long session's recorded day
     /// beside them.
     Cost {
@@ -1631,7 +1631,7 @@ pub enum ActivationCommand {
         /// replaced or corrected within 7 days, and those the owner replaced.
         #[arg(long)]
         quality: bool,
-        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// With --quality, only this day (`YYYY-MM-DD`), in place of
         /// --days.
         #[arg(long, requires = "quality")]
         day: Option<String>,

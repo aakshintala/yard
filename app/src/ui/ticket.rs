@@ -89,6 +89,15 @@ pub fn open(st: &mut State, id: String) {
     open_as(st, id, false, None);
 }
 
+/// The key of the tab the ticket on top is at: where focus goes when its page is opened from
+/// 900 points, once the read lands.
+pub(super) fn open_tab(st: &State) -> &'static str {
+    match st.top() {
+        Screen::Ticket(t) => t.tab.key(),
+        _ => Tab::Overview.key(),
+    }
+}
+
 /// [`open`], at Runs: the ticket a run's page links to.
 pub fn open_runs(st: &mut State, id: String) {
     tabs::keep(st, &id, Tab::Runs);

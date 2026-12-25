@@ -34,7 +34,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -1545,6 +1545,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
+    set_command_zone(&config)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value
@@ -1563,6 +1564,13 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let mut command = cli.command.clone();
     set_by(&mut command, &direct_name(), true);
     execute(&command, &env, &mut std::io::stdin())
+}
+
+/// Count days in `config`'s zone, for a command that runs in this process.
+fn set_command_zone(config: &Config) -> Result<(), CliError> {
+    let console = config.console.as_ref();
+    crate::store::cards::set_command_zone(console.and_then(|console| console.time_zone.as_deref()))
+        .map_err(CliError::Usage)
 }
 
 /// The repo whose base branch and check a `--direct` command reads: the
