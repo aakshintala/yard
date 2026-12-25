@@ -515,6 +515,72 @@ pub(crate) mod tests {
         refused(&server, "changes github,");
     }
 
+    /// setup.md section 8: a configured key that is missing or malformed
+    /// refuses a reload as it refuses a start. A child process carries
+    /// `$CREDENTIALS_DIRECTORY`, so no other test sees it.
+    #[test]
+    fn a_reload_with_a_key_credential_that_is_no_key_is_refused_and_changes_nothing() {
+        const NAME: &str =
+            "a_reload_with_a_key_credential_that_is_no_key_is_refused_and_changes_nothing";
+        const MARK: &str = "reload-credentials";
+        // hermetic: this test sets it for the child it starts below.
+        let set = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+        let Some(credentials) = set.filter(|dir| dir.join(MARK).exists()) else {
+            let credentials = TempDir::new("reload", "credentials");
+            std::fs::write(credentials.join(MARK), "").unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let out = crate::testing::command(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::{NAME}"), "--nocapture"])
+                .env("CREDENTIALS_DIRECTORY", &*credentials)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        };
+        let dir = TempDir::new("reload", "credential");
+        let keyed = |text: String| {
+            text.replacen(
+                "key_path = \"keys/agents.pem\"",
+                "key_credential = \"agents.pem\"",
+                1,
+            )
+        };
+        let path = write(&dir, keyed);
+        let live = live(&path);
+        let server = server(&live);
+        let before = live.get();
+        assert!(before.github.is_some());
+        write(&dir, |text| {
+            keyed(text).replacen("alert_after_minutes = 30", "alert_after_minutes = 7", 1)
+        });
+        let key = credentials.join("agents.pem");
+        for (held, why) in [
+            ("garbage", "not a PEM file"),
+            ("not-connected\n", "the key file is missing"),
+        ] {
+            std::fs::write(&key, held).unwrap();
+            match reload(&server) {
+                Response::Error(error) => {
+                    assert!(error.contains("[github.agents]"), "{error}");
+                    assert!(error.contains(why), "{error}");
+                }
+                Response::Ok(output) => panic!("reloaded: {}", output.text),
+            }
+            assert!(Arc::ptr_eq(&before, &live.get()));
+        }
+        assert!(reloads(&live).is_empty());
+        // With the key there, the same file is taken.
+        let pem = crate::ports::github::live::tests::key_file("reload-credential");
+        std::fs::copy(&*pem, &key).unwrap();
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(live.get().waits.alert_after_minutes, 7);
+    }
+
     #[test]
     fn a_time_zone_the_system_lacks_is_refused_and_a_changed_one_needs_a_restart() {
         let dir = TempDir::new("reload", "zone");
