@@ -15,6 +15,30 @@ use crate::ui_tests::{
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_answer_link_shows_a_notice() {
+    let fake = Arc::new(Fake::console());
+    let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+    system["recorded_answers"][0]["text"] = json!("[Answer link](javascript:bad)");
+    fake.serve("/api/system", system.to_string());
+    let mut rt = opened(&fake);
+    assert_eq!(
+        rt.accessibility_action_by_role(
+            "link",
+            "Answer link",
+            rune::rune_a11y::Action::Click,
+            None
+        ),
+        Ok(true)
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+        Some("Couldn't open the link.")
+    );
+}
+
 fn section(st: &State) -> Option<&Section> {
     match st.top() {
         Screen::Section(s) if s.kind == Kind::Answers => Some(s),

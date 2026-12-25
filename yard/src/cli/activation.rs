@@ -48,6 +48,15 @@ pub fn cost_line(day: &crate::store::CostDay) -> String {
             .collect::<Vec<_>>()
             .join(", "),
     };
+    let wake_models = if day.cost_by_wake_model.is_empty() {
+        "-".to_string()
+    } else {
+        day.cost_by_wake_model
+            .iter()
+            .map(|((wake, model), cost)| format!("{wake} / {model} ${cost:.2}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let by_session = match day.compactions_by_session.as_slice() {
         [] => String::new(),
         each => format!(
@@ -75,6 +84,7 @@ pub fn cost_line(day: &crate::store::CostDay) -> String {
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
          compactions {} in {} sessions{by_session}\tlate wakes {late}\tcost by kind {kinds}\t\
+         cost by wake and model {wake_models}\t\
          park to answer median {park}\t\
          improve runs {} tokens, stand-up {} tokens\t\
          long session: {session}",

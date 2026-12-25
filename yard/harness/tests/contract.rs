@@ -1,16 +1,15 @@
 //! Contract tests: recorded Claude Code 2.1.337 streams and the result the
 //! parser must give, then the shared suite every driver listed in it must
-//! pass on its own recordings (Claude Code and Cursor). No test starts a
+//! pass on its own recordings (Claude Code and Grok Build). No test starts a
 //! model.
 //!
 //! `limit` is not a real recording: no limit message was available to
 //! record. It is `clean-end` with its result line edited to the error a
 //! usage limit gives (`is_error` true, the limit text). The others are real
-//! recordings made with `scripts/record.sh`. `cursor-limit` is not a real
-//! recording either, for the same reason: it is `cursor-plain-answer` with
-//! its thinking and answer lines dropped and its result line edited to an
-//! error with a usage limit's text and no usage. The other `cursor-*`
-//! streams are described in `cursor.rs`.
+//! recordings made with `scripts/record.sh`. `grok-limit` is not a real
+//! recording either, for the same reason: it is `grok-plain-answer` with
+//! everything after its first line replaced by an `error` record with a usage
+//! limit's text. The other `grok-*` streams are described in `grok.rs`.
 
 #[path = "../../src/testing/hermetic.rs"]
 mod hermetic;
@@ -164,8 +163,12 @@ fn replay_as(
             events.extend(parser.flush());
             (parser.finish(clean_exit, stderr, launched), events)
         }
-        Driver::Cursor => {
-            let mut parser = harness::cursor::Parser::new();
+        Driver::Grok => {
+            // The id the run was started with is in its recorded argv.
+            let argv = std::fs::read_to_string(dir.join(format!("{name}.argv"))).unwrap();
+            let mut words = argv.split_whitespace();
+            words.find(|w| *w == "--session-id" || *w == "--resume");
+            let mut parser = harness::grok::Parser::new(words.next());
             let mut events: Vec<Event> = stdout.lines().flat_map(|l| parser.line(l)).collect();
             events.extend(parser.flush());
             (parser.finish(clean_exit, stderr, launched), events)
@@ -196,12 +199,12 @@ const DRIVERS: [Recordings; 2] = [
         cut_short: "cut-short",
     },
     Recordings {
-        driver: Driver::Cursor,
-        clean_end: "cursor-plain-answer",
-        resumed: "cursor-resume-answer",
-        harness_error: "cursor-error-bad-model",
-        limit: "cursor-limit",
-        cut_short: "cursor-cancel-mid-tool",
+        driver: Driver::Grok,
+        clean_end: "grok-plain-answer",
+        resumed: "grok-resume-answer",
+        harness_error: "grok-error-bad-model",
+        limit: "grok-limit",
+        cut_short: "grok-cancel-mid-tool",
     },
 ];
 

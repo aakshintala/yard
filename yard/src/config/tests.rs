@@ -1339,6 +1339,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         park_clean_after: Default::default(),
         fix_cancel_after_secs: 60,
         fix_cancel_max_fraction: crate::config::Fraction(0.5),
+        share_milestones: vec![],
+        share_percent: 0,
         host_for_label: Default::default(),
         mac_checks: Vec::new(),
     };

@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part) and steps 5a to 5c of `yard-setup base` (`deploy/setup/yard-setup`). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -98,6 +98,7 @@ It is safe, and it is the first thing to try after a broken install. Each step l
 
 - An account, group or folder that is right is left. One that exists with another owner or mode stops the script, which names it: it may be someone else's.
 - `/etc/yard/*` is never overwritten. A missing file is written.
+- The accounts `yard`, `yard-lane` and `yard-worker` get the git identity `yard` (`user.name`) and `yard@localhost` (`user.email`), set as each account and only where unset. A value already there is kept.
 - A token whose file is there and which `yard token list` shows as live is left.
 - Missing or damaged programs are put back from the release that is installed. When this script's release is newer and `yardd` answers, the script says which build runs, asks, and starts the upgrade through the update helper, so there is an undo. It never writes a newer build over a yard that is down: that is a repair, and section 6's.
 - A login that passes its check is not asked for again.
@@ -284,7 +285,7 @@ Three things, and one that follows from the account:
 | Codex (0.179.0) | `codex login --device-auth`. Check: `codex login status`, exit 0. Help. In a file with `cli_auth_credentials_store = "file"`, UNVERIFIED | `codex "<prompt>"`. Help | `codex resume <id>`, or `--last`. Help | Linux, Mac. The id is read after the first start |
 | Fiber (1.0.0) | `fiber login <name> --device`. Check: `fiber doctor`. Help | None: `fiber` takes no prompt. `fiber ask "<prompt>"`, then `fiber resume <id>`. Help | `fiber resume <id>`, `fiber continue`. Help | Linux, Mac |
 | Pi (1.11.0) | `pi auth login <provider>`; kept in `~/.pi/agent/auth.json`. Check: none found. UNVERIFIED | `pi --session-id <id> "<prompt>"`. UNVERIFIED | The same `--session-id`. UNVERIFIED | Linux, Mac. It has no permission questions at all, so only the account limits it. The person is told before picking it |
-| Cursor | `cursor-agent login` with `NO_OPEN_BROWSER`; or `CURSOR_API_KEY`. Check: none tried. Help | `cursor-agent "<prompt>"`. Help | `cursor-agent --resume <id>`, `--continue`. Help | Linux, Mac (UNVERIFIED on ARM Linux) |
+| Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED |
 | Muse | A device code, by a third party's page only; Meta's pages we read do not give it. UNVERIFIED | None documented: `muse` opens its screen. `muse exec` with the prompt, then a resume. UNVERIFIED | `muse resume <id>`. UNVERIFIED | Linux, Mac. No login without a Keychain is known on a Mac |
 | Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED | `agy -i "<prompt>"`, from a third party's page. UNVERIFIED | `agy --conversation <id>`. UNVERIFIED | Linux, Mac. A service account has no keyring, so a subscription login may not hold |
 
@@ -637,7 +638,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 9 | Codex hosts the chief | `deploy/setup/chief-session`, `deploy/setup/yard-setup`, section 3 here | 8 |
 | 10 | Fiber | The same | 8 |
 | 11 | Pi | The same | 8 |
-| 12 | Cursor | The same | 8 |
+| 12 | Grok Build | The same | 8 |
 | 13 | Muse | The same | 8 |
 | 14 | Antigravity | The same | 8 |
 

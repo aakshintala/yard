@@ -44,6 +44,17 @@ fn a_reply_of_files_alone_sends_with_blank_text() {
     assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn picker_failure_is_a_plain_notice() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    crate::ui::phone_box::tests::pick_file(&mut rt);
+    rt.core_mut().refuse_file_dialog("missing native-file-dialog feature");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(), Some("Couldn't open the file picker."));
+}
+
 #[test]
 fn a_picked_file_shows_its_upload_s_progress_on_its_chip() {
     let fake = Arc::new(Fake::console());

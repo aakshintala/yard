@@ -1,0 +1,15 @@
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","todo_write","spawn_subagent","search_tool","use_tool","send_feedback","write","exit_plan_mode","ask_user_question","web_search","image_gen","image_edit","image_to_video","reference_to_video","web_fetch","Delete","glob"],"commands":[]}
+{"type":"thought","data":"The"}
+{"type":"thought","data":" user"}
+{"type":"thought","data":" wants"}
+{"type":"thought","data":" me"}
+{"type":"thought","data":" to"}
+{"type":"thought","data":" calculat"}
+{"type":"thought","data":"e 17 * 23 and reply with only the number before the status line.\n\n17 * 23 = 391."}
+{"type":"text","data":"391"}
+{"type":"text","data":"\n"}
+{"type":"text","data":"STATUS"}
+{"type":"text","data":":"}
+{"type":"text","data":" DONE"}
+{"type":"usage","usage":{"input_tokens":11381,"output_tokens":108,"cache_read_input_tokens":7808,"cache_creation_input_tokens":0,"reasoning_tokens":103}}
+{"type":"end","stopReason":"end_turn","sessionId":"27f008e1-ede0-4f40-b914-a4bfe4c30ea7","requestId":"dcde34d5-3f6e-44ab-be08-3de2ddd87c29","cwd":"/tmp/w","usage":{"input_tokens":11381,"cache_read_input_tokens":7808,"cache_creation_input_tokens":0,"output_tokens":108,"reasoning_tokens":103,"total_tokens":19297},"num_turns":1,"modelUsage":{"grok-4.7":{"inputTokens":11381,"outputTokens":108,"cacheReadInputTokens":7808,"cacheCreationInputTokens":0,"modelCalls":1}}}
