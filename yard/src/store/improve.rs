@@ -1027,6 +1027,20 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_reply_to_all_in_the_roles_own_thread_is_the_owners_words() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        activation(&store, "post:1", (now - DAY_MS, now - DAY_MS), "settled");
+        let root = post(&store, (ROLE, "owner", "post"), now - 2000, "Status.");
+        let reply = post(&store, ("owner", "all", "post"), now - 1000, "Say why.");
+        set(&store, reply, "reply_to", root.into());
+        set(&store, reply, "topic", root.into());
+        let period = store.improve_period(ROLE).unwrap();
+        let owner = store.improve_owner(ROLE, &period).unwrap();
+        assert_eq!(owner.len(), 1, "{owner:?}");
+    }
+
+    #[test]
     fn two_owner_notes_with_the_same_text_both_appear() {
         let (store, _) = store(24);
         let now = 10 * DAY_MS;
