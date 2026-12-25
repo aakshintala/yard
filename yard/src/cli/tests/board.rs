@@ -2110,3 +2110,155 @@ fn the_owners_edit_and_a_yardd_post_with_a_bare_number_are_not_refused() {
     ]);
     assert!(posted.is_ok(), "yardd's post was refused: {posted:?}");
 }
+
+/// `read --topic --after <n>` prints only the posts above `n`, the root
+/// left out unless it is above, `seen:` still the newest post, and `--json`
+/// gives `root` as null and `replies` as the posts above.
+#[test]
+fn read_topic_after_shows_only_the_posts_above_it() {
+    let world = World::new("topic-after");
+    let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat()).unwrap().text;
+    // Another thread first: its id is below the root's, so it is only a
+    // number to compare with.
+    let other = post(&[
+        "--from",
+        "owner",
+        "--to",
+        "flywheel",
+        "--kind",
+        "post",
+        "--text",
+        "elsewhere",
+    ]);
+    let root = post(&[
+        "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "a",
+    ]);
+    let first = post(&[
+        "--from",
+        "owner",
+        "--kind",
+        "post",
+        "--reply-to",
+        &root,
+        "--text",
+        "b",
+    ]);
+    let second = post(&[
+        "--from",
+        "owner",
+        "--kind",
+        "post",
+        "--reply-to",
+        &root,
+        "--text",
+        "c",
+    ]);
+    let id = |text: &str| text.parse::<i64>().unwrap();
+    let seen = id(&second);
+    let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+    let plain = world.yard(&["read", "--topic", &root]).unwrap();
+    let plain_lines = lines(&plain.text);
+    let topic_line = plain_lines[0].clone();
+    let second_line = plain_lines[3].clone();
+
+    // Some newer: the root and the first reply are left out.
+    let some = world
+        .yard(&["read", "--topic", &root, "--after", &first])
+        .unwrap();
+    assert_eq!(
+        lines(&some.text),
+        [topic_line.clone(), second_line, format!("seen: {seen}")],
+        "{}",
+        some.text
+    );
+    assert_eq!(some.value["root"], Value::Null);
+    assert_eq!(some.value["replies"].as_array().unwrap().len(), 1);
+    assert_eq!(some.value["replies"][0]["id"], json!(id(&second)));
+    assert_eq!(some.value["seen"], json!(seen));
+    assert_eq!(some.value["open"], json!(true));
+
+    // None newer: the topic line and `seen:` only, and `--json` has no replies.
+    let none = world
+        .yard(&["read", "--topic", &root, "--after", &second])
+        .unwrap();
+    assert_eq!(
+        lines(&none.text),
+        [topic_line.clone(), format!("seen: {seen}")]
+    );
+    assert_eq!(none.value["root"], Value::Null);
+    assert_eq!(none.value["replies"], json!([]));
+    assert_eq!(none.value["seen"], json!(seen));
+
+    // `--after 0` is the whole thread, as without it.
+    let all = world
+        .yard(&["read", "--topic", &root, "--after", "0"])
+        .unwrap();
+    assert_eq!(all.text, plain.text);
+    assert_eq!(all.value, plain.value);
+    assert_eq!(all.value["root"]["id"], json!(id(&root)));
+    assert_eq!(all.value["replies"].as_array().unwrap().len(), 2);
+
+    // A post of another thread is only a number: a smaller one leaves
+    // the whole thread, the root included.
+    let other_cut = world
+        .yard(&["read", "--topic", &root, "--after", &other])
+        .unwrap();
+    assert_eq!(other_cut.text, plain.text);
+    assert_eq!(other_cut.value, plain.value);
+    // A number that names no post is the same.
+    let missing = world
+        .yard(&["read", "--topic", &root, "--after", "P-999999"])
+        .unwrap();
+    assert_eq!(missing.text, format!("{topic_line}\nseen: {seen}"));
+}
+
+/// `--after` with `--topic` and `--decisions` is refused, both through the
+/// command line and in dispatch, where the socket's copy of the command
+/// skips clap's conflicts.
+#[test]
+fn read_topic_after_with_decisions_is_refused() {
+    let world = World::new("topic-after-decisions");
+    let root = world
+        .yard(&[
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "a",
+        ])
+        .unwrap()
+        .text;
+    let bad = [
+        "yard",
+        "--config",
+        "unused.toml",
+        "read",
+        "--topic",
+        &root,
+        "--decisions",
+        "--after",
+        "0",
+    ];
+    let message = Cli::try_parse_from(bad).err().unwrap().to_string();
+    assert!(message.contains("--after"), "{message}");
+
+    let args = [
+        "yard",
+        "--config",
+        "unused.toml",
+        "read",
+        "--topic",
+        &root,
+        "--decisions",
+    ];
+    let mut cli = Cli::try_parse_from(args).unwrap();
+    let Command::Read(ReadArgs { after, .. }) = &mut cli.command else {
+        panic!("not a read");
+    };
+    *after = Some(0);
+    let env = Env {
+        store: &world.store,
+        config: &world.config,
+        github: &world.github,
+        jobs: &world.jobs,
+        git: &world.git,
+    };
+    let refused = execute(&cli.command, &env, &mut "".as_bytes());
+    assert!(matches!(refused, Err(CliError::Usage(_))), "{refused:?}");
+}
