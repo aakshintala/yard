@@ -448,20 +448,35 @@ fn a_host_alert_names_the_role_by_its_display_name_only_to_the_owner() {
 }
 
 /// A host's alert names the host, though the redactor masks its name for
-/// GitHub, on the role's alert and on the owner's card.
+/// GitHub, on the role's alert and on the owner's card. A Tailscale name is
+/// masked by its suffix as well as by being configured.
 #[test]
 fn a_dead_host_is_named_in_the_roles_alert_and_the_owners() {
+    for host in ["lane-host", "lane-host.example.ts.net"] {
+        dead_host_is_named(host);
+    }
+}
+
+fn dead_host_is_named(host: &str) {
     use crate::ports::github::redact::Known;
     use crate::service::hosts::alert_down;
     let dir = temp_dir("host-alert-named");
     let shared = Shared::new(1);
-    let config = yard_config(&dir, "127.0.0.1:1");
+    let text = yard_text(&dir, "127.0.0.1:1").replacen(
+        "[hosts.lane-host]",
+        &format!("[hosts.{host:?}]"),
+        1,
+    );
+    let config = Config::parse(&text, &dir).unwrap();
     let clock = Arc::new(FakeClock::new(SystemClock.now()));
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(crate::store::testing::routing())
-        .with_redactor(Known::new(vec![], None, vec!["lane-host".to_string()]));
-    place_ticket_on(&store, "lane-host");
+        .with_redactor(Known::new(vec![], None, vec![host.to_string()]));
+    // What goes to GitHub still masks it.
+    let port = Known::new(vec![], None, vec![host.to_string()]);
+    assert_eq!(port.redact(host, &[], &|_| false), "[host]");
+    place_ticket_on(&store, host);
     store.waiter_opened("switchyard", None).unwrap();
     let down = shared.workers.started() + config.service.host_alert_secs as i64 * 1000;
     alert_down(&store, &config, &shared, down);
@@ -481,7 +496,7 @@ fn a_dead_host_is_named_in_the_roles_alert_and_the_owners() {
     for post in [alert, card] {
         assert!(
             post.body
-                .starts_with("Lane-host has been unreachable since "),
+                .starts_with(&format!("L{} has been unreachable since ", &host[1..])),
             "{}",
             post.body
         );
