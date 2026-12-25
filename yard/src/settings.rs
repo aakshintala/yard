@@ -889,7 +889,7 @@ pub fn set(
         }
         None => None,
     };
-    store.set_setting(name, value.as_deref(), by, why, |rows| {
+    store.set_setting_with_chief(name, value.as_deref(), by, why, file.chief(), |rows| {
         let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
         merged(file, &used)
             .map(|_| ())
@@ -2283,6 +2283,47 @@ mod tests {
 
     fn file_with_pool() -> Config {
         file(POOL)
+    }
+
+    #[test]
+    fn chief_values_are_held_from_all_roles_and_preserve_events() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.roles
+            .as_mut()
+            .unwrap()
+            .get_mut("flywheel")
+            .unwrap()
+            .chief = true;
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let rows = store.settings().unwrap();
+        let events = store.setting_events().unwrap();
+        for actor in ["flywheel", "another-role"] {
+            for value in [Some("30"), None] {
+                let why = refusal(set(&file, &store, "waits.ci_minutes", value, actor, "w"));
+                assert!(why.contains("set by flywheel"), "{why}");
+                assert_eq!(store.settings().unwrap(), rows);
+                assert_eq!(store.setting_events().unwrap().len(), events.len());
+            }
+        }
+        set(&file, &store, "waits.ci_minutes", None, ADMIN, "w").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "another-role",
+            "w",
+        )
+        .unwrap();
     }
 
     #[test]
