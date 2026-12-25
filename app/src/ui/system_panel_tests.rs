@@ -453,16 +453,24 @@ fn an_answer_to_an_earlier_opening_is_dropped() {
     let fake = console(SYSTEM);
     let mut rt = home_on(&fake, WIDE);
     fake.hold_next_read("/api/system", PAUSED);
+    let asked = |fake: &Fake| {
+        let asked = fake.asked();
+        asked.iter().filter(|u| u.ends_with("/api/system")).count()
+    };
+    let before = asked(&fake);
     tap(&mut rt, "side-glance");
+    // The first opening's read is the one held: it is out before the second is made.
+    let watch = fake.clone();
+    until(&mut rt, move |_| asked(&watch) > before);
     settle(&mut rt);
     press(&mut rt, Key::Escape);
     open(&mut rt, "side-glance");
     assert!(says(&rt, "running"));
+    let ran = read(&mut rt, |st| st.ran);
     fake.release_next_read();
-    for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        rt.frame(1.0 / 60.0);
-    }
+    // The held answer has been taken in, so what is drawn next is what it left.
+    until(&mut rt, move |st| st.ran > ran);
+    settle(&mut rt);
     assert!(says(&rt, "running") && !says(&rt, "paused"));
 }
 
