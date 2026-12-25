@@ -22,7 +22,7 @@ Words used here:
 | Rented host | A lane host whose machine a service runs. Its `[hosts.<name>]` has a `rented` table (section 5) |
 | Machine | The service's object behind a rented host, with the service's own id |
 | Asleep | Stopped because yard wanted it stopped. The disk is kept |
-| Deadline | A time after which the service stops the machine by itself, unless yard moves it later |
+| Deadline | A time after which the service stops the machine by itself, whatever is running on it or connected to it, unless yard moves it later |
 | The yes | The person's answer to the `spend` question for one machine |
 | Adapter | The code that implements the operations for one service |
 
@@ -64,13 +64,13 @@ A service is a port, `Rental`, in `src/ports/rental/`, with one adapter per serv
 | `set_deadline` | Id, a time | The deadline now in force | `Refused`, `Gone`, `NoAnswer` | The same time sent twice gives the same deadline |
 | `delete` | Id, the id again as confirmation | `deleting` or `gone` | `Refused`, `Gone`, `NoAnswer` | `Gone` is success. Yard reads until the machine is gone. An id is never used twice |
 | `read` | Id | State, deadline, size, when it last started, and why it stopped where the service says | `Gone`, `NoAnswer` | It only reads |
-| `cost` | Id, a month | Seconds run and dollars, each absent when the service has no such figure | `NoAnswer` | It only reads |
-| `price` | Size | Dollars an hour running, dollars a month stopped, the plan it needs, and whether the service said so or the adapter's own dated table did | `NoAnswer` | It only reads |
+| `cost` | Id, a month | Dollars, absent when the service has no such figure | `NoAnswer` | It only reads |
+| `price` | Size | Dollars for an hour of running at that size as the service states it now, absent when it states none; dollars a month stopped; the plan it needs | `NoAnswer` | It only reads |
 | `run` | Id, a command, a user, bytes for its standard input, a time limit | Exit status and output | `Refused`, `Gone`, `NoAnswer` | Yard runs only setup steps this way, and each step checks whether it is already done (below) |
 
 States are `starting`, `up`, `stopping`, `stopped`, `deleting`, `failed` and `unknown`. A state the adapter does not know is `unknown`, never a guess.
 
-An adapter also states fixed facts: how many days a stopped disk is kept, how far ahead a deadline may be, and its size names.
+An adapter also states fixed facts: how many days a stopped disk is kept, how far ahead a deadline may be, its size names, and how many times the base rate each size costs where the service prices that way. How long a machine ran is yard's own clock: no running time is taken from a service, whose seconds may be weighted by size.
 
 **Two machines.** The random key guards against a second machine only as long as the service remembers it, 24 hours on boat.dev. After that the label is the guard. If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person to have it deleted. It never deletes one by itself.
 
@@ -232,7 +232,7 @@ A smaller limit or size needs no yes. Stopping never needs one. Deleting always 
 
 ### The count
 
-- Yard counts each machine's cost itself, for the calendar month in UTC: seconds it was up at the price in the yes, plus each charge per start, plus storage for the whole month where the service charges for a stopped disk. It counts from the send of `start` to the read of `stopped`, so an error is on the high side.
+- Yard counts each machine's cost itself, for the calendar month in UTC: seconds it was up at the price in the yes, or at the price read where that is higher, plus each charge per start, plus storage for the whole month where the service charges for a stopped disk. It counts from the send of `make` or `start`, the time in its `machine_ops` row, to the read of `stopped`. A lost answer counts the same, and only a `Refused` call counts nothing, so an error is on the high side.
 - Storage for the rest of the month and one keep-the-disk wake are set aside from the limit first.
 - At each start, each stop and every hour between, yard reads `cost`. The higher of the two figures counts. When they differ by more than a tenth and more than $1, the person is told once.
 - The limit is on use at the listed price. A plan paid by the month is stated beside it and not added, since its price buys the same use. `yard host rent` refuses a limit below the plan's price, because the plan alone would cost more than the limit says.
@@ -244,9 +244,14 @@ A smaller limit or size needs no yes. Stopping never needs one. Deleting always 
 3. **The tickets wait** with the reason `host_spend`. One that has not started may go to another host. One that has started waits, because its worktree is there; a role can move it by the existing rules.
 4. **The person is told once** a month per machine: what was spent, which tickets wait, and that a new yes with a higher limit goes on at once. Otherwise yard goes on by itself on the first of the next month.
 
-**A price or state that cannot be read starts nothing.** If the price read is higher than the yes, the machine takes no new ticket, stops when its jobs end, and yard asks for a new yes. If only `cost` fails while the machine runs, yard's own count holds the limit until the next stop.
+**A price or state that cannot be read starts nothing.** Yard reads `price` before every `make` and `start`, and before every move of the deadline. It takes only what the service states now: nothing worked out from past cost, which would average an old rate with a new one, and no number of its own in place of a missing one.
 
-boat.dev has no documented way to read a price, only the cost and seconds of a machine that has run. So its adapter takes the price as read from that figure, dollars over seconds. The first start has no such figure: there the adapter's dated table stands in, the person has just agreed to its number, and the first deadline is one hour. Yard checks the real figure before it moves that deadline, and a machine whose figure is missing or higher is stopped.
+- With no price read, yard sends no `make` and no `start`, and the tickets wait with `host_spend`. If that holds back a wake that keeps a disk, the person is told the day the disk goes.
+- A price that cannot be read while the machine is up leaves the deadline where it is. Unless a read succeeds first, yard stops the jobs and then the machine before that time, as at the limit.
+- A price higher than the yes stops the jobs and then the machine at once, the same way, and yard asks for a new yes.
+- If only `cost` fails while the machine runs, yard's own count holds the limit until the next stop.
+
+On boat.dev the price is `overagePrices.vmHourDollars` of [`GET /limits`](https://docs.boat.dev/api/reference/account/get-boat-limits), the dollars for an hour of a `default` machine, times the size's multiplier: 0.5 `small`, 1 `default`, 2 `large`, 50/9 `xlarge`. A machine also reports its multiplier as `billingMultiplier`, and a higher one than the adapter's counts as a higher price. The `seconds` of a usage answer already carry the multiplier (a `large` machine that ran ten minutes reads 1200), so dollars over seconds is never a price. An account whose answer has no `vmHourDollars` cannot rent.
 
 ### A machine nobody remembers
 
@@ -258,7 +263,7 @@ Five things end it, each without the ones above it:
 4. A rented host that leaves the config, or a labelled machine yard has no row for, is stopped and the person is asked whether to delete it. Yard lists the label at its start and once a day.
 5. A machine that ran no ticket for 30 days: the person is asked once whether to delete it, with what keeping it costs each month. Until they answer, only the wakes that keep its disk go on.
 
-A service with no deadline that yard can move is not shipped.
+A service with no deadline that yard can move is not shipped. A lease that only holds a machine awake, after which the service's idle rule decides, is not a deadline.
 
 ## 5. Config
 
@@ -289,7 +294,7 @@ toolchain = "rented-toolchain.sh"   # optional: beside yard.toml, holds no secre
 - Refused at load: a `rental` that names no `[rentals]` entry, an unknown `kind`, a `rented` host with no `[network]` or no `[service] worker_listen`, no `monthly_limit_usd`, and `yardd`'s own host as a rented one. Like the rest of the file these tables refuse unknown keys.
 - When the config and the yes differ, the lower limit holds and the size stays the agreed one, until a new yes.
 - **Keys** follow a GitHub App's: `key_path`, or `key_credential`, a name under `$CREDENTIALS_DIRECTORY`. They are files on `yardd`'s host that only its user can read, read at each use and never copied to the store, a log or any lane host. The person makes them.
-- The service key gets the narrowest scope that works. On boat.dev that is create, read, update, stop, resume, run a command, and delete only what this key made. A replaced key therefore may not delete an older machine; yard says so and the person deletes it by hand.
+- The service key gets the narrowest scope that works. On boat.dev that is create, read, update, stop, resume, run a command, read the account's limits (`account.read`, where the price is), and delete only what this key made. A replaced key therefore may not delete an older machine; yard says so and the person deletes it by hand.
 - The network key is an OAuth client limited to `tag:yard-rented`, with the scopes `auth_keys` and `devices:core` ([OAuth clients](https://tailscale.com/docs/features/oauth-clients)).
 
 Commands, for the chief of staff and admin only, and refused over the network as every role's are:
@@ -313,11 +318,11 @@ Read and not run, 2026-12-24. "Not documented" means the public pages do not say
 | `find` | [Yes](https://docs.boat.dev/api/reference/sandboxes/list-sandboxes), by label | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/get-a-sprite), by name |
 | `start` | [Yes](https://docs.boat.dev/api/reference/sandboxes/resume-sandbox), the same id. 409 while a stop runs. Resuming a running one: not documented | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/start-a-sprite). `already_running` only for a cold start |
 | `stop` | [Yes](https://docs.boat.dev/snapshots/stop). Repeating it returns the running or last stop. An exact stop is safe for databases. Fails when the disk cannot be saved | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/stop-a-sprite), warm or cold. Repeating a cold stop: not documented |
-| `set_deadline` | [Yes](https://docs.boat.dev/long-running-tasks/auto-stop): `ttlSeconds`, counted from the change, up to 30 days. A free trial allows at most 2 hours | [Partly](https://docs.fly.io/sprites/api/2026-12-01/sprites/keep-a-sprite-awake): a lease of at most one hour, after which the idle rule stops it |
+| `set_deadline` | [Yes](https://docs.boat.dev/long-running-tasks/auto-stop): `ttlSeconds`, counted from the change, up to 30 days. A free trial allows at most 2 hours | A hard stop: not documented. [Keep-awake](https://docs.fly.io/sprites/api/2026-12-01/sprites/keep-a-sprite-awake) is a lease of at most one hour; after it the [idle rule](https://docs.fly.io/sprites/concepts/lifecycle) applies, and a running exec or shell session, or an open connection to the machine's URL or services, keeps it running |
 | `delete` | [Yes](https://docs.boat.dev/data-retention/delete), confirmed by a header and polled to its end. Repeating it: not documented | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/delete-a-sprite). A name being deleted answers `name_being_deleted` |
 | `read` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox), with the deadline and a health mark | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/get-a-sprite); the [states](https://docs.fly.io/sprites/concepts/lifecycle) |
-| `cost` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage): seconds and dollars for a period | [Partly](https://docs.fly.io/sprites/api/2026-12-01/usage/read-sprite-usage): CPU and memory used, no dollars |
-| `price` | [On a page](https://docs.boat.dev/billing) only. By API: not documented. $0.036 an hour for `default`; a stopped one is free; plans from $20 a month; extra charges past a number of starts | [On a page](https://docs.fly.io/sprites/sprites-2/overview#pricing), or a command over SSH. By CPU and memory used, so no fixed hourly price. Stored data is charged while stopped |
+| `cost` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage): dollars for a period, and billable seconds weighted by size | [Partly](https://docs.fly.io/sprites/api/2026-12-01/usage/read-sprite-usage): CPU and memory used, no dollars |
+| `price` | [Yes](https://docs.boat.dev/api/reference/account/get-boat-limits): dollars an hour of a `default` machine, other sizes by [multiplier](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage). [On the pricing page](https://docs.boat.dev/pricing): $0.036 an hour for `default`; a stopped one is free; plans from $20 a month; extra charges past a number of starts | [On a page](https://docs.fly.io/sprites/sprites-2/overview#pricing), or a command over SSH. By CPU and memory used, so no fixed hourly price. Stored data is charged while stopped |
 | `run` and setup | [Yes](https://docs.boat.dev/api/reference/agent/execute-sandbox-command), as root, 10 minutes at most. Standard input is [not kept in the history](https://docs.boat.dev/long-running-tasks/command-history) | [Yes](https://docs.fly.io/sprites/api/2026-12-01/exec/run-a-command), 10 minutes at most. Standard input: not documented. A [file write](https://docs.fly.io/sprites/api/2026-12-01/filesystem/write-a-file) could carry a secret; whether it is recorded: not documented |
 
 And the weak points:
@@ -334,15 +339,15 @@ And the weak points:
 
 What the check changed:
 
-- The deadline became an operation of its own. Both services have one, and it is the only thing that stops a machine when yard is gone.
-- `price` says where its figure came from, because neither service gives an hourly price by API.
+- The deadline became an operation of its own. boat.dev documents one and Sprites does not, and it is the only thing that stops a machine when yard is gone.
+- `price` is what the service states now, which may be nothing. yard works none out.
 - Setup writes no firewall rules, because boat.dev does not keep them.
 
-A Sprites adapter fits the operations with two gaps to settle first: a price that is not by the hour, for which the yes would have to name the highest one, and a one-hour lease, shorter than the two hours a job may outlive `yardd`.
+A Sprites adapter cannot be shipped under this contract until a hard stop is found and verified. Its [per-machine spend limit](https://docs.fly.io/sprites/sprites-2/spend-limits) stops at a dollar figure and not at a time, so it is not one as it stands. Its price is also not by the hour, so the yes would have to name the highest one.
 
 ### What the boat.dev trial must answer
 
-Before any code, by hand, once the owner has an account. Questions 1 and 2 come first; a no to either stops the work.
+Before any code, by hand, once the owner has an account. Questions 1, 2 and 9 come first; a no to 1 or 2, or no price to read in 9, stops the work.
 
 1. Can a machine join a tailnet as an ordinary network interface, so that a plain TCP connection to `yardd`'s address works? The client's proxy mode, for machines without one, is not enough: the worker does not speak it.
 2. After a stop of over an hour, does it rejoin with no key, as the same device with the same tailnet address? And after 10 days?
@@ -351,8 +356,8 @@ Before any code, by hand, once the owner has an account. Questions 1 and 2 come 
 5. Does a secret sent as standard input show anywhere in the account: command history, output, process list, the web page? Is that so with recording on as well as off?
 6. How long do a stop and a start take with a 30 GB disk in use, and does a large build cache slow them?
 7. What does a second `start` on a running machine answer, and a second `delete`?
-8. Is `ttlSeconds` obeyed when nobody calls again, and does a stop at that time save the disk as an ordinary stop does?
-9. Do dollars over seconds match the listed price after an hour, how late is the figure, and are start charges in it? Is there any way to read the price itself?
+8. Is `ttlSeconds` obeyed when nobody calls again, also with a command running and a connection open, and does a stop at that time save the disk as an ordinary stop does?
+9. Does `GET /limits` give the scoped key `overagePrices.vmHourDollars`, on the plan the person bought and before any overage, and is it the pricing page's figure? Does a `small` machine run for an hour report a multiplier of 0.5, 1800 seconds and half the `default` dollars? How late is the cost figure, and are start charges in it?
 10. Which plan is needed for a deadline over 2 hours, and which key scopes do the calls of section 1 need, `cost` included?
 11. Is the disk still there on day 13, and does a short wake restart the 14 days?
 
@@ -376,6 +381,8 @@ Paths are relative to `yard/`. A path marked new does not exist yet. Each ticket
 | 12 | The console and app show an asleep host, its cost and its limit | 7 | `docs/design/console-api.md` first, which names the files |
 | 13 | Rent one for real: one ticket from claim to merge, a sleep, a wake, a limit reached, a delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 
+Ticket 7's tests count a first run from the send of `make`, its answer lost. Ticket 11's tests price a `small` and a `large` machine from one rate, take no running time from the service's seconds, and start nothing when the rate is missing.
+
 Adding another service later is ticket 11 again, plus its row in section 6.
 
 ## 8. Rejected
@@ -391,7 +398,7 @@ Adding another service later is ticket 11 again, plus its row in section 6.
 
 ## 9. Open
 
-- OPEN: whether a price from the adapter's own table may stand in for the first hour (section 4). D-1781-1 says yard doesn't start a machine whose price can't be read. If yard's role reads that strictly, boat.dev needs a price it can read by API, or cannot be used.
+- UNVERIFIED: that boat.dev gives a scoped key the price on every plan (section 6, question 9).
 - OPEN: whether a second person on the same yard could rent. This design has one person, who owns the account, the network and the yes.
 - UNVERIFIED: that a machine on either service can join a tailnet and rejoin (section 6).
 - UNVERIFIED: that a port blocked by the network's rules times out rather than being refused, which the check in setup step 3 relies on.
