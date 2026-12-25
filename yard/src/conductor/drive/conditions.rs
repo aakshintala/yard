@@ -813,6 +813,15 @@ impl Conductor<'_> {
         Ok(fix_quotes::latest_quotes(&verifies, open))
     }
 
+    /// Of `sent`, the findings that survived an earlier fix (t-1816).
+    pub(super) fn survived_fix(
+        &self,
+        ticket: TicketId,
+        sent: &[FindingId],
+    ) -> Result<Vec<FindingId>, ConductorError> {
+        Ok(fix_quotes::survived_fix(&self.events(ticket)?, sent))
+    }
+
     /// The jobs `yard job stop` stopped on a ticket. Its own frame keeps the
     /// folded facts off `run_job`'s stack.
     #[inline(never)]

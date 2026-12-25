@@ -1350,8 +1350,13 @@ impl Conductor<'_> {
         // Under each finding a verify kept open, that verify's file,
         // line and `why`, as it wrote them (t-292).
         let quotes = self.verify_quotes(ticket.id, &sent)?;
-        let findings = fix_quotes::with_quotes(findings, &quotes);
-        let (job, result) = self.step_job(at, JobKind::Fix, worktree, brief, findings, None)?;
+        // One an earlier fix was sent and a later verify left open is
+        // marked, and the brief asks what that fix assumed (t-1816).
+        let survived = self.survived_fix(ticket.id, &sent)?;
+        let findings = fix_quotes::with_quotes(findings, &quotes, &survived);
+        let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, findings)?;
+        spec.lane.fix_again = !survived.is_empty();
+        let (job, result) = self.job(at.step, at.run, &spec, None)?;
         // The head is where the worktree is, not what the record says:
         // a crash after the commit leaves nothing to commit on the
         // resumed pass, and the record still holds the old head. A
