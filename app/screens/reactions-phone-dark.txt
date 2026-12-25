@@ -7,9 +7,9 @@ thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
 thread-top "" 16 92 358 16 bg=#000000 ink=#000000
 - "Wed 2 Dec 2026" 151 120 88 12 bg=#000000 ink=#e0e0e0
-- "Reply" 39 366 29 12 bg=#000000 ink=#000000
-mark-owner "" 16 148 28 28 bg=#000000 ink=#e0e0e0
-- "Y" 26 156 8 12 bg=#000000 ink=#e0e0e0
+- "Reply" 39 366 29 12 bg=#404040 ink=#000000
+mark-owner "" 16 148 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 156 8 12 bg=#404040 ink=#e0e0e0
 - "You" 54 148 24 20 bg=#000000 ink=#e0e0e0
 - "12:20" 84 152 28 12 bg=#000000 ink=#c0c0c0
 - "How long until the Touch ID prompt is gone?" 54 170 320 22 bg=#000000 ink=#e0e0e0
@@ -26,7 +26,7 @@ home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0c0a0
 - "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
 bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
