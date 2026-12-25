@@ -136,6 +136,8 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
     assert_eq!(waiting["standup"]["folded"], 2);
     assert_eq!(waiting["standup"]["summary"], Value::Null);
     assert_eq!(waiting["standup"]["post"], Value::Null, "a fixed line");
+    assert_eq!(waiting["standup"]["post_sender"], Value::Null);
+    assert_eq!(waiting["standup"]["post_at"], Value::Null);
 
     // A post to owner before the summary, and a reply to the owner's post.
     let told = say(&h, OTHER, &["owner"], root.id, "The disk is full.").unwrap();
@@ -393,5 +395,12 @@ fn a_later_reply_leaves_the_entrys_text_on_the_summary() {
     say(&h, OTHER, &[], asked, "The box's.").unwrap();
     let shown = entry(&h, root.id);
     assert_eq!(shown["last"], "The box's.");
+    assert_eq!(shown["last_from"], OTHER);
+    assert_eq!(shown["standup"]["line"], "The box's.");
     assert_eq!(shown["root_text"], "All is well.");
+    assert_eq!(shown["root_more"], false);
+    assert_eq!(shown["standup"]["post"], summary);
+    assert_eq!(shown["standup"]["post_sender"], CHIEF);
+    let written = h.store.post(summary).unwrap().at.0;
+    assert_eq!(shown["standup"]["post_at"], written);
 }

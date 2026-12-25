@@ -605,9 +605,9 @@ fn said(st: &State, at: At) -> Option<Said> {
                 return Some(Said {
                     origin: st.kept()?,
                     words: r.root_text.clone(),
-                    name: home::name(r.from.as_deref().unwrap_or("owner")),
+                    name: home::name(r.text_sender()),
                     forwarded: [
-                        home::id_name(r.from.as_deref().unwrap_or("owner")),
+                        home::id_name(r.text_sender()),
                         match &c.place {
                             Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
                             p => stored_title(p),
@@ -621,7 +621,8 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: r.reactions.clone(),
                     cut: r.root_more,
                     text_post: r.text_post(),
-                    // An entry's read has no more of its root than who wrote it and its text.
+                    // Editing follows the root, of which an entry's read has who wrote it and,
+                    // but on a stand-up, its text.
                     editable: r.from.as_deref().unwrap_or("owner") == "owner"
                         && !super::thread::edit::ratified(&r.root_text),
                     files: r.root_files.clone(),
