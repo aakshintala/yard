@@ -20,6 +20,10 @@ RuntimeDirectoryMode=0750
 # them with [github.*] key_credential.
 LoadCredential=agents.pem:/etc/yard/credentials/agents.pem
 LoadCredential=reviewer.pem:/etc/yard/credentials/reviewer.pem
+# Used only when that file is missing, so yardd starts before GitHub is
+# connected. A configured key that reads not-connected still stops yardd.
+SetCredential=agents.pem:not-connected
+SetCredential=reviewer.pem:not-connected
 ExecStart=/usr/local/bin/yardd
 Restart=on-failure
 RestartSec=5

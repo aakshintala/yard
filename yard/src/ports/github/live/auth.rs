@@ -35,10 +35,7 @@ pub fn jwt(
         );
         refuse("cannot read the key file")
     })?;
-    let der = pem_body(&pem).ok_or_else(|| refuse("not a PEM file"))?;
-    let key = RsaKeyPair::from_der(&der)
-        .or_else(|_| RsaKeyPair::from_pkcs8(&der))
-        .map_err(|_| refuse("not an RSA private key ring accepts"))?;
+    let key = private_key(&pem).map_err(refuse)?;
 
     let seconds = clock.now().0 / 1_000;
     let header = json!({ "alg": "RS256", "typ": "JWT" });
@@ -57,6 +54,21 @@ pub fn jwt(
     )
     .map_err(|_| refuse("signing failed"))?;
     Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
+}
+
+/// Whether [`jwt`] could sign with a key file holding these bytes: what
+/// `yardd` asks of a key at start. The answer never quotes them.
+pub(crate) fn check_key(pem: &[u8]) -> Result<(), &'static str> {
+    let pem = std::str::from_utf8(pem).map_err(|_| "not a PEM file")?;
+    private_key(pem).map(drop)
+}
+
+/// The key in a PEM file's text, or what is wrong with it.
+fn private_key(pem: &str) -> Result<RsaKeyPair, &'static str> {
+    let der = pem_body(pem).ok_or("not a PEM file")?;
+    RsaKeyPair::from_der(&der)
+        .or_else(|_| RsaKeyPair::from_pkcs8(&der))
+        .map_err(|_| "not an RSA private key ring accepts")
 }
 
 /// The DER bytes between a PEM file's `BEGIN` and `END` lines.
