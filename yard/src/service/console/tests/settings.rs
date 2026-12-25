@@ -120,7 +120,7 @@ fn the_read_gives_every_operating_setting_and_the_kept_ones_the_rows_name_and_no
     );
     assert_eq!(value["files"]["used_bytes"], 0);
     // No key, no token, and no path to either.
-    let github = &world.config.github;
+    let github = world.config.github.as_ref().unwrap();
     let mut secrets: Vec<String> = [&github.agents, &github.reviewer]
         .into_iter()
         .filter_map(|app| app.key_path.as_ref())

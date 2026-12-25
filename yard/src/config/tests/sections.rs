@@ -896,11 +896,9 @@ fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
         1,
     );
     let config = Config::parse(&credential, Path::new("etc")).unwrap();
-    assert_eq!(config.github.agents.key_path, None);
-    assert_eq!(
-        config.github.agents.key_credential.as_deref(),
-        Some("agents.pem")
-    );
+    let agents = &config.github.as_ref().unwrap().agents;
+    assert_eq!(agents.key_path, None);
+    assert_eq!(agents.key_credential.as_deref(), Some("agents.pem"));
     let both = base.replacen(
         "key_path = \"keys/agents.pem\"",
         "key_path = \"keys/agents.pem\"\nkey_credential = \"agents.pem\"",
@@ -931,6 +929,24 @@ fn a_missing_key_is_an_error() {
     );
 }
 
+/// Until GitHub is connected yardd serves no repo, and needs no `[github]`
+/// (setup.md, section 8).
+#[test]
+fn github_may_be_left_out_only_while_no_repo_is_served() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&testing::unconnected(&text), Path::new("etc")).unwrap();
+    assert!(config.github.is_none());
+    assert!(config.repos.is_empty());
+
+    let start = text.find("[github]").unwrap();
+    let end = text.find("[jobs]").unwrap();
+    let with_a_repo = format!("{}{}", &text[..start], &text[end..]);
+    let error = Config::parse(&with_a_repo, Path::new("etc")).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("[github] is missing"), "{error}");
+    assert!(error.contains("[repos.\"example/widgets\"]"), "{error}");
+}
+
 /// The example is the box's: its host has a worker token and yardd a
 /// worker listener, so no job runs as yardd's user (D-62-1 4).
 #[test]
@@ -946,16 +962,14 @@ fn load_makes_every_path_absolute_against_the_files_dir() {
     let config = Config::load(Path::new("yard.example.toml")).unwrap();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let jobs = &config.jobs;
+    let github = config.github.as_ref().unwrap();
     for (path, relative) in [
         (&config.database, "yard.db"),
         (&config.clones, "clones"),
         (&config.worktrees, "worktrees"),
+        (github.agents.key_path.as_ref().unwrap(), "keys/agents.pem"),
         (
-            config.github.agents.key_path.as_ref().unwrap(),
-            "keys/agents.pem",
-        ),
-        (
-            config.github.reviewer.key_path.as_ref().unwrap(),
+            github.reviewer.key_path.as_ref().unwrap(),
             "keys/reviewer.pem",
         ),
         (&jobs.state, "jobs"),

@@ -146,7 +146,9 @@ sudo install -o root -g root -m 0400 <agents-key> /etc/yard/credentials/agents.p
 sudo install -o root -g root -m 0400 <reviewer-key> /etc/yard/credentials/reviewer.pem
 ```
 
-yardd will not start when a key is missing. `yard doctor` asks the running `yardd` which keys it loaded.
+yardd will not start when a key the config names is missing, unreadable or malformed. The unit itself starts with the folder empty or a key missing: its `SetCredential=` lines put `not-connected` in that file's place, and yardd exits saying the key file is missing. `yard doctor` asks the running `yardd` which keys it loaded.
+
+yardd can also run before the Apps exist. With no repo, leave the `[github]` tables out of `yard.toml` and the folder empty: yardd starts, calls nothing on GitHub, and `yard doctor` and `yard check-perms` say `GitHub: not connected yet`. When the Apps are made, store both keys, add `[github]` and the repos, and restart yardd; `yard config reload` refuses a file that adds or removes the `[github]` table.
 
 ## 6. Clone, push credential and git identity
 
@@ -1129,7 +1131,7 @@ An install from before lanes left `yardd`'s user has no `yard-clients` group, a 
 5. Void every credential issued before the move, as admin (`sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard token revoke --all`), then issue each role a new token (`yard token issue --identity role:<name> --bind-uid <uid>`) and put it in that role's token file, owner `yard-role-<name>`, mode 0600. Issue the worker's token and write it to its `token_file` only (section 9), then restart the worker; it replaces the old one, which no file holds now. Nothing resumes before this: a credential a check could read as `yard` stays valid until it is revoked.
 6. Run `yard check-perms` (section 10), then let lanes run.
 
-An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit, which will not start without them.
+An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit: it loads the keys from that folder alone.
 
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
 

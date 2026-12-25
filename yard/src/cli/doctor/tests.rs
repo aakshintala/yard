@@ -130,6 +130,29 @@ fn a_complete_install_passes_every_check() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// setup.md section 8: no repo and no `[github]` is a whole install, and
+/// the doctor says GitHub is not connected yet as a note.
+#[test]
+fn an_install_with_no_github_passes_with_a_note() {
+    let dir = temp_dir("unconnected");
+    let path = install(&dir);
+    let text = testing::unconnected(&fs::read_to_string(&path).unwrap());
+    fs::write(&path, text).unwrap();
+    fs::remove_dir_all(dir.join("keys")).unwrap();
+    let config = Config::load(&path).unwrap();
+    let checks = all_checks(&config);
+    assert_eq!(failures(&checks), None);
+    let github: Vec<&Check> = checks
+        .iter()
+        .filter(|check| check.name.contains("GitHub") || check.name.starts_with("[github"))
+        .collect();
+    assert_eq!(github.len(), 1);
+    assert_eq!(github[0].name, "GitHub");
+    assert_eq!(github[0].note.as_deref(), Some("not connected yet"));
+    assert_eq!(cli(["doctor".into(), "--config".into(), path.into()]), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_doctor_names_each_missing_piece_and_exits_one() {
     let dir = temp_dir("broken");
@@ -1015,7 +1038,7 @@ fn doctor_reports_auto_merge_from_yardds_answer() {
 
     let dir = temp_dir("auto-merge-live");
     let mut config = Config::load(&install(&dir)).unwrap();
-    config.github.agents.key_path = None;
+    config.github.as_mut().unwrap().agents.key_path = None;
     config.service.socket = dir.join("none.sock");
     let lines = auto_merge_live(&config);
     assert!(lines.iter().all(|c| c.name.ends_with("auto-merge off")));

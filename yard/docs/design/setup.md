@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-24. Nothing here is built. Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -299,7 +299,7 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 
 | # | Step | The chief asks | Done when |
 |---|---|---|---|
-| 1 | Yard runs | Nothing. It says what is installed and what comes next, with about how many questions | `yard status` answers and shows the worker connected; `yard config check` exits 0. That a worker connects with no repo configured is UNVERIFIED: ticket 4 tries it first |
+| 1 | Yard runs | Nothing. It says what is installed and what comes next, with about how many questions | `yard status` answers and shows the worker connected; `yard config check` exits 0. A worker connects with no repo configured (tested in `src/service/workers/tests.rs`) |
 | 2 | The lanes' login | Which tool and login the building jobs use. The same tool is the default; the login is its own | `yard-setup login yard-lane <tool>`, then the tool's own check from section 3, run in that account |
 | 3 | Models and review | "Have you a login for a second company's models?" Below | `yard config check` exits 0, and `state.json` holds the person's answer |
 | 4 | Spending | What yard may use in a day. It gives the default and what it means | `yard config check`, and the key in `yard.toml` |
@@ -641,11 +641,15 @@ Checked in the code and with a scratch `yardd`:
 | Case | Today |
 |---|---|
 | `[repos]` empty, App keys as `key_path` to files that do not exist | Starts and serves |
-| `[repos]` empty, App keys as `key_credential` and no such file | Exits 1. This is the form a real install uses |
-| No `[github]` table | Config load fails |
-| The unit `yardd.service` with a key file missing | systemd refuses to start it: its two `LoadCredential=` lines name the files |
+| `[repos]` empty, App keys as `key_credential` and no such file | Exits 1, saying the key file is missing. This is the form a real install uses |
+| No `[github]` table | Starts and serves while `[repos]` is empty. With any repo, config load fails |
+| The unit `yardd.service` with a key file missing, or the folder empty | systemd starts it, loading `not-connected` in the file's place; `yardd` exits 1 when the config names that key |
 
-So no repo works, and no App does not. Ticket 2 makes `[github]` optional while `[repos]` is empty, and makes a repo without it a config error. The unit loads the keys' folder in a way that lets it be empty. `yard doctor` and `check-perms` say `GitHub: not connected yet` as a note and not a failure. A key that is configured and missing stops `yardd`, as now.
+So an install runs with no App and no repo. `[github]` may be left out while `[repos]` is empty; a repo without it is a config error, at start and at a reload, naming what is missing. With no `[github]` nothing calls GitHub: no polling, and no wait condition, alert or repeated log line about it. A command that needs it (`yard gh-token`, and `yard deploy` when it would read yard's own repo) says GitHub is not connected. `yard doctor` and `check-perms` say `GitHub: not connected yet` as a note and not a failure.
+
+Adding or removing the whole `[github]` table takes a restart: a reload that does either is refused, as one that changes `database` is, says to restart `yardd`, and changes nothing. It says so before any missing-key error, and also when the same edit adds a repo. The start after it reads the file and connects. A change inside an existing table is a reload like any other.
+
+A key that is configured and missing, unreadable or malformed stops `yardd`. `yardd.service` keeps both `LoadCredential=` lines and adds `SetCredential=agents.pem:not-connected` and `SetCredential=reviewer.pem:not-connected`, which systemd uses only when that file is not there, so a configured key that reads `not-connected` is a missing one.
 
 ## Rejected
 

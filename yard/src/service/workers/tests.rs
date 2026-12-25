@@ -702,6 +702,34 @@ fn register_takes_the_host_s_issued_token_and_refuses_others() {
     assert!(register_now(&addr, "lane-host", ISSUED).contains("refused"));
 }
 
+/// A `yardd` with no repo and no `[github]` takes a worker, and
+/// `yard status` shows its host connected (setup.md section 8).
+#[test]
+fn a_worker_connects_to_a_yardd_with_no_repo_and_status_shows_it() {
+    let dir = crate::testing::TempDir::new("worker", "no-repo");
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let mut config = config(dir.path(), &addr, TOKEN);
+    config.repos.clear();
+    config.github = None;
+    let shared = Arc::new(Shared::new(1));
+    let listener = serving(config.clone().into(), shared.clone());
+    std::thread::spawn(move || listener.serve(tcp));
+    let (_stream, _reader, line) = link(&addr, TOKEN);
+    assert!(line.contains("registered"), "{line}");
+    held(&shared);
+    let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(SystemClock);
+    let (shown, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+    let host = shown["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["name"] == "lane-host")
+        .unwrap();
+    assert_eq!(host["connected"], true, "{host}");
+    assert!(text.contains("host lane-host: connected"), "{text}");
+}
+
 /// yardd starts with no token file; with no row either, every register
 /// is refused until a token is issued.
 #[test]

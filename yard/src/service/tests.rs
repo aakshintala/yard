@@ -31,6 +31,53 @@ fn yardd_will_not_start_without_a_key_credential_systemd_loaded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// setup.md section 8, the table's cases, at the key load.
+#[test]
+fn yardd_needs_a_key_only_where_one_is_configured() {
+    use crate::config::testing::{text, unconnected};
+    let dir = temp_dir("unconnected");
+    let load = |text: &str, credentials: &Path| {
+        let config = Config::parse(text, &dir).unwrap();
+        load_keys_in(&config, Some(credentials))
+    };
+    let github = text("yard.db");
+    let start = github.find("[repos.").unwrap();
+    let end = github.find("[hosts.").unwrap();
+    let no_repo = format!("{}[repos]\n{}", &github[..start], &github[end..]);
+    // No repo, and `key_path` names files that do not exist: not read.
+    assert_eq!(load(&no_repo, &dir).unwrap(), Vec::<String>::new());
+    // No `[github]`: there is no key to read.
+    assert_eq!(
+        load(&unconnected(&github), &dir).unwrap(),
+        Vec::<String>::new()
+    );
+    // A credential with no file.
+    let credentials = no_repo
+        .replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"agents.pem\"",
+            1,
+        )
+        .replacen(
+            "key_path = \"keys/reviewer.pem\"",
+            "key_credential = \"reviewer.pem\"",
+            1,
+        );
+    let missing = load(&credentials, &dir).unwrap_err();
+    assert!(missing.contains("[github.agents] key "), "{missing}");
+    // What `yardd.service` gives where the file is not there.
+    std::fs::write(dir.join("agents.pem"), "key").unwrap();
+    std::fs::write(dir.join("reviewer.pem"), "not-connected\n").unwrap();
+    let missing = load(&credentials, &dir).unwrap_err();
+    for said in [
+        "[github.reviewer] the key file is missing",
+        "put reviewer.pem in /etc/yard/credentials",
+    ] {
+        assert!(missing.contains(said), "{missing}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn yardd_will_not_start_without_its_briefs() {
     let dir = temp_dir("briefs");

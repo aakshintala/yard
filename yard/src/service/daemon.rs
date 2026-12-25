@@ -189,12 +189,16 @@ pub(super) fn bind_new(path: &Path, gid: Option<u32>) -> Result<UnixListener, Se
     }
 }
 
+/// What `yardd.service`'s `SetCredential=` gives a key whose file is not in
+/// the credentials directory.
+const NO_KEY: &[u8] = b"not-connected";
+
 /// Refuse to start where a pass could not run: a directory yardd writes
 /// that it cannot, or a brief it cannot read.
 /// Read each App's key once, so a `key_credential` that systemd did not
 /// load stops yardd at startup instead of failing the first pass. The key
 /// is dropped at once: it is read again for each signature. Returns the
-/// Apps whose key was read.
+/// Apps whose key was read: none with no `[github]`.
 pub(super) fn load_keys(config: &Config) -> Result<Vec<String>, String> {
     let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
     load_keys_in(config, dir.as_deref())
@@ -203,19 +207,26 @@ pub(super) fn load_keys(config: &Config) -> Result<Vec<String>, String> {
 /// [`load_keys`] with `dir` as `$CREDENTIALS_DIRECTORY`.
 pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, String> {
     let mut loaded = Vec::new();
-    for (name, app) in [
-        ("agents", &config.github.agents),
-        ("reviewer", &config.github.reviewer),
-    ] {
-        if app.key_credential.is_none() {
+    let Some(github) = &config.github else {
+        return Ok(loaded);
+    };
+    for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
+        let Some(credential) = &app.key_credential else {
             continue;
-        }
+        };
         let path = app
             .key_file_in(dir)
             .map_err(|why| format!("[github.{name}] {why}"))?;
-        std::fs::read(&path)
-            .map(drop)
+        let key = std::fs::read(&path)
             .map_err(|error| format!("[github.{name}] key {}: {error}", path.display()))?;
+        if key.trim_ascii() == NO_KEY {
+            return Err(format!(
+                "[github.{name}] the key file is missing: put {credential} in {}. \
+                 (key_credential {credential} reads not-connected, which yardd.service \
+                 sets when that file is not there)",
+                crate::cli::check_perms::CREDENTIALS
+            ));
+        }
         loaded.push(name.to_string());
     }
     Ok(loaded)
