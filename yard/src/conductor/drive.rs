@@ -105,6 +105,7 @@ mod fix_cancel;
 mod fix_ci;
 mod forms;
 mod generated;
+mod group_check;
 mod host_checks;
 mod lost_hub;
 mod mac_only;
@@ -556,6 +557,7 @@ fn begins_checks_wait(name: &str) -> bool {
             | "merge.repaired"
             | "merge.resolved"
             | "check.repaired"
+            | "check.fixed"
             | "review.done"
             | "fix.done"
             | "verify.done"
@@ -569,7 +571,7 @@ fn begins_checks_wait(name: &str) -> bool {
 /// the clock runs from the step that began the wait, not from the push: a
 /// head that waited on reviews is not late on its checks. `None` with no
 /// such record.
-fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
+pub(crate) fn wait_since(rows: &[crate::store::EventRow]) -> Option<Timestamp> {
     rows.iter()
         .rev()
         .find(|row| begins_checks_wait(&row.name))
@@ -1296,6 +1298,12 @@ fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Nod
         .iter()
         .find(|node| node.kind == NodeType::Job(brief))
         .or_else(|| pipeline.author_node(name))
+        // A group's check has no `repair` node; a repair an older record
+        // holds for it was the built-in one, on the author's session.
+        .or_else(|| match brief {
+            Brief::Repair => Pipeline::default_pipeline().node("repair"),
+            _ => None,
+        })
 }
 
 /// Which session a job runs in (`docs/design/pipeline.md`, section 4).

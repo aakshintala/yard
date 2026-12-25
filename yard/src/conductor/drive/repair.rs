@@ -125,6 +125,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings,
             authors,
+            family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, Step::Check)?,
             repair: Some(CheckFailure {
@@ -141,6 +142,7 @@ impl Conductor<'_> {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         if left_running {
             self.wait_out_earlier_repair(run, &spec)?;
@@ -354,6 +356,7 @@ impl Conductor<'_> {
                     revision: ticket.revision,
                     findings: Vec::new(),
                     authors,
+                    family_preference: None,
                     builder: None,
                     tier: self.tier(ticket.id, Step::MergeMain)?,
                     repair: None,
@@ -370,6 +373,7 @@ impl Conductor<'_> {
                     slot: None,
                     build_only: false,
                     failed_first: Vec::new(),
+                    compare_base: false,
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);

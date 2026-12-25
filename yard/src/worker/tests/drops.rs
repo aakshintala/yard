@@ -153,6 +153,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: Some(CheckFailure {
@@ -169,6 +170,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(wait::bound()).unwrap();
@@ -537,6 +539,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,
@@ -549,6 +552,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);

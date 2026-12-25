@@ -691,6 +691,7 @@ impl LiveLanes {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier,
             repair: None,
@@ -708,6 +709,7 @@ impl LiveLanes {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         jobs.pick(&spec)
     }

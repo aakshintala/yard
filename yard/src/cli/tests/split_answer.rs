@@ -40,7 +40,7 @@ fn answered_rows(name: &str, estimate: Option<u32>, node: Option<&str>) -> Vec<E
         Event::Parked(ParkReport {
             step: Step::Questions,
             reason: ParkReason::Questions,
-            seen: "questions no doc answers, for surveyor: Which API?".to_string(),
+            seen: "questions no doc answers: Which API?".to_string(),
             logs: Vec::new(),
         }),
     ] {

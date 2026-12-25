@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use super::event::{Event, default_review_node};
-use super::position::{Facts, Shape};
+use super::position::{CheckFailed, Facts, Shape};
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};
 use crate::store::ReviewKind;
@@ -89,6 +89,9 @@ pub enum NodeType {
     /// Parks the ticket with the node's `reason`; an unpark leaves by its
     /// `released` edge.
     Park,
+    /// The check and reviews its `members` name, run on one head: it ends
+    /// when every one has, with one outcome.
+    Group,
     Publish,
     WaitCi,
     Merge,
@@ -102,6 +105,7 @@ impl NodeType {
             NodeType::Check => "check",
             NodeType::Command => "command",
             NodeType::Park => "park",
+            NodeType::Group => "group",
             NodeType::Publish => "publish",
             NodeType::WaitCi => "wait_ci",
             NodeType::Merge => "merge",
@@ -114,7 +118,9 @@ impl NodeType {
             NodeType::Job(Brief::PlanVerify) => &["done", "findings", "question", "blocked"],
             NodeType::Job(_) => &["done", "question", "blocked"],
             NodeType::Review(_) => &["approved", "findings"],
-            NodeType::Check | NodeType::Command | NodeType::WaitCi => &["pass", "fail"],
+            NodeType::Check | NodeType::Command | NodeType::Group | NodeType::WaitCi => {
+                &["pass", "fail"]
+            }
             NodeType::Park => &["released"],
             NodeType::Publish => &["done"],
             NodeType::Merge => &["merged"],
@@ -133,7 +139,7 @@ impl NodeType {
             NodeType::Job(Brief::PlanVerify) => &["done", "findings"],
             NodeType::Job(_) | NodeType::Publish => &["done"],
             NodeType::Review(_) => &["approved", "findings"],
-            NodeType::Check | NodeType::Command => &["pass", "fail"],
+            NodeType::Check | NodeType::Command | NodeType::Group => &["pass", "fail"],
             NodeType::Park => &["released"],
             NodeType::WaitCi => &["pass"],
             NodeType::Merge => &[],
@@ -292,6 +298,9 @@ pub struct Node {
     pub models: Option<String>,
     /// A `park` node's reason; `None` on every other type.
     pub reason: Option<ParkReason>,
+    /// A `group` node's members, in the order they run: `check` and `review`
+    /// nodes of the pipeline, by name. Empty on every other type.
+    pub members: Vec<String>,
     /// The context size at which the harness compacts the session of this
     /// node's job.
     pub compact_window_tokens: u64,
@@ -313,6 +322,7 @@ impl Node {
             form: None,
             models: None,
             reason: None,
+            members: Vec::new(),
             compact_window_tokens: COMPACT_WINDOW_TOKENS,
         }
     }
@@ -392,7 +402,7 @@ impl Pipeline {
             NodeType::Job(Brief::Questions),
             &[("done", "diagnose")],
         );
-        // A review by a third model family, for a head that touches the
+        // The second review (move.md section 10), for a head that touches the
         // repo's `second_review` paths: the merge step finds the head does.
         let mut second_review = Node::new(
             "second_review",
@@ -463,6 +473,18 @@ impl Pipeline {
 
     pub fn node(&self, name: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.name == name)
+    }
+
+    /// The `group` node `name` is a member of.
+    pub fn group_of(&self, name: &str) -> Option<&Node> {
+        self.nodes
+            .iter()
+            .find(|node| node.members.iter().any(|member| member == name))
+    }
+
+    /// The nodes `group` lists, in its order.
+    pub fn members<'a>(&'a self, group: &'a Node) -> impl Iterator<Item = &'a Node> {
+        group.members.iter().filter_map(|name| self.node(name))
     }
 
     /// The `job` node an author's job of node `name` runs as: a merge
@@ -624,8 +646,9 @@ impl Pipeline {
     }
 
     /// [`Pipeline::walk`], with the node it stopped at when a node's own
-    /// rule stopped it. A role's `yard ticket place` starts the walk at the
-    /// node it names in place of the first.
+    /// rule stopped it: a group's member, when the walk stops in a group. A
+    /// role's `yard ticket place` starts the walk at the node it names in
+    /// place of the first, and at the group of a member it names.
     fn walk_to(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>) {
         // The claim comes before the first node; it is not one.
         if facts.worktree.is_none() {
@@ -648,7 +671,7 @@ impl Pipeline {
         let start = facts
             .placed
             .as_deref()
-            .and_then(|name| self.node(name))
+            .and_then(|name| self.group_of(name).or_else(|| self.node(name)))
             .or_else(|| self.nodes.first());
         let Some(mut at) = start else {
             return (self.guard(facts), None);
@@ -672,20 +695,34 @@ impl Pipeline {
                     return (Step::Park, Some(at));
                 }
             }
-            let outcome = match self.state(at, shape, facts, count) {
-                State::Run(step) => return (step, Some(at)),
-                State::Done(outcome) => outcome,
+            let outcome = if at.kind == NodeType::Group {
+                match self.group_state(at, shape, facts, count) {
+                    Ok(outcome) => outcome,
+                    Err((step, member)) => return (step, Some(member)),
+                }
+            } else {
+                match self.state(at, shape, facts, count) {
+                    State::Run(step) => return (step, Some(at)),
+                    State::Done(outcome) => outcome,
+                }
             };
             // A review's findings are held by the reviews its `findings`
             // leads to, up to a job node: one approving after them does not
             // send the ticket on to the push. The merge guard takes it, and
-            // sends it to the fix or the verify those findings are owed.
-            if matches!(at.kind, NodeType::Review(_)) && carried && outcome == "approved" {
+            // sends it to the fix or the verify those findings are owed. A
+            // group is held as a review is: its `pass` is its reviews'
+            // approvals, its `fail` their findings.
+            let approved = matches!(
+                (at.kind, outcome),
+                (NodeType::Review(_), "approved") | (NodeType::Group, "pass")
+            );
+            if approved && carried {
                 return (self.guard(facts), None);
             }
             match at.kind {
                 NodeType::Job(_) => carried = false,
                 NodeType::Review(_) if outcome == "findings" => carried = true,
+                NodeType::Group if outcome == "fail" => carried = true,
                 _ => {}
             }
             match at.edge(outcome).and_then(|to| self.node(to)) {
@@ -693,6 +730,57 @@ impl Pipeline {
                 None => return (self.guard(facts), None),
             }
         }
+    }
+
+    /// The failed check on the head when the check is a `group` node's
+    /// member: the group's fix takes it, not a repair of its own.
+    pub fn group_failure<'a>(&self, facts: &'a Facts) -> Option<&'a CheckFailed> {
+        let failure = facts.check_failed.as_ref()?;
+        (facts.failed_here(None) && self.groups_check()).then_some(failure)
+    }
+
+    /// Whether the check is a `group` node's member.
+    pub fn groups_check(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.kind == NodeType::Check && self.group_of(&node.name).is_some())
+    }
+
+    /// The outcome of `group` on this visit, or the first of its members not
+    /// done and its step (pipeline.md section 1, "Groups"). Every review ends
+    /// before the group does, whatever an earlier one found.
+    fn group_state<'a>(
+        &'a self,
+        group: &'a Node,
+        shape: Shape,
+        facts: &Facts,
+        visit: u32,
+    ) -> Result<&'static str, (Step, &'a Node)> {
+        let mut outcome = "pass";
+        for member in self.members(group) {
+            // A check passed on the head since the last fix stands however
+            // often the walk comes round: after a fix it runs again, though
+            // the fix left the head as it was. One that failed there has
+            // ended: the reviews run, then the fix takes the failure with
+            // their findings (D-1738-1).
+            if member.kind == NodeType::Check {
+                if facts.failed_here(None) {
+                    outcome = "fail";
+                    continue;
+                }
+                let passed = facts.checked.is_some() && facts.checked == facts.head;
+                match passed && !facts.check_before_fix {
+                    true => continue,
+                    false => return Err((Step::Check, member)),
+                }
+            }
+            match self.state(member, shape, facts, visit) {
+                State::Run(step) => return Err((step, member)),
+                State::Done("findings") => outcome = "fail",
+                State::Done(_) => {}
+            }
+        }
+        Ok(outcome)
     }
 
     /// Whether `node` is done, by its type's rule.
@@ -784,6 +872,7 @@ impl Pipeline {
             // and the walk goes on.
             NodeType::Job(Brief::Fix)
                 if facts.open_findings.is_empty()
+                    && self.group_failure(facts).is_none()
                     && facts.fix_owed.is_none()
                     && head.is_some()
                     && facts.ci_passed.as_ref() == head =>
@@ -891,6 +980,11 @@ impl Pipeline {
             NodeType::Review(_) => State::Done("approved"),
             // Released: the walk checked the unparks before it asked.
             NodeType::Park => State::Done("released"),
+            // `group_state` reads a group's members; the walk asks it.
+            NodeType::Group => match self.group_state(node, shape, facts, visit) {
+                Ok(outcome) => State::Done(outcome),
+                Err((step, _)) => State::Run(step),
+            },
             NodeType::Merge => State::Run(self.guard(facts)),
         }
     }
@@ -1106,6 +1200,7 @@ impl Pipeline {
                 NodeType::Publish => continue,
                 _ => {}
             }
+            queue.extend(self.members(node));
             queue.extend(node.edges.iter().filter_map(|(_, to)| self.node(to)));
         }
         false
@@ -1115,8 +1210,9 @@ impl Pipeline {
     /// gives when this pipeline has no such node. An event that names its
     /// node (a job's, a review's, a verify's, a command's) is of the node so
     /// named; a job's that names none is of the default pipeline's node of
-    /// its brief, by name, so a node renamed with its brief kept is gone;
-    /// any other is of the one node of its type.
+    /// its brief, by name, so a node renamed with its brief kept is gone
+    /// (a repair an older record holds for a group's check is of that
+    /// check); any other is of the one node of its type.
     pub fn node_of(&self, event: &Event) -> Result<&Node, String> {
         let typed = |kind: NodeType, name: &str| {
             self.nodes
@@ -1140,11 +1236,17 @@ impl Pipeline {
             Event::QuestionsAsked { node, .. } => job(Brief::Questions, node),
             Event::Diagnosed { node, .. } => job(Brief::Diagnose, node),
             Event::Built { node, .. } => job(Brief::Build, node),
-            Event::CheckRepaired { node, .. } => job(Brief::Repair, node),
+            Event::CheckRepaired { node, .. } => job(Brief::Repair, node).or_else(|gone| {
+                let check = typed(NodeType::Check, "check")?;
+                match node.is_none() && self.group_of(&check.name).is_some() {
+                    true => Ok(check),
+                    false => Err(gone),
+                }
+            }),
             Event::Fixed { node, .. } if node.as_deref() == Some(FIX_CI_NODE) => {
                 job(Brief::FixCi, node)
             }
-            Event::Fixed { node, .. } => job(Brief::Fix, node),
+            Event::Fixed { node, .. } | Event::CheckFixed { node, .. } => job(Brief::Fix, node),
             Event::Planned { node, .. } => job(Brief::Plan, node),
             Event::PlanVerified { node, .. } => job(Brief::PlanVerify, node),
             Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
@@ -1226,6 +1328,12 @@ impl Pipeline {
                 Some(When::Label(label)) => line.push_str(&format!("  [label {label} only]")),
                 Some(When::SecondReview) => line.push_str("  [second_review paths only]"),
                 None => {}
+            }
+            if !node.members.is_empty() {
+                let _ = write!(line, "  [members: {}]", node.members.join(", "));
+            }
+            if let Some(group) = self.group_of(&node.name) {
+                let _ = write!(line, "  [in {}]", group.name);
             }
             if node.command.as_ref().is_some_and(|command| command.receipt) {
                 line.push_str("  [receipt]");

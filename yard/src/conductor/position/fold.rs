@@ -6,7 +6,7 @@ use super::super::step::{ParkReason, Step};
 use super::facts::*;
 use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind};
-use crate::types::{FindingId, Tier};
+use crate::types::{CommitSha, FindingId, Tier};
 
 impl Facts {
     /// Whether the `second_review` node runs: the merge found the head due a
@@ -34,6 +34,41 @@ impl Facts {
     /// has not ended done since (`yard answer --then`).
     pub fn rerunning(&self, node: &str) -> bool {
         self.sent_back.as_deref() == Some(node)
+    }
+
+    /// Before a fix job's `commit` becomes the head: when the fix was sent a
+    /// group's failed check and left the head where it was, the check runs
+    /// once more, and a failure parks (parks.md section 3a).
+    fn fix_of_check(&mut self, commit: &CommitSha, check_only: bool) {
+        let sent = self.failed_here(None)
+            && self.check_failed.as_ref().is_some_and(|failure| {
+                check_only || failure.compared.as_ref().is_some_and(|main| main.to_fix())
+            });
+        if sent && self.head.as_ref() == Some(commit) {
+            self.repair_unchanged = Some(JobKind::Fix);
+            self.rerun_failure = self.check_failed.clone();
+        }
+    }
+
+    /// The head is a fix job's, not yet checked.
+    fn fix_made_head(&mut self) {
+        self.fix_owed = None;
+        self.ci_fix = None;
+        self.ci_merged_failure = None;
+        self.repaired_merge = None;
+        self.merge_grant = false;
+        self.head_job = Some(JobKind::Fix);
+        self.repaired = false;
+        self.check_failed = None;
+    }
+
+    /// The fix node `node` ended done: the check and the commands run again.
+    fn fix_ended(&mut self, node: Option<&str>) {
+        if self.placed.as_deref() == Some(node.unwrap_or("fix")) {
+            self.placed_fixed = true;
+        }
+        self.commands_before_fix = self.commands.len();
+        self.check_before_fix = true;
     }
 
     /// Whether the failure `check_failed` holds is on the head and is the
@@ -249,7 +284,7 @@ impl Facts {
                 Event::QuestionsAsked { .. } => Some("questions"),
                 Event::Diagnosed { .. } => Some("diagnose"),
                 Event::Built { .. } => Some("build"),
-                Event::Fixed { .. } => Some("fix"),
+                Event::Fixed { .. } | Event::CheckFixed { .. } => Some("fix"),
                 Event::Planned { .. } => Some("plan"),
                 Event::PlanVerified { .. } => Some("plan_verify"),
                 _ => None,
@@ -441,6 +476,8 @@ impl Facts {
                     facts.recheck = false;
                     facts.repair_unchanged = None;
                     facts.checked = Some(commit.clone());
+                    facts.check_fixes = 0;
+                    facts.check_before_fix = false;
                     facts.check_failed = None;
                     facts.failed_last.clear();
                     facts.unnamed_checks = 0;
@@ -480,8 +517,32 @@ impl Facts {
                         tests: tests.clone(),
                         running: running.clone(),
                         log: log.clone(),
+                        compared: None,
                     });
                     facts.last_check_failed = facts.check_failed.clone();
+                }
+                Event::CheckCompared {
+                    job,
+                    commit: _,
+                    failures,
+                    exit,
+                    failed_on_base,
+                    base_timed_out,
+                    mains,
+                } => {
+                    if let Some(failure) = &mut facts.check_failed
+                        && failure.job == *job
+                    {
+                        failure.compared = Some(Compared {
+                            failures: failures.clone(),
+                            exit: exit.clone(),
+                            failed_on_base: failed_on_base.clone(),
+                            base_timed_out: *base_timed_out,
+                            mains: *mains,
+                            ruled: false,
+                        });
+                        facts.last_check_failed = facts.check_failed.clone();
+                    }
                 }
                 Event::CommandPassed { commit, node, .. } => {
                     facts.commands.push((node.clone(), commit.clone()));
@@ -516,7 +577,8 @@ impl Facts {
                         tests: Vec::new(),
                         running: None,
                         log,
-                    });
+ compared: None,
+});
                 }
                 Event::TicketPlaced {
                     node,
@@ -912,6 +974,7 @@ impl Facts {
                     checks,
                     rerun_failed,
                     new,
+                    jobs,
                     ..
                 } => {
                     facts.flake_owed = None;
@@ -926,6 +989,7 @@ impl Facts {
                         checks: checks.clone(),
                         rerun_failed: *rerun_failed,
                         new: new.clone(),
+                        jobs: jobs.clone(),
                     });
                 }
                 // A suspected flake is a round: its failed jobs run once
@@ -987,6 +1051,9 @@ impl Facts {
                     // verify, that verify judges both, from the first fix's
                     // base and with its findings and report.
                     let first = !(facts.fix_unverified && findings.is_empty());
+                    // A group's failed check went to this fix too, unless
+                    // main has all of it.
+                    facts.fix_of_check(commit, false);
                     let before = facts.head.replace(commit.clone());
                     if first {
                         facts.fix_findings = findings.clone();
@@ -1002,15 +1069,9 @@ impl Facts {
                     // round: no review asked for it (parks.md section 3b).
                     if facts.fix_owed != Some(ParkReason::WorkflowEdit) {
                         facts.fixes += 1;
+                        facts.check_fixes = 0;
                     }
-                    facts.fix_owed = None;
-                    facts.ci_fix = None;
-                    facts.ci_merged_failure = None;
-                    facts.repaired_merge = None;
-                    facts.merge_grant = false;
-                    facts.head_job = Some(JobKind::Fix);
-                    facts.repaired = false;
-                    facts.check_failed = None;
+                    facts.fix_made_head();
                     // The first commit on record has none before it to diff
                     // from: no verify can judge it, and no review has read an
                     // earlier head, so the reviews read all of it (t-1696).
@@ -1019,12 +1080,35 @@ impl Facts {
                     // another node still running at the placement says
                     // nothing of this one. A record naming no node is the
                     // default `fix`.
-                    let fixed = node.as_deref().unwrap_or("fix");
-                    if facts.placed.as_deref() == Some(fixed) {
-                        facts.placed_fixed = true;
-                    }
+                    facts.fix_ended(node.as_deref());
                     facts.unquoted.clear();
-                    facts.commands_before_fix = facts.commands.len();
+                }
+                // A check-only fix is no round. The verify reads what it
+                // changed, with the fix before it when no verify has read
+                // that one yet.
+                Event::CheckFixed {
+                    commit,
+                    report,
+                    node,
+                    ..
+                } => {
+                    let moved = facts.head.as_ref() != Some(commit);
+                    facts.fix_of_check(commit, true);
+                    let before = facts.head.replace(commit.clone());
+                    if moved && !facts.fix_unverified {
+                        facts.fix_findings.clear();
+                        facts.fix_unclaimed.clear();
+                        facts.fix_evidence_notes.clear();
+                        facts.fix_claims.clear();
+                        facts.fix_base = before;
+                        facts.fix_report = report.clone();
+                        facts.fix_unverified = facts.fix_base.is_some();
+                    }
+                    facts.answering = None;
+                    facts.rerun_unchanged = false;
+                    facts.check_fixes += 1;
+                    facts.fix_made_head();
+                    facts.fix_ended(node.as_deref());
                 }
                 Event::FindingEvidence { job, finding, text } => {
                     match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
@@ -1334,6 +1418,7 @@ impl Facts {
                         && last_park == Some(ParkReason::JobFailed)
                         && failure.is_some();
                     facts.settle_owed();
+                    facts.check_fixes = 0;
                     facts.ruled_check = None;
                     let surveyor_fix = (facts.fix_owed == Some(ParkReason::Surveyor))
                         .then(|| facts.answering.take())
@@ -1363,7 +1448,7 @@ impl Facts {
                             facts.rerun_failure = failure;
                         }
                         (Some(ruling), true) => {
-                            facts.check_failed = failure;
+                            facts.check_failed = failure.map(CheckFailed::ruled);
                             facts.answering = Some(ruling.clone());
                         }
                         // A ruling on a `merge_conflict` park past the claim
@@ -1416,7 +1501,7 @@ impl Facts {
                         && facts.check_failed.is_none()
                         && !facts.merge_owed
                     {
-                        facts.check_failed = Some(failure);
+                        facts.check_failed = Some(failure.ruled());
                         facts.command_failed = command;
                     }
                     let brakes = [

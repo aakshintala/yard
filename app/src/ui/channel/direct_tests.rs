@@ -1163,6 +1163,36 @@ fn on_the_iphone_a_direct_messages_text_is_not_selectable_until_select_text() {
     assert!(!has(&rt, "quote-91"), "the body took a selection");
 }
 
+/// t-1709: a table in a Direct message wraps to the screen's width, and so does the same table
+/// shown to select.
+#[test]
+fn on_the_iphone_a_direct_messages_table_wraps_in_the_row_and_in_select_text() {
+    let sentence = "The deploy waits for the owner to approve the change before it starts.";
+    let table = format!("| Step | What happens |\n|---|---|\n| Wait | {sentence} |");
+    let fake = Arc::new(Fake::console());
+    serve(&fake, &[(91, 1, "owner", table.as_str())]);
+    let mut rt = opened(&fake, PHONE);
+    // Every drawing of the sentence on screen wraps inside the window.
+    let wrapped = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        let of = |words: &str| {
+            all.iter()
+                .rev()
+                .find(|e| e.text.as_deref() == Some(words))
+                .map(|e| e.rect)
+                .unwrap_or_else(|| panic!("no {words:?}"))
+        };
+        let ([x, _, w, h], [_, _, _, line]) = (of(sentence), of("Wait"));
+        assert!(x >= 0.0 && x + w <= PHONE.0 && h > line * 1.5, "{w} by {h} at {x}");
+    };
+    wrapped(&rt);
+    long_press(&mut rt, "body-91");
+    tap(&mut rt, "menu-select");
+    frames(&mut rt, 3);
+    assert!(has(&rt, "select-body-91"), "no selectable text shown");
+    wrapped(&rt);
+}
+
 /// t-1007 (D-1007-1): the sheet's Select text shows the text selectable with Quote below the
 /// selection; Quote goes into the box and returns to the conversation.
 #[test]
@@ -1496,5 +1526,34 @@ fn a_direct_folds_and_messages_menus_mark_unread_and_read() {
         crate::ui_tests::tap(&mut rt, "menu-read");
         until(&mut rt, |_| !sent("92/seen").is_empty());
         assert_eq!(sent("92/seen"), [json!({"post": 400})]);
+    }
+}
+
+/// A Direct page's threads keep the large picture, both a split thread and a message with a
+/// thread: only a channel's list draws thumbnails.
+#[test]
+fn both_kinds_of_thread_on_a_direct_page_keep_the_large_picture() {
+    let fake = Arc::new(Fake::console());
+    let replies: &[(u64, i64, &str, &str)] = &[(94, 7, "owner", "Which prompt?")];
+    serve(&fake, THREE);
+    threaded(&fake, replies);
+    let file = |id: u64| {
+        json!([{"id": id, "name": "a.png", "kind": "png", "size": 3059, "width": 600,
+            "height": 800, "removed": false, "missing": false}])
+    };
+    use crate::client::Fetch as _;
+    let body = |path: &str| fake.get(&format!("{KEPT}{path}")).unwrap().body;
+    // Message 91, which has the thread, and split thread 95.
+    let mut standing: Value = serde_json::from_str(&body("/api/topics/90")).unwrap();
+    standing["posts"][1]["files"] = file(5);
+    fake.serve("/api/topics/90", standing.to_string());
+    let mut page: Value = serde_json::from_str(&body("/api/direct/coordinator")).unwrap();
+    let split = page["topics"].as_array_mut().unwrap().iter_mut().find(|t| t["id"] == 95);
+    split.expect("thread 95")["root_files"] = file(6);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let rt = opened(&fake, PHONE);
+    for key in ["file-5", "file-6"] {
+        let [_, _, w, h] = rect(&rt, key);
+        assert!(w > 200.0 && (w / h - 0.75).abs() < 0.01, "{key}: {w}x{h}");
     }
 }

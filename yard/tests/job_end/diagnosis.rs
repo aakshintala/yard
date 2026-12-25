@@ -369,6 +369,31 @@ fn a_question_pass_ends_through_the_tool() {
     assert!(asked.get("warning").is_none(), "{asked}");
 }
 
+/// t-1790: a `questions` park's text names no role; `for` says who takes it.
+#[test]
+fn a_questions_park_names_no_role_in_its_text() {
+    let mut world = World::new("questions-park-text");
+    let routing = ParkRouting {
+        repo_roles: [(REPO.to_string(), "coordinator".to_string())].into(),
+        ..ParkRouting::default()
+    };
+    world.store.set_routing(routing).unwrap();
+    let ticket = world.ticket_of(TicketKind::Task);
+    let form = json!({"questions": ["Refuse or drop a fifth item?"]});
+    world.ends_with(JobKind::Questions, ticket, "done", form.to_string());
+
+    world.run(ticket);
+
+    let parked = &world.named(ticket, "parked")[0];
+    assert_eq!(parked["for"], "coordinator", "{parked}");
+    let seen = parked["seen"].as_str().unwrap();
+    assert!(
+        seen.starts_with("questions no doc answers: Refuse or drop a fifth item?"),
+        "{seen}"
+    );
+    assert!(!seen.contains("surveyor"), "{seen}");
+}
+
 /// P3: a `question` parks with reason `question`, for the role `[questions]`
 /// names for its kind: `design` to surveyor, `process` to flywheel, `tools`
 /// to switchyard. With no `[questions]`, it parks for the ticket's repo's

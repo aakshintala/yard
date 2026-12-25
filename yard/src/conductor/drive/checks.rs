@@ -511,6 +511,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, Step::Command)?,
             repair: None,
@@ -521,6 +522,7 @@ impl Conductor<'_> {
             token_limit: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let (job, state, result, _) =
             self.run_job(Step::Command, run, &spec, Some(&commit), false)?;
@@ -789,7 +791,8 @@ impl Conductor<'_> {
     /// it (a failed test the base does not share, or no test named), the head
     /// was made by a build or fix job, and that round has not used its
     /// repair, record `check.failed`: the next position sends the job back.
-    /// Otherwise as [`Conductor::host_failure`].
+    /// Otherwise as [`Conductor::host_failure`]. A group's check is
+    /// recorded and left to the group's end ([`super::group_check`]).
     pub(super) fn check_failed(
         &self,
         ticket: &Ticket,
@@ -818,6 +821,9 @@ impl Conductor<'_> {
                 named,
             }
         };
+        if self.shape(ticket).pipeline.groups_check() {
+            return self.group_check_failed(ticket, facts, recorded, failures, result);
+        }
         if !no_merge
             && self.merge_main_recording(
                 ticket.id,
@@ -854,28 +860,7 @@ impl Conductor<'_> {
         // there is no second repair, and no host ticket. The park names the
         // failure the repair was sent, so a ruling can start the repair.
         if let Some(kind) = facts.repair_unchanged {
-            let timed_out_again = matches!(&result.output,
-                JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
-            let earlier = facts
-                .rerun_failure
-                .iter()
-                .map(|failure| failure.log.clone());
-            return Err(Halt::Park(ParkReport {
-                step: Step::Check,
-                reason: ParkReason::JobFailed,
-                seen: match timed_out_again {
-                    true => format!(
-                        "the {kind} job sent back to repair the failed local check changed \
-                         nothing, and {}",
-                        self.check_failed_seen(&result.output, true)
-                    ),
-                    false => format!(
-                        "the {kind} job sent back to repair the failed local check changed \
-                         nothing, and the check run again failed"
-                    ),
-                },
-                logs: std::iter::once(result.log).chain(earlier).collect(),
-            }));
+            return Err(Halt::Park(self.unchanged_park(facts, kind, result)));
         }
         // A check a ruling asked for (`answering`) is the one failure that
         // goes to the repair, on a repaired merge or a rerun too (D-239-2).
@@ -983,6 +968,38 @@ impl Conductor<'_> {
                 }))
             }
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
+        }
+    }
+
+    /// The park of a check that failed again after the `kind` job it was
+    /// sent to changed nothing.
+    pub(super) fn unchanged_park(
+        &self,
+        facts: &Facts,
+        kind: JobKind,
+        result: JobResult,
+    ) -> ParkReport {
+        let timed_out_again = matches!(&result.output,
+            JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
+        let earlier = facts
+            .rerun_failure
+            .iter()
+            .map(|failure| failure.log.clone());
+        ParkReport {
+            step: Step::Check,
+            reason: ParkReason::JobFailed,
+            seen: match timed_out_again {
+                true => format!(
+                    "the {kind} job sent back to repair the failed local check changed \
+                     nothing, and {}",
+                    self.check_failed_seen(&result.output, true)
+                ),
+                false => format!(
+                    "the {kind} job sent back to repair the failed local check changed \
+                     nothing, and the check run again failed"
+                ),
+            },
+            logs: std::iter::once(result.log).chain(earlier).collect(),
         }
     }
 }

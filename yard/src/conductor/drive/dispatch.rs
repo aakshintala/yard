@@ -580,6 +580,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings,
             authors: authors.to_vec(),
+            family_preference: None,
             builder: None,
             // A diagnosis a role ran again walks the `deep` list
             // (review-rounds.md, section 2b; D-155-1); one after a
@@ -598,6 +599,7 @@ impl Conductor<'_> {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         })
     }
 

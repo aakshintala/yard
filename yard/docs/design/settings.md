@@ -46,7 +46,7 @@ Operating settings, the whole list:
 
 | Key | Default | Bound on a set value |
 |---|---|---|
-| `models.<step>`, and each tier of it | The file's | A list of model names from the pool (below); the review, behaviour and verify lists keep an entry of a family outside the author lists (models.md) |
+| `models.<step>`, and each tier of it | The file's | A list of model names from the pool (below); under `review_family = "different"`, the review, behaviour and verify lists keep an entry of a family outside the author lists (models.md) |
 | `roles.<name>.model` | The file's | As above |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
@@ -62,6 +62,7 @@ Operating settings, the whole list:
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role was sent may wait, with no later post or command from it, before System calls the role silent (console-api.md (System)) |
 | `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `"<chief of staff>"` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
 | `alerts.token_cap` | `"<chief of staff>"` | The same |
+| `alerts.yardd` | The role `alerts.host` names | The same, for `yardd`'s own memory and CPU over their limits (parks.md section 1) |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |
 | `alerts.present_minutes` | 20 | At least 1. Minutes a role counts as present after its last `yard wait` or write, and after `yardd` starts (console-api.md, Alerts a role acts on) |
 | `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md (A reply to `yardd`)) |

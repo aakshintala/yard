@@ -398,7 +398,8 @@ fn press_button(st: &mut State, id: u64, post: u64, source: String) {
 
 /// A question's answer: its post, the option it chose when its text starts "<key>." or
 /// "<key>,", and what it says after that (and after the option's label on the "<key>." line),
-/// which shows as a note. An answer in words matches no option (the page's `answerOf`).
+/// which shows as a note. An answer in words matches no option (the page's `answerOf`), and on a
+/// question with a form card none does: its options are arguments, and only its buttons answer.
 pub struct Answer<'a> {
     pub post: &'a Post,
     pub opt: Option<&'a QuestionOption>,
@@ -408,7 +409,8 @@ pub struct Answer<'a> {
 pub fn answer_of<'a>(p: &Post, q: &'a Question, posts: &'a [Post]) -> Option<Answer<'a>> {
     let ans = posts.iter().find(|x| Some(x.id) == p.answered)?;
     let words = ans.text.trim_start();
-    let mut opts: Vec<&QuestionOption> = q.options.iter().collect();
+    let choices = q.options.iter().filter(|_| p.form().is_none());
+    let mut opts: Vec<&QuestionOption> = choices.collect();
     opts.sort_by_key(|o| std::cmp::Reverse(o.key.len()));
     for o in opts {
         let Some(after) = words
@@ -452,21 +454,25 @@ pub fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
         .collect()
 }
 
-/// The question the owner owes: the latest unanswered one to the owner in an open thread.
+/// Whether `p` is a question that waits on the owner: `thread` is open and owes the owner, and
+/// the question is to the owner and unanswered. One closed with a note, dismissed or withdrawn
+/// has no answer, but its thread is no longer open.
+pub fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
+    thread.state == "open"
+        && thread.owes.iter().any(|o| o == "owner")
+        && p.question.is_some()
+        && p.answered.is_none()
+        && p.to.as_deref() == Some("owner")
+        && p.sender != "owner"
+}
+
+/// The question the owner owes: the latest that [`waits_on_owner`].
 pub fn owed(thread: &client::Thread) -> Option<u64> {
-    if thread.state != "open" || !thread.owes.iter().any(|o| o == "owner") {
-        return None;
-    }
     thread
         .posts
         .iter()
         .rev()
-        .find(|p| {
-            p.question.is_some()
-                && p.answered.is_none()
-                && p.to.as_deref() == Some("owner")
-                && p.sender != "owner"
-        })
+        .find(|p| waits_on_owner(thread, p))
         .map(|p| p.id)
 }
 

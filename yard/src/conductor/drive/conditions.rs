@@ -8,7 +8,7 @@ impl Conductor<'_> {
     /// `github` (switchyard's) and `github:<repo>` (the owner's), each
     /// alerted once it has been open `[waits] alert_after_minutes`. One that
     /// has waited on one head's checks for `[waits] ci_minutes` holds
-    /// `ci:<repo>` (switchyard's), alerted when it opens; one with a
+    /// `ci:<repo>` (the repo role's), alerted when it opens; one with a
     /// required check queued on its head holds `ci-queued:<repo>` (the
     /// owner's) from the pass that first saw it queued, once it has been
     /// queued `ci_minutes`. A pass past a condition releases it; the last
@@ -137,6 +137,10 @@ impl Conductor<'_> {
         let Some((pending, is_draft)) = pending else {
             return Ok(());
         };
+        // What the watch holds a stall back on: a pass that waits on anything
+        // else has seen the checks stop.
+        self.store
+            .see_checks(ticket.id, pending.iter().any(|check| !check.queued))?;
         // `ci:<repo>`: the ticket's own clock on the head's checks, from the
         // step that began the wait, not from the push: a head that waited on
         // reviews is not late on its checks.

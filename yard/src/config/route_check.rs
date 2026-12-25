@@ -1,7 +1,7 @@
 //! `yard config check`: where every park reason goes under a config, set
 //! beside where it went before parks followed the repo's role (t-1064,
-//! D-1064-3), and who takes each repo's stall and churn alerts while their
-//! `[alerts]` key is unset (t-1598).
+//! D-1064-3), and who takes each repo's CI wait, stall and churn alerts while
+//! their `[alerts]` key is unset (t-1598, t-1719).
 //!
 //! Holds: the reasons a park can have, the routes the code gave them before
 //! `[repos.<name>] role`, and the comparison of both with a loaded config.
@@ -166,33 +166,34 @@ pub fn differences(config: &Config) -> Vec<Difference> {
     found
 }
 
-/// Who takes one of the watch's ticket alerts on the tickets of one repo.
+/// Who takes one of the alerts that follow the repo's role, for one repo.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct TicketAlert {
+pub struct RepoAlert {
     pub repo: String,
-    /// The `[alerts]` key: `stall` or `churn`.
+    /// The `[alerts]` key: `ci`, `stall` or `churn`.
     pub key: &'static str,
     pub role: String,
 }
 
-impl std::fmt::Display for TicketAlert {
+impl std::fmt::Display for RepoAlert {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {} alerts: {}", self.repo, self.key, self.role)
     }
 }
 
-/// The role that takes each repo's `stall` and `churn` alerts, for each of
-/// the two keys the config leaves unset.
-pub fn ticket_alerts(config: &Config) -> Vec<TicketAlert> {
+/// The role that takes each repo's `ci`, `stall` and `churn` alerts, for each
+/// of the three keys the config leaves unset.
+pub fn repo_alerts(config: &Config) -> Vec<RepoAlert> {
     let routing = config.park_routing();
     let keys = [
+        ("ci", &config.alerts.ci),
         ("stall", &config.alerts.stall),
         ("churn", &config.alerts.churn),
     ];
     let mut routes = Vec::new();
     for repo in config.repos.keys() {
         for (key, _) in keys.iter().filter(|(_, set)| set.is_none()) {
-            routes.push(TicketAlert {
+            routes.push(RepoAlert {
                 repo: repo.clone(),
                 key,
                 role: routing.repo_role(repo).to_string(),

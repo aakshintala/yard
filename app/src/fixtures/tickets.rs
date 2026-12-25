@@ -1,5 +1,6 @@
 //! `GET /api/tickets`, its first closed page, and each ticket's `GET /api/tickets/{id}` and
-//! `/sessions`. The open list's fixture holds the done rows too, so the closed page is empty.
+//! `/sessions`. The open list's fixture holds the done rows too, so the closed page is empty,
+//! also of one repository.
 
 pub const TICKETS: &str = fixture!("tickets.json");
 
@@ -28,7 +29,10 @@ pub fn serve(path: &str) -> Option<&'static str> {
     if path == "/api/tickets" {
         return Some(TICKETS);
     }
-    if path == "/api/tickets?state=closed" {
+    let first = !path.contains("&before=");
+    if path == "/api/tickets?state=closed"
+        || (path.starts_with("/api/tickets?state=closed&repo=") && first)
+    {
         return Some(r#"{"tickets": [], "next_before": null}"#);
     }
     let rest = path.strip_prefix("/api/tickets/")?;

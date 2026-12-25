@@ -257,6 +257,25 @@ impl Store {
             .collect()
     }
 
+    /// The tickets whose last worktree has not been removed, by id: one was
+    /// made (`placed`, `claim.done` or `worktree.rerooted`) and no
+    /// `after_merge.worktree_removed` has come since. Read from the partial
+    /// index `events_worktrees` alone, never from the events themselves, so
+    /// the dispatcher can ask on every tick (t-1748).
+    pub fn tickets_with_worktrees(&self) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT ticket_id FROM events INDEXED BY events_worktrees
+             WHERE name IN ('placed', 'claim.done', 'worktree.rerooted',
+                            'after_merge.worktree_removed')
+             GROUP BY ticket_id
+             HAVING MAX(CASE WHEN name <> 'after_merge.worktree_removed' THEN seq END)
+                  > MAX(CASE WHEN name = 'after_merge.worktree_removed' THEN seq ELSE 0 END)
+             ORDER BY ticket_id",
+        )?;
+        let rows = statement.query_map([], |row| Ok(TicketId(row.get(0)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The navigation counter, without materialising event payloads.
     pub(crate) fn merged_count_since(&self, since: Timestamp) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(

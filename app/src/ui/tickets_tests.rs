@@ -137,7 +137,6 @@ fn the_menus_set_each_filter_on_the_mac() {
         "tickets-labels",
         "tickets-milestone",
         "tickets-kind",
-        "tickets-repo",
         "tickets-sort",
     ] {
         assert!(has(&rt, pill), "{pill}");
@@ -147,8 +146,8 @@ fn the_menus_set_each_filter_on_the_mac() {
     pick(&mut rt, "tickets-kind", "kind", 2);
     assert_eq!(rows(&rt), ["t-38"]);
     pick(&mut rt, "tickets-kind", "kind", 0);
-    // Repo: All repos, fiber, yard.
-    pick(&mut rt, "tickets-repo", "repo", 2);
+    // Repo, on the switch: All, Fiber, Yard.
+    click(&mut rt, "tickets-repo-example/yard");
     assert!(
         rows(&rt)
             .iter()
@@ -156,7 +155,7 @@ fn the_menus_set_each_filter_on_the_mac() {
         "{:?}",
         rows(&rt)
     );
-    pick(&mut rt, "tickets-repo", "repo", 0);
+    click(&mut rt, "tickets-repo-all");
     // Milestone: All milestones, then by rank and name, then No milestone.
     let ms = on_drawn(&mut rt, |t| milestones(t.list())).unwrap();
     let v05 = ms.iter().position(|m| m == "v0.5").unwrap() + 1;
@@ -792,15 +791,16 @@ fn refreshed_first_page_keeps_exhausted_cursor_after_all_old_pages_were_read() {
         refreshed(
             st,
             uid,
+            0,
             Some(((62..=111).rev().map(ticket).collect(), Some("t-62".into()))),
         );
         assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-62"));
-        paged(st, uid, Some(((12..=61).rev().map(ticket).collect(), Some("t-12".into()))));
+        paged(st, uid, 0, Some(((12..=61).rev().map(ticket).collect(), Some("t-12".into()))));
         assert_eq!(find(st, uid).unwrap().closed.iter().filter(|t| t.id == "t-61").count(), 1);
         let t = find(st, uid).unwrap();
         t.closed = (1..=50).rev().map(ticket).collect();
         t.next_before = None;
-        refreshed(st, uid, Some(((1..=50).rev().map(ticket).collect(), Some("t-1".into()))));
+        refreshed(st, uid, 0, Some(((1..=50).rev().map(ticket).collect(), Some("t-1".into()))));
         assert_eq!(find(st, uid).unwrap().next_before, None);
     });
 }
@@ -866,13 +866,14 @@ fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
         refreshed(
             st,
             uid,
+            0,
             Some((
                 vec![ticket(52, "done"), ticket(50, "done")],
                 Some("t-50".into()),
             )),
         );
         assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-47"));
-        paged(st, uid, Some((vec![ticket(46, "done")], None)));
+        paged(st, uid, 0, Some((vec![ticket(46, "done")], None)));
         let ids: Vec<_> = find(st, uid)
             .unwrap()
             .closed
@@ -883,9 +884,9 @@ fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
         let t = find(st, uid).unwrap();
         t.closed = vec![ticket(52, "done"), ticket(51, "done")];
         t.next_before = Some("t-51".into());
-        refreshed(st, uid, Some((vec![ticket(52, "done"), ticket(50, "done")], Some("t-50".into()))));
+        refreshed(st, uid, 0, Some((vec![ticket(52, "done"), ticket(50, "done")], Some("t-50".into()))));
         assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-50"));
-        paged(st, uid, Some((vec![ticket(50, "done"), ticket(49, "done")], None)));
+        paged(st, uid, 0, Some((vec![ticket(50, "done"), ticket(49, "done")], None)));
         let ids: Vec<_> = find(st, uid).unwrap().closed.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["t-52", "t-50", "t-49"]);
     });

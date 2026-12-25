@@ -1107,6 +1107,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,
@@ -1119,6 +1120,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         },
     )
     .unwrap();

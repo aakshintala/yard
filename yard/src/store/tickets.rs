@@ -1111,9 +1111,12 @@ impl Store {
     /// last `after_merge.done` or `close.requested` event, a ticket with
     /// neither last, then by id downward. `before` starts the page after that
     /// ticket in the same order; `None` when it names no closed ticket.
+    /// `repo` (`owner/name`) leaves only that repository's tickets; the
+    /// cursor may name a closed ticket of any.
     pub fn closed_page(
         &self,
         before: Option<TicketId>,
+        repo: Option<&str>,
         count: usize,
     ) -> Result<Option<Vec<Ticket>>, StoreError> {
         if let Some(before) = before {
@@ -1147,13 +1150,14 @@ impl Store {
                 "SELECT e.ticket_id FROM events e INDEXED BY events_close
                  CROSS JOIN tickets t ON t.id = e.ticket_id
                  WHERE {CLOSING} AND t.state = 'closed'
+                   AND (?4 IS NULL OR t.repo = ?4)
                    AND (e.at, e.ticket_id) < (?1, ?2)
                    AND e.seq = (SELECT MAX(e2.seq) FROM events e2
                                 WHERE e2.ticket_id = e.ticket_id
                                   AND e2.name IN ('after_merge.done', 'close.requested'))
                  ORDER BY e.at DESC, e.ticket_id DESC LIMIT ?3"
             ))?
-            .query_map(params![cursor_at, cursor_id, count as i64], |row| {
+            .query_map(params![cursor_at, cursor_id, count as i64, repo], |row| {
                 row.get::<_, i64>(0)
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1163,11 +1167,13 @@ impl Store {
                 .conn
                 .prepare(
                     "SELECT u.ticket_id FROM closed_unstamped u
-                     WHERE ?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2)
+                     WHERE (?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2))
+                       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t
+                            WHERE t.id = u.ticket_id AND t.repo = ?4))
                      ORDER BY u.ticket_id DESC LIMIT ?3",
                 )?
                 .query_map(
-                    params![cursor_at, cursor_id, (count - ids.len()) as i64],
+                    params![cursor_at, cursor_id, (count - ids.len()) as i64, repo],
                     |row| row.get::<_, i64>(0),
                 )?
                 .collect::<Result<Vec<_>, _>>()?;

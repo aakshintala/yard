@@ -1,6 +1,7 @@
 //! Each step's arm: build, check, rerun, merge of main, reviews, fix and verify.
 
 use super::*;
+use crate::config::ReviewFamily;
 
 impl Conductor<'_> {
     /// [`Self::step`]'s `Diagnose` arm, in its own frame.
@@ -366,6 +367,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, step)?,
             repair: None,
@@ -378,6 +380,7 @@ impl Conductor<'_> {
             slot: None,
             build_only: false,
             failed_first: facts.failed_last.clone(),
+            compare_base: self.shape(ticket).pipeline.groups_check(),
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(&commit), false)?;
         // A commit made while the check ran was not checked.
@@ -627,12 +630,12 @@ impl Conductor<'_> {
         // failures already: its unforgiven tests are the new failures, and
         // a failed check stays one, whatever main's own red names.
         let verdict = self.settings().ci_verdict().is_some();
-        let new = match verdict {
+        let (new, jobs) = match verdict {
             true => self
                 .last_verdict(ticket.id, &commit)?
-                .map(|posted| posted.new)
+                .map(|posted| (posted.new, posted.failures.other))
                 .unwrap_or_default(),
-            false => Vec::new(),
+            false => Default::default(),
         };
         // The ticket marked to fix main fixes main's failures too.
         let red = match ticket.fixes_main || verdict {
@@ -679,7 +682,7 @@ impl Conductor<'_> {
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {
             self.store
-                .note_failed_tests(ticket.id, &commit.0, &failed)?;
+                .note_failed_tests(ticket.id, &commit.0, &failed, &jobs)?;
             return Ok(false);
         }
         self.append(
@@ -689,6 +692,7 @@ impl Conductor<'_> {
                 checks,
                 rerun_failed,
                 new,
+                jobs,
                 tests,
             },
         )?;
@@ -929,6 +933,7 @@ impl Conductor<'_> {
                     revision: ticket.revision,
                     findings: Vec::new(),
                     authors: authors.to_vec(),
+                    family_preference: None,
                     builder: None,
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
@@ -941,6 +946,7 @@ impl Conductor<'_> {
                     slot: None,
                     build_only: false,
                     failed_first: Vec::new(),
+                    compare_base: false,
                 };
                 self.job(step, run, &spec, Some(&commit))?
             }
@@ -1086,15 +1092,22 @@ impl Conductor<'_> {
         };
         let last_first = reviews(false).max();
         let earlier_seconds: Vec<JobId> = reviews(true).collect();
-        let mut families = authors.to_vec();
+        let mut firsts: Vec<String> = Vec::new();
         for job in self.store.jobs(ticket.id)? {
             if let Some(family) = job.family
                 && matches!(job.kind, JobKind::Review | JobKind::Behaviour)
                 && Some(job.id) <= last_first
                 && !earlier_seconds.contains(&job.id)
-                && !families.contains(&family)
+                && !firsts.contains(&family)
             {
-                families.push(family);
+                firsts.push(family);
+            }
+        }
+        let prefers = self.settings().models().review_family == ReviewFamily::PreferDifferent;
+        let mut families = authors.to_vec();
+        for family in &firsts {
+            if !families.contains(family) {
+                families.push(family.clone());
             }
         }
         let role = self
@@ -1112,26 +1125,28 @@ impl Conductor<'_> {
                 )),
             )
         };
+        // Under `prefer_different` no family is barred: the authors stay
+        // the authors, and the first reviewers' families rank before them.
         let third = StepRun {
-            authors: &families,
+            authors: if prefers { authors } else { &families },
             ..at
         };
-        let (job, result) = match self.step_job(
-            third,
-            JobKind::Review,
-            worktree,
-            brief,
-            Vec::new(),
-            Some(&commit),
-        ) {
+        let ran = self
+            .step_spec(third, JobKind::Review, worktree, brief, Vec::new())
+            .and_then(|mut spec| {
+                spec.family_preference = prefers.then(|| Box::new(firsts.clone()));
+                self.job(at.step, at.run, &spec, Some(&commit))
+            });
+        let (job, result) = match ran {
             Ok(done) => done,
-            Err(Halt::Wait(step, Wait::NoModel(_))) => return Err(none_left(step)),
+            Err(Halt::Wait(step, Wait::NoModel(_))) if !prefers => return Err(none_left(step)),
             Err(Halt::Wait(step, Wait::Quota(_, out)))
-                if out.iter().all(|why| {
-                    families
-                        .iter()
-                        .any(|family| *why == crate::ports::job_runner::live::family_why(family))
-                }) =>
+                if !prefers
+                    && out.iter().all(|why| {
+                        families.iter().any(|family| {
+                            *why == crate::ports::job_runner::live::family_why(family)
+                        })
+                    }) =>
             {
                 return Err(none_left(step));
             }
@@ -1219,6 +1234,18 @@ impl Conductor<'_> {
         // Findings held for surveyor wait on it, not on a fix.
         let mut findings = self.store.open_findings(ticket.id)?;
         findings.retain(|finding| !facts.surveyor.contains(&finding.id));
+        // A group's failed check goes to this fix with the findings. A fix
+        // of a CI failure or a held workflow change is sent neither.
+        let failed_check = match facts.fix_owed {
+            Some(ParkReason::CiFailed | ParkReason::WorkflowEdit) => None,
+            _ => shape.pipeline.group_failure(facts),
+        };
+        let check_only = failed_check.filter(|_| findings.is_empty());
+        if let Some(failure) = check_only
+            && self.judged_without_fix(ticket, facts, worktree, failure)?
+        {
+            return Ok(());
+        }
         // A ruling on a `ci_failed` park: the fix is for CI, with the
         // ruling in the amendments, and is sent no finding.
         let brief = match facts.fix_owed {
@@ -1268,6 +1295,12 @@ impl Conductor<'_> {
         };
         // A ruling on a `surveyor` park: the fix acts on it.
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = match failed_check.and_then(|failure| {
+            group_check::section(failure, check_only.is_some(), ticket.fixes_main)
+        }) {
+            Some(section) => format!("{brief}\n\n{section}"),
+            None => brief,
+        };
         let round = facts.fixes + 1;
         let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
         let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
@@ -1283,9 +1316,12 @@ impl Conductor<'_> {
         // stays and the verify judges the refutations on the report.
         let commit = match self.git.changed(worktree)? {
             true => {
-                let message = match workflow {
-                    true => format!("{}: the workflow change, as ruled", ticket.id),
-                    false => format!("{}: fix review findings, round {round}", ticket.id),
+                let message = match (workflow, check_only) {
+                    (true, _) => format!("{}: the workflow change, as ruled", ticket.id),
+                    (false, Some(_)) => format!("{}: fix the failed check", ticket.id),
+                    (false, None) => {
+                        format!("{}: fix review findings, round {round}", ticket.id)
+                    }
                 };
                 self.commit_job_work(ticket.id, job, worktree, &message)?
             }
@@ -1342,16 +1378,25 @@ impl Conductor<'_> {
         if let Some(text) = form_free_evidence(&form) {
             events.push(Event::FixEvidence { job, text });
         }
-        events.push(Event::Fixed {
-            job,
-            commit,
-            round,
-            report: Some(result.log),
-            findings: sent,
-            unclaimed,
-            evidence_notes,
-            claims,
-            node: self.job_node(ticket, facts, Step::Fix, Brief::Fix),
+        let node = self.job_node(ticket, facts, Step::Fix, Brief::Fix);
+        events.push(match check_only {
+            Some(_) => Event::CheckFixed {
+                job,
+                commit,
+                report: Some(result.log),
+                node,
+            },
+            None => Event::Fixed {
+                job,
+                commit,
+                round,
+                report: Some(result.log),
+                findings: sent,
+                unclaimed,
+                evidence_notes,
+                claims,
+                node,
+            },
         });
         // Yardd's own CI fix round whose job says the failure is not the
         // change's parks as a fix that failed CI does (D-847-1). The park is

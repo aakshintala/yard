@@ -2053,6 +2053,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -2065,6 +2066,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
 
     let building = std::thread::spawn(move || {

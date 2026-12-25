@@ -1301,6 +1301,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -1314,6 +1315,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();

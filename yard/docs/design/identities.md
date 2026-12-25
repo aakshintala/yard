@@ -106,6 +106,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |
+| Issue an enrolment code from a signed-in device (section 4; not built) | yes, always with passkey | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||
 
 Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
@@ -272,7 +273,7 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 | User | Runs | Owns |
 |---|---|---|
 | `yard` | `yardd` and trusted owner-side role sessions | The store and its directory (0700), backups, the socket (0660, group `yard-clients`), its copy of each worker token (`hosts.<name>.worker_token`, 0600) |
-| `yard-role-<name>`, one per role (not built; below) | That role's runner and sessions | Its home (0700): job folders, temp, saved conversations, its Claude login, its clones |
+| `yard-role-<name>`, one per role (not built; below) | That role's runner and sessions | Its home (0700): job folders, temp, saved conversations, its tool's login, its clones |
 | `yard-worker` | yardd's host's worker and its conductors | The worker token file (0400) |
 | `yard-lane` | The runner: every job, check and git command in a worktree | Worktrees, per-lane temp, the lanes disk paths (0700) |
 | `yard-review` | The review worker | Its worker token file (0600) |
@@ -300,19 +301,24 @@ Decided (P-12472, ratified with conditions in P-12474; D-1727-1), not built: rol
 3. What goes through it. Start, stop, messages to a running session, results, and finding running sessions after a `yardd` restart. The role's plain helper jobs run there too. `yardd` opens no file in a role's home.
 4. Token. Each session's token is bound to the role's account and used over the local socket, not the network address. It is refused from any other account.
 5. Files the role may read but not change. Its charter, the authority file, and the hooks and permission rules `yardd` writes for each session. They sit in a folder `yardd` owns, outside the role's home.
-6. Files the role owns. Job folders, temp, saved conversations, its Claude login and its own clone of each repo it uses. Conversations start fresh once; nothing is copied.
+6. Files the role owns. Job folders, temp, saved conversations and saved memory, its tool's login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run. `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
 7. Building. Role accounts get no Rust tools and no access to lane worktrees. A role that must build uses `yard job run --slot`.
-8. `fiber-qa`. The key moves to Fiber's account and is removed from `yard`'s. That account also gets the `fiber-qa` SSH config block, with its `IdentityFile` path changed, its `known_hosts` entries and the `.gitconfig` settings. The key leaves `yard`'s home only after login and a test push work from the new account.
-9. Switch. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
+8. Keys and settings. Every role account, not only Fiber's, has its own SSH key for its test machine: `fiber-qa` for Fiber's role and `yard-test` for yard's. It also has the matching SSH config block, with its `IdentityFile` path changed to that key, the `known_hosts` entries, and the `.gitconfig` settings: name and email, the `yard credential` helper, and the rewrite from SSH to HTTPS. Each key leaves `yard`'s home only after login works from the new account, and for `fiber-qa` a test push too.
+9. Switch. Fiber's role moves first. Yard's role follows after a day without trouble, so it can still fix yard if the first move breaks something. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
 10. Enforcement. `enforce = "on"` is refused while any role session would still run as `yardd`'s user.
+11. Tools with no permission reviewer. A role may run on one only with its account set and `enforce = "on"`; config load refuses it otherwise (D-1780-1; harness.md, "What limits a role with no reviewer").
 
 Deploys: before the first role moves, every role runner is in the update helper's `services`, behind its gate, and checked by `yard doctor`.
 
 Proof on the VM, before rh2. From a role account, each of these fails: reading the store, the keys, another role's home or a lane worktree; connecting to another role's runner; using another role's token; ratifying its own decision; and changing its charter. A session can be stopped, messaged, and picked up after a `yardd` restart. A deploy and a rollback are each made while a role session runs: the session survives both and the runner ends on the right build.
 
-Not closed by this: a role can still change its own Claude settings in its home, as it can today. How far a root-owned file would close it is below (Managed settings and the role rules).
+Two more tests, both passed before any role moves. Each needs a real harness login on the VM, which needs the owner's yes first:
+- A conversation started under the old account resumes in the new one with its memory.
+- A conversation is deleted on purpose, and the role starts again from yard alone. What it no longer knows is listed, and whatever matters becomes a ticket on what yard keeps.
 
-Cost: one Claude login per role, done by the owner, and one fresh start per role. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+Not closed by this: a role can still change its own tool's settings in its home, as it can today. How far a root-owned file would close it for Claude Code is below (Managed settings and the role rules).
+
+Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
 
 ### Managed settings and the role rules (2026-12-24)
 
@@ -413,7 +419,7 @@ Writes come in two tiers. The signed tier is off unless `[console] signed_writes
 - A session write is recorded on the board with the session's credential label and `signed: false`; a signed one with `signed: true`.
 - An owner answer counts as approval of a keep-list item when it is `signed: true`, when it is an answer in session that the owner has confirmed (section 4a), or when it is a console answer to a question with `keep_list` set, made while `signed_writes` is off. A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
 - `yard owner revoke <id>` ends that credential's sessions. `POST /auth/logout` ends the current one.
-- The console's routes are `/auth/enrol`, `/auth/login` and `/auth/logout`. Config: `[console] rp_id`, `origin`, `session_days = 7`. `yard owner enroll` and `yard owner revoke` are admin only.
+- The console's routes are `/auth/enrol`, `/auth/login` and `/auth/logout`. Config: `[console] rp_id`, `origin`, `session_days = 7`. `yard owner enroll` and `yard owner revoke` are admin only. The routes that approve an app and issue a code from a signed-in device are designed below and not built.
 - A typed yes or no. With `signed_writes` off, the owner's reply, made in a live session, is recorded as the answer to an open question with `keep_list` set when the whole text is yes or no: trimmed, without case, and without one closing full stop or exclamation mark (D-1415-1, D-1415-2).
   - The question is the one the reply names. A reply that names no post counts only when exactly one such question is open in the thread, and only when that question is the newest post a role wrote there: a yes or no after a later post by a role is a plain reply. The question stays open, and the role is told so with the reply, on the line before the quote: a yes must quote the question or follow it directly. What the role is told goes by the thread as it stood when the owner replied, so later posts neither add nor remove it; when the question has been settled since, it says that. A yes or no that quotes the question answers it wherever it is. Posts by the owner and events by yard do not count as a role's. Two open questions answer neither.
   - A question that offers choices takes the word only when exactly one option is for it: its key is the word, or its label is the word or starts with it followed by a comma, a full stop, a colon or a dash ("Yes, delete it"). An en or em dash may have spaces before it; a hyphen must have one, so "No-op for now" is not a no (D-1487-1). With no such option or several, the question stays open, and the role is told with the reply that no single option matched the word.
@@ -444,6 +450,116 @@ Recovery: a lost passkey is revoked with `yard owner revoke <id>` and replaced w
 Library: `webauthn-rs`, since the CBOR, COSE and origin checks are where hand-written WebAuthn verification hides bugs.
 
 Passkeys: one is enough, enrolled from the phone. A passkey kept in a synced store (a phone's cloud keychain, a password manager) is already on the owner's other devices and outlives the phone. A second can be enrolled at any time with another code. A lost passkey is recovered over SSH, as above.
+
+### Signing in through the browser, and by QR code
+
+Designed in t-1784, not built. A device whose app cannot use a passkey (Linux) signs in by the owner approving it in their own browser; a new phone is added by scanning a QR code. Both are one page with one set of rules. The passkey stays the only way in: no password, no account with us. The routes, with their inputs, answers and refusals, are in `console-api.md`, Passkey.
+
+One page file is served at two addresses, and the address decides what it shows: `/enrol` adds this browser's passkey for a one-time code, `/approve` lets an app in. Rules for both:
+- The page works only at `[console] origin`, and only a browser on the tailnet can load it.
+- What the page is given comes after the `#` in its address, which a browser never sends to a server. The page's first act, before any request, is to read it and take it out of the address with `history.replaceState`.
+- It asks for the passkey only after a press, never on load. It shows text it was given as text, and it cannot be framed.
+- A code is stored as its SHA-256 only, works once, and is never logged.
+
+#### Approving an app from the browser
+
+The known weakness of approving in a browser is a person approving a request someone else started: in the device flow (RFC 8628, section 5.4) whoever started the request collects the session, and the standard offers only warnings against it. So the session here needs two things that meet only on the computer that asked: a secret the app keeps, and a code sent to that computer's own loopback address by the browser that approved. A request started on another computer gets nothing, even when the owner approves it.
+
+1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the verifier's SHA-256) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A request already waiting is not started again, so its time cannot be put back.
+2. The app opens the browser at `<origin>/approve#challenge=<challenge>&port=<port>&state=<state>&app=<name>`. It shows a check code of six characters, made from the SHA-256 of the challenge.
+3. The page makes the same check code and shows: "<name> asks to sign in to Yard", the check code, and "Approve only if you just pressed Sign in in the Yard app on this computer and it shows this code." The name is the app's own claim, and the page says so. The buttons are "Approve" and "Refuse".
+4. "Approve" asks for the passkey. The assertion is over a challenge issued for this approval alone (its action is `approve`, the app's challenge and the name), so an assertion made for a sign-in or a write cannot approve, and an approval's cannot sign in or write. Only `[console] origin` is accepted in it. `yardd` gives that challenge, and takes the approval, only while the request it was told of in step 1 is waiting, with that name; an approval ends the request, so a link approves once.
+5. `yardd` answers the page with a one-time code bound to the app's challenge. The page goes to `http://127.0.0.1:<port>/answer?code=<code>&state=<state>`. It builds that address from the port alone (a whole number, 1024 to 65535), so a link cannot name another host.
+6. The app ignores an answer whose `state` is not its own and goes on waiting. For its own, it posts the code and the verifier to `yardd` and gets a session token, once. It then answers the browser with a small page of its own and closes the port.
+
+- Proof that the request is the app's own: the verifier. The code alone is worth nothing, so an answer caught on the way (another program on the port, the browser's history) gives no session. `state` is no secret; it only sorts out stray answers.
+- Spotting someone else's request: the page is refused when the browser says a web page sent it there. A load of `/approve` whose `Sec-Fetch-Site` header is anything but `none` gets 403 and "Open this from the Yard app." A browser sends `none` when no page asked, as when an app opens an address; a request without the header passes. This does not catch a link pressed in a mail or chat program that is not a web page: there the check code, which no app on the screen shows, is what the owner has to go by. UNVERIFIED in Chrome and Firefox on Linux: the Linux app's ticket tries it first.
+- Approving signs in the app and not the browser: the page gets no cookie.
+- The session is an ordinary one: `session_days`, ended by `POST /auth/logout` or by revoking the passkey that approved it. `yardd` logs each approval with the app's name and the passkey's label; there is no alert, as with any sign-in.
+- It works only when the browser and the app are on one computer. In a browser elsewhere the last step finds nothing listening, and no session is made.
+- It is for an app that cannot use a passkey itself. The Mac and iPhone app keep their own sign-in (app.md, Sign-in), and the web version uses the passkey in its own page.
+
+| What runs out | After |
+|---|---|
+| The request, from step 1, in `yardd`: the app's wait, the approval and the collection | 5 minutes, the one-time code included |
+| The passkey prompt's challenge | 2 minutes, as every challenge |
+| The one-time code | 60 seconds or the request's end, whichever is first, or one use, right or wrong |
+
+| What happened | The page shows | The app shows |
+|---|---|---|
+| Approved | The app's own page: "Yard is signed in. You can close this tab." | It is signed in, and the refused write is sent once, as after any sign-in |
+| "Refuse" pressed | The app's own page: "Refused. Nothing was signed in." (the page goes to `/answer?error=refused&state=<state>`) | "Sign-in was refused in the browser." with "Sign in" |
+| The passkey prompt cancelled | "Not approved. Try again, or refuse." | Still waiting |
+| Five minutes passed, or the request was already approved | On the press of "Approve", with no passkey prompt: "This request has run out. Press Sign in in the Yard app again." and no buttons | "Sign-in ran out. Press Sign in to try again." |
+| `yardd` did not take the request at step 1 | No page is opened | "Sign-in could not start. Press Sign in to try again." |
+| The code was too old or already used | The app's own page: "Not signed in. Go back to the Yard app." | "Sign-in did not finish. Press Sign in to try again." |
+| The address is missing a part, or a part is malformed | "This link is not complete. Press Sign in in the Yard app again." | Still waiting |
+| No passkey is registered | "No passkey is registered for Yard yet. Run yard owner enroll on the yard host." | Still waiting |
+| Nothing listens on the port (the app was closed, or the browser is on another computer) | The browser's own "cannot connect" page | Nothing, or still waiting |
+
+While it waits, the app's sheet says "Approve this in your browser", with the check code, "Open the browser again" and "Cancel". "Cancel" closes the port.
+
+UNVERIFIED: that Chrome and Firefox follow a move from the console's `https` page to `http://127.0.0.1` without a warning, and that `xdg-open` keeps what follows the `#`. If either fails, this part of the design comes back before the app is built.
+
+Rejected:
+- The device flow: the app asks `yardd` until the request is approved, and is given the session. The request `yardd` keeps here only times it out; it yields nothing without the loopback code. Whoever starts the request collects the session, so one careless approval gives a stranger the owner's session.
+- The owner copying a code from the page into the app. It needs no loopback, but a person can be talked into reading a code out.
+- Typing the check code into the page. Whoever sends a false link sends its code with it.
+- A link with a scheme of the app's own (`yard://`). Any program can register the same scheme, and loopback needs nothing installed.
+
+#### Scanning to enrol
+
+- `yard owner enroll --label <name>` prints the code, the address `<origin>/enrol#<code>` and a QR code of that address, drawn in text blocks. With no `[console] rp_id` it prints the code alone. The code is as today: 80 random bits, one use, 10 minutes.
+- Out of logs and history. The code follows the `#`, so it is in no request line, and `yardd`, `tailscale serve` and a `Referer` never see it there. It travels only in the body of the two enrol requests. The page takes it out of the address before anything else, which clears it from that tab's history. A browser may still have written the full address to its own history or synced it (UNVERIFIED); what is left there is dead once used, or after 10 minutes.
+- The page shows "Add this device to Yard" and one button, "Add this device", since a browser may refuse a passkey prompt nobody pressed for. Opened with no code, it shows the field to type one, as today.
+- The browser it was scanned in is signed in, and only that (D-1784-1). `POST /auth/enrol` carries `"sign_in": true` from the page. `yardd` then makes the session in the transaction that uses the code and stores the passkey, and the answer sets the session cookie. The page goes to the web version, `/app/`, with no second passkey prompt. The code and a user-verified passkey creation are enough to start it: whoever holds both could sign in straight after.
+- `"sign_in": true` is taken only when the credential's client data names `[console] origin`. The app's origin, `https://<rp_id>`, which an enrolment without it may use, is refused. With the console on port 443 the two are the same text, so there it is the flag that tells them apart: the app does not send it, and its "Enrol with a code" adds the passkey and does not sign in, as app.md has it.
+- A phone that already holds a synced passkey for Yard cannot make a second one in the same store. The page then says "This device can already sign in to Yard." with "Sign in", which opens `/app/`. The code stays good.
+- A code that is wrong, used or expired: "That code is wrong, used or expired. Make a new one." A cancelled prompt leaves the page as it was, with the code still good until its 10 minutes are up.
+- The phone must be on the tailnet before it scans, or the page does not load. `yard owner enroll` and the sheet that shows a QR code both say so.
+
+The installed Mac or iPhone app keeps its own session. To use it after scanning, the person opens it and presses "Sign in". Apple's documentation says an app may use passkeys only for a domain it is associated with, and that those passkeys are iCloud Keychain credentials; the app is associated with `rp_id`, which is what a passkey made on the page belongs to. So the passkey should be offered there, but Apple does not say in so many words that one made in a browser is offered in an app, and nobody has tried it: UNVERIFIED. If it is not offered, "Enrol with a code" in the app still works.
+
+Yard added to an iPhone's home screen may not share Safari's session. If it does not, the person signs in there once with the same passkey. UNVERIFIED until t-1791 tries it.
+
+Rejected: passing the session from the page to an installed app. It puts a secret in a link that another app or a log could catch, and needs code in each app, to save one passkey prompt (D-1784-1).
+
+#### Showing the QR code from a signed-in computer
+
+- "Add a device" in Settings asks for a name for the new device, then for the passkey, then shows the QR code, the same address and code as text, and the minutes left.
+- `yardd` issues a code only for a live session and a fresh passkey assertion over that very request, even with `signed_writes` off. A session alone never gets one, so a stolen session cannot become a passkey. This is the one write whose assertion no setting turns off.
+- The code is in that one answer and is not shown again; "New code" asks for the passkey again. A new code ends the unused one the same passkey issued before, and revoking a passkey ends the unused codes it issued.
+- Recorded: the code's row names the passkey that issued it (`issued_by`, NULL for one made on the host), and the new passkey's row carries that on (`added_by`).
+- The alert: every passkey added, by either route and from the page or the app, writes one `alert` from `yardd` to the owner, in the transaction that stores it: "New device added: <label>", then "With a code made on the yard host." or "With a code from <label of the issuing passkey>.", then "Not you? Remove it in Settings, or run yard owner revoke <id> on the yard host." It is a thread root like any alert to the owner.
+- The sheet watches the passkey list and changes to "Added: <label>" when the device is in.
+- An app that cannot use a passkey cannot make the assertion. On Linux "Add a device" opens the web version in the browser, where the owner does it. For the same reason, with `signed_writes` on the Linux app cannot send signed writes; they are made in the web version.
+
+#### The web version's session
+
+It uses the console's session cookie. It signs in with `POST /auth/login` without `"token"`, so the browser holds the session, a reload keeps it, and an enrolment made on the page is already signed in when `/app/` opens. The cookie is `HttpOnly`, so the app cannot read it; it learns whether it is signed in from its first read, which answers or gives 401 `sign_in`. `POST /auth/logout` ends it.
+
+Rejected: a token kept in the browser's storage, as the installed app keeps one in the Keychain. Any script that ran in the page could read it and take it away.
+
+#### Stored
+
+One new migration:
+- `app_requests`: `challenge` (the app's), `name`, `expires_at`. A row is deleted by the approval, in the transaction that stores its code; one that has run out is dead, and the next start removes it.
+- `app_approvals`: `code_hash`, `challenge` (the app's), `credential_id`, `name`, `expires_at`. A row is deleted by the attempt that collects it, in the transaction that makes the session.
+- `owner_enrolments.issued_by` and `owner_credentials.added_by`: a passkey's id, or NULL.
+
+These too are hashes and names, not secrets.
+
+#### The tickets
+
+The first lands before the other two, which run side by side.
+
+| Ticket | What it does | Files |
+|---|---|---|
+| 1. The shared page | `/enrol` and `/approve` as one page; the approve and collect routes; signing in at enrolment; the alert for each new passkey. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
+| 2. The Linux app | First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
+| 3. The QR code | The QR code and address in `yard owner enroll`; the route that issues a code, with its always-signed tier; the "Add a device" sheet | `yard/Cargo.toml` (a QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
+
+Tickets 2 and 3 both touch `app/src/client/auth.rs`, each adding calls of its own. The web version's use of the cookie goes with the ticket that builds its sign-in.
 
 ## 4a. An answer given in a role's session
 
@@ -661,6 +777,11 @@ Answers recorded in session before lives (section 4a, A record has a life) read 
 - A role ratifies its own decision: ratify refuses when the actor wrote the decision.
 - A role writes an owner answer: owner answers need the owner's session, which only a passkey sign-in makes, and with `signed_writes` on a keep-list approval needs a fresh assertion; no token can make either.
 - Replay of an owner button press, including two submissions racing: the challenge expires in 2 minutes, is bound to the action's hash, and is consumed by a conditional delete in the action's own transaction, so only one submission runs. This holds with `signed_writes` off too: the challenge is issued and consumed the same way, and only the assertion is left out. Enrolment codes and token rotation use the same conditional update.
+- A link sent to the owner by someone else, asking them to approve an app (section 4, not built): approving gives the sender nothing. The code goes only to a loopback port on the computer whose browser approved, and collecting needs the verifier as well. `/approve` refuses to open from a link on a web page, and shows a check code the owner's own app does not. What stays: a program already running on the owner's own computer, under any user, can start a request, listen for the answer and get the link opened. If the owner approves it, it has a session for up to `session_days`, which only revoking the approving passkey ends.
+- A photographed QR code (section 4, not built): the code works once, for 10 minutes, and only from the tailnet, and once the owner's phone has used it the photograph is worth nothing. What stays: someone on the tailnet who scans it first adds their own device. The owner's own scan is then refused and the alert names the new device; removing it ends its sessions.
+- A second app on the owner's computer (section 4, not built): one that catches the answer on loopback has a code without the verifier, and trying it uses the code up. What stays: a program running as the owner's own user can read the app's memory or its kept token, or show a false sign-in of its own; nothing here stops it.
+- A replayed answer (section 4, not built): the approval's code works once, for at most 60 seconds, for one verifier, and is deleted in the transaction that makes the session, so of two submissions one runs. The passkey's assertion is over a challenge that is used once and names this approval.
+- A stolen session used to add a device (section 4, not built): refused. A code is issued only with a fresh passkey assertion over that request, whatever `signed_writes` says.
 - Cross-site request to the console: `SameSite=Strict` cookie, the `Origin` and `Host` checks, JSON-only writes, and, with `signed_writes` on, a fresh assertion on every signed write.
 - A script injected into the console page, or a phone taken while signed in: it can make session writes (a reply, a note, an ordinary answer) under the owner's name for up to `session_days`; with `signed_writes` on it cannot make a signed write, so no keep-list approval and no button; with it off it can make any owner write, which is accepted while the store itself is not walled off from the roles (section 4). `yard owner revoke` ends the sessions.
 - Token in a log or the nightly dump: the store holds hashes only; `yardd` never logs a request's `token` field; leak-scan matches `yard_`.

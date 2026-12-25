@@ -1,10 +1,11 @@
-//! How a thread's cards look: a question's card with its options and answer buttons, and a form
-//! card with its fields and buttons. Edit it when what a card shows or how it is laid out changes;
+//! How a thread's cards look: a question's card with a block for each option and Send answer at
+//! its foot, and a form card with its fields and buttons. Edit it when what a card shows or how
+//! it is laid out changes;
 //! what the owner has done to a card and sending its answer are in `cards.rs`, and a form's
 //! values in `form.rs`.
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::markdown::MissingImage;
+use rune::{El, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune_kit::markdown::{MarkdownStyle, MissingImage};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, DateFieldState, DateTimeFieldState, Kit, Markdown, RadioGroup,
     RadioItem, Slider, TextArea, TextInput,
@@ -16,19 +17,31 @@ use super::{
     number, open_note, owed, press_button, set_value, value_of,
 };
 use crate::client::thread::{self as client, Field, FormCard, Post, Question, QuestionOption};
+use crate::ui::icons::TARGET;
 use crate::ui::thread::Thread;
 use crate::ui::{State, home};
 
+/// A card's prose. A list the role wrote has its markers in the text's colour, outside its
+/// text, at the card's text edge. The indent is what Rune's dot and its gap take: the dot
+/// grows with the text, the gap does not. Numbers that need more widen it themselves.
 fn md(words: &str, key: String, k: &Kit) -> El {
-    let m = Markdown::new(words)
-        .html_as_text(true)
-        .wrap_anywhere(true)
-        .missing_image(MissingImage::AltText)
-        .selectable(true)
-        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        })
-        .build(k);
+    let style = MarkdownStyle::from_kit(k)
+        .list(k.text_size(9.0) + 3.5, 4.0)
+        .list_markers_outside(true)
+        .muted(k.c.text_base);
+    let m = crate::ui::tables::build_styled(
+        Markdown::new(words)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(true)
+            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
+                let _ = tx.open_url(url);
+            }),
+        words,
+        style,
+        k,
+    );
     let m = crate::ui::theme::select_tree(m, k);
     el().key(key).w_full().min_w(0.0).child(m)
 }
@@ -109,48 +122,133 @@ fn named(o: &QuestionOption, mark: char) -> String {
     }
 }
 
-/// One option: its drawn key in a small filled square and its label as a heading; under it,
-/// inset past the square, the recommendation when it is the recommended one, then its prose.
-fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Kit) -> El {
+/// A round choice mark, centred on a first line `line` high.
+fn choice_mark(on: bool, line: f32, k: &Kit) -> El {
+    let ring = el().w(18.0).h(18.0).radius(9.0);
+    let ring = if on {
+        let dot = el().w(6.0).h(6.0).radius(3.0).fill(k.c.bg_base);
+        ring.fill(k.c.text_base).center().child(dot)
+    } else {
+        ring.border(1.5, k.c.text_faint)
+    };
+    el().w(20.0).h(line).shrink_by(0.0).center_y().child(ring)
+}
+
+/// How a card's options are drawn.
+#[derive(Clone, Copy)]
+struct Look {
+    /// The owner can pick one: each name is a control.
+    live: bool,
+    /// A form card's buttons answer the question, so an option has no choice mark.
+    form: bool,
+    /// The card's side padding.
+    pad: f32,
+    phone: bool,
+}
+
+/// One option as a block: its choice mark, its drawn key and name, and the Recommended tag;
+/// under them, on one inset, the recommendation when it is the recommended one, then its prose.
+/// Only the mark and the name take a press, so the prose can be selected.
+fn option(
+    t: &Thread,
+    p: &Post,
+    q: &Question,
+    o: &QuestionOption,
+    a: Option<&Answer>,
+    look: Look,
+    k: &Kit,
+) -> El {
     let chosen = a.and_then(|a| a.opt).is_some_and(|c| c.key == o.key);
-    let square = drawn_key(o).map(|key| {
-        el().w(20.0)
-            .h(20.0)
-            .radius(4.0)
-            .fill(k.c.text_base)
-            .center()
-            .child(
-                text(key.to_owned())
-                    .font(k.ty.small_medium)
-                    .color(k.c.bg_base),
-            )
-    });
-    // The square and the gap after it.
-    let inset = if square.is_some() { 28.0 } else { 0.0 };
-    let mut head = row().w_full().gap(8.0).center_y().children(square).child(
-        text(o.label.clone())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .wrap()
-            .grow(1.0)
-            .min_w(0.0),
-    );
-    if let (true, Some(a)) = (chosen, a) {
-        head = head.child(text(whose(a.post)).font(k.ty.small).color(k.c.success.fg));
+    let on = look.live
+        && t.cards
+            .pick
+            .as_ref()
+            .is_some_and(|(post, key)| *post == p.id && *key == o.key);
+    let marked = !look.form && (on || chosen);
+    let font = k.text(TextStyle::new(16.0, 600.0).lh(22.0));
+    // The mark and the gap after it.
+    let inset = if look.form { 0.0 } else { 28.0 };
+    let mut name = row().min_w(0.0).shrink().items_start().gap(8.0);
+    if !look.form {
+        let mark = choice_mark(marked, k.text_size(22.0), k);
+        name = name.child(mark.key(format!("mark-{}-{}", p.id, o.key)));
     }
-    let mut body = col().w_full().min_w(0.0).pl(inset).gap(4.0);
+    let key = drawn_key(o).map(|key| text(key.to_owned()).font(font).color(k.c.text_muted));
+    let label = text(o.label.clone())
+        .font(font)
+        .color(k.c.text_base)
+        .wrap()
+        .shrink()
+        .min_w(0.0);
+    // With no mark the name itself starts at the text edge, so its key follows it.
+    name = if look.form {
+        name.child(label).children(key)
+    } else {
+        name.children(key).child(label)
+    };
+    // The mark sits left of the inset, so a tag that wraps under the name starts on it.
+    let mut press = row().min_w(0.0).shrink().ml(-inset).child(name);
+    if look.live {
+        let (id, post, key) = (t.id, p.id, o.key.clone());
+        let spoken = format!("{}{}", o.label, if on { ", chosen" } else { "" });
+        if look.phone {
+            // Room above a name of several lines too, which the least height alone leaves bare.
+            press = press.min_h(TARGET).center_y().pt(10.0).pb(2.0);
+        }
+        press = press
+            .role("button")
+            .on_press(move |st: &mut State| {
+                if let Some(c) = cards(st, id) {
+                    c.pick = match &c.pick {
+                        Some((p, k)) if *p == post && *k == key => None,
+                        _ => Some((post, key.clone())),
+                    };
+                }
+            })
+            .key(format!("pick-{}-{}", p.id, o.key))
+            .label(spoken);
+    }
+    let mut head = row()
+        .w_full()
+        .min_w(0.0)
+        .pl(inset)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(press);
+    if o.recommended {
+        head = head.child(
+            el().px(8.0)
+                .py(2.0)
+                .radius(10.0)
+                .min_w(0.0)
+                .fill(k.c.bg_accent.alpha(0.14))
+                .child(
+                    text("Recommended")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_accent)
+                        .wrap(),
+                )
+                .role("image")
+                .key(format!("recommended-{}", p.id))
+                .label(format!("{} recommends this", home::name(&p.sender))),
+        );
+    }
+    if let (true, Some(a)) = (chosen, a) {
+        head = head.child(
+            text(whose(a.post))
+                .font(k.ty.small)
+                .color(k.c.success.fg)
+                .key(format!("answered-{}", p.id)),
+        );
+    }
+    let mut body = col().w_full().min_w(0.0).pl(inset).gap(8.0);
     if o.recommended {
         let rec = q.recommendation.as_deref().unwrap_or("").trim_start();
         let rec = rec
             .strip_prefix(&format!("{}.", o.key))
             .unwrap_or(rec)
             .trim_start();
-        body = body.child(
-            text(format!("{} recommends this.", home::name(&p.sender)))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .wrap(),
-        );
         if !rec.is_empty() {
             body = body.child(md(rec, format!("rec-{}", p.id), k));
         }
@@ -163,19 +261,35 @@ fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Ki
     for (i, para) in paras.into_iter().enumerate() {
         body = body.child(md(para, format!("opt-{}-{}-{i}", p.id, o.key), k));
     }
-    col()
+    let mut block = col()
         .key(format!("option-{}-{}", p.id, o.key))
         .w_full()
+        .min_w(0.0)
+        .px(look.pad)
+        // A pressed name is taller on iPhone, and brings its own room above.
+        .pt(if look.live && look.phone { 2.0 } else { 12.0 })
+        .pb(12.0)
         .gap(4.0)
         .child(head)
-        .child(body)
+        .child(body);
+    if marked {
+        block = block.fill(k.c.layer_01);
+    }
+    block
 }
 
-/// A question's card, in place of its post's text: the question in bold, the context, each
-/// option, then the answer buttons while the owner owes it. Answered, it folds to one row: a
-/// tick (the owner's answer's receipt tick), the question, the option chosen, and Show. A form
-/// card on it draws under it.
-pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: &Kit) -> El {
+/// A question's card, in place of its post's text: who asks, the question, the context, a block
+/// for each option, and a foot with Add a note and, once an option is picked, Send answer.
+/// Hairlines part them. Answered, it folds to one row: a tick (the owner's answer's receipt
+/// tick), the question, the option chosen, and Show. A form card on it draws under it.
+pub fn question(
+    t: &Thread,
+    thread: &client::Thread,
+    p: &Post,
+    q: &Question,
+    k: &Kit,
+    phone: bool,
+) -> El {
     let id = t.id;
     let a = answer_of(p, q, &thread.posts);
     let answered = p.answered.is_some();
@@ -249,8 +363,10 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
             crate::ui::when(x.at)
         ),
         None if answered => "Answered".into(),
-        None if to_owner && withdrawn.is_some() => "Asked you".into(),
-        None if to_owner => "Asks you".into(),
+        None if to_owner && withdrawn.is_some() => {
+            format!("{} asked you", home::name(&p.sender))
+        }
+        None if to_owner => format!("{} asks you", home::name(&p.sender)),
         None => format!(
             "Asked {}",
             p.to.as_deref().map_or("a role".into(), home::name)
@@ -270,74 +386,37 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         ));
     }
     let latest = owed(thread) == Some(p.id);
-    let mut out = frame(format!("question-{}", p.id), latest, k)
-        .child(top)
-        .child(
+    let look = Look {
+        live: latest && form.is_none(),
+        form: form.is_some(),
+        pad: if phone { 16.0 } else { 20.0 },
+        phone,
+    };
+    let section = || col().w_full().min_w(0.0).px(look.pad).py(12.0).gap(12.0);
+    let mut head = section().pt(look.pad).child(
+        col().w_full().min_w(0.0).gap(4.0).child(top).child(
             text(p.text.clone())
-                .font(k.ty.ui_medium)
+                .font(k.text(TextStyle::new(20.0, 600.0).lh(26.0)))
                 .color(k.c.text_base)
                 .wrap()
                 .w_full(),
-        );
+        ),
+    );
     for (i, c) in q.context.iter().enumerate() {
-        out = out.child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(crate::ui::icons::bullet(k.ty.small, k.c.text_base))
-                .child(md(c, format!("ctx-{}-{i}", p.id), k).grow(1.0)),
-        );
+        head = head.child(md(c, format!("ctx-{}-{i}", p.id), k));
     }
+    let mut parts = vec![head];
     for o in &q.options {
-        out = out.child(option(p, q, o, a.as_ref(), k));
+        parts.push(option(t, p, q, o, a.as_ref(), look, k));
     }
+    // What follows the last option.
+    let mut tail = Vec::new();
     let rec = q.recommendation.as_deref().unwrap_or("").trim();
     if !q.options.iter().any(|o| o.recommended) && !rec.is_empty() {
-        out = out.child(md(rec, format!("recw-{}", p.id), k));
+        tail.push(md(rec, format!("recw-{}", p.id), k));
     }
-    if latest && form.is_none() {
-        let mut picks = col().w_full().gap(6.0).role("group").label("Your answer");
-        for o in &q.options {
-            let on = t
-                .cards
-                .pick
-                .as_ref()
-                .is_some_and(|(post, key)| *post == p.id && *key == o.key);
-            let (post, key) = (p.id, o.key.clone());
-            // A row, not a Button: a long label wraps inside the column instead of running out of it.
-            let words = named(o, ',');
-            let spoken = format!("{words}{}", if on { ", chosen" } else { "" });
-            picks = picks.child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .px(12.0)
-                    .py(8.0)
-                    .radius(6.0)
-                    .fill(if on { k.c.text_base } else { k.c.bg_base })
-                    .border(1.0, if on { k.c.text_base } else { k.c.border_muted })
-                    .child(
-                        text(words)
-                            .font(k.ty.ui_medium)
-                            .color(if on { k.c.bg_base } else { k.c.text_base })
-                            .wrap()
-                            .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    .role("button")
-                    .on_press(move |st: &mut State| {
-                        if let Some(c) = cards(st, id) {
-                            c.pick = match &c.pick {
-                                Some((p, k)) if *p == post && *k == key => None,
-                                _ => Some((post, key.clone())),
-                            };
-                        }
-                    })
-                    .key(format!("pick-{}-{}", p.id, o.key))
-                    .label(spoken),
-            );
-        }
-        // The note is the card's own field, opened by Add a note under the choices and sent
+    if look.live {
+        // The note is the card's own field, opened by Add a note under the options and sent
         // with the option (`answer_of`); once open, Add a note is gone (t-1166). With an option
         // picked, the card's own Send answer sends it; the box's Send never does
         // (console-api.md, The question card).
@@ -347,63 +426,80 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         if field.is_none() {
             bare = false;
             let post = p.id;
-            foot = foot.child(
-                Button::new("Add a note")
+            let mut add = crate::ui::wrapping("Add a note".into(), k, |button| {
+                button
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |st: &mut State, tx: &mut Tx| open_note(st, tx, id, post))
-                    .build(k)
-                    .key(format!("add-note-{post}")),
-            );
+            })
+            // Its words start at the card's text edge.
+            .px(0.0)
+            .key(format!("add-note-{post}"));
+            if phone {
+                add = add.min_h(TARGET);
+            }
+            foot = foot.child(add);
         }
         if t.cards.pick.as_ref().is_some_and(|(post, _)| *post == p.id) {
             bare = false;
-            foot = foot.child(el().grow(1.0)).child(
-                Button::new("Send answer")
-                    .disabled(t.sending || t.checking())
+            let off = t.sending || t.checking();
+            let mut send = crate::ui::wrapping("Send answer".into(), k, |button| {
+                button
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(off)
                     .on_press(move |st: &mut State, tx: &mut Tx| {
                         crate::ui::thread::send_answer(st, id, tx)
                     })
-                    .build(k)
-                    .key(format!("send-answer-{}", p.id)),
-            );
+            })
+            .key(format!("send-answer-{}", p.id));
+            if phone {
+                send = send.min_h(TARGET);
+            }
+            foot = foot.child(el().grow(1.0)).child(send);
         } else if !t.cards.note(p.id).is_empty() {
             bare = false;
             foot = foot.child(el().grow(1.0)).child(close_button(t, p.id, k));
         }
-        out = out.child(picks);
-        if let Some(field) = field {
-            out = out.child(field);
-        }
+        tail.extend(field);
         if !bare {
-            out = out.child(foot);
+            tail.push(foot);
         }
-    } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
-        out = out.child(
-            line(format!("{}: {}", whose(a.post), named(o, ',')), k)
-                .key(format!("answered-{}", p.id)),
-        );
-        if let Some(note) = note {
-            out = out.child(note);
-        }
+    } else if a.as_ref().is_some_and(|a| a.opt.is_some()) {
+        tail.extend(note);
     }
     if !answered && to_owner && thread.state != "open" {
-        out = match withdrawn {
-            Some(line) => out.child(small(line, k).key(format!("withdrawn-{}", p.id))),
-            None => out.child(small("Not answered", k).key(format!("not-answered-{}", p.id))),
-        };
+        tail.push(match withdrawn {
+            Some(line) => small(line, k).key(format!("withdrawn-{}", p.id)),
+            None => small("Not answered", k).key(format!("not-answered-{}", p.id)),
+        });
     }
     // A withdrawn or dismissed card shows its resolution line in place of its form and buttons
     // (console-cards.md, a card's ending); an answered card keeps its read-only form.
     if let Some(card) = form.filter(|_| withdrawn.is_none()) {
-        out = out.child(form_card(t, thread, p, card, k));
+        tail.push(form_card(t, thread, p, card, k));
     }
     // A close `yardd` refused on a question already settled: the note stays to be read, with no
     // controls.
     if t.cards.held.contains(&p.id) && (answered || thread.state != "open") {
-        out = out.children(note_field(t, p, false, k));
+        tail.extend(note_field(t, p, false, k));
     }
-    if let Some(e) = error_line(t, p.id, k) {
-        out = out.child(e);
+    tail.extend(error_line(t, p.id, k));
+    if !tail.is_empty() {
+        let mut last = section().gap(8.0).children(tail);
+        if form.is_some() {
+            // A form's fields need the width: a date's parts at the largest text do not fit
+            // a narrow window inside the card's wider padding.
+            last = last.px(16.0);
+        }
+        parts.push(last);
+    }
+    let mut out = frame(format!("question-{}", p.id), latest, k)
+        .padding(0.0)
+        .gap(0.0);
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            out = out.child(el().w_full().h(1.0).shrink_by(0.0).fill(k.c.border_muted));
+        }
+        out = out.child(part);
     }
     out
 }
