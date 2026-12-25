@@ -14,7 +14,8 @@ What is settled:
 - Each role has its own account and its own login.
 - The chief asks before extra spend, permanent deletion, touching logins or keys, and loosening a permission.
 - A new repo starts with tests, review and the owner's approval before a merge all on.
-- Yard's home is one Linux machine or one Mac. One model family is enough. Yard running with no repo is a finished, valid stage.
+- Yard's home is one Linux machine or one Mac. The owner ruled the Mac in (P-12828) after D-1785-1 had said Linux only, so that part of D-1785-1 no longer holds: identities.md section 3, "yardd's host (a Mac)", records the ruling.
+- One model family is enough. Yard running with no repo is a finished, valid stage.
 
 Words used here:
 
