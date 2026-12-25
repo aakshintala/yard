@@ -172,6 +172,33 @@ impl Waiting {
     }
 }
 
+/// A gap longer than this in which `yardd` ran nothing is an outage. Exactly
+/// this long is not one.
+pub const OUTAGE_GAP_MS: i64 = 60 * 60 * 1000;
+
+/// How long after `yardd` came back an outage is shown.
+const OUTAGE_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The last outage of `yardd` ([`Store::outage`]): from its last sight to the
+/// first sight after it, both in the store's time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outage {
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
+impl Outage {
+    /// The line `yard status` and `/pause` show, in the console's zone
+    /// (contracts.md, "give an instant in the zone of `[console] time_zone`").
+    pub fn text(&self) -> String {
+        format!(
+            "Nothing ran from {} to {}.",
+            crate::store::shown_at(self.from),
+            crate::store::shown_at(self.to)
+        )
+    }
+}
+
 /// The newest run of `yardd`, as [`Store::yardd_run_now`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YarddRun {
@@ -291,14 +318,72 @@ impl Store {
             .unwrap_or(false))
     }
 
-    /// The newest run was seen now: its recorded time reaches now.
+    /// The newest run was seen now: its recorded time reaches now. A gap
+    /// since its last sight is kept first, before that sight is written.
     fn seen_now(&self) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE yardd_runs SET last_seen_at = MAX(last_seen_at, ?1)
-             WHERE id = (SELECT MAX(id) FROM yardd_runs)",
-            [self.now().0],
-        )?;
+        self.joined(|| {
+            let now = self.now().0;
+            self.keep_outage(now)?;
+            self.conn.execute(
+                "UPDATE yardd_runs SET last_seen_at = MAX(last_seen_at, ?1)
+                 WHERE id = (SELECT MAX(id) FROM yardd_runs)",
+                [now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Keep the gap that a sight at `now` ends, if it is longer than
+    /// [`OUTAGE_GAP_MS`] (identities.md section 3, "Sleep and restarts"). A
+    /// run that has ticked measures from its own last sight, which is a wake.
+    /// The first tick of a run measures from the last sight of an earlier run
+    /// that ticked, which is a start: a run that never ticked counts for
+    /// nothing, so a crash loop hides no gap. A clock set back is no gap.
+    fn keep_outage(&self, now: i64) -> Result<(), StoreError> {
+        let newest: Option<(Option<i64>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT first_tick_at, last_seen_at FROM yardd_runs ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let since = match newest {
+            None => None,
+            Some((Some(_), last_seen)) => Some(last_seen),
+            Some((None, _)) => self.conn.query_row(
+                "SELECT MAX(last_seen_at) FROM yardd_runs WHERE first_tick_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?,
+        };
+        if let Some(from) = since.filter(|from| now - from > OUTAGE_GAP_MS) {
+            self.conn.execute(
+                "INSERT INTO yardd_outage (id, from_ms, to_ms) VALUES (1, ?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET from_ms = excluded.from_ms, to_ms = excluded.to_ms",
+                params![from, now],
+            )?;
+        }
         Ok(())
+    }
+
+    /// The last gap that yardd ran nothing through, if it is still shown: it
+    /// is shown until 24 hours after yardd came back (`to`).
+    pub fn outage(&self) -> Result<Option<Outage>, StoreError> {
+        let now = self.now().0;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT from_ms, to_ms FROM yardd_outage WHERE to_ms + ?1 > ?2",
+                params![OUTAGE_SHOWN_MS, now],
+                |row| {
+                    Ok(Outage {
+                        from: Timestamp(row.get(0)?),
+                        to: Timestamp(row.get(1)?),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Start a run of `yardd` of this binary's version: see
@@ -385,14 +470,17 @@ impl Store {
     /// A tick of the newest run: its first sets `first_tick_at`, and each
     /// moves `last_seen_at` to now.
     pub fn yardd_ticked(&self) -> Result<(), StoreError> {
-        let now = self.now().0;
-        self.conn.execute(
-            "UPDATE yardd_runs SET first_tick_at = COALESCE(first_tick_at, ?1),
-                 last_seen_at = MAX(last_seen_at, ?1)
-             WHERE id = (SELECT MAX(id) FROM yardd_runs)",
-            [now],
-        )?;
-        Ok(())
+        self.joined(|| {
+            let now = self.now().0;
+            self.keep_outage(now)?;
+            self.conn.execute(
+                "UPDATE yardd_runs SET first_tick_at = COALESCE(first_tick_at, ?1),
+                     last_seen_at = MAX(last_seen_at, ?1)
+                 WHERE id = (SELECT MAX(id) FROM yardd_runs)",
+                [now],
+            )?;
+            Ok(())
+        })
     }
 
     /// The open row of `ticket`, if any.

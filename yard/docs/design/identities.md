@@ -500,7 +500,16 @@ The person is told all this, by the setup before it installs and by `yard doctor
 | macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock. To see the setting: `defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates`. To change it: System Settings, General, Software Update |
 | It does not start after a power cut (`pmset`, `autorestart`) | To start it by itself: `sudo pmset -a autorestart 1` |
 
-These are notes, not failures: `yard doctor` still passes. Turning FileVault off is never suggested. After a wake or a start that follows more than an hour without yard, the status page says from when to when nothing ran.
+These are notes, not failures: `yard doctor` still passes. Turning FileVault off is never suggested.
+
+**The outage line.** The rule holds for a wake and for a start, on a Mac and on Linux.
+
+- A gap is more than 60 minutes on the wall clock between two times `yardd` recorded. Exactly 60 minutes is not a gap.
+- Only the last such gap is kept. It shows until 24 hours after yard came back. A later, shorter gap does not replace it.
+- A clock set back makes no gap.
+- The record is `yardd_runs` (worker.md, section 6b): no timer of its own. For a wake, a run compares the old `last_seen_at` with now, read before it is overwritten; both writers (`yardd_ticked` and `seen_now`, in `src/store/waits.rs`) do this, so a write before the tick after a wake still keeps the gap. For a start, at a run's first tick, the largest `last_seen_at` of earlier runs that ticked is compared with now; a run that never ticked does not count, so a crash loop cannot hide a gap, and with no earlier run that ticked there is no gap.
+- The gap is kept in a one-row table, `yardd_outage` (`from_ms`, `to_ms`), written in the same transaction as `last_seen_at`, so a restart keeps a gap found after a sleep.
+- It shows as "Nothing ran from <time> to <time>." in the console's time zone, on `/pause` under its state line and in `yard status` (contracts.md, Service). Where it comes from is console-api.md (`GET /api/status`, and the `/pause` row).
 
 #### Checks
 

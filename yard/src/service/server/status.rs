@@ -605,6 +605,7 @@ pub fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let outage = store.outage()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -678,6 +679,11 @@ pub fn status(
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
+        "outage": outage.map(|outage| json!({
+            "from": outage.from.0,
+            "to": outage.to.0,
+            "text": outage.text(),
+        })),
         "long_tick": long_tick.map(|tick| json!({
             "running_secs": tick.ran.as_secs(),
             "step": tick.step,
@@ -688,6 +694,11 @@ pub fn status(
         (true, None) => "launching: paused".to_string(),
         (false, _) => "launching: on".to_string(),
     };
+    // The last gap yardd ran nothing through, for 24 hours after it came back
+    // (identities.md section 3, "Sleep and restarts").
+    if let Some(outage) = &outage {
+        text += &format!("\n{}", outage.text());
+    }
     let list = |items: Vec<String>| match items.is_empty() {
         true => "none".to_string(),
         false => items.join(", "),
