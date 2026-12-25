@@ -53,7 +53,7 @@ impl DispatchStop {
             "dispatch stopped: {} on {} since {}, {} instant failures: {}",
             self.step(),
             self.host,
-            super::format_at(self.at),
+            super::shown_at(self.at),
             self.count,
             self.error
         )
@@ -601,9 +601,9 @@ mod tests {
         let (mut store, _) = store();
         let text = format!(
             "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[alerts]\nhost = [\"ops\", \"pace\"]\n",
-            crate::config::testing::text("yard.db")
+            crate::config::testing::full("yard.db")
         );
-        let routing = crate::config::Config::parse(&text, std::path::Path::new(""))
+        let routing = crate::config::testing::parse(&text, std::path::Path::new(""))
             .unwrap()
             .park_routing();
         store.set_routing(routing).unwrap();

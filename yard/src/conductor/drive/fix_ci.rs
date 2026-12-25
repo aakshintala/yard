@@ -405,6 +405,19 @@ impl Conductor<'_> {
                     .join("\n")
             ));
         }
+        // Named above the logs: a line can be above the tail sent (t-1770).
+        let fix_first = ci_repeat::fix_first_names(self.fix_first().as_ref(), &logs);
+        if !fix_first.is_empty() {
+            log_text.push_str(&format!(
+                "### What only a change clears\n\nCI's logs name these. Neither a rerun nor a \
+                 merge of main clears them, so neither was tried:\n\n{}\n\n",
+                fix_first
+                    .iter()
+                    .map(|name| format!("- `{name}`"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
         log_text.push_str(&format!(
             "### The failed checks\n\n{}\n",
             failure

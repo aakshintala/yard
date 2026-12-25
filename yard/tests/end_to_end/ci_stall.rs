@@ -54,7 +54,9 @@ impl Waiting {
         let config = yard::config::Config::load(&path).unwrap();
         let mut world = World::new();
         // The conductor and the watch read one store.
-        world.store = yard::store::Store::open(&config.database, world.clock.clone()).unwrap();
+        world.store = yard::store::Store::open(&config.database, world.clock.clone())
+            .unwrap()
+            .with_routing(config.park_routing());
         let ticket = world.ticket(TicketKind::Task, &[]);
         world.github.open_with(CheckState::Pending);
         world.run(ticket);

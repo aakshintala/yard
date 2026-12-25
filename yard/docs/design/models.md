@@ -92,6 +92,8 @@ The order is the preference: the first entry is the model wanted when quota is n
 
 Under either value a review is a fresh session: it never resumes the session of a build or fix job.
 
+A repo may set its own with `[repos."<owner>/<name>"] review`, which takes these two values and `"off"` (repo-policy.md section 1; **not built**). Unset, this setting holds. Config load then checks the family rule if any repo that is on asks for `"different"`.
+
 Under `"different"`, config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
 
 A pipeline's `plan` and `plan_verify` nodes (pipeline.md section 1) take the `build` and `verify` steps' lists, or the step a node's `models` names. Beside the build and fix rule, config load checks the plan's under `"different"`: it fails when, at some tier of the `plan_verify` list, there is a family the `plan` node's list can pick (at any of its tiers) for which that tier holds no entry of another family, and it names the pipeline, the node, the tier and that family (D-1431-1). The two lists may otherwise share families in any order, since the pick passes over the family that wrote the ticket's plan (section 3). The list's last entry is its fallback (D-1198-1), the only one that may run on the planner's family: a repo that wants the plan verified when no other family has quota puts one of the planner's family there, and no other marker names it.

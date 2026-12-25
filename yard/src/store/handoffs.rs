@@ -950,9 +950,18 @@ impl Store {
                 "job {key} is {ticket}'s, not this lane's ({lane})"
             )));
         }
-        if self.handoff(JobId(job))?.is_some() {
+        if let Some(handoff) = self.handoff(JobId(job))? {
+            if handoff.outcome == outcome
+                && serde_json::from_str::<Value>(form_text)
+                    .ok()
+                    .map(|form| self.scanned(form))
+                    .as_ref()
+                    == Some(&handoff.form)
+            {
+                return Ok(handoff);
+            }
             return Err(refuse(format!(
-                "job {key} already recorded its result: `yard job end` runs once"
+                "job {key} already recorded its result: a different result cannot replace it"
             )));
         }
         if state.is_some() {
@@ -1320,6 +1329,73 @@ mod tests {
     }
 
     #[test]
+    fn identical_job_end_returns_the_recorded_handoff() {
+        let (store, _) = store();
+        let (ticket, _, key) = running(&store, "work");
+        let first = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
+        let second = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            store
+                .events(ticket)
+                .unwrap()
+                .iter()
+                .filter(|row| row.name == JOB_ENDED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn identical_redacted_job_end_returns_the_recorded_handoff_without_writes() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+        let (ticket, job, key) = running(&store, "work");
+        let form = r#"{
+            "changed": "- Used ghp_loadedsecret1234 on lane-host",
+            "check": "- read /Users/someone/notes",
+            "left_out": "", "weakened": "none",
+            "traps": "read /work/t-123/notes"
+        }"#;
+        let first = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", form)
+            .unwrap();
+        assert_eq!(first.text("changed"), "- Used [redacted] on [host]");
+        assert_eq!(first.text("check"), "- read ~/notes");
+        assert_ne!(first.form, serde_json::from_str::<Value>(form).unwrap());
+        let writes = || {
+            store
+                .conn
+                .query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = writes();
+        let second = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", form)
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(writes(), before, "a repeat must write nothing");
+        assert_eq!(store.handoff(job).unwrap(), Some(first));
+        assert_eq!(
+            store
+                .events(ticket)
+                .unwrap()
+                .iter()
+                .filter(|row| row.name == JOB_ENDED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn a_second_call_is_refused() {
         let (store, _) = store();
         let (ticket, _, key) = running(&store, "work");
@@ -1327,8 +1403,9 @@ mod tests {
             .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
             .unwrap();
 
-        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD));
-
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "question", GOOD));
+        assert!(reason.contains("already recorded"), "{reason}");
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", "{}"));
         assert!(reason.contains("already recorded"), "{reason}");
         let ended = store.events(ticket).unwrap();
         assert_eq!(ended.iter().filter(|row| row.name == JOB_ENDED).count(), 1);

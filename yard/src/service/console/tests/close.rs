@@ -49,7 +49,7 @@ fn close(world: &World, phone: &Authenticator, question: i64, body: &Value) -> (
 fn activating(world: &World) -> Store {
     let mut routing = ParkRouting {
         yardd_replies_to: Some("flywheel".to_string()),
-        ..ParkRouting::default()
+        ..crate::store::testing::team()
     };
     for role in ["switchyard", "flywheel"] {
         let on = Activating {

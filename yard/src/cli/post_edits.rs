@@ -120,7 +120,7 @@ mod tests {
             panic!()
         };
         let config = Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new(""),
         )
         .unwrap();

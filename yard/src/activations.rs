@@ -51,7 +51,9 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
-    // Each repo's status note, when one is due (section 3).
+    // A note whose preparation run ended without it, then each repo's status
+    // note, or the run before it, when one is due (section 3).
+    store.queue_missed_status_notes()?;
     store.queue_due_status(config.status.every_hours)?;
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
@@ -434,6 +436,11 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
         + &store
             .restore_tail(row.session_id)
             .map_err(|error| error.to_string())?;
+    let cheaper = store
+        .hand_over(id)
+        .map_err(|error| error.to_string())?
+        .wake_model;
+    let text = note_cheaper(config, text, cheaper)?;
     Ok((text, shown_seq, brief.fixed_record()))
 }
 
@@ -592,6 +599,184 @@ fn activation_handoff(store: &Store, before: &Activation) -> Result<(String, Opt
     let label = format!("A-{}", before.id);
     let handoff = crate::session_age::handoff(Some((&label, &final_text)), &findings);
     Ok((handoff, carried))
+}
+
+/// The run a new one of `row` goes by, and the run it takes over from: the
+/// `unsettled` end it restarts, else its session's last, unless it starts
+/// fresh because it takes over from a cheaper run.
+fn run_before(
+    store: &Store,
+    row: &Activation,
+    unsettled: Option<&Activation>,
+) -> Result<(Option<Activation>, Option<i64>), String> {
+    let handed_from = store
+        .hand_over(row.id)
+        .map_err(|error| error.to_string())?
+        .handed_from;
+    let before = match unsettled {
+        Some(earlier) => Some(earlier.clone()),
+        // Its restart goes on from it, as any run's does.
+        None if handed_from.is_some() && row.retry_of.is_none() => None,
+        None => store
+            .session_before(row)
+            .map_err(|error| error.to_string())?,
+    };
+    Ok((before, handed_from))
+}
+
+/// Record whether run `id` is on a cheaper model, as it starts, and take
+/// the brief's note of one out when it moved to the normal model.
+fn keep_model_note(
+    store: &Store,
+    config: &Config,
+    id: i64,
+    wake_key: &str,
+    brief: &mut String,
+) -> Result<(), String> {
+    let cheaper = wake_key != wake_model::NORMAL;
+    if !cheaper {
+        let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
+        *brief = brief.replace(&note, "");
+    }
+    store
+        .set_on_wake_model(id, cheaper)
+        .map_err(|error| error.to_string())
+}
+
+/// The brief a run of `row` starts from, and the handoff that follows it:
+/// what `handed`, a run its session starts fresh for its size, and
+/// `handed_from`, a cheaper run it takes over from, leave it.
+fn start_brief(
+    store: &Store,
+    config: &Config,
+    row: &Activation,
+    charter_path: &Path,
+    subject: Subject,
+    (handed, handed_from): (Option<&Activation>, Option<i64>),
+    read_at: i64,
+) -> Result<(crate::brief::Brief, String), String> {
+    let (mut handoff, mut carried) = match handed {
+        Some(before) => activation_handoff(store, before)?,
+        None => (String::new(), None),
+    };
+    // The fixed part between its two lines, as after every compaction.
+    let mut owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
+    if let Some(from) = handed_from {
+        let (taken_over, taken, owner_posts) = handed_over(store, config, from)?;
+        handoff = format!("{taken_over}\n\n{handoff}").trim_end().to_string();
+        carried = carried.or(taken);
+        owners
+            .also(store, &row.role, &owner_posts)
+            .map_err(|error| error.to_string())?;
+    }
+    let brief = activation_brief(
+        store,
+        config,
+        row,
+        charter_path,
+        subject,
+        carried,
+        owners,
+        read_at,
+    )?;
+    Ok((brief, handoff))
+}
+
+/// The prompt of a run started fresh: the brief, its handoff, that it is on a
+/// cheaper model when it is, then the owner's words that follow it.
+fn start_text(
+    config: &Config,
+    brief: &crate::brief::Brief,
+    handoff: &str,
+    cheaper: bool,
+) -> Result<String, String> {
+    let text = brief.framed();
+    let text = match handoff.is_empty() {
+        true => text,
+        false => format!("{}\n\n{handoff}", text.trim_end()),
+    };
+    Ok(brief.owners.close(note_cheaper(config, text, cheaper)?))
+}
+
+/// Record run `id` as running on `brief`, on a cheaper model when `cheaper`.
+/// That is written first, so that no message sent to the running run finds it
+/// on the normal model when it is not.
+fn mark_started(
+    store: &Store,
+    id: i64,
+    cheaper: bool,
+    brief: &crate::brief::Brief,
+    mut started: Started,
+) -> Result<(), String> {
+    started.stable_hash = brief.stable_hash();
+    started.lessons_applied = brief
+        .lessons_always
+        .iter()
+        .chain(&brief.lessons_applied)
+        .copied()
+        .collect();
+    started.lessons_left_out = brief.lessons_left_out.clone();
+    store
+        .set_on_wake_model(id, cheaper)
+        .and_then(|()| store.mark_running(id, &started))
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// `text`, saying that the run is on a cheaper model when it is.
+fn note_cheaper(config: &Config, text: String, cheaper: bool) -> Result<String, String> {
+    if !cheaper {
+        return Ok(text);
+    }
+    let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
+    Ok(format!("{}\n\n{note}", text.trim_end()))
+}
+
+/// What a run is told of the run `from` it takes over from (D-1777-1 point
+/// 3, D-1777-2): that run's final text and open findings, what it left open,
+/// and each message that arrived for the normal model, whole. The owner's
+/// words are not in yard's text: their posts come back by id.
+fn handed_over(
+    store: &Store,
+    config: &Config,
+    from: i64,
+) -> Result<(String, Option<i64>, Vec<i64>), String> {
+    let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
+    let before = store.activation(from).map_err(|error| error.to_string())?;
+    let (handoff, carried) = activation_handoff(store, &before)?;
+    let hand = store.hand_over(from).map_err(|error| error.to_string())?;
+    let mut parts = vec![handoff, read(crate::briefs::HANDED_UP_FILE)?];
+    if let Some(why) = hand.hand_up {
+        parts.push(read(crate::briefs::HANDED_UP_WHY_FILE)?.replace("{{why}}", &why));
+    }
+    let messages = store
+        .handed_messages(from)
+        .map_err(|error| error.to_string())?;
+    let mut owner_posts = Vec::new();
+    let mut others = Vec::new();
+    if !messages.is_empty() {
+        parts.push(read(crate::briefs::HANDED_UP_MESSAGES_FILE)?);
+    }
+    for (id, text) in messages {
+        let post = store.post(id).map_err(|error| error.to_string())?;
+        match store.owners_own(&post).map_err(|error| error.to_string())? {
+            true if owner_posts.contains(&id) => {}
+            true => owner_posts.push(id),
+            false => others.push(text),
+        }
+    }
+    if !owner_posts.is_empty() {
+        let ids: Vec<String> = owner_posts.iter().map(|id| format!("P-{id}")).collect();
+        parts
+            .push(read(crate::briefs::HANDED_UP_OWNER_FILE)?.replace("{{posts}}", &ids.join(", ")));
+    }
+    parts.extend(others);
+    let parts: Vec<&str> = parts
+        .iter()
+        .map(|part| part.trim_end())
+        .filter(|part| !part.is_empty())
+        .collect();
+    Ok((parts.join("\n\n"), carried, owner_posts))
 }
 
 /// The job of an activation: what it is told and nothing of a ticket's.
@@ -822,12 +1007,9 @@ fn start(
             }
             _ => false,
         });
-    let before = match unsettled.clone() {
-        Some(earlier) => Some(earlier),
-        None => store
-            .session_before(row)
-            .map_err(|error| error.to_string())?,
-    };
+    // A run that takes over from a cheaper one goes on from none of its
+    // session's: it starts fresh from the full brief (D-1777-2).
+    let (before, handed_from) = run_before(store, row, unsettled.as_ref())?;
     // A batch's run is counted as having delivered each of its reminders, so
     // those its brief has no room for leave the batch before it is built.
     leave_over_reminders(store, &role, subject)?;
@@ -973,20 +1155,17 @@ fn start(
     // text whole and the PR's unsettled findings, not the cut final text
     // alone of the returning-subject block: the brief leaves that copy out
     // (`carried`), so the text is not sent twice.
-    let (handoff, carried) = match (&before, age) {
-        (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
-        _ => (String::new(), None),
+    let handed = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => Some(before),
+        _ => None,
     };
-    // The fixed part between its two lines, as after every compaction.
-    let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
-    let brief = activation_brief(
+    let (brief, handoff) = start_brief(
         store,
         config,
         row,
         charter_path,
         subject,
-        carried,
-        owners,
+        (handed, handed_from),
         shown_seq,
     )?;
     if store
@@ -995,41 +1174,29 @@ fn start(
     {
         return Ok(false);
     }
-    let text = brief.framed();
-    let text = match handoff.is_empty() {
-        true => text,
-        false => format!("{}\n\n{handoff}", text.trim_end()),
-    };
-    let text = brief.owners.close(text);
+    let text = start_text(config, &brief, &handoff, wake_key != wake_model::NORMAL)?;
     let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
-    let applied = brief
-        .lessons_always
-        .iter()
-        .chain(&brief.lessons_applied)
-        .copied()
-        .collect();
-    store
-        .mark_running(
-            row.id,
-            &Started {
-                key: key.clone(),
-                model: Some(name.clone()),
-                family: Some(model.family.clone()),
-                brief_bytes: text.len() + owner_messages.iter().map(String::len).sum::<usize>(),
-                stable_bytes: brief.stable_bytes,
-                stable_hash: brief.stable_hash(),
-                lessons_applied: applied,
-                lessons_left_out: brief.lessons_left_out.clone(),
-                resumes: before
-                    .as_ref()
-                    .map(|before| before.id)
-                    .or(adopt.as_ref().map(|(run, _)| run.id)),
-                prompt_cache: prompt_cache.clone(),
-            },
-        )
-        .map_err(|error| error.to_string())?;
+    mark_started(
+        store,
+        row.id,
+        wake_key != wake_model::NORMAL,
+        &brief,
+        Started {
+            key: key.clone(),
+            model: Some(name.clone()),
+            family: Some(model.family.clone()),
+            brief_bytes: text.len() + owner_messages.iter().map(String::len).sum::<usize>(),
+            stable_bytes: brief.stable_bytes,
+            resumes: before
+                .as_ref()
+                .map(|before| before.id)
+                .or(adopt.as_ref().map(|(run, _)| run.id)),
+            prompt_cache: prompt_cache.clone(),
+            ..Started::default()
+        },
+    )?;
     // Valid while the activation runs; the supervisor's limit bounds it.
     let expires = store
         .now()
@@ -1096,6 +1263,12 @@ fn start(
             fixed_hash: held.fixed_hash.clone().or(before.stable_hash.clone()),
         })
     };
+    // A resume prompt, saying as a brief does that its run is on a cheaper
+    // model, then ending on the owner's words that follow it.
+    let cheaper = wake_key != wake_model::NORMAL;
+    let close = |owners: &Owners, text: String| -> Result<String, String> {
+        Ok(owners.close(note_cheaper(config, text, cheaper)?))
+    };
     let mut attempt = match resume {
         Some((before, session, from)) => {
             // A one-line prompt still carries the met commitments no cleanly
@@ -1144,14 +1317,18 @@ fn start(
                             .map_err(|error| error.to_string())?;
                             one_line = None;
                             let prompt = format!("{line}\n\n{prompt}");
-                            (owners.close(prompt), listed, owners)
+                            (close(&owners, prompt)?, listed, owners)
                         }
                         Some(earlier) => {
                             let owners = Owners::unread(store, &row.role, earlier)
                                 .map_err(|error| error.to_string())?;
-                            (owners.close(with_met(line)?), held_event, owners)
+                            (close(&owners, with_met(line)?)?, held_event, owners)
                         }
-                        None => (with_met(line)?, held_event, Owners::default()),
+                        None => (
+                            close(&Owners::default(), with_met(line)?)?,
+                            held_event,
+                            Owners::default(),
+                        ),
                     }
                 }
                 Some(session) => {
@@ -1194,7 +1371,11 @@ fn start(
                     match line {
                         Some(line) if !unseen => {
                             one_line = Some(before.clone());
-                            (with_met(line)?, held_event, Owners::default())
+                            (
+                                close(&Owners::default(), with_met(line)?)?,
+                                held_event,
+                                Owners::default(),
+                            )
                         }
                         line => {
                             let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
@@ -1205,7 +1386,7 @@ fn start(
                                 Some(line) => format!("{line}\n\n{prompt}"),
                                 None => prompt,
                             };
-                            (owners.close(prompt), listed, owners)
+                            (close(&owners, prompt)?, listed, owners)
                         }
                     }
                 }
@@ -1221,18 +1402,17 @@ fn start(
             ))
         }
         // The adopt prompt lists no events: the cursor stays where it was.
-        None => adopt.map(|(run, from)| {
-            let prompt = crate::standup::adopt_prompt(run.id, &brief);
-            let prompt = brief.owners.close(prompt);
-            (
+        None => match adopt {
+            Some((run, from)) => Some((
                 run.id,
                 from,
-                prompt,
+                close(&brief.owners, crate::standup::adopt_prompt(run.id, &brief))?,
                 session.as_ref().and_then(|s| s.shown_event),
                 None,
                 brief.owners.clone(),
-            )
-        }),
+            )),
+            None => None,
+        },
     };
     // The owner's words move a run to the role's `model` when its prompt
     // gives one for the first time, judged now that the prompt is built.
@@ -1255,6 +1435,7 @@ fn start(
         attempt = None;
         wake_key = wake_model::NORMAL.to_string();
     }
+    keep_model_note(store, config, row.id, &wake_key, &mut spec.brief)?;
     let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line, owners)| {
         // The one line shows no decision: the session has read what the
         // earlier activation had, no more. The horizon moves before the

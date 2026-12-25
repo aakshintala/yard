@@ -123,6 +123,12 @@ fn said(state: &CommitCi) -> String {
 /// The repo the pick reads: the one named, or yard's own
 /// ([`Config::own_repo`]).
 pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> {
+    if config.github.is_none() {
+        return Err(CliError::Service(format!(
+            "deploy pick: {}",
+            crate::ports::github::NOT_CONNECTED
+        )));
+    }
     if let Some(repo) = repo {
         if !config.repos.contains_key(repo) {
             return Err(CliError::Service(format!(

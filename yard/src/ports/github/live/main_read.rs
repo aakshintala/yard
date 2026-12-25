@@ -19,7 +19,7 @@ use super::{
     App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PAGE,
     PortError, query,
 };
-use crate::ports::github::CommitCi;
+use crate::ports::github::{CommitCi, FinishedMainRun};
 
 /// The workflow that is yard's full suite (`.github/workflows/yard.yml`):
 /// a commit is deployable only with a push run of it, whatever the other
@@ -42,6 +42,99 @@ impl LiveGitHub {
             _ if unfinished(&runs) => BaseCi::Pending,
             read => read,
         })
+    }
+
+    /// Read the newest completed, non-cancelled push run for each workflow
+    /// among the most recent 10 pages, independently of the head's state.
+    /// Also retain failures without a known run from the finished head.
+    pub(super) fn read_base_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<FinishedMainRun>, PortError> {
+        #[derive(Deserialize)]
+        struct ListedRun {
+            id: i64,
+            workflow_id: i64,
+            head_sha: String,
+            status: String,
+            conclusion: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct ListedRuns {
+            workflow_runs: Vec<ListedRun>,
+        }
+        let branch = &self.config.base_branch;
+        let mut selected = Vec::new();
+        let mut workflows = std::collections::HashSet::new();
+        for page in 1..=10 {
+            let path = format!(
+                "/repos/{repo}/actions/runs?{}",
+                query(&[
+                    ("branch", branch),
+                    ("event", "push"),
+                    ("per_page", &PAGE.to_string()),
+                    ("page", &page.to_string())
+                ])
+            );
+            let runs: ListedRuns = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/runs",
+                    &path,
+                    None,
+                )?
+                .expect_ok("list push runs")?
+                .json("list push runs")?;
+            let last = runs.workflow_runs.len() < PAGE;
+            for run in runs.workflow_runs {
+                if run.status == "completed"
+                    && run.conclusion.as_deref().is_some_and(|c| c != "cancelled")
+                    && workflows.insert(run.workflow_id)
+                {
+                    selected.push(run);
+                }
+            }
+            if last {
+                break;
+            }
+        }
+        let mut finished = Vec::new();
+        for run in selected {
+            let failed = self
+                .checks(repo, &run.head_sha)?
+                .into_iter()
+                .filter(|check| {
+                    check.state == CheckState::Failed && check.run.is_some_and(|r| r.run == run.id)
+                })
+                .collect();
+            finished.push(FinishedMainRun {
+                commit: CommitSha(run.head_sha),
+                run: Some(run.id),
+                failed,
+            });
+        }
+        // Preserve the head-based read for statuses, other Apps' checks,
+        // and Actions jobs whose run lookup is unavailable. They cannot be
+        // assigned to a workflow, and need not have any Actions runs at all.
+        if let Some((head, runs)) = self.base_runs(repo)?
+            && !unfinished(&runs)
+        {
+            let failed: Vec<_> = self
+                .checks(repo, &head.0)?
+                .into_iter()
+                .filter(|check| check.state == CheckState::Failed && check.run.is_none())
+                .collect();
+            if !failed.is_empty() {
+                finished.push(FinishedMainRun {
+                    commit: head,
+                    run: None,
+                    failed,
+                });
+            }
+        }
+        Ok(finished)
     }
 
     /// The failed checks on the head of the base branch: none while a push

@@ -993,7 +993,7 @@ fn restart_ends_a_job_whose_stored_handle_is_missing_from_the_runner() {
 
     let dir = temp_dir("t1336-missing-job");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1057,7 +1057,7 @@ fn stop_jobs_ends_a_missing_job_without_a_stopped_event() {
 
     let dir = temp_dir("t1336-stop-missing");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1100,7 +1100,7 @@ fn stop_jobs_keeps_an_unreadable_result_when_the_job_still_exists() {
 
     let dir = temp_dir("t1336-unreadable");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1141,7 +1141,7 @@ fn stop_jobs_retries_when_find_fails_after_result_fails() {
 
     let dir = temp_dir("t1336-find-failed");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1232,7 +1232,7 @@ fn stop_jobs_ends_each_kind_of_job_its_worker_ended_stopped_with_no_files() {
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t920-stop-jobs");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(
         &config,
         std::sync::Arc::new(crate::ports::clock::SystemClock),
@@ -1298,7 +1298,7 @@ fn stop_jobs_of_a_failed_remote_stop_logs_the_workers_error_and_no_local_path() 
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t849-stop-jobs");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(
         &config,
         std::sync::Arc::new(crate::ports::clock::SystemClock),
@@ -1332,7 +1332,7 @@ fn t888_stop_of_a_job_the_store_records_stopped_is_dropped() {
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t888-stop-jobs");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(
         &config,
         std::sync::Arc::new(crate::ports::clock::SystemClock),
@@ -1389,7 +1389,7 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
 
     let dir = temp_dir("t967");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;

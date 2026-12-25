@@ -66,7 +66,7 @@ impl Tab {
     }
 
     /// The tab that holds the section keyed `key`.
-    fn holding(key: &str) -> Tab {
+    pub(super) fn holding(key: &str) -> Tab {
         match key {
             "system-machines" => Tab::Machines,
             "system-fuel" => Tab::Fuel,

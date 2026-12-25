@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 use serde_json::json;
 
-use yard::cli::{Cli, run};
+use yard::cli::{Cli, run, use_config_zone};
 
 fn write_binary_output(out: &mut impl Write, value: &serde_json::Value) -> std::io::Result<()> {
     use base64::Engine as _;
@@ -95,7 +95,7 @@ fn main() -> ExitCode {
         };
     }
     let cli = Cli::try_parse_from(std::env::args_os()).unwrap_or_else(|error| error.exit());
-    match run(&cli) {
+    match use_config_zone(&cli).and_then(|()| run(&cli)) {
         Ok(output) => {
             for note in &output.notes {
                 let _ = writeln!(std::io::stderr(), "yard: {note}");

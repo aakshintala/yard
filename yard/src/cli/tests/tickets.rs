@@ -337,7 +337,7 @@ fn an_empty_or_over_long_unpark_note_writes_nothing() {
 /// model keeps the family the cross-family check reads.
 #[test]
 fn the_config_names_a_model_for_every_model_job_kind() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
     let models = models(&config.models);
     for kind in [
         JobKind::Diagnose,
@@ -889,7 +889,7 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
     for line in [
         "\nlabels: area:tui",
         "\ndiagnose first",
-        "\nheld until 2026-12-25 UTC",
+        "\nheld until 2026-12-25",
         "\nheld until the next sighting on its issue",
         "\nheld until issue #41 closes",
     ] {
@@ -1535,14 +1535,16 @@ fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
 #[test]
 fn status_takes_the_roles_the_config_names() {
     let mut world = World::new("role-status-config");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
-    world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
+    world.config.roles = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .roles;
     let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
     assert_eq!(set.unwrap().text, "coordinator: x");
-    // A built-in stays a role when the table leaves it out.
-    let built_in = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
-    assert_eq!(built_in.unwrap().text, "surveyor: x");
+    // So do the example's own roles, each with a table.
+    let own = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+    assert_eq!(own.unwrap().text, "surveyor: x");
     let refused = world.yard(&["status", "--role", "nobody", "--doing", "x"]);
     assert!(
         refused
@@ -1655,7 +1657,7 @@ fn a_direct_run_or_claim_refuses_a_ticket_marked_run() {
 fn a_direct_run_or_claim_on_a_worker_host_follows_the_host_marks() {
     let mut world = World::new("direct-marks");
     let path = world.dir.join("yard.toml");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "\n[github]\n",
             "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"far.token\"\n\n[github]\n",
@@ -2436,11 +2438,12 @@ fn approve_takes_only_the_role_and_the_pushed_head() {
         )
         .unwrap();
     let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    let since = crate::store::shown_at(crate::types::Timestamp(0));
     assert!(
-        shown.text.contains(
-            "waiting: merge since 1970-01-01T00:00Z, cause second_review: surveyor's \
+        shown.text.contains(&format!(
+            "waiting: merge since {since}, cause second_review: surveyor's \
              approval of c1 (`yard approve`)"
-        ),
+        )),
         "{}",
         shown.text
     );
@@ -2668,7 +2671,7 @@ fn run_with_no_host_uses_the_only_host_or_lists_them() {
 fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
     let dir = temp_dir("helper-binary");
     let key = key_file("cli-helper-binary");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
         .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
     let path = dir.join("yard.toml");
@@ -3018,6 +3021,41 @@ fn a_too_big_ruling_as_admin_rules_the_ticket_whole() {
     );
 }
 
+#[test]
+fn split_by_hand_carries_parent_merge_hold_to_slices() {
+    let world = parked_too_big("split-merge-hold");
+    let parent = TicketId(1);
+    world
+        .store
+        .set_merge_hold(parent, true, "admin", Some("migration pending"))
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(parent, "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        let hold = world
+            .store
+            .merge_hold(id)
+            .unwrap()
+            .expect("slice inherits merge hold");
+        assert_eq!(
+            (hold.by.as_str(), hold.why.as_str()),
+            ("admin", "migration pending")
+        );
+        let events = world.store.events(id).unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.name == "ticket.merge_hold")
+            .unwrap();
+        assert_eq!(
+            event.payload,
+            json!({"by": "admin", "set": true, "why": "migration pending"})
+        );
+    }
+}
+
 /// t-1049: admin passes the taker's check for a split by hand at a
 /// `too_big` park; another role is still refused.
 #[test]
@@ -3362,4 +3400,36 @@ fn ticket_new_and_edit_warn_about_the_opening_parts() {
         ])
         .unwrap();
     assert!(edit.notes.is_empty(), "{:?}", edit.notes);
+}
+
+#[test]
+fn a_date_hold_ends_at_midnight_in_the_owners_zone_and_an_older_one_shows_its_time() {
+    let world = World::new("hold-zone");
+    world.clock.set_los_angeles();
+    world
+        .clock
+        .step(crate::store::parse_at("2026-12-24T12:00Z").unwrap());
+    let held = |title: &str| {
+        let id = crate::store::testing::ticket(&world.store, title, &[]).id;
+        id.to_string()
+    };
+    let new = held("new");
+    world.value(&["ticket", "hold", &new, "--until", "2026-12-26"]);
+    let shown = world.yard(&["ticket", "show", &new]).unwrap().text;
+    assert!(shown.contains("\nheld until 2026-12-26"), "{shown}");
+    assert!(!shown.contains("2026-12-26 "), "{shown}");
+    let until = crate::store::parse_at("2026-12-26T08:00Z").unwrap().0;
+    let json = world.value(&["ticket", "show", &new, "--json"]);
+    assert_eq!(json["holds"], json!([{"kind": "date", "until": until}]));
+
+    // A hold stored before, ending at 00:00 UTC, keeps its instant.
+    let old = held("old");
+    world.clock.set_utc_offset(0);
+    world.value(&["ticket", "hold", &old, "--until", "2026-12-26"]);
+    world.clock.set_los_angeles();
+    let shown = world.yard(&["ticket", "show", &old]).unwrap().text;
+    assert!(
+        shown.contains("\nheld until 2026-12-25 4:00 pm PST"),
+        "{shown}"
+    );
 }

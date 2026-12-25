@@ -40,6 +40,7 @@ mod ruling_reason;
 mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
+mod status_note;
 mod subscriptions;
 mod tickets;
 mod work_edit;
@@ -73,7 +74,7 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        World::on(name, &testing::text("yard.db"))
+        World::on(name, &testing::full("yard.db"))
     }
 
     /// A world whose config file is `text`.
@@ -165,7 +166,7 @@ impl World {
                      model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
                 charter.display().to_string()
             );
-        std::fs::write(&path, text).unwrap();
+        std::fs::write(&path, crate::config::testing::own_roles(&text)).unwrap();
         self.config = Config::load(&path).unwrap();
     }
 
@@ -760,7 +761,7 @@ fn run_wires_the_live_adapters_from_the_config() {
     let stub = Stub::serve(open_pr_router);
     let key = key_file("cli-live");
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", stub.url),

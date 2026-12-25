@@ -85,6 +85,12 @@ impl Starts {
         }
     }
 
+    /// Whether a start or a Stop of `ticket` is under way now. Never waits, so
+    /// it may be asked under a host's slots.
+    pub(in crate::service) fn under_way(&self, ticket: TicketId) -> bool {
+        self.lock().contains_key(&ticket)
+    }
+
     fn release(&self, ticket: TicketId, change: impl FnOnce(&mut Fence)) {
         let mut tickets = self.lock();
         if let Some(fence) = tickets.get_mut(&ticket) {

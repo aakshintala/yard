@@ -313,7 +313,7 @@ fn a_job_is_stopped_on_its_own_host_when_the_tickets_host_left_the_config() {
 #[test]
 fn a_job_on_a_host_other_than_the_tickets_is_stopped_through_that_host() {
     let dir = TempDir::new("disp", "gone-repo-other-host");
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[service]\n",
         "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
         1,

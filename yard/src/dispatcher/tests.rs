@@ -93,7 +93,11 @@ impl Clock for Watching {
 /// as long as the config is in use.
 fn config(name: &str) -> (Config, TempDir) {
     let dir = TempDir::new("disp", name);
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     // No repo names its checks: any failed check on main makes it red.
     for repo in config.repos.values_mut() {
         repo.required_checks.clear();
@@ -398,7 +402,7 @@ fn an_untriaged_bug_is_posted_to_the_repos_role() {
     let dir = TempDir::new("disp", "triage-role");
     let text = format!(
         "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"switchyard\"\n",
-        crate::config::testing::text("yard.db")
+        crate::config::testing::full("yard.db")
     );
     let config = Config::parse(&text, dir.path()).unwrap();
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));

@@ -25,6 +25,11 @@ pub trait Clock: Send + Sync {
         0
     }
 
+    /// The short name of the clock's time zone at `at`, as `PST`.
+    fn zone_abbreviation(&self, _at: Timestamp) -> String {
+        "UTC".to_string()
+    }
+
     /// Let `duration` pass on this clock: the calling thread sleeps. A
     /// fake clock moves on instead, so a test waits no real time.
     fn sleep(&self, duration: Duration) {
@@ -45,15 +50,30 @@ impl Clock for SystemClock {
 
     /// The host's local time zone; UTC if the host cannot say.
     fn utc_offset_ms(&self, at: Timestamp) -> i64 {
-        let secs: libc::time_t = at.0.div_euclid(1000);
-        // SAFETY: `tm` is plain data that localtime_r fills; both pointers are
-        // valid for the call.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&raw const secs, &raw mut tm).is_null() {
-                return 0;
+        local_time(at).map_or(0, |tm| tm.tm_gmtoff * 1000)
+    }
+
+    fn zone_abbreviation(&self, at: Timestamp) -> String {
+        match local_time(at) {
+            Some(tm) if !tm.tm_zone.is_null() => {
+                // SAFETY: a non-null `tm_zone` names a NUL-terminated string
+                // the C library keeps.
+                let name = unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) };
+                name.to_string_lossy().into_owned()
             }
-            tm.tm_gmtoff * 1000
+            _ => "UTC".to_string(),
         }
+    }
+}
+
+/// `at` on the wall clock of this process's time zone, or `None` if the host
+/// cannot say.
+fn local_time(at: Timestamp) -> Option<libc::tm> {
+    let secs: libc::time_t = at.0.div_euclid(1000);
+    // SAFETY: `tm` is plain data that localtime_r fills; both pointers are
+    // valid for the call.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&raw const secs, &raw mut tm).is_null()).then_some(tm)
     }
 }

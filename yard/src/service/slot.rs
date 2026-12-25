@@ -713,7 +713,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn config(worktrees: &Path) -> Config {
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         let mut config = Config::parse(&text, &crate::testing::temp_path("slot-config")).unwrap();
         config.worktrees = worktrees.to_path_buf();
         config
@@ -771,6 +771,8 @@ mod tests {
         std::sync::atomic::AtomicBool,
         std::sync::atomic::AtomicBool,
         // The holds a sweep asked their worker about.
+        Mutex<Vec<String>>,
+        // The keys of the jobs the store has as ended.
         Mutex<Vec<String>>,
     );
 
@@ -850,6 +852,54 @@ mod tests {
         fn check_on_worker(&self, hold: &SlotHold) {
             self.6.lock().unwrap().push(hold.key.clone());
         }
+        fn ended(&self, keys: &[String]) -> Vec<String> {
+            let ended = self.7.lock().unwrap();
+            keys.iter()
+                .filter(|key| ended.contains(key))
+                .cloned()
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_lost_check_without_a_waiting_pass_releases_its_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, &host).unwrap();
+        let job = store.new_job(run, id, JobKind::Check).unwrap();
+        let shared = Shared::new(1);
+        let ledger = Arc::new(Kept::default());
+        shared.keep_holds(ledger.clone());
+        let slots = shared.slots(&host);
+        let need = Need::default();
+        assert_eq!(slots.take(&job.key, Duration::ZERO, &need), Ok(1));
+        assert_eq!(ledger.0.lock().unwrap().len(), 1);
+        crate::cli::stop_jobs(
+            &store,
+            id,
+            &Some("owner".into()),
+            "stop the check",
+            crate::cli::UntilArg::default(),
+            None,
+            &|_| Ok(crate::cli::JobStop::Gone("host has no such job".into())),
+        )
+        .unwrap();
+        assert!(store.unfinished_jobs(id).unwrap().is_empty());
+        // The ledger answers what the store does, as yardd's own reads it.
+        let ended = store.ended_jobs(std::slice::from_ref(&job.key)).unwrap();
+        *ledger.7.lock().unwrap() = ended.into_iter().map(|(key, _)| key).collect();
+        slots.sweep_holds_now();
+        assert_eq!(slots.take("next-check", Duration::ZERO, &need), Ok(1));
+        assert!(
+            ledger
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|hold| hold.key != job.key)
+        );
     }
 
     /// A reviewer job's token takes, claims and frees a slot for the job it
@@ -1828,7 +1878,7 @@ mod tests {
     fn a_held_slot_past_its_deadline_with_a_survivor_is_expired_end_to_end() {
         use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slot", "expire-e2e");
-        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &root).unwrap();
+        let mut config = Config::parse(&crate::config::testing::full("yard.db"), &root).unwrap();
         config.worktrees = root.join("worktrees");
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
@@ -2683,7 +2733,7 @@ mod tests {
     /// gate's sweep to expire on the worker.
     #[test]
     fn a_restart_keeps_a_worker_hosts_hold_whose_guard_still_runs() {
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             .replacen(
                 "\n[github]\n",
                 "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",

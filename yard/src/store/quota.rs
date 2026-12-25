@@ -41,7 +41,7 @@ impl QuotaReading {
             Some(reset) => format!(
                 "{} depleted until {}",
                 self.provider,
-                super::format_at(reset)
+                super::shown_at(reset)
             ),
             None => format!("{} depleted", self.provider),
         }
@@ -465,9 +465,10 @@ mod tests {
         }
         let store = Store::open(&path, clock.clone()).unwrap();
         let view = store.quota_view(&Default::default()).unwrap();
+        let until = crate::store::shown_at(Timestamp(61_000));
         assert_eq!(
-            view.held.get("p1").map(String::as_str),
-            Some("p1 depleted until 1970-01-01T00:01Z")
+            view.held.get("p1"),
+            Some(&format!("p1 depleted until {until}"))
         );
         let reading = &store.quota_readings().unwrap()[0];
         assert_eq!(

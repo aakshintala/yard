@@ -347,7 +347,7 @@ fn an_import_does_not_ask_for_comments_once_per_closed_issue() {
     });
     let h = harness(&stub, "import-comments");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), Path::new("etc"))
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), Path::new("etc"))
             .unwrap();
 
     let plan = crate::import::plan(

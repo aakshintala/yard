@@ -208,8 +208,8 @@ pub struct ParkRouting {
     pub alerts: crate::config::Alerts,
     /// `[questions]`: the role a question of each kind parks for.
     pub questions: crate::config::Questions,
-    /// Each role's ratifier, `[roles.<name>] ratifier` or the default
-    /// (roles.md section 2b).
+    /// Each role's ratifier, as `Config::ratifiers` resolves it (roles.md
+    /// section 2b).
     pub ratifiers: BTreeMap<String, String>,
     /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
     /// diff a permissions question draws first.
@@ -221,8 +221,8 @@ pub struct ParkRouting {
     /// Roles with a `max_tokens_per_day`, whether or not `activations` is on.
     /// Their unstarted posts are forgotten when the store opens.
     pub budgeted: Vec<String>,
-    /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
-    /// `activations` on. A role with no table is a long session.
+    /// Roles `yardd` starts activations for: those with `activations`
+    /// on. A role with it off is a long session.
     pub starting: Vec<String>,
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
@@ -250,30 +250,25 @@ pub struct ParkRouting {
 }
 
 impl Default for ParkRouting {
-    /// A config with no `[roles]` table.
+    /// The routing of a store opened with no config: it knows no role, so
+    /// nothing in it is sent to one.
     fn default() -> ParkRouting {
         ParkRouting {
-            roles: crate::config::DEFAULT_ROLES.map(String::from).to_vec(),
+            roles: Vec::new(),
             set_up: Vec::new(),
             parks: BTreeMap::new(),
-            workflows: vec!["switchyard".to_string()],
-            unknown_filer: "surveyor".to_string(),
+            workflows: Vec::new(),
+            unknown_filer: String::new(),
             yardd_replies_to: None,
             app_reports: None,
             alerts: crate::config::Alerts::default(),
             questions: crate::config::Questions::default(),
-            ratifiers: crate::config::DEFAULT_ROLES
-                .iter()
-                .filter_map(|role| {
-                    let ratifier = crate::config::routes::default_ratifier(role)?;
-                    Some((role.to_string(), ratifier.to_string()))
-                })
-                .collect(),
+            ratifiers: BTreeMap::new(),
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),
-            triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            triage: String::new(),
             repo_triage: BTreeMap::new(),
             repo_roles: BTreeMap::new(),
             activating: BTreeMap::new(),
@@ -483,7 +478,7 @@ fn note_body(ticket: TicketId, text: &str) -> String {
 
 impl Store {
     /// The store with `routing` as who takes each park. A store opened
-    /// without it uses the default roles. Panics when the store cannot be
+    /// without it knows no role. Panics when the store cannot be
     /// written: production opens through [`Store::try_with_routing`].
     ///
     /// A role that has a budget under `routing`, with activations on or off,
@@ -650,16 +645,18 @@ impl Store {
     /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
         self.resolve_stale_parks()?;
+        // The pattern is in the text, not bound, so that the index of the
+        // same condition serves it: it holds only the parks to route.
         let marked = format!(
-            "SELECT {COLUMNS} FROM posts r
-             WHERE r.kind = 'park' AND r.body LIKE ?1
+            "SELECT {COLUMNS} FROM posts r INDEXED BY posts_backfilled
+             WHERE r.kind = 'park' AND r.body LIKE '%{BACKFILLED}'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})"
         );
         let find = |conn: &rusqlite::Connection| -> Result<Vec<Post>, StoreError> {
             Ok(conn
                 .prepare(&marked)?
-                .query_map([format!("%{BACKFILLED}")], row_post)?
+                .query_map([], row_post)?
                 .collect::<Result<_, _>>()?)
         };
         if find(&self.conn)?.is_empty() {
@@ -854,14 +851,20 @@ impl Store {
     /// newest too when the ticket's last stop was released after it, as an
     /// unpark before this repair left it. Run when the store opens, by
     /// `route_backfilled`; it finds nothing once a store is clean.
+    /// `open_park_roots` holds the few threads that may be open, so a clean
+    /// store's open reads no park of the board's.
     pub(super) fn resolve_stale_parks(&self) -> Result<(), StoreError> {
+        // `EXISTS`, not `IN`: SQLite walks an `IN` list first, which is
+        // every thread there is.
         let open = format!(
             "SELECT r.id, r.ticket, t.state,
                     r.id = (SELECT MAX(n.id) FROM posts n
                             WHERE n.kind = 'park' AND n.ticket = r.ticket)
-             FROM posts r JOIN tickets t ON t.id = r.ticket
+             FROM open_park_roots o
+             CROSS JOIN posts r ON r.id = o.root
+             JOIN tickets t ON t.id = r.ticket
              WHERE r.kind = 'park'
-               AND r.id IN (SELECT root FROM topic_roots)
+               AND EXISTS (SELECT 1 FROM topic_roots k WHERE k.root = r.id)
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})
              ORDER BY r.id"

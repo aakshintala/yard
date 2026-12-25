@@ -14,7 +14,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::{CliError, Output};
-use crate::store::{Post, PostKind, QuestionBody, Store, Topic, format_at};
+use crate::store::{Post, PostKind, QuestionBody, Store, Topic, shown_at};
 
 /// The thread any post `id` is in, as Markdown. An unknown thread is
 /// refused with the error `yard read --topic` gives.
@@ -39,17 +39,17 @@ pub(super) fn markdown(topic: &Topic, place: &str, replaced: &[Option<i64>]) -> 
     let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
     let last = posts.last().map_or(topic.root.at, |post| post.at);
     let mut out = format!(
-        "# {}\n\n{place} · {} to {} (UTC)\n",
+        "# {}\n\n{place} · {} to {}\n",
         topic.title(),
-        format_at(topic.root.at),
-        format_at(last)
+        shown_at(topic.root.at),
+        shown_at(last)
     );
     for (post, replaced) in posts.iter().zip(replaced) {
         out.push_str(&format!(
             "\n## {} → {}, {}, #{}",
             post.sender,
             post.addressee_shown(),
-            format_at(post.at),
+            shown_at(post.at),
             post.id
         ));
         if let Some(to) = post.reply_to {

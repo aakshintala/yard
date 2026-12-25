@@ -33,6 +33,7 @@ pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
 mod cpu_readings;
+mod days;
 mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
@@ -83,6 +84,7 @@ pub use entries::{
 };
 mod journal;
 mod lessons;
+mod local_time;
 pub mod major;
 mod marks;
 mod merge_holds;
@@ -169,7 +171,7 @@ mod split;
 pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
 mod status_notes;
-pub use status_notes::{StatusNote, status_slug};
+pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
 mod standing_reports;
 mod standup;
@@ -241,6 +243,7 @@ pub use conditions::{
     release_headline,
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
+pub use days::{Day, hold_end};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, past_max_round_refusal,
     round_limit_acknowledgement,
@@ -273,6 +276,8 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
 };
+pub(crate) use local_time::instant_of;
+pub use local_time::{shown_at, shown_trigger};
 pub use major::{
     DecisionRef, DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line,
 };
@@ -636,6 +641,7 @@ impl Store {
     fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        days::add_zone_date(&conn, clock.clone())?;
         let store = Store {
             conn,
             instance: next_instance(),
@@ -957,17 +963,51 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config whose `[roles]` table sets up the built-in
-    /// roles with nothing changed, so a card to the owner names them, and
-    /// whose one repo, `example/widgets` as in `yard.example.toml`, names
-    /// flywheel its role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of `yard.example.toml`, its three roles and what each
+    /// takes, less its repo's role.
+    pub(crate) fn team() -> super::ParkRouting {
+        use crate::config::RoleList;
+        let switchyard = RoleList::of(&["switchyard"]);
+        let flywheel = RoleList::of(&["flywheel"]);
+        super::ParkRouting {
+            roles: ["surveyor", "flywheel", "switchyard"]
+                .map(String::from)
+                .to_vec(),
+            workflows: vec!["switchyard".to_string()],
+            unknown_filer: "surveyor".to_string(),
+            triage: "surveyor".to_string(),
+            ratifiers: [
+                ("surveyor", "flywheel"),
+                ("flywheel", "surveyor"),
+                ("switchyard", "surveyor"),
+            ]
+            .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
+            .into(),
+            alerts: crate::config::Alerts {
+                host: switchyard.clone(),
+                github_repo: switchyard.clone(),
+                ci_queued: switchyard.clone(),
+                activation_failed: switchyard.clone(),
+                token_cap: flywheel.clone(),
+                quota: flywheel.clone(),
+                idle: flywheel,
+                github: RoleList::of(&["switchyard", "flywheel"]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// [`team`] with its set-up roles, so a card to the owner names them,
+    /// and with its one repo, `example/widgets`, as flywheel's: a park
+    /// on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
             set_up: ["flywheel", "surveyor", "switchyard"]
                 .map(String::from)
                 .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
-            ..Default::default()
+            ..team()
         }
     }
 
@@ -1170,6 +1210,83 @@ pub(crate) mod testing {
     /// Run `sql` on the store's connection: a fixture no command writes.
     pub(crate) fn execute(store: &Store, sql: &str, params: impl rusqlite::Params) {
         store.conn.execute(sql, params).unwrap();
+    }
+
+    /// Add `n` of each row that the deliverer's pass and the store's open
+    /// have no work for: jobs that ended, posts, park notices, park threads
+    /// that are settled, open threads, and owner's answers with a life.
+    pub(crate) fn seed_settled_rows(store: &Store, n: i64) {
+        let old = ticket(store, "settled rows", &[]).id;
+        let run = store.start_run(old, "lane-host").unwrap();
+        let rows = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)";
+        let post = "INSERT INTO posts (at, sender, addressee, kind, ticket, body)";
+        store
+            .atomically(|| {
+                execute(
+                    store,
+                    &format!(
+                        "INSERT INTO jobs (run_id, kind, key, handle, state, started_at, ended_at)
+                         {rows} SELECT ?2, 'build', 'settled-' || i, 'settled-' || i, 'done', 1, 2
+                         FROM n"
+                    ),
+                    [n, run.0],
+                );
+                for (kind, body) in [
+                    ("post", "ordinary"),
+                    ("park", "stopped in build: a notice"),
+                    ("park", "stopped in build: a thread"),
+                    ("post", "a thread"),
+                ] {
+                    execute(
+                        store,
+                        &format!(
+                            "{post} {rows} SELECT 1, 'yardd', 'flywheel', '{kind}', ?2, '{body}'
+                             FROM n"
+                        ),
+                        [n, old.0],
+                    );
+                }
+                execute(
+                    store,
+                    "INSERT INTO topic_roots (root)
+                     SELECT id FROM posts WHERE ticket = ?1 AND body LIKE '%a thread'",
+                    [old.0],
+                );
+                execute(
+                    store,
+                    "INSERT INTO posts (at, sender, addressee, kind, reply_to, topic, body, detail)
+                     SELECT 1, 'yardd', 'all', 'event', id, id, 'Resolved', 'card resolved'
+                     FROM posts WHERE ticket = ?1 AND kind = 'park' AND body LIKE '%a thread'",
+                    [old.0],
+                );
+                execute(
+                    store,
+                    &format!(
+                        "INSERT INTO decisions (ticket_id, n, kind, text, at, recorded_by,
+                                                said_at, life)
+                         {rows} SELECT ?2, i, 'owner_session', 'Yes.', 1, 'surveyor', 1, 'once'
+                         FROM n"
+                    ),
+                    [n, old.0],
+                );
+                Ok::<_, super::StoreError>(())
+            })
+            .unwrap();
+    }
+
+    /// How SQLite runs `sql`, whose parameters are all bound to 1: a line for
+    /// each table it reads, naming the index it uses.
+    pub(crate) fn query_plan(store: &Store, sql: &str) -> Vec<String> {
+        let mut explain = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let ones = vec![1; explain.parameter_count()];
+        explain
+            .query_map(rusqlite::params_from_iter(ones), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     /// Mark lesson `id` as last loaded into a brief at `at`, as an

@@ -36,7 +36,7 @@ impl Lanes for NoLanes {
 /// Worker hosts `names`, each a copy of the test config's host with builds,
 /// and the test config's own host made one with no builds.
 pub(super) fn config(dir: &crate::testing::TempDir, names: &[&str], builds: u32) -> Config {
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
     let template = config.hosts.values().next().unwrap().clone();
     config.hosts.clear();
     for name in names {

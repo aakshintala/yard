@@ -10,6 +10,7 @@ use crate::ports::job_runner::remote::Connection;
 use crate::ports::job_runner::{JobKind, JobRunner, fake::FakeJobRunner, slots};
 use crate::store::{Deploy, DeployStep};
 use crate::types::Timestamp;
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -23,6 +24,9 @@ struct Asked {
     issues: AtomicUsize,
     /// What it was asked of the jobs' runner, in order.
     jobs: Mutex<Vec<String>>,
+    /// What the next stops of a job answer, in order; one past them is
+    /// stopped.
+    stops: Mutex<VecDeque<Result<crate::cli::JobStop, ConductorError>>>,
 }
 
 impl Lanes for Asked {
@@ -51,7 +55,8 @@ impl Lanes for Asked {
     }
     fn stop_job(&self, _: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         self.jobs.lock().unwrap().push(format!("stop {key}"));
-        Ok(crate::cli::JobStop::Stopped)
+        let answer = self.stops.lock().unwrap().pop_front();
+        answer.unwrap_or(Ok(crate::cli::JobStop::Stopped))
     }
 }
 
@@ -67,14 +72,16 @@ pub(super) struct World {
 /// Its config has a worker host, `lane-b`, beside its own.
 pub(super) fn world(name: &str) -> World {
     let dir = crate::testing::TempDir::new("deploy", name);
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
         1,
     ) + "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
     let config = Config::parse(&text, dir.path()).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
     store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
     let lanes = Arc::new(Asked::default());
@@ -96,6 +103,11 @@ pub(super) fn world(name: &str) -> World {
 }
 
 impl World {
+    /// The runner answers the next stop of a job with `answer`.
+    pub(super) fn answer_stop(&self, answer: Result<crate::cli::JobStop, ConductorError>) {
+        self.lanes.stops.lock().unwrap().push_back(answer);
+    }
+
     /// Send `args` as admin.
     pub(super) fn send(&self, args: &[&str]) -> Result<Output, Failure> {
         self.send_as(actor::Actor::Admin, args)
