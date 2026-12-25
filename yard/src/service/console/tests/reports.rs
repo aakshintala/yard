@@ -313,3 +313,208 @@ fn a_standing_report_is_listed_newest_and_read_whole() {
         assert_eq!(status(&owner_get(&world, &path)), "404", "{path}");
     }
 }
+
+/// How many resume chains of each length the generated activations form, as
+/// `(runs in a chain, chains)`: the live store's on 2026-12-25.
+const CHAINS: [(u32, u32); 18] = [
+    (1, 691),
+    (2, 122),
+    (3, 46),
+    (4, 29),
+    (5, 14),
+    (6, 13),
+    (7, 4),
+    (8, 4),
+    (9, 6),
+    (10, 1),
+    (11, 1),
+    (12, 2),
+    (13, 2),
+    (14, 1),
+    (15, 3),
+    (20, 1),
+    (27, 1),
+    (31, 1),
+];
+
+/// Fills the store at `database` with made-up rows, every one of them in the
+/// 90 days before `now`, and as many as the live store had on 2026-12-25.
+///
+/// Measured there: 1,808 tickets; about 1,650 activations in [`CHAINS`], 3 in
+/// 4 of their resume links resumed, 1 run in 17 with no cost, 9 in 20 on a
+/// ticket, roles about 78, 13 and 9 in 100; highest event, job and finding ids
+/// about 148,000, 31,000 and 6,600; 176 bytes a payload.
+///
+/// Assumed, not measured: 5,400 runs, 5,000 reviews, 8 KB a job's log, 3 KB a
+/// ticket's body, two repos, jobs spread evenly over eight kinds. Worse than
+/// measured: every resumed run records its session's running total (none did
+/// there), so each looks up its chain.
+fn fill_live_sized(database: &std::path::Path, now: i64) {
+    use rusqlite::params;
+
+    let mut conn = rusqlite::Connection::open(database).unwrap();
+    // The reads below follow no key these rows leave out.
+    conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    let tx = conn.transaction().unwrap();
+    let spread = |n: i64, of: i64| now - 85 * DAY + n * (85 * DAY / (of + 1));
+    let run = |sql: &str, row: &[&dyn rusqlite::ToSql]| {
+        tx.prepare_cached(sql).unwrap().execute(row).unwrap();
+    };
+
+    let body = "b".repeat(3000);
+    for t in 1..=1808i64 {
+        let repo = ["example/widgets", "example/gadgets"][(t % 2) as usize];
+        run(
+            "INSERT INTO tickets (id, repo, title, body, state, kind, internal, created_at)
+             VALUES (?1, ?2, 't', ?3, 'open', 'task', 0, ?4)",
+            params![t, repo, body, spread(t, 1808)],
+        );
+    }
+    let payload = json!({"reason": "questions", "pad": "x".repeat(145)}).to_string();
+    for n in 0..148_000i64 {
+        let (ticket, step) = (n % 1808 + 1, n / 1808);
+        let name = match step {
+            0 => "claim.done",
+            20 => "parked",
+            21 => "unparked",
+            80 if ticket % 4 != 0 => "merge.done",
+            _ => "job.model_picked",
+        };
+        run(
+            "INSERT INTO events (ticket_id, name, payload, at) VALUES (?1, ?2, ?3, ?4)",
+            params![ticket, name, payload, spread(n, 148_000)],
+        );
+    }
+    for r in 1..=5400i64 {
+        run(
+            "INSERT INTO runs (id, ticket_id, host, started_at) VALUES (?1, ?2, 'box', ?3)",
+            params![r, r % 1808 + 1, spread(r, 5400)],
+        );
+    }
+
+    let mut id = 0i64;
+    for (length, chains) in CHAINS {
+        for _ in 0..chains {
+            for link in 0..length {
+                id += 1;
+                let role = match id % 100 {
+                    0..78 => "coordinator",
+                    78..91 => "flywheel",
+                    _ => "surveyor",
+                };
+                let resumes = (link > 0).then(|| id - 1);
+                let resumed = resumes.is_some() && id % 4 != 0;
+                run(
+                    "INSERT INTO activations (id, role, subject_kind, subject_id, state,
+                         end_reason, queued_at, started_at, ended_at, ticket, resumes,
+                         resumed, cost_usd, cost_per_session)
+                     VALUES (?1, ?2, 'improve', ?1, 'ended', 'settled', ?3, ?3, ?3, ?4, ?5,
+                         ?6, ?7, ?6)",
+                    params![
+                        id,
+                        role,
+                        // Chains are laid out by length: scatter their days.
+                        spread(id * 1009 % 1699, 1699),
+                        (id % 20 < 9).then_some(id % 1808 + 1),
+                        resumes,
+                        resumed,
+                        (id % 17 != 0).then_some(0.25 * f64::from(link + 1)),
+                    ],
+                );
+            }
+        }
+    }
+
+    let log = "l".repeat(8192);
+    let kinds = [
+        "build",
+        "fix",
+        "review",
+        "verify",
+        "check",
+        "plan",
+        "questions",
+        "helper",
+    ];
+    for j in 1..=31_000i64 {
+        let kind = kinds[(j % 8) as usize];
+        let helper = kind == "helper";
+        run(
+            "INSERT INTO jobs (id, run_id, parent, kind, key, state, log, cost_usd,
+                 started_at, ended_at)
+             VALUES (?1, ?2, ?3, ?4, 'k' || ?1, 'succeeded', ?5, ?6, ?7, ?7)",
+            params![
+                j,
+                (!helper).then_some(j % 5400 + 1),
+                helper.then_some(j % id + 1),
+                kind,
+                log,
+                (kind != "check").then_some(0.5),
+                spread(j, 31_000)
+            ],
+        );
+    }
+    for r in 1..=5000i64 {
+        run(
+            "INSERT INTO reviews (id, ticket_id, kind, commit_id, job_id, at)
+             VALUES (?1, ?2, 'review', 'abc', ?1, ?3)",
+            params![r, r % 1808 + 1, spread(r, 5000)],
+        );
+    }
+    let finding = "f".repeat(600);
+    for f in 1..=6600i64 {
+        run(
+            "INSERT INTO findings (review_id, body, state) VALUES (?1, ?2, 'open')",
+            params![f % 5000 + 1, finding],
+        );
+    }
+    tx.commit().unwrap();
+}
+
+/// The measurement of t-1758's 90-day read: the console of `yardd`, with its
+/// 5 s deadlines, over [`fill_live_sized`]. It prints the store's size and
+/// each time. Run it in a release build:
+/// `cargo test --release --lib live_sized -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement over a store of several hundred MB"]
+fn the_90_day_read_over_a_live_sized_store() {
+    let world = world_config("reports-size", STANDING_REPOS);
+    at(&world, noon(24));
+    fill_live_sized(&world.dir.join("yard.db"), noon(24));
+
+    let bytes: u64 = std::fs::read_dir(&*world.dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|file| file.file_name().to_string_lossy().starts_with("yard.db"))
+        .map(|file| file.metadata().unwrap().len())
+        .sum();
+    let conn = rusqlite::Connection::open(world.dir.join("yard.db")).unwrap();
+    for table in [
+        "tickets",
+        "events",
+        "runs",
+        "jobs",
+        "activations",
+        "reviews",
+        "findings",
+    ] {
+        let count = format!("SELECT COUNT(*) FROM {table}");
+        let rows: i64 = conn.query_row(&count, [], |row| row.get(0)).unwrap();
+        println!("{table}: {rows} rows");
+    }
+    let lookups = "SELECT COUNT(*) FROM activations WHERE resumed = 1 AND cost_usd IS NOT NULL";
+    let lookups: i64 = conn.query_row(lookups, [], |row| row.get(0)).unwrap();
+    println!("activations that look up their chain: {lookups}");
+    println!("store: {} MB", bytes / 1_000_000);
+
+    for query in ["range=90d", "range=90d&repo=example%2Fwidgets"] {
+        for _ in 0..5 {
+            let began = std::time::Instant::now();
+            let reply = json_of(&world, &format!("/api/reports?{query}"));
+            let took = began.elapsed();
+            assert_eq!(reply["days"].as_array().map(Vec::len), Some(90));
+            println!("{query}: {:.3} s", took.as_secs_f64());
+            assert!(took < Duration::from_secs(5), "{query} took {took:?}");
+        }
+    }
+}
