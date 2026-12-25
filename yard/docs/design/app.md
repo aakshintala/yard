@@ -122,7 +122,7 @@ Each row has a test of its match and of where a press goes, including `PR #<n>` 
 | Opening | With the summary unread, or none, the thread opens at its head, so a discussion longer than the screen runs on below; all of it fitting, it sits at the foot. A read summary opens at the newest post. A later read of the open thread moves nothing |
 | A long thread | Opened at its head, it draws every post, so the first reply follows the head. Opened at the newest post, it draws the last 100; scrolling to its top shows all the older ones at once, under the head, which stays where it is |
 | A named post | A link, `#<n>`, a search hit, a saved item or a notification that names a folded post opens the row and goes to the post |
-| Entries | A list's entry has no row: it shows the text the read gives, and a press opens the thread. "Show more" and Copy text on it take the whole text of the post the read names (`standup.post`), the summary's, not the root's |
+| Entries | A list's entry has no row: it shows the text the read gives, the summary once there is one, and a press opens the thread. Its name, picture and time are the read's `standup.post_sender` and `standup.post_at`, so the role that wrote the text, else the root's; the picture, Forward and Share name the same one. Whether it can be edited follows the root. "Show more" and Copy text on it take the whole text of the post the read names (`standup.post`), not the root's |
 
 ## Dialog surfaces
 
@@ -267,7 +267,9 @@ Untested: opening a file or picture, and a picture's Share (in code it would say
 
 ### The web
 
-The unchanged app does not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
+**Today (t-1782).** The app builds for the web and opens straight on Home, on sample data: the console's made-up fixtures (`yard/console/fixtures/`), with no address or sign-in screen. Reads are answered from those fixtures. A read with none, and every write, upload and sign-in call, is refused as "not available yet". Nothing reaches a Yard. The app keeps no setting across a reload. `app/build-web.sh` makes the release bundle with Rune's `jspi` off, and CI opens it in headless Chrome and waits for Home (`app/web-test.mjs`). Safari, Firefox and a real GPU have not run this bundle.
+
+The rest of this section is the trial. The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
 
 With the stubs below it builds and draws the sample data in headless Chromium 161 and Firefox 162. Both drew with Rune's CPU fallback by default. Chromium also drew with WebGPU on a software adapter (SwiftShader), only with the fallback forced off and flags for a software Vulkan. Firefox offered no adapter. Safari and every real GPU are untried.
 
@@ -285,9 +287,7 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 
 | Gap | Cause | Size |
 |---|---|---|
-| Does not build; no library target or entry point | `getrandom` features; the library is not a `cdylib` and exports no entry | S |
 | No network calls | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
-| Crashes at start | `std::fs`, `SystemTime::now` and `std::thread::spawn` are missing in a browser | S |
 | Times do not refresh | No threads; the refresh timers need another source | S |
 | Sign-in: "this device cannot use a passkey" | No web passkey code | M |
 | The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
@@ -300,7 +300,7 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 | The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
 | The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
 
-Also not measured or tried: a release build and its size (the debug one is 65 MB), input methods, time zones. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
+Also not measured or tried: input methods, time zones. The release bundle is about 22 MB, 9.0 MB under gzip. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
 
 A web app needs no build per person if the user's own `yardd` serves it: its page is then at the console's address, which the passkey already belongs to, and the app can take the address from the page. It must be that origin, as `yardd` allows no cross-origin calls. UNVERIFIED: read in code; no browser signed in with a passkey.
 

@@ -179,7 +179,7 @@ pub(crate) fn reading(st: &State) -> bool {
 }
 
 /// Whether every Home read in this pass has landed.
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
 }
