@@ -13,8 +13,7 @@ use super::failures::Repeat;
 use super::{LINE_MAX, WEEK_MS, one_line, park_says};
 use crate::brief::when;
 use crate::store::parks::{Park, run_start, stop_reason};
-use crate::store::posts::PostKind;
-use crate::store::{CommitmentState, Store, StoreError, Subject, SubjectKind};
+use crate::store::{CommitmentState, OWNER, Store, StoreError, Subject, SubjectKind};
 use crate::types::Timestamp;
 
 /// One preparation run: `by` is who the note is for, and `note` the
@@ -217,10 +216,7 @@ impl Store {
     /// park does not count: the ticket parked anew since.
     fn asked_or_promised(&self, park: &Park, role: &str) -> Result<bool, StoreError> {
         let from = self.waits_from(park)?;
-        let asked = self.owed_to_owner()?.iter().any(|(post, ticket)| {
-            post.kind == PostKind::Question && *ticket == Some(park.ticket) && post.at >= from
-        });
-        if asked {
+        if self.asked_owner(park, from)? {
             return Ok(true);
         }
         let open = [CommitmentState::Open, CommitmentState::Fired];
@@ -229,6 +225,42 @@ impl Store {
                 && (commitment.about_ticket == Some(park.ticket)
                     || self.commitment_ticket(&commitment)? == Some(park.ticket))
             {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a question to the owner on `park`'s ticket, its park thread
+    /// or the thread it was filed from, asked since `from`, is unanswered.
+    /// Each question is read, not the one item a thread shows in Needs you:
+    /// a stored question can be a reply, behind an alert or an older item.
+    fn asked_owner(&self, park: &Park, from: Timestamp) -> Result<bool, StoreError> {
+        let asked: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT p.id FROM posts p LEFT JOIN posts r ON r.id = p.topic
+                 WHERE p.kind = 'question' AND p.addressee = ?1 AND p.at >= ?2
+                   AND (COALESCE(p.ticket, r.ticket) = ?3
+                        OR p.topic IN (?4, ?5) OR p.id = ?5)",
+            )?
+            .query_map(
+                params![
+                    OWNER,
+                    from.0,
+                    park.ticket.0,
+                    park.topic,
+                    self.filing_topic(park.ticket)?
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<Result<_, _>>()?;
+        for id in asked {
+            let topic = self.topic(id)?;
+            let open = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .any(|post| post.id == id && !topic.is_answered(post));
+            if topic.open && open {
                 return Ok(true);
             }
         }

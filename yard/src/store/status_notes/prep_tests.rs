@@ -255,6 +255,36 @@ fn a_park_with_a_recorded_wait_starts_none_until_the_wait_ends_or_it_parks_anew(
     assert_eq!(items(&store), "");
 }
 
+/// A question written as a reply, before `yard post` refused that, behind
+/// an unresolved alert about another ticket.
+#[test]
+fn a_stored_question_behind_an_alert_is_still_a_wait() {
+    let (store, _, id) = one_park();
+    let other = ticket(&store, "Another", &[]).id;
+    let alert = store
+        .new_post(&NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some(OWNER.to_string()),
+            kind: PostKind::Alert,
+            ticket: Some(other),
+            reply_to: None,
+            body: "The runner is full.".to_string(),
+        })
+        .unwrap();
+    execute(
+        &store,
+        "INSERT INTO posts (topic, reply_to, sender, addressee, kind, ticket, body, at)
+         VALUES (?1, ?1, 'flywheel', 'owner', 'question', ?2, 'Ship it?', ?3)",
+        rusqlite::params![alert.id, id.0, alert.at.0],
+    );
+    let question = |topic: &crate::store::Topic| {
+        let mut replies = topic.replies.iter();
+        replies.any(|post| post.kind == PostKind::Question)
+    };
+    assert!(question(&store.topic(alert.id).unwrap()));
+    assert_eq!(items(&store), "");
+}
+
 #[test]
 fn the_roles_own_stop_starts_none_nor_does_its_repeat() {
     let (store, _) = activating();
