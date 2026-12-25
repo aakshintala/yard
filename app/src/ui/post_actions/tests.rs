@@ -13,7 +13,9 @@ use crate::fixtures::Fake;
 use crate::ui::Screen;
 use crate::ui::channel::Place;
 use crate::ui::thread::tests::opened;
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_ready, inbox, press, read, rect, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, WIDE, compare, has, home_ready, inbox, press, read, rect, texts, until,
+};
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
     for _ in 0..n {
@@ -1962,4 +1964,36 @@ fn put_on_shelf_on_a_cut_entry_offers_a_link_past_the_cut() {
         has(&rt, "shelf-to-general"),
         "the whole post was read and its link is asked for"
     );
+}
+
+/// Thread 90 with the owner's "+1" on its root, as the fixture has it, and another role's "🎉"
+/// only on its reply: drawn at the phone's and the Mac's size, light and dark, as the kept drawings
+/// `reactions-{phone,mac}-{light,dark}`. Both posts' chips stay whole on the screen in each.
+#[test]
+fn a_post_with_the_owners_reaction_and_one_with_anothers_are_drawn_at_each_size_and_mode() {
+    let body = crate::fixtures::thread::serve("/api/topics/90").expect("thread 90 is served");
+    let mut topic: Value = serde_json::from_str(body).expect("the fixture is JSON");
+    for p in topic["posts"].as_array_mut().expect("posts") {
+        if p["id"] == 91 {
+            p["reactions"] = json!([{"emoji": "🎉", "by": ["design"]}]);
+        }
+    }
+    for (size, on) in [(PHONE, "phone"), (MAC, "mac")] {
+        for dark in [false, true] {
+            let fake = Arc::new(Fake::console());
+            fake.serve("/api/topics/90", topic.to_string());
+            let mut rt = opened(&fake, size, 90);
+            rt.set_system_dark(dark);
+            frames(&mut rt, 2);
+            let shade = if dark { "dark" } else { "light" };
+            for key in ["acts-90-chip-0", "acts-91-chip-0"] {
+                let [x, y, w, h] = rect(&rt, key);
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1,
+                    "{key} is cut off at {size:?}, {shade}: {x} {y} {w} {h}"
+                );
+            }
+            compare(&mut rt, &format!("reactions-{on}-{shade}"));
+        }
+    }
 }
