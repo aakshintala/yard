@@ -31,7 +31,7 @@ if [ "$#" -gt 0 ]; then
         if [ "$#" -lt 2 ]; then echo 'install-users.sh: --role needs a name' >&2; exit 1; fi
         role=$2
         case $role in
-          ''|*[!a-z0-9_-]*|owner|admin|all|yardd)
+          ''|*[!abcdefghijklmnopqrstuvwxyz0123456789_-]*|owner|admin|all|yardd)
             echo "install-users.sh: invalid role name: $role" >&2; exit 1 ;;
         esac
         if [ "${#role}" -gt 64 ]; then echo "install-users.sh: invalid role name: $role" >&2; exit 1; fi
