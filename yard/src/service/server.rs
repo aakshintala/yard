@@ -20,6 +20,7 @@ use serde_json::json;
 
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
+use super::daemon::named_thread;
 use super::lines::{Deadline, read_line_max};
 use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
@@ -41,6 +42,7 @@ mod client;
 mod commands;
 mod failure;
 mod status;
+mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use failure::{Failure, FailureCode};
@@ -150,7 +152,7 @@ impl Server {
                 continue;
             }
             let (server, open) = (server.clone(), open.clone());
-            std::thread::spawn(move || {
+            named_thread("request", move || {
                 server.connection(stream);
                 open.fetch_sub(1, Ordering::SeqCst);
             });
@@ -804,6 +806,12 @@ impl Server {
             Command::Pause(_) => self.pause_command(&request.command),
             Command::Resume(_) => self.resume_command(&request.command, caller),
             Command::Caps(_) => self.caps_command(&request.command),
+            Command::Status(StatusArgs {
+                role: None,
+                note: None,
+                history: true,
+                ..
+            }) => self.status_history(),
             Command::Status(StatusArgs {
                 role: None,
                 note: None,

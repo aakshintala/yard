@@ -62,7 +62,7 @@ fn days_run_from_midnight_to_midnight_in_the_owners_zone_across_a_clock_change()
     merge(ids[3]);
     to(utc(6, 20, 0));
 
-    let figures = store.report_figures(7).unwrap();
+    let figures = store.report_figures(7, None).unwrap();
     let merged: Vec<(&str, u32)> = figures
         .days
         .iter()

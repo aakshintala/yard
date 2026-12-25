@@ -34,8 +34,6 @@ home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
 - "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
 home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
 - "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
-home-reports "" 0 719 300 36 bg=#000000 ink=#e0e0e0 label="Reports"
-- "Reports" 16 727 268 20 bg=#000000 ink=#e0e0e0
 side-settings "" 5 756 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
 main "" 300 28 900 772 bg=#000000 ink=#e0e0e0
 system "" 300 36 892 756 bg=#000000 ink=#e0e0e0
@@ -57,9 +55,11 @@ system-tab-work "" 405 152 60 32 bg=#000000 ink=#e0e0e0 label="Work 9"
 system-tab-machines "" 469 152 84 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
 - "Machines" 479 162 51 12 bg=#000000 ink=#e0e0e0
 - "2" 536 162 7 12 bg=#000000 ink=#e0e0e0
-system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 4"
+system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
-- "4" 595 162 7 12 bg=#000000 ink=#e0e0e0
+- "6" 595 162 7 12 bg=#000000 ink=#e0e0e0
+system-tab-reports "" 616 152 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
+- "Reports" 626 162 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
 system-panel "" 300 192 892 435 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Machines" 332 212 65 21 bg=#000000 ink=#e0e0e0

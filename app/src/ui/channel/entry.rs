@@ -98,7 +98,9 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
 
 /// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
 /// more" when it was cut, the root's files as a post draws them, and the line of replies. A
-/// press opens the thread. `whole` is the root's entry in the channel's opened roots.
+/// press opens the thread. `whole` is the root's entry in the channel's opened roots. With
+/// `thumbs`, as in a channel's list, the root's pictures are small squares.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn entry(
     r: &Row,
     whole: Option<&Option<Post>>,
@@ -106,8 +108,9 @@ pub(super) fn entry(
     nav: Option<&Nav>,
     k: &Kit,
     phone: bool,
+    thumbs: bool,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, None)
+    entry_with(r, whole, origin, nav, k, phone, thumbs, None)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -165,6 +168,7 @@ fn cut_for_drawing(src: &str) -> String {
 
 /// [`entry`] with the root drawn as `root` when given. Otherwise both the supplied excerpt and
 /// the loaded root use the thread's Markdown renderer; only the drawn excerpt is shortened.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn entry_with(
     r: &Row,
     whole: Option<&Option<Post>>,
@@ -172,6 +176,7 @@ pub(super) fn entry_with(
     nav: Option<&Nav>,
     k: &Kit,
     phone: bool,
+    thumbs: bool,
     root: Option<El>,
 ) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
@@ -206,7 +211,11 @@ pub(super) fn entry_with(
     };
     let alone = r.replies == 0;
     let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
-    let files = crate::ui::image::on_post(origin, at, &r.root_files, k);
+    let draw = match thumbs {
+        true => crate::ui::image::thumb::on_entry,
+        false => crate::ui::image::on_post,
+    };
+    let files = draw(origin, at, &r.root_files, k);
     let opened = whole.and_then(Option::as_ref);
     let root = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.

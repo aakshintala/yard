@@ -69,7 +69,6 @@ screens! {
     Passkey: passkey,
     Picture: picture,
     Report: report,
-    Reports: reports,
     Search: search,
     Section: section,
     Session: session,
@@ -121,6 +120,7 @@ mod phone_box;
 mod places;
 mod post_actions;
 mod pull;
+mod reports;
 pub mod rich;
 mod rounds;
 pub mod signin;

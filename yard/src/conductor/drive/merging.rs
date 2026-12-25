@@ -304,6 +304,7 @@ impl Conductor<'_> {
             token_limit: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;

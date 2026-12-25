@@ -35,13 +35,14 @@ fn the_week_yardd_answers_is_the_apps_week() {
 }
 
 #[test]
-fn an_empty_list_of_standing_reports_says_there_are_none_yet() {
+fn with_no_standing_report_the_tab_says_nothing_of_them() {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/reports/standing", "[]");
-    let mut rt = list(&fake, PHONE);
-    assert!(shows(&rt, "No reports yet"), "{:?}", texts(&rt));
-    assert!(has(&rt, "reports-week"), "the week still opens");
-    compare(&mut rt, "reports-empty-phone");
+    let rt = list(&fake, PHONE);
+    for words in ["No reports yet", "Standing", "The week"] {
+        assert!(!shows(&rt, words), "{words} in {:?}", texts(&rt));
+    }
+    assert!(has(&rt, "week-sentences"), "the week draws");
 }
 
 #[test]

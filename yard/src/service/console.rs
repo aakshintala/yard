@@ -343,18 +343,20 @@ impl Console {
             let (us, mut slot) = (console.clone(), Slot(Some(open.clone())));
             let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
-            let spawned = std::thread::Builder::new().spawn(move || {
-                // The origin in force when the request arrives, so a reload
-                // of `console.origin` takes effect with no restart.
-                let config = us.config.get();
-                let origin = config.console.as_ref().and_then(|c| c.origin.clone());
-                let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
-                let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                us.connection(&stream, &names, &waits, &mut slot);
-                // Before the stream closes, so a client that saw its answer
-                // end finds the slot free.
-                slot.leave();
-            });
+            let spawned = std::thread::Builder::new()
+                .name("console-request".to_string())
+                .spawn(move || {
+                    // The origin in force when the request arrives, so a reload
+                    // of `console.origin` takes effect with no restart.
+                    let config = us.config.get();
+                    let origin = config.console.as_ref().and_then(|c| c.origin.clone());
+                    let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
+                    let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
+                    us.connection(&stream, &names, &waits, &mut slot);
+                    // Before the stream closes, so a client that saw its answer
+                    // end finds the slot free.
+                    slot.leave();
+                });
             // The closure that was not run gave its slot back as it dropped.
             if let Err(error) = spawned {
                 let reason = format!("no thread for its connection: {error}");
@@ -781,12 +783,16 @@ impl Console {
                     None => Answer::error(400, true),
                 }
             }
-            "/api/reports" => match reports::range_days(query_of(target)) {
-                Some(days) => {
-                    self.read("/api/reports", |store| reports::week(store, days).map(Some))
+            "/api/reports" => {
+                let query = query_of(target);
+                let repo = reports::chosen_repo(query, &self.config.get());
+                match (reports::range_days(query), repo) {
+                    (Some(days), Ok(repo)) => self.read("/api/reports", |store| {
+                        reports::week(store, days, repo.as_deref()).map(Some)
+                    }),
+                    _ => Answer::error(400, true),
                 }
-                None => Answer::error(400, true),
-            },
+            }
             "/api/reports/standing" => {
                 let config = self.config.get();
                 let query = query_of(target);
@@ -2050,6 +2056,8 @@ mod timing;
 /// records (t-1036).
 #[cfg(test)]
 pub(crate) use tickets::step_text;
+/// Where a record puts a ticket, for the status note's running list.
+pub(crate) use tickets::{doing_of, step_of};
 /// A body's text before `## Done when` and under a `## <name>` heading, for
 /// the store's split, which copies a parent's problem onto its slices (t-1250),
 /// and for the check of a body's opening parts.

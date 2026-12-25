@@ -120,6 +120,7 @@ pub(super) fn page(t: &Ticket, d: &Detail, head: El, body: El, device: &Device, 
         label: "Ticket",
         width: WIDTH,
         side,
+        panel_side: side,
         select: select_at,
         measure: measured,
     };

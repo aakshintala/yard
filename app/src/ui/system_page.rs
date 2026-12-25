@@ -398,13 +398,17 @@ fn stopped(sys: &client::System) -> Option<Row> {
 fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
     out.extend(stopped(sys));
-    for q in &sys.quota {
+    let mut quota: Vec<&client::Quota> = sys.quota.iter().collect();
+    // Not Fuel's order: what is projected left at reset, then what is left, then the raw name,
+    // which is the limit's identity.
+    quota.sort_by_key(|q| (q.at_reset.is_none(), q.at_reset, q.left, &q.name));
+    for q in quota {
         if let Runway::RunsOut { at, early, .. } = runway(q, now) {
             out.push(Row {
                 mark: Mark::Watch,
                 says: format!(
                     "{} runs out {}, {early} days before it resets",
-                    q.name,
+                    q.full_name(),
                     day_part(at)
                 ),
                 line: "Work goes to the other subscriptions first.".into(),
@@ -846,6 +850,11 @@ pub(super) fn body(
         ],
         Tab::Machines => vec![machines(s, sys, width, down, at, k)],
         Tab::Fuel => vec![fuel(sys, now, width, down, at, k)],
+        Tab::Reports => s
+            .reports
+            .iter()
+            .map(|r| super::reports::view(r, k, device))
+            .collect(),
     }
 }
 

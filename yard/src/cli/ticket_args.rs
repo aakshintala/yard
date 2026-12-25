@@ -48,9 +48,15 @@ pub enum TicketCommand {
     /// under a decision recorded on the ticket. A ticket placed at a job
     /// node (build, fix, repair) runs that node's job next, after any merge
     /// of main owed first, even on a pushed head or with no open finding;
-    /// the job's brief carries the decision. The merge guard still reads
+    /// the job's brief carries the decision. A ticket placed at a review
+    /// (or a group) runs that review (or all the group's) in full on the
+    /// head, and each code or behaviour review after it, under a merge hold
+    /// too; the earlier reviews stand, and the merge waits for the new ones.
+    /// `second_review` is refused where that review is not due on the head,
+    /// with the reason. The merge guard still reads
     /// the head: a ticket placed at the merge merges only a reviewed head
-    /// with no open finding.
+    /// with no open finding. A placement stops a merge not yet sent, and is
+    /// refused while the merge call is under way and after the merge.
     Place(TicketPlaceArgs),
 
     /// Print the ready list: open tickets with no open blocker and no live claim.
@@ -397,6 +403,9 @@ pub struct ReadArgs {
     #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by", "owner"])]
     pub for_name: Option<String>,
     /// Only posts with an id above this, `P-<n>` or `<n>`; 0 is the start.
+    /// With `--topic`: only the thread's posts above it, the root too when
+    /// it is above, else left out (`root` is `null` in `--json`). Takes no
+    /// `--decisions`.
     #[arg(long, value_parser = lessons::parse_post_cursor)]
     pub after: Option<i64>,
     /// Only posts of this kind.
@@ -490,8 +499,9 @@ pub struct ReadArgs {
     /// `--decisions`: every owner answer on that topic, console or in
     /// session, whoever asked and whichever role recorded it, newest
     /// recorded first, one line each, at the time the owner gave it and
-    /// marked `holds` or `replaced`. Takes no `--for`.
-    #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+    /// marked `holds` or `replaced`. Takes no `--for`. With `--after`:
+    /// only the posts above it, and `seen:` still the newest post.
+    #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "kind", "open_questions", "open_topics", "id"])]
     pub topic: Option<i64>,
 }
 

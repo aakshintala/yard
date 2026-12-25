@@ -97,6 +97,7 @@ impl LiveJobRunner {
                 check.phase = Some(super::super::CheckPhase::Build);
             }
             check.failed_first = spec.failed_first.clone();
+            check.compare_base = spec.compare_base;
             order.check = Some(check);
             order.slot = spec.slot;
             order.head = spec.head.clone();
@@ -195,6 +196,16 @@ impl LiveJobRunner {
                 .read(CODE_REVIEW_BRIEF)
                 .map_err(failed)?;
             template = format!("{}\n\n{template}", method.trim_end());
+        }
+        // A fix sent a finding that survived a fix is told to check what
+        // that fix assumed, at the start of its findings, after all static
+        // text; from the shipped briefs alone (t-1816).
+        if spec.lane.fix_again {
+            let method = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(FIX_AGAIN_BRIEF)
+                .map_err(failed)?;
+            let section = format!("{}\n\n{{{{findings}}}}", method.trim_end());
+            template = template.replacen("{{findings}}", &section, 1);
         }
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
@@ -623,8 +634,12 @@ impl LiveJobRunner {
         // so no base run is made for it (D-241-1).
         // Scans alone run on the base all the same: they take seconds, and a
         // repeat on the merge of main is repaired unless main fails it.
+        // A group's check runs on the base too: its failure may go to a fix
+        // with findings and no merge, which must know main's from its own
+        // (D-1736-1).
         let lane = self.lane(key)?;
         if !scans_only
+            && !self.recorded_check_order(key)?.compare_base
             && self
                 .git_for(key)
                 .lacks_base(&lane, &self.config.base_branch)?

@@ -46,6 +46,16 @@ pub struct MergeHold {
     pub since: Timestamp,
 }
 
+/// Why [`Store::begin_merge`] began nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeStop {
+    /// The ticket has a merge hold.
+    Held(MergeHold),
+    /// A role placed the ticket since the pass read its record: the pass
+    /// reads it again.
+    Placed,
+}
+
 impl Store {
     /// Set a merge hold on an open ticket, running or not, or clear it with
     /// `set` false. A second set replaces the first's `by`, `why` and
@@ -121,13 +131,19 @@ impl Store {
 
     /// Begin the merge call under the claim, as one transaction: the ticket's
     /// merge hold when it has one (nothing is begun), else a record that the
-    /// call is under way, which a hold set meanwhile is refused for. The
+    /// call is under way, which a hold set or a placement made meanwhile is
+    /// refused for. `placements` is how many `ticket.placed` the pass read: a
+    /// newer one stops the merge, as a hold does (t-1773). The
     /// record has no expiry, as the call can outlast the lease, and a new
     /// claim of the ticket does not clear it: it ends with
     /// [`Store::end_merge`] (the call's end, or the pass's end, which covers
     /// a panic), the ticket's close, or a new run of yardd, which has no
     /// pass left running.
-    pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
+    pub fn begin_merge(
+        &self,
+        held: Held<'_>,
+        placements: u32,
+    ) -> Result<Option<MergeStop>, StoreError> {
         self.while_held(held, || {
             let by = self.open_blockers(held.ticket)?;
             if !by.is_empty() {
@@ -137,7 +153,10 @@ impl Store {
                 });
             }
             if let Some(hold) = self.merge_hold(held.ticket)? {
-                return Ok(Some(hold));
+                return Ok(Some(MergeStop::Held(hold)));
+            }
+            if self.placed_since(held.ticket, placements)? {
+                return Ok(Some(MergeStop::Placed));
             }
             self.conn.execute(
                 "INSERT OR IGNORE INTO merge_attempts (ticket_id) VALUES (?1)",
@@ -154,8 +173,18 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the ticket holds more `ticket.placed` than `read`.
+    pub(super) fn placed_since(&self, id: TicketId, read: u32) -> Result<bool, StoreError> {
+        let placed: u32 = self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND name = 'ticket.placed'",
+            [id.0],
+            |row| row.get(0),
+        )?;
+        Ok(placed > read)
+    }
+
     /// Whether a merge call began and has not ended.
-    fn merge_under_way(&self, id: TicketId) -> Result<bool, StoreError> {
+    pub(super) fn merge_under_way(&self, id: TicketId) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM merge_attempts WHERE ticket_id = ?1)",
             [id.0],
@@ -302,11 +331,11 @@ mod tests {
             lease,
         };
         assert!(matches!(
-            store.begin_merge(held),
+            store.begin_merge(held, 0),
             Err(StoreError::Blocked { .. })
         ));
         store.unblock(id, blocker).unwrap();
-        assert_eq!(store.begin_merge(held).unwrap(), None);
+        assert_eq!(store.begin_merge(held, 0).unwrap(), None);
         store.end_merge(id).unwrap();
     }
 
@@ -326,13 +355,15 @@ mod tests {
         store
             .set_merge_hold(id, true, "flywheel", Some("first"))
             .unwrap();
-        assert_eq!(store.begin_merge(held).unwrap().unwrap().why, "first");
-        assert_eq!(store.begin_merge(held).unwrap().unwrap().by, "flywheel");
+        let Some(MergeStop::Held(hold)) = store.begin_merge(held, 0).unwrap() else {
+            panic!("the hold stops the merge");
+        };
+        assert_eq!((hold.why.as_str(), hold.by.as_str()), ("first", "flywheel"));
         store.set_merge_hold(id, false, "flywheel", None).unwrap();
 
         // With no hold the call begins; a hold is then refused, and set once
         // the call ends.
-        assert_eq!(store.begin_merge(held).unwrap(), None);
+        assert_eq!(store.begin_merge(held, 0).unwrap(), None);
         assert!(matches!(
             store.set_merge_hold(id, true, "flywheel", Some("late")),
             Err(StoreError::Refused { .. })
@@ -346,7 +377,7 @@ mod tests {
         // A call that outlasts its lease still refuses a hold: the pass can
         // be alive, and its call would land past the hold.
         store.set_merge_hold(id, false, "flywheel", None).unwrap();
-        assert_eq!(store.begin_merge(held).unwrap(), None);
+        assert_eq!(store.begin_merge(held, 0).unwrap(), None);
         clock.advance(lease + std::time::Duration::from_secs(1));
         assert!(matches!(
             store.set_merge_hold(id, true, "flywheel", Some("too late")),
@@ -365,5 +396,43 @@ mod tests {
         store
             .set_merge_hold(id, true, "flywheel", Some("after the call"))
             .unwrap();
+    }
+
+    /// t-1773: a placement and the merge's start are ordered as a hold and it
+    /// are. One the pass did not read stops the call; one made during the
+    /// call is refused and writes nothing.
+    #[test]
+    fn a_placement_the_pass_did_not_read_stops_the_call_and_one_during_it_is_refused() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "merging", &[]).id;
+        let lease = std::time::Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        let place = || store.place_ticket(id, "code_review", "flywheel", "D-1-1", |_| Ok(()));
+
+        place().unwrap();
+        assert_eq!(store.begin_merge(held, 0).unwrap(), Some(MergeStop::Placed));
+        // Nothing began, so a second placement is taken.
+        place().unwrap();
+        assert_eq!(store.begin_merge(held, 2).unwrap(), None);
+
+        let before = store.events(id).unwrap().len();
+        let error = place().unwrap_err().to_string();
+        assert!(error.contains("the merge call is under way"), "{error}");
+        assert_eq!(store.events(id).unwrap().len(), before);
+
+        // The call ended with no merge: the ticket can be placed again.
+        store.end_merge(id).unwrap();
+        place().unwrap();
+        // Once merged it cannot.
+        store
+            .append_event(id, "merge.done", &serde_json::json!({}))
+            .unwrap();
+        let error = place().unwrap_err().to_string();
+        assert!(error.contains("has merged"), "{error}");
     }
 }
