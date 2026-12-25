@@ -67,6 +67,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,

@@ -328,6 +328,8 @@ A slot helper is given no credential that can push or open a PR, and the host's 
 
 The socket is in `/run/yard-runner`, not `/run/yard`: `yardd.service` already has `RuntimeDirectory=yard`, and systemd removes a unit's runtime directory when that unit stops, so two units sharing it would delete each other's sockets.
 
+The runner units also set `RuntimeDirectoryPreserve=yes`, so a stop does not remove `/run/yard-runner` (or `/run/yard-review-runner`). `yard-update` stops a unit and starts it again, and a job that was running keeps its supervisor across that: the supervisor listens on its send socket for the run's life, and a socket that systemd deleted is never bound again. Without the line, a message to such a job is answered `ended` and never reaches it (t-1734). `restart` alone does not cover it, since it stops the unit the same way. `tests/runner_units.rs` fails when a runner unit has a `RuntimeDirectory=` without that line.
+
 Rejected: one worker process as `yard-lane`, which this section proposed first and the first worker builds used. Repository code a job runs then shares a uid with the worker, reads its token from its file or `/proc/<pid>/environ`, registers as the worker, and can record an approving review. No host runs a repo other than yard's own without the split.
 
 `deploy/systemd/yard-lanes.slice`:

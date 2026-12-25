@@ -237,3 +237,29 @@ fn a_plan_verify_s_stray_files_are_discarded() {
         .collect();
     assert_eq!(resets.first(), Some(&verify.id.0), "{resets:?} {names:?}");
 }
+
+/// Under `prefer_different` a plan verify list of the planner's family alone
+/// runs there, and `ticket show` names that job; a plan verify on another
+/// family adds no line.
+#[test]
+fn ticket_show_names_a_job_that_ran_on_an_author_s_family() {
+    for (name, verify, on_author) in [
+        ("show-one-family", "family-a", true),
+        ("show-two-families", "family-b", false),
+    ] {
+        let mut world = planned(name, vec![entry("model-verify", verify)]);
+        world.config.models.review_family = crate::config::ReviewFamily::PreferDifferent;
+        drive(&world);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        let line = "ran on model-verify, a family that wrote the plan";
+        assert_eq!(shown.contains(line), on_author, "{shown}");
+        let value = world.value(&["ticket", "show", "t-1", "--json"]);
+        let listed = value["author_family_jobs"].as_array();
+        assert_eq!(listed.is_some(), on_author, "{value}");
+        if let Some(listed) = listed {
+            assert_eq!(listed[0]["kind"], "plan-verify", "{listed:?}");
+            assert_eq!(listed[0]["model"], "model-verify");
+            assert_eq!(listed[0]["wrote"], "plan");
+        }
+    }
+}

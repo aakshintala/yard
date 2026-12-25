@@ -475,6 +475,36 @@ fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() 
 }
 
 #[test]
+fn on_the_iphone_a_table_cell_with_a_sentence_wraps_inside_the_screen() {
+    let fake = Arc::new(Fake::console());
+    let sentence =
+        "The deploy waits for the owner to approve the change before it starts on the box.";
+    let posts = json!({"id": 600, "title": "Table", "state": "open",
+    "members": ["design", "owner"],
+    "posts": [
+        {"id": 601, "at": 1_796_209_800_000_i64, "sender": "owner", "kind": "note", "text": "Root"},
+        {"id": 602, "at": 1_796_209_860_000_i64, "sender": "design", "kind": "reply",
+         "text": format!("| Step | What happens |\n|---|---|\n| Wait | {sentence} |")},
+    ]});
+    fake.serve("/api/topics/600", posts.to_string());
+    let rt = opened(&fake, PHONE, 600);
+    let [bx, _, bw, _] = rect(&rt, "body-602");
+    let cell = |words: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(words))
+            .map(|e| e.rect)
+            .unwrap_or_else(|| panic!("no {words:?}"))
+    };
+    let [sx, _, sw, sh] = cell(sentence);
+    let [_, _, _, one_line] = cell("Wait");
+    assert!(
+        sx + sw <= bx + bw + 0.5 && sh > one_line * 1.5,
+        "the sentence is {sw} by {sh} at {sx}; the body is {bw} at {bx}; a line is {one_line}"
+    );
+}
+
+#[test]
 fn on_the_iphone_a_long_press_shows_the_reaction_pill_above_the_menu() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 90);

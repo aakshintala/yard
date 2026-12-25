@@ -681,3 +681,44 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     assert_eq!(config.jobs.resume_max_tokens, 100_000);
     assert_eq!(config.jobs.role_resume_max_tokens, 40_000);
 }
+
+/// `[models] review_family` (models.md, section 1): `different` unless the
+/// file says `prefer_different`, under which lists of one family load.
+#[test]
+fn review_family_is_different_unless_the_file_says_prefer_different() {
+    let one = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+               questions = { model = \"a\", family = \"family-a\" }\n\
+               build = { model = \"a\", family = \"family-a\" }\n\
+               fix = { model = \"a\", family = \"family-a\" }\n\
+               review = { model = \"a\", family = \"family-a\" }\n\
+               behaviour = { model = \"a\", family = \"family-a\" }\n\
+               verify = { model = \"a\", family = \"family-a\" }\n";
+    let load = |value: Option<&str>| {
+        let body = match value {
+            Some(value) => one.replacen(
+                "[models]\n",
+                &format!("[models]\nreview_family = {value}\n"),
+                1,
+            ),
+            None => one.to_string(),
+        };
+        Config::parse(&with_models(&body), Path::new(""))
+    };
+    for refused in [None, Some("\"different\"")] {
+        let error = load(refused).unwrap_err().to_string();
+        assert!(
+            error.contains("has no entry of a family outside"),
+            "{error}"
+        );
+    }
+    let config = load(Some("\"prefer_different\"")).unwrap();
+    assert_eq!(config.models.review_family, ReviewFamily::PreferDifferent);
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.models.review_family, ReviewFamily::Different);
+    let error = load(Some("\"any\"")).unwrap_err().to_string();
+    assert!(
+        error.contains("different") && error.contains("prefer_different"),
+        "{error}"
+    );
+}

@@ -459,3 +459,46 @@ fn a_plan_verify_passes_over_the_family_that_wrote_the_plan() {
         assert_eq!(pick.chosen.unwrap().model, checker, "planned by {planner}");
     }
 }
+
+/// `prefer_different` (models.md, section 3): a review, behaviour, verify or
+/// plan verify takes the first usable entry of another family than the
+/// authors', and an author's only when no other is usable.
+#[test]
+fn under_prefer_different_an_author_family_only_ranks_last() {
+    let setup = Setup::new("prefer-different");
+    let kinds = [
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Verify,
+        JobKind::PlanVerify,
+    ];
+    for kind in kinds {
+        let mut spec = setup.spec(kind);
+        spec.authors = vec!["a".to_string()];
+        spec.family_preference = Some(Box::default());
+        // One family.
+        let one = [entry("example/a-1", "a")];
+        let pick = pick_from(&one, &spec);
+        assert_eq!(pick.chosen.unwrap().model, "example/a-1", "{kind:?}");
+        assert_eq!(pick.skipped, vec![], "{kind:?}");
+        // Two: the other family, though it comes second.
+        let two = [entry("example/a-1", "a"), entry("example/b-1", "b")];
+        let pick = pick_from(&two, &spec);
+        assert_eq!(pick.chosen.unwrap().model, "example/b-1", "{kind:?}");
+        assert_eq!(
+            pick.skipped,
+            [("example/a-1".to_string(), family_why("a"))],
+            "{kind:?}"
+        );
+        // The other family out: the author's.
+        spec.quota
+            .out
+            .insert("p-b".to_string(), "p-b depleted".to_string());
+        let pick = pick_from(&two, &spec);
+        assert_eq!(pick.chosen.unwrap().model, "example/a-1", "{kind:?}");
+        // Under `different` the author's family never runs.
+        spec.family_preference = None;
+        let pick = pick_from(&two, &spec);
+        assert_eq!(pick.chosen, None, "{kind:?}");
+    }
+}

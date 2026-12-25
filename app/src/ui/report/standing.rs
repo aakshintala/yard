@@ -88,13 +88,16 @@ pub(super) fn figure(f: &Figure) -> String {
 }
 
 fn markdown(words: &str, repo: &str, k: &Kit) -> El {
-    let md = Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
+    let md = crate::ui::tables::build(
+Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(links::press)
-        .build(k);
+        .on_link_tx(links::press),
+words,
+k,
+);
     crate::ui::theme::select_tree(md, k)
 }
 

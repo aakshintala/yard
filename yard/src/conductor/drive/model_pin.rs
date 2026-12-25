@@ -4,6 +4,7 @@
 use super::{Conductor, Event, Facts, Halt, JobKind, JobSpec, ParkReport, RunId, Step};
 use crate::conductor::Shape;
 use crate::config::Config;
+use crate::config::ReviewFamily;
 use crate::ports::job_runner::{JobState, QuotaView};
 use crate::store::Store;
 use crate::types::TicketId;
@@ -36,6 +37,13 @@ impl Conductor<'_> {
                 view
             };
             (spec.quota.tried, spec.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
+        }
+        // Under `prefer_different` the authors' families rank an entry and
+        // bar none; a second review arrives with its own ranks set.
+        if spec.family_preference.is_none()
+            && self.settings().models().review_family == ReviewFamily::PreferDifferent
+        {
+            spec.family_preference = Some(Box::default());
         }
         // The model list a job node of the pipeline names.
         spec.models = self.node_models(spec, step)?;

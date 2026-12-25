@@ -580,6 +580,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings,
             authors: authors.to_vec(),
+            family_preference: None,
             builder: None,
             // A diagnosis a role ran again walks the `deep` list
             // (review-rounds.md, section 2b; D-155-1); one after a
