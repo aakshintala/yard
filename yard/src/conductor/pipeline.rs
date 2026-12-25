@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use super::event::{Event, default_review_node};
-use super::position::{Facts, Shape};
+use super::position::{CheckFailed, Facts, Shape};
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};
 use crate::store::ReviewKind;
@@ -732,6 +732,20 @@ impl Pipeline {
         }
     }
 
+    /// The failed check on the head when the check is a `group` node's
+    /// member: the group's fix takes it, not a repair of its own.
+    pub fn group_failure<'a>(&self, facts: &'a Facts) -> Option<&'a CheckFailed> {
+        let failure = facts.check_failed.as_ref()?;
+        (facts.failed_here(None) && self.groups_check()).then_some(failure)
+    }
+
+    /// Whether the check is a `group` node's member.
+    pub fn groups_check(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.kind == NodeType::Check && self.group_of(&node.name).is_some())
+    }
+
     /// The outcome of `group` on this visit, or the first of its members not
     /// done and its step (pipeline.md section 1, "Groups"). Every review ends
     /// before the group does, whatever an earlier one found.
@@ -746,10 +760,14 @@ impl Pipeline {
         for member in self.members(group) {
             // A check passed on the head since the last fix stands however
             // often the walk comes round: after a fix it runs again, though
-            // the fix left the head as it was. One that failed there runs its repair inside the check
-            // step, as a `repair` node's does, so the group never ends on it
-            // (D-1737-1).
+            // the fix left the head as it was. One that failed there has
+            // ended: the reviews run, then the fix takes the failure with
+            // their findings (D-1738-1).
             if member.kind == NodeType::Check {
+                if facts.failed_here(None) {
+                    outcome = "fail";
+                    continue;
+                }
                 let passed = facts.checked.is_some() && facts.checked == facts.head;
                 match passed && !facts.check_before_fix {
                     true => continue,
@@ -854,6 +872,7 @@ impl Pipeline {
             // and the walk goes on.
             NodeType::Job(Brief::Fix)
                 if facts.open_findings.is_empty()
+                    && self.group_failure(facts).is_none()
                     && facts.fix_owed.is_none()
                     && head.is_some()
                     && facts.ci_passed.as_ref() == head =>
@@ -1192,8 +1211,8 @@ impl Pipeline {
     /// node (a job's, a review's, a verify's, a command's) is of the node so
     /// named; a job's that names none is of the default pipeline's node of
     /// its brief, by name, so a node renamed with its brief kept is gone
-    /// (yard's built-in repair of a group's check is of that check,
-    /// D-1737-1); any other is of the one node of its type.
+    /// (a repair an older record holds for a group's check is of that
+    /// check); any other is of the one node of its type.
     pub fn node_of(&self, event: &Event) -> Result<&Node, String> {
         let typed = |kind: NodeType, name: &str| {
             self.nodes
@@ -1227,7 +1246,7 @@ impl Pipeline {
             Event::Fixed { node, .. } if node.as_deref() == Some(FIX_CI_NODE) => {
                 job(Brief::FixCi, node)
             }
-            Event::Fixed { node, .. } => job(Brief::Fix, node),
+            Event::Fixed { node, .. } | Event::CheckFixed { node, .. } => job(Brief::Fix, node),
             Event::Planned { node, .. } => job(Brief::Plan, node),
             Event::PlanVerified { node, .. } => job(Brief::PlanVerify, node),
             Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),

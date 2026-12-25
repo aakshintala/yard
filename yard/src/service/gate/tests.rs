@@ -148,6 +148,7 @@ fn spec(kind: JobKind) -> JobSpec {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 

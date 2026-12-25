@@ -228,6 +228,7 @@ fn start(
         token_limit: Some(job.reserve),
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     match jobs.start(&key, &spec) {
         Ok(handle) => store
