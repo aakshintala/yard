@@ -953,16 +953,49 @@ impl Facts {
                 Event::FixCiBlocked { .. } => {
                     facts.fix_ci_rounds += 1;
                 }
-                // A CI fix is no review round and sends no findings: the
-                // fix a review is waiting to verify stays as it was.
+                // A CI fix is no review round and sends no findings. One
+                // that changes a head the reviews read is owed a scoped
+                // verify, on the fix a review is already waiting to verify,
+                // or on its own (t-1774).
                 Event::Fixed {
+                    job,
                     commit,
+                    report,
                     node: Some(node),
                     ..
                 } if node == FIX_CI_NODE => {
                     facts.fix_ci_rounds += 1;
                     facts.ci_merged_failure = None;
-                    facts.ci_failure = None;
+                    let failure = facts.ci_failure.take();
+                    let waiting = facts.fix_unverified;
+                    if let Some(before) = facts.head.clone()
+                        && before != *commit
+                        && (waiting || !facts.reviewed_nodes.is_empty())
+                    {
+                        if !waiting {
+                            facts.fix_base = Some(before.clone());
+                            facts.fix_report = report.clone();
+                            facts.fix_findings.clear();
+                            facts.fix_unclaimed.clear();
+                            facts.fix_evidence_notes.clear();
+                            facts.fix_claims.clear();
+                            facts.unquoted.clear();
+                            facts.ci_fix_verify = None;
+                        }
+                        let checks = failure
+                            .map(|failure| [failure.checks, failure.new].concat())
+                            .unwrap_or_default();
+                        facts
+                            .ci_fix_verify
+                            .get_or_insert_with(|| CiFixVerify {
+                                from: before,
+                                alone: !waiting,
+                                fixes: Vec::new(),
+                            })
+                            .fixes
+                            .push((*job, checks));
+                        facts.fix_unverified = true;
+                    }
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
                         facts.fix_owed = None;
                     }
@@ -991,13 +1024,23 @@ impl Facts {
                     // base and with its findings and report.
                     let first = !(facts.fix_unverified && findings.is_empty());
                     let before = facts.head.replace(commit.clone());
+                    if !facts.fix_unverified {
+                        facts.ci_fix_verify = None;
+                    }
                     if first {
                         facts.fix_findings = findings.clone();
                         facts.fix_unclaimed = unclaimed.clone();
                         facts.fix_evidence_notes = evidence_notes.clone();
                         facts.fix_claims = claims.clone();
-                        facts.fix_base = before;
+                        // A CI fix waiting on its verify keeps its base, so
+                        // that verify still reads it.
+                        if facts.ci_fix_verify.is_none() {
+                            facts.fix_base = before;
+                        }
                         facts.fix_report = report.clone();
+                    }
+                    if let Some(ci) = &mut facts.ci_fix_verify {
+                        ci.alone = false;
                     }
                     facts.answering = None;
                     facts.rerun_unchanged = false;

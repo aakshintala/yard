@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::EnvironmentHint;
+use crate::store::Handoff;
 
 /// D-506-1 and t-1024: a finding cites the file of its first
 /// `<path>:<line>` and that line (or range), else any file name in it, and
@@ -1502,6 +1503,80 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
     }
 }
 
+/// A CI fix's section of a verify brief, from job 7 with its handoff.
+fn ci_note() -> String {
+    let handoff = Handoff {
+        id: 1,
+        job: JobId(7),
+        ticket: TicketId(1),
+        node: "fix_ci".to_string(),
+        outcome: "done".to_string(),
+        form: serde_json::json!({
+            "changed": "raised the timeout",
+            "check": "the test passed",
+            "left_out": "",
+            "weakened": "none",
+            "approach": "never sent to a reviewer",
+        }),
+        at: Timestamp(0),
+    };
+    let checks = ["test".to_string()];
+    ci_verify_note("c1..f1", &[(JobId(7), &checks[..], Some(handoff))])
+}
+
+/// The rule a verify of a CI fix is given (t-1774, D-1774-1).
+const CI_RULE: [&str; 8] = [
+    "`git diff c1..f1`",
+    "added, changed or deleted, and on no other line",
+    "a new P1",
+    "weakening, skipping or deleting a test or check",
+    "hiding the failure",
+    "unless the ticket or a recorded decision asks for it",
+    "- `test`",
+    "raised the timeout",
+];
+
+/// t-1774: a verify that reads a CI fix alone is told what it may raise,
+/// the failed checks and the job's claims, and is not told to judge the
+/// ticket.
+#[test]
+fn a_verify_of_a_ci_fix_alone_is_told_its_two_items_and_the_failed_checks() {
+    let note = no_findings_note(false, None, Some(&ci_note()), true);
+    let parts = [
+        "## No finding was sent",
+        "give `findings` as `{}`",
+        "end with `approved`: `{\"findings\": {}}`",
+    ];
+    for part in parts.iter().chain(&CI_RULE) {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    for absent in ["Judge the fix against", "never sent to a reviewer"] {
+        assert!(!note.contains(absent), "{absent}: {note}");
+    }
+}
+
+/// t-1774: a placed fix waiting with a CI fix is still judged against its
+/// placing decision, and the two items apply to the CI fix's lines.
+#[test]
+fn a_placed_fix_with_a_ci_fix_is_judged_against_both() {
+    let note = no_findings_note(
+        false,
+        Some(("D-1193-2", "fix the flake")),
+        Some(&ci_note()),
+        false,
+    );
+    let parts = [
+        "decision D-1193-2, with no finding open: fix the flake",
+        "Judge the fix against that decision.",
+        "## The CI fix",
+    ];
+    for part in parts.iter().chain(&CI_RULE) {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    let sent = no_findings_note(true, None, Some(&ci_note()), false);
+    assert!(sent.starts_with("\n\n## The CI fix"), "{sent}");
+}
+
 /// t-1024: a finding that cites only `<path>:<line>` and quotes no code
 /// leaves `holds_on_main` nothing but the file's presence on main to check,
 /// so a line the branch added to a file main has passes as on main.
@@ -1523,6 +1598,8 @@ fn a_verify_sent_no_finding_is_told_the_placement_and_the_free_evidence() {
     let note = no_findings_note(
         false,
         Some(("D-1193-2", "fix the flake, give 20-run counts")),
+        None,
+        false,
     );
     for part in [
         "## No finding was sent",
@@ -1533,7 +1610,10 @@ fn a_verify_sent_no_finding_is_told_the_placement_and_the_free_evidence() {
     ] {
         assert!(note.contains(part), "{part}: {note}");
     }
-    assert_eq!(no_findings_note(true, Some(("D-1-1", "x"))), "");
+    assert_eq!(
+        no_findings_note(true, Some(("D-1-1", "x")), None, false),
+        ""
+    );
     let free = (JobId(25415), "20 runs: 20 passed".to_string());
     assert_eq!(
         free_evidence_note(Some(&free)),
