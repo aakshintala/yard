@@ -537,3 +537,17 @@ fn the_item_is_stored_hidden_and_the_threads_place_stays_at_its_last_visible_pos
     assert!(store.post(items[0].id).unwrap().turn);
     assert_eq!(place(), before);
 }
+
+/// t-1794: a plain post asked nothing, so a reaction to it starts no run.
+#[test]
+fn a_reaction_to_a_post_that_asked_nothing_starts_no_activation() {
+    let (store, clock) = store();
+    let store = waking(store, &[]);
+    let root = thread(&store);
+    let before = store.activations(Some("surveyor"), None).unwrap().len();
+    store.react(root.id, OWNER, "👍").unwrap();
+    later(&clock, WINDOW_MS as u64);
+    assert_eq!(store.send_reactions().unwrap().len(), 1);
+    let woken = store.activations(Some("surveyor"), None).unwrap();
+    assert_eq!(woken.len(), before, "{woken:?}");
+}
