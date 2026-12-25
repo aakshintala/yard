@@ -13,6 +13,7 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
             waiting: Vec::new(),
             note: None,
             by: None,
+            history: false,
         }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),

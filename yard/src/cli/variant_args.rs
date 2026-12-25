@@ -226,6 +226,10 @@ pub struct StatusArgs {
     #[arg(long, requires = "note")]
     #[serde(default)]
     pub by: Option<String>,
+    /// Print the last 24 hours of yardd's memory and CPU samples.
+    #[arg(long, conflicts_with_all = ["role", "doing", "waiting", "note"])]
+    #[serde(default)]
+    pub history: bool,
 }
 
 /// The flags of `yard miss`.

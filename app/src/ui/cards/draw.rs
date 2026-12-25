@@ -20,15 +20,18 @@ use crate::ui::thread::Thread;
 use crate::ui::{State, home};
 
 fn md(words: &str, key: String, k: &Kit) -> El {
-    let m = Markdown::new(words)
-        .html_as_text(true)
-        .wrap_anywhere(true)
-        .missing_image(MissingImage::AltText)
-        .selectable(true)
-        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        })
-        .build(k);
+    let m = crate::ui::tables::build(
+        Markdown::new(words)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(true)
+            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
+                let _ = tx.open_url(url);
+            }),
+        words,
+        k,
+    );
     let m = crate::ui::theme::select_tree(m, k);
     el().key(key).w_full().min_w(0.0).child(m)
 }

@@ -691,6 +691,7 @@ impl LiveLanes {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier,
             repair: None,

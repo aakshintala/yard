@@ -21,6 +21,9 @@ Environment=PATH=/var/lib/yard-review-run/.cargo/bin:/usr/local/bin:/usr/sbin:/u
 # Not /run/yard-runner: that is the lane runner's.
 RuntimeDirectory=yard-review-runner
 RuntimeDirectoryMode=0750
+# Kept when the unit stops, as yard-runner's is: a review job still running
+# keeps its send socket in this directory (worker.md section 7).
+RuntimeDirectoryPreserve=yes
 # --confined: the runner refuses to start while it can read the review
 # worker's token file or write its lease.
 ExecStart=/usr/local/bin/yard runner --confined

@@ -724,6 +724,7 @@ fn yard_url_with_no_token_fails_naming_the_token_though_a_config_names_a_socket(
             waiting: Vec::new(),
             note: None,
             by: None,
+            history: false,
         }),
         stdin: String::new(),
         token: None,

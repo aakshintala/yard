@@ -37,7 +37,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 25] = [
+const FIXED: [(&str, Bound); 26] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
@@ -53,6 +53,7 @@ const FIXED: [(&str, Bound); 25] = [
     ("alerts.ci_queued", Bound::Role),
     ("alerts.activation_failed", Bound::Role),
     ("alerts.token_cap", Bound::Role),
+    ("alerts.yardd", Bound::Role),
     ("alerts.owner_after_minutes", Bound::AtLeast(1)),
     ("alerts.present_minutes", Bound::AtLeast(1)),
     ("store.wait_days", Bound::Range(1, 90)),
@@ -96,7 +97,7 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, alerts.host, alerts.github_repo, \
-     alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
+     alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.yardd, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
      limits.git_timeout_secs, limits.github_timeout_secs, merge_lock_lease_secs, \
@@ -469,6 +470,10 @@ impl Key {
     /// gives `authors`, every author list's families: the edit needs one
     /// outside them. `None` for a step the rule does not name.
     fn family_rule(&self, config: &Config) -> Option<Value> {
+        // Under `prefer_different` config load bars no list for its families.
+        if config.models.review_family == crate::config::ReviewFamily::PreferDifferent {
+            return None;
+        }
         if self.path[0] != "models" {
             return None;
         }
@@ -1084,6 +1089,16 @@ fn shown(config: &Config, key: &Key) -> String {
         ["merge_lock_lease_secs"] => config.merge_lock_lease_secs.to_string(),
         ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
         ["alerts", "present_minutes"] => config.alerts.present_minutes.to_string(),
+        // Unset, `host`'s.
+        ["alerts", "yardd"] => written(
+            &config
+                .alerts
+                .yardd
+                .as_ref()
+                .unwrap_or(&config.alerts.host)
+                .value(),
+        )
+        .unwrap_or_default(),
         ["alerts", role] => config
             .alerts
             .roles()
@@ -1454,6 +1469,7 @@ mod tests {
             ("alerts.ci_queued", &["\"switchyard\""], &["\"lane\""]),
             ("alerts.activation_failed", &["\"flywheel\""], &["\"\""]),
             ("alerts.token_cap", &["\"switchyard\""], &["\"x\""]),
+            ("alerts.yardd", &["\"flywheel\""], &["\"x\""]),
         ];
         for (key, taken, refused) in cases {
             for value in *taken {
@@ -1694,6 +1710,7 @@ mod tests {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,
@@ -2524,6 +2541,7 @@ mod tests {
             "alerts.ci_queued",
             "alerts.activation_failed",
             "alerts.token_cap",
+            "alerts.yardd",
         ] {
             want.push((alert, many_roles.clone()));
         }
@@ -2934,6 +2952,31 @@ mod tests {
             let input = Key::of(&file, key).unwrap().input(&file, &config);
             assert!(input.get("family").is_none(), "{key}: {input}");
         }
+    }
+
+    /// Under `prefer_different` no list is barred by its family, so no
+    /// input gives one, and the set accepts a list of the authors' alone.
+    #[test]
+    fn under_prefer_different_no_input_gives_a_family() {
+        let text = crate::config::testing::full("yard.db").replacen(
+            "\n[models]\n",
+            "\n[models]\nreview_family = \"prefer_different\"\n",
+            1,
+        ) + POOL;
+        let file = Config::parse(&text, Path::new("/srv/yard")).unwrap();
+        assert_eq!(
+            file.models.review_family,
+            crate::config::ReviewFamily::PreferDifferent
+        );
+        let (first, _) = store();
+        let config = in_force(&file, &first).unwrap();
+        for key in ["models.build", "models.review", "models.verify.deep"] {
+            let input = Key::of(&file, key).unwrap().input(&file, &config);
+            assert!(input.get("family").is_none(), "{key}: {input}");
+        }
+        let (store, _) = store();
+        let list = Some("[\"model-a\"]");
+        set(&file, &store, "models.review", list, "flywheel", "w").unwrap();
     }
 
     /// `model`'s "None": `[]` takes the role's model away, and a clear puts

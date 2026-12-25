@@ -1202,6 +1202,83 @@ fn closed_tickets_come_in_pages_of_fifty_after_a_cursor() {
     }
 }
 
+/// t-1706: every row names its repository in full, and `repo` leaves only that
+/// repository's closed tickets, 50 to a page, though another's closes are
+/// newer and between them.
+#[test]
+fn a_closed_page_of_one_repository_holds_only_its_tickets() {
+    let world = world("tickets-repo", Duration::from_secs(5));
+    let close = |repo: &str, stamped: bool| {
+        let id = ticket(&world, repo, "Done", "", None);
+        if stamped {
+            append(
+                &world,
+                id,
+                &[Event::AfterMerge {
+                    unblocked: Vec::new(),
+                }],
+            );
+        }
+        world.store.close_ticket(id).unwrap();
+        world.clock.advance(Duration::from_secs(60));
+        id.to_string()
+    };
+    // One of each with no close record, which comes after every dated one.
+    let unstamped = close("example/fiber", false);
+    let other_unstamped = close("other/fiber", false);
+    let mut fiber = Vec::new();
+    for _ in 0..51 {
+        fiber.push(close("example/fiber", true));
+        close("other/fiber", true);
+    }
+    let open = ticket(&world, "example/fiber", "Open", "", None);
+    fiber.reverse();
+    fiber.push(unstamped);
+
+    let rows = |path: &str| {
+        let list = json_of(&world, path);
+        let ids: Vec<String> = list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        (list, ids)
+    };
+    let (list, ids) = rows("/api/tickets");
+    assert_eq!(ids, [open.to_string()]);
+    assert_eq!(list["tickets"][0]["repo_full"], "example/fiber");
+    assert_eq!(list["tickets"][0]["repo"], "fiber");
+
+    let base = "/api/tickets?state=closed&repo=example/fiber";
+    let (first, first_ids) = rows(base);
+    assert_eq!(first_ids, fiber[..50]);
+    assert_eq!(first["next_before"], fiber[49]);
+    for row in first["tickets"].as_array().unwrap() {
+        assert_eq!(row["repo_full"], "example/fiber");
+    }
+    let (second, second_ids) = rows(&format!("{base}&before={}", fiber[49]));
+    assert_eq!(second_ids, fiber[50..]);
+    assert_eq!(second["next_before"], Value::Null);
+
+    // With no `repo`, both repositories are paged together.
+    let (all, _) = rows("/api/tickets?state=closed");
+    assert_eq!(all["tickets"][0]["repo_full"], "other/fiber");
+    assert_ne!(first_ids.last(), Some(&other_unstamped));
+    assert_eq!(
+        rows("/api/tickets?state=closed&repo=example/none").1.len(),
+        0
+    );
+    for path in [
+        "/api/tickets?repo=example/fiber",
+        "/api/tickets?state=open&repo=example/fiber",
+        "/api/tickets?state=closed&repo=",
+        "/api/tickets?state=closed&repo=a/b&repo=a/b",
+    ] {
+        assert_eq!(status(&owner_get(&world, path)), "400", "{path}");
+    }
+}
+
 /// D-713-1: a held ticket is listed with its date, a bug says so, and a
 /// milestone carries its rank.
 #[test]

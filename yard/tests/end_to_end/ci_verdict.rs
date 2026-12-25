@@ -658,6 +658,39 @@ fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
     assert!(brief.contains("fails on main too"), "{brief}");
 }
 
+/// `wait_ci.failed` lists in `jobs` the entries of `new` that name a job, so
+/// a test named like one is not among them (t-1720).
+#[test]
+fn a_ci_failure_lists_which_new_entries_are_jobs() {
+    const TEST: &str = "widget::request ended failure";
+    let world = World::new();
+    main_at(&world, "main", 9, &[]);
+    let ticket = pr_failing(&world, &[TEST]);
+    let conductor = verdict_conductor(&world);
+    let jobs = [(JOB, "failure"), ("mutants", "failure")];
+    world
+        .github
+        .set_run_jobs(RunAttempt { run: 1, attempt: 1 }, &jobs);
+    conductor.run(ticket).unwrap();
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    let second = RunAttempt { run: 1, attempt: 2 };
+    put_run_at(&world.github, "c1", second, "pull_request", &[TEST], &[]);
+    world.github.set_run_jobs(second, &jobs);
+
+    conductor.run(ticket).unwrap();
+
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().find(|e| e.name == "wait_ci.failed").unwrap();
+    assert_eq!(
+        failed.payload["jobs"],
+        serde_json::json!(["yard/mutants ended failure"])
+    );
+    let new = failed.payload["new"].as_array().unwrap();
+    assert_eq!(new.len(), 2, "{new:?}");
+}
+
 /// A closed fix ticket stays closed when a branch that holds the fix breaks
 /// its test on the run and the rerun while main passes it (t-1520, D-1520-1).
 /// A flake ticket of `widget::holds_four`, closed with its fix merged as

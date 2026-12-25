@@ -18,6 +18,7 @@ fn ci_failed(commit: &str, rerun_failed: bool) -> Event {
         checks: vec!["check-1".to_string()],
         rerun_failed,
         new: Vec::new(),
+        jobs: Vec::new(),
         tests: Vec::new(),
     }
 }

@@ -125,6 +125,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings,
             authors,
+            family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, Step::Check)?,
             repair: Some(CheckFailure {
@@ -354,6 +355,7 @@ impl Conductor<'_> {
                     revision: ticket.revision,
                     findings: Vec::new(),
                     authors,
+                    family_preference: None,
                     builder: None,
                     tier: self.tier(ticket.id, Step::MergeMain)?,
                     repair: None,

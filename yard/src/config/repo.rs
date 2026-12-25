@@ -285,9 +285,8 @@ pub struct Repo {
     #[serde(default)]
     pub close_issue: CloseIssue,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
-    /// paths"): the path prefixes whose change waits at merge for a review
-    /// from a third model family or the approval of `role`. Absent: no head
-    /// waits for one.
+    /// paths"): the path prefixes whose change waits at merge for a second
+    /// review or the approval of `role`. Absent: no head waits for one.
     #[serde(default)]
     pub second_review: Option<SecondReview>,
     /// Optional: this repo's most lanes on any one host, under the host's

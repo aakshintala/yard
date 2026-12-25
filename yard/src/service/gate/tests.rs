@@ -135,6 +135,7 @@ fn spec(kind: JobKind) -> JobSpec {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,

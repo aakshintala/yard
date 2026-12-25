@@ -153,6 +153,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: Some(CheckFailure {
@@ -537,6 +538,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,

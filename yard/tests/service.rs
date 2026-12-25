@@ -533,6 +533,9 @@ use enforce::{
 #[path = "service/role_rows.rs"]
 mod role_rows;
 
+#[path = "service/starter_role.rs"]
+mod starter_role;
+
 #[path = "service/socket_refusals.rs"]
 mod socket_refusals;
 

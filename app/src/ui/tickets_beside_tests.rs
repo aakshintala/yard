@@ -31,7 +31,7 @@ fn every_menu_the_list_shows_opens_with_a_ticket_beside_it() {
         (MAC, &["tab", "state", "filters", "sort"][..]),
         (
             (2000.0, 900.0),
-            &["state", "labels", "milestone", "kind", "repo", "sort"][..],
+            &["state", "labels", "milestone", "kind", "sort"][..],
         ),
     ] {
         for pill in pills {

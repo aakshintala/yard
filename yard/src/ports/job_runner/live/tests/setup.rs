@@ -303,6 +303,7 @@ impl Setup {
             revision: 1,
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,

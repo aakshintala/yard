@@ -118,6 +118,10 @@ pub struct Alerts {
     /// No host can run a step's harness (`fit:<step>`). Unset, `host`'s.
     #[serde(default)]
     pub fit: Option<RoleList>,
+    /// Who takes `yardd:memory` and `yardd:cpu` (parks.md section 1).
+    /// Unset, `host`'s.
+    #[serde(default)]
+    pub yardd: Option<RoleList>,
     /// GitHub does not answer at all (`github`).
     #[serde(default)]
     pub github: RoleList,
@@ -161,6 +165,7 @@ impl Default for Alerts {
             quota: RoleList::default(),
             ci: None,
             fit: None,
+            yardd: None,
             github: RoleList::default(),
             check_outside_main: None,
             stall: None,
@@ -219,6 +224,7 @@ impl Alerts {
             ("ci", &self.ci),
             ("check_outside_main", &self.check_outside_main),
             ("fit", &self.fit),
+            ("yardd", &self.yardd),
             ("stall", &self.stall),
             ("churn", &self.churn),
         ];
@@ -247,6 +253,7 @@ impl Alerts {
             "ci-queued" => &self.ci_queued,
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
+            "yardd" => self.yardd.as_ref().unwrap_or(&self.host),
             "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),

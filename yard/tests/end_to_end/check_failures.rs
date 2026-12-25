@@ -1351,6 +1351,7 @@ pub(super) fn with_check_left_running(world: &World, ticket: TicketId) -> yard::
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,

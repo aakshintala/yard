@@ -333,6 +333,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
         "text-file",
+        "quote-702",
         "sheet-id",
         "file-bar",
         "file-name",
@@ -646,7 +647,9 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "tickets-labels",
         "tickets-milestone",
         "tickets-kind",
-        "tickets-repo",
+        "tickets-repo-all",
+        "tickets-repo-example/fiber",
+        "tickets-repo-example/yard",
         "tickets-sort",
         "tickets-list",
         "tickets-row-t-55",
