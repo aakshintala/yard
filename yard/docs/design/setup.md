@@ -509,18 +509,28 @@ A disk at 100% stops `yardd` from writing. It may also stop the chief: a tool th
 | 3 | Person | `sudo du -xh -d 3 /var /srv \| sort -h \| tail -30` | The largest folders. The person pastes it into the chat: it holds no secret |
 | 4 | Person | `sudo journalctl --vacuum-size=200M` | Old system logs |
 | 5 | Person | `sudo apt-get clean` | Downloaded packages |
-| 6 | Chief | `df -h` | If there is room now, goes to 10 |
+| 6 | Chief | `df -h` | If there is room now, goes to 11 |
 | 7 | Person | `sudo systemctl stop yard-worker yard-runner` | So no new work starts. A job that is running goes on, since the units stop only their own process (`KillMode=process`) |
-| 8 | Person | `sudo find /var/lib/yard-lane/worktrees -type d -name target -prune -exec rm -rf {} +` | Build output. It is made again by the next build: nothing is lost but time. A build running at that moment fails, and its job runs it again |
-| 9 | Person | After a yes, for this is permanent: `sudo find /var/lib/yard-lane/jobs -mindepth 1 -maxdepth 1 -type d -mtime +30 -print`, then the same line with `-exec rm -rf {} +` for `-print` | Job folders older than 30 days, with their logs. A ticket parked that long loses its session |
-| 10 | Person | `sudo systemctl restart yardd yard-runner yard-worker` | |
-| 11 | Chief | `yard status` | Answers, the worker is connected, and the host's free space is above its floor |
-| 12 | Chief | `yard backup now` | The store is whole and a new copy of it exists |
-| 13 | Person | `sudo fallocate -l 1G /var/lib/yard-setup/spare` | Puts the spare back |
+| 8 | Person | The first line below | Lists Cargo's build output in the worktrees. Deletes nothing |
+| 9 | Person | After a yes to that list, for this is permanent: the second line below | Frees it. It is made again by the next build. A build running at that moment fails, and its job runs it again |
+| 10 | Person | After a yes, for this is permanent: `sudo find /var/lib/yard-lane/jobs -mindepth 1 -maxdepth 1 -type d -mtime +30 -print`, then the same line with `-exec rm -rf {} +` for `-print` | Job folders older than 30 days, with their logs. A ticket parked that long loses its session |
+| 11 | Person | `sudo systemctl restart yardd yard-runner yard-worker` | |
+| 12 | Chief | `yard status` | Answers, the worker is connected, and the host's free space is above its floor |
+| 13 | Chief | `yard backup now` | The store is whole and a new copy of it exists |
+| 14 | Person | `sudo fallocate -l 1G /var/lib/yard-setup/spare` | Puts the spare back |
+
+The lines for steps 8 and 9:
+
+```sh
+cd / && sudo -u yard-lane find /var/lib/yard-lane/worktrees -type d -name target -exec test -f '{}/CACHEDIR.TAG' \; -exec sh -c 'f=$(git -C "$1" ls-files -- .) && [ -z "$f" ]' sh {} \; -prune -print
+cd / && sudo -u yard-lane find /var/lib/yard-lane/worktrees -type d -name target -exec test -f '{}/CACHEDIR.TAG' \; -exec sh -c 'f=$(git -C "$1" ls-files -- .) && [ -z "$f" ]' sh {} \; -prune -exec rm -rf {} +
+```
+
+A folder is taken only if it is named `target`, holds Cargo's `CACHEDIR.TAG` and has no file that git tracks: the test yardd uses when it clears an idle worktree (repos.md section 3). A source or data folder that is only named `target` stays. The lines run as `yard-lane`, never as root. No other folder in a worktree is deleted by its name, in a repo of any language.
 
 Old builds of the update helper are another place: `sudo ls -l /var/lib/yard-update/builds`. Any of them may be removed while no helper runs (`systemctl is-active yard-update` says `inactive`): the running and the previous build are kept elsewhere.
 
-`target` is Rust's name for build output; for a repo in another language the chief takes the folder from step 3. Two guards make this rare: a host under its floor is offered no new work, and `yardd` clears idle worktrees' build output by itself (worker.md). Neither removes old job folders today, which is why step 9 exists. On a Mac, step 5 has no equal, and space freed may stay held by local Time Machine snapshots (UNVERIFIED): `tmutil listlocalsnapshots /` shows them.
+Two guards make this rare: a host under its floor is offered no new work, and `yardd` clears idle worktrees' build output by itself (worker.md). Neither removes old job folders today, which is why step 10 exists. On a Mac, step 5 has no equal, and space freed may stay held by local Time Machine snapshots (UNVERIFIED): `tmutil listlocalsnapshots /` shows them.
 
 ### A bad upgrade
 
@@ -548,12 +558,12 @@ It refuses when the new build changed the store's form. Then it names the store'
 | # | Who | Command | What it shows |
 |---|---|---|---|
 | 1 | Chief | `yard status`, then `yard config check` | Down, and the config is right |
-| 2 | Chief | `cat /var/lib/yard-update/state.json` | `slot`: which `saved-` folder holds the build before. Below it is `b`, for example |
-| 3 | Chief | `/var/lib/yard-update/saved-b/yard --version` | That it runs, and its commit |
+| 2 | Chief | `cat /var/lib/yard-update/state.json` | `slot`, 0 or 1: the build before is in `saved-<slot>`. The lines below are for a `slot` of 1; the chief writes them with the number it read |
+| 3 | Chief | `/var/lib/yard-update/saved-1/yard --version` | That it runs, and its commit |
 | 4 | Person | `sudo yard-setup report` | The log, for the reason, and to report the fault |
 | 5 | Person | `sudo systemctl stop yard-worker yard-runner yardd` | |
-| 6 | Person | `sudo install -m 755 /var/lib/yard-update/saved-b/yard /var/lib/yard-update/saved-b/yardd /usr/local/bin/` | The programs from before |
-| 7 | Person | `sudo install -m 644 /var/lib/yard-update/saved-b/briefs/*.md /usr/local/share/yard/briefs/` | Its briefs |
+| 6 | Person | `sudo install -m 755 /var/lib/yard-update/saved-1/yard /var/lib/yard-update/saved-1/yardd /usr/local/bin/` | The programs from before |
+| 7 | Person | `sudo install -m 644 /var/lib/yard-update/saved-1/briefs/*.md /usr/local/share/yard/briefs/` | Its briefs |
 | 8 | Person | `sudo systemctl start yardd yard-runner yard-worker` | |
 | 9 | Chief | `yard status` | Answers, with the worker connected: done. If not, 10 |
 | 10 | Person | `sudo journalctl -u yardd -n 20 --no-pager` | That the store is newer than this build |
@@ -567,7 +577,7 @@ The person then leaves upgrades alone until a fixed release is out. The helper t
 
 ### What this shows
 
-Each failure ends with yard running and no admin rights for the chief. After opening the chat, the person pastes three commands for the first failure, at most nine for the second, and five for the third. When the store had changed, the third takes two more and a restore. Three things had to be added for this to be true: `yard-chief` opens without `yardd` or `yard`, the disk has its spare file, and the last good config is kept.
+Each failure ends with yard running and no admin rights for the chief. After opening the chat, the person pastes three commands for the first failure, at most ten for the second, and five for the third. When the store had changed, the third takes two more and a restore. Three things had to be added for this to be true: `yard-chief` opens without `yardd` or `yard`, the disk has its spare file, and the last good config is kept.
 
 ### Upgrades for a new install
 
