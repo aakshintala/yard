@@ -100,6 +100,28 @@ fn only_a_major_decision_replaces_a_major_one() {
 }
 
 #[test]
+fn a_charter_diff_without_the_flag_does_not_replace_a_major_one() {
+    let store = roles_store();
+    let old = rule(&store, Some("flywheel"), true, None).unwrap();
+    let id = ticket(&store, "diff", &[]).id;
+    let new = decision(
+        "surveyor",
+        Some("switchyard"),
+        Some(id),
+        &charter_diff("flywheel.md"),
+    );
+    let asked = |major: bool| NewReach {
+        major,
+        replaces: Some(old.id),
+        ..repo_reach("docs/a.md")
+    };
+    let error = refusal(headed(&store, &new, Some(&asked(false))));
+    assert!(error.contains("add --major --to <role>"), "{error}");
+    assert_eq!(state(&store, old.id), RepoDecisionState::Awaiting);
+    headed(&store, &new, Some(&asked(true))).unwrap();
+}
+
+#[test]
 fn a_charter_diff_is_major_without_the_flag() {
     let store = roles_store();
     let diff = headed(

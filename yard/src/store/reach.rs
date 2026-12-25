@@ -281,10 +281,10 @@ impl Store {
             }
             self.refuse_replaced(id)?;
             // One role alone does not drop what two agreed, nor put an
-            // objected rule in force (D-2112-1).
-            let new_major = asked.major || self.charter_of(&new.body).is_some();
+            // objected rule in force (D-2112-1). The flag itself is asked:
+            // a charter diff, major by itself, is not enough.
             let old_major = self.post(id)?.decision.is_some_and(|reach| reach.major);
-            if old_major && !new_major {
+            if old_major && !asked.major {
                 return Err(refused(format!(
                     "--replaces P-{id}: P-{id} is a major decision, so replacing it takes a \
                      second role: add --major --to <role>"
