@@ -168,6 +168,7 @@ fn doctor_asks_the_runner_named_by_the_worker_config() {
     use super::tests::{install, temp_dir};
     let dir = temp_dir("cargo-cli");
     let yard = install(&dir);
+    track(&dir, "Cargo.toml");
     let mut config = crate::worker::tests::worker_config(&dir, "127.0.0.1:1", "t");
     config.path = fake_cargo(&dir, "#!/bin/sh\necho cargo 9.9.9 fake\n")
         .display()
@@ -219,5 +220,55 @@ fn doctor_asks_the_runner_named_by_the_worker_config() {
         with.contains("ok   example/widgets: cargo 9.9.9 fake as "),
         "{with}"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Commit `path` to [`super::tests::install`]'s clone and push it.
+fn track(dir: &Path, path: &str) {
+    let clone = dir.join("clones/example/widgets");
+    let file = clone.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "[workspace]\n").unwrap();
+    for args in [
+        &["add", path][..],
+        &["commit", "--quiet", "-m", "file"],
+        &["push", "--quiet", "origin", "main"],
+    ] {
+        let status = crate::testing::command("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+/// With no `cargo` for the runner to run, a repo that tracks no
+/// `Cargo.toml` passes, and one that tracks one, at any depth, fails.
+#[test]
+fn cargo_is_asked_only_of_a_repo_that_tracks_a_cargo_toml() {
+    use super::tests::{install, temp_dir};
+    let dir = temp_dir("cargo-toml");
+    let yard = Config::load(&install(&dir)).unwrap();
+    let mut config = crate::worker::tests::worker_config(&dir, "127.0.0.1:1", "t");
+    config.path = dir.join("nothing").display().to_string();
+    fs::create_dir_all(config.clones.join("example/widgets")).unwrap();
+    crate::worker::tests::runner_for(&config);
+
+    let checks = runner_cargo_checks(&yard, &config.runner);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].name, "example/widgets");
+    assert_eq!(checks[0].problem, None);
+    assert_eq!(
+        checks[0].note.as_deref(),
+        Some("cargo doesn't apply: git tracks no Cargo.toml")
+    );
+
+    track(&dir, "crates/widget/Cargo.toml");
+    let checks = runner_cargo_checks(&yard, &config.runner);
+    assert_eq!(checks.len(), 1);
+    let problem = checks[0].problem.as_deref().unwrap();
+    assert!(problem.contains("cargo --version as"), "{problem}");
     let _ = fs::remove_dir_all(&dir);
 }

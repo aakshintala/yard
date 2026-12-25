@@ -29,10 +29,12 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Merges of main, check bypasses or lost work in the conductor: `yard/docs/design/conductor-holes.md`.
 - What a ticket or PR must say, and their templates: `yard/docs/design/descriptions.md`.
 - Per-repo settings, checks, build limits, or which brief file is added where: `yard/docs/design/repos.md`.
+- What yard asks of a code host such as GitHub, or the order its code moves to that interface: `yard/docs/design/code-hosts.md`.
 - Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
 - Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
+- Renting a machine, or what yard asks of a service that rents them (not built): `yard/docs/design/machines.md`.
 - Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
 - Picking a job's model: `yard/docs/design/models.md`.
 - Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.

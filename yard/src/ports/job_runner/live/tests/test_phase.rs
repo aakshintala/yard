@@ -248,6 +248,7 @@ fn a_check_gets_the_tests_that_failed_last_to_run_first() {
     let spec = JobSpec {
         build_only: false,
         failed_first: vec!["widgets::a".to_string(), "widgets::b".to_string()],
+        compare_base: false,
         ..spec
     };
     let job = runner.start(KEY, &spec).unwrap();

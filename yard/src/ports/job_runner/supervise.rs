@@ -20,8 +20,9 @@
 //! going away) the supervisor kills the command's group, the rest of its
 //! session, and what the check started that left both:
 //! - Where its unit delegates a cgroup (`Delegate=yes`), the check starts in a
-//!   cgroup of its own and the end kills everything the cgroup lists
-//!   (D-755-1). It is empty-handed without the delegation, so:
+//!   cgroup of its own and the end kills everything it and the cgroups
+//!   made inside it list, and removes them (D-755-1). It is empty-handed
+//!   without the delegation, so:
 //! - On Linux the supervisor adopts orphans (`PR_SET_CHILD_SUBREAPER`), so
 //!   everything the check leaves behind stays a descendant of the supervisor,
 //!   and it kills every descendant, whatever it did to its group, session or
@@ -81,7 +82,11 @@
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
 //! lease and the harness's idle windows while it runs. Its `--tmp`, an
 //! activation's, is made new and for its user alone before the harness
-//! starts; a job whose dir cannot be made does not run (t-1691).
+//! starts; a job whose dir cannot be made does not run (t-1691). When the
+//! job ends, times out or is stopped, what it started is ended by this
+//! supervisor's session, its adopted tree and the [`CHECK_ID`] mark, as a
+//! check's is, but for Fiber's shared hub, so no cgroup and no group kill
+//! (t-1757). A model job is not held to its runner: it outlives it.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -636,8 +641,8 @@ fn spawn_wait(
 /// process (Linux: [`adopt_orphans`] put them there, whatever they did to
 /// their group, session or environment), and every process of this user
 /// marked with the check's [`CHECK_ID`] (the other hosts). What outlives that
-/// is named in the log, as are orphans of this user that began meanwhile and
-/// whose environment the host hides.
+/// is named in the log, as are cgroups that could not be removed, and orphans
+/// of this user that began meanwhile and whose environment the host hides.
 fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) {
     kill_group(pgid, None);
     let in_cgroup = cgroup
@@ -655,7 +660,8 @@ fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) 
             "could not look for processes the check started: {error}"
         )),
     };
-    if let Some(note) = note {
+    let kept = cgroup.and_then(CheckCgroup::kept_note);
+    for note in note.into_iter().chain(kept) {
         let _ = append(&args.dir.join(log_name(args)), &format!("\nyard: {note}\n"));
     }
 }
@@ -858,6 +864,7 @@ pub(super) fn command(yard: &Path, dir: &Path) -> Command {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::sync::{Arc, Barrier};
 
     use super::*;
@@ -898,6 +905,58 @@ mod tests {
             .collect();
         assert_eq!(left, ["exit"], "no temp file is left behind");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A cgroup the check's end could not remove is named in its log. The
+    /// end kills every descendant of its process, so it runs in a second
+    /// copy of this test binary, filtered to this test.
+    #[test]
+    fn the_end_of_a_check_logs_a_cgroup_it_could_not_remove() {
+        const ROOT: &str = "YARD_TEST_END_ALL_ROOT";
+        // hermetic: ROOT is set by this test, for its second copy only.
+        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
+            let dir = root.join("job");
+            let cgroup = CheckCgroup::fake(&root.join("cg"), dir.as_os_str());
+            // A file in it, so it cannot be removed.
+            for made in fs::read_dir(root.join("cg")).unwrap() {
+                fs::write(made.unwrap().path().join("kept"), "").unwrap();
+            }
+            let argv = [
+                "--dir".as_ref(),
+                dir.as_os_str(),
+                "--merge-stderr".as_ref(),
+                "--".as_ref(),
+                "true".as_ref(),
+            ];
+            let args = parse(&argv.map(OsStr::to_os_string)).unwrap();
+            // The command's group, ended and reaped, as `spawn_wait` has it.
+            let mut child = crate::testing::command("true")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            child.wait().unwrap();
+            end_all(&args, child.id(), Duration::ZERO, Some(&cgroup));
+            return;
+        }
+        let root = crate::testing::temp_path("end-all-kept");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("job")).unwrap();
+        fs::create_dir_all(root.join("cg")).unwrap();
+        fs::write(root.join("job/stdout"), "").unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!("{module}::the_end_of_a_check_logs_a_cgroup_it_could_not_remove");
+        let status = crate::testing::command(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(ROOT, &root)
+            .status()
+            .unwrap();
+        let log = fs::read_to_string(root.join("job/stdout")).unwrap();
+        let kept = fs::read_dir(root.join("cg")).unwrap().next().unwrap();
+        let kept = kept.unwrap().path();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(status.success(), "{status}");
+        assert!(log.contains("could not remove the cgroups"), "{log:?}");
+        assert!(log.contains(kept.to_str().unwrap()), "{log:?}");
     }
 
     static SKEW: std::sync::Mutex<Vec<(PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());

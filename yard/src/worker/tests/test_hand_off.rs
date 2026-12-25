@@ -70,6 +70,7 @@ fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
         slot: Some(1),
         build_only: true,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let job = lane.jobs.start(KEY, &spec).unwrap();
     let minute = Duration::from_secs(60);

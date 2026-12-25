@@ -107,25 +107,28 @@ fn a_fix_that_leaves_the_head_runs_the_groups_check_again() {
     assert_eq!(walked(&events), Step::Verify);
 }
 
-/// D-1737-1: a failed check's repair runs inside the check step, and the
-/// group runs again on the repaired head.
+/// A failed check stops no other member: the reviews go on, then the fix
+/// starts, and the check runs first on the head it made (D-1738-1).
 #[test]
-fn a_failed_check_stays_at_the_check_until_its_repaired_head_passes() {
+fn a_failed_check_goes_to_the_fix_once_the_reviews_have_ended() {
     let mut events = to_the_reviews();
     events.pop();
     events.push(failed("c1"));
-    assert_eq!(walked(&events), Step::Check);
-    let repaired = Event::CheckRepaired {
-        job: JobId(3),
-        commit: sha("r1"),
+    assert_eq!(walked(&events), Step::Review);
+    events.push(reviewed(&[]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    assert_eq!(walked(&events), Step::Fix);
+    let fixed = Event::CheckFixed {
+        job: JobId(9),
+        commit: sha("c2"),
+        report: None,
         node: None,
     };
-    let pipeline = grouped();
-    assert_eq!(pipeline.node_of(&repaired).unwrap().name, "check");
-    events.push(repaired);
+    assert_eq!(grouped().node_of(&fixed).unwrap().name, "fix");
+    events.push(fixed);
     assert_eq!(walked(&events), Step::Check);
-    events.push(checked("r1"));
-    assert_eq!(walked(&events), Step::Review);
+    let facts = Facts::fold(&events);
+    assert_eq!((facts.fixes, facts.check_fixes), (0, 1));
 }
 
 /// A repair of a named node that is gone is still gone, and so is a

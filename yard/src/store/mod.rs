@@ -25,6 +25,7 @@ pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 mod brief_facts;
 mod builds;
 pub mod cards;
+mod check_sightings;
 mod claims;
 mod close_note;
 mod close_now;
@@ -226,6 +227,7 @@ pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
+pub use check_sightings::CheckSighting;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -949,11 +951,15 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config with no `[roles]` table whose one repo,
-    /// `example/widgets` as in `yard.example.toml`, names flywheel its
-    /// role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of a config whose `[roles]` table sets up the built-in
+    /// roles with nothing changed, so a card to the owner names them, and
+    /// whose one repo, `example/widgets` as in `yard.example.toml`, names
+    /// flywheel its role: a park on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
+            set_up: ["flywheel", "surveyor", "switchyard"]
+                .map(String::from)
+                .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
             ..Default::default()
         }

@@ -129,7 +129,9 @@ impl Listener {
             };
             let us = me.clone();
             // No thread for it: the closure drops with its place; the loop goes on.
-            let spawned = std::thread::Builder::new().spawn(move || us.connection(stream, place));
+            let spawned = std::thread::Builder::new()
+                .name("worker-link".to_string())
+                .spawn(move || us.connection(stream, place));
             if let Err(error) = spawned {
                 dropped(format!("no thread for its connection: {error}"));
             }

@@ -254,6 +254,15 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Whether `repo`'s clone tracks a file called `file`, in any directory,
+    /// on the base branch as last fetched.
+    pub fn tracks(&self, repo: &str, file: &str) -> Result<bool, PortError> {
+        let clone = self.clones.join(repo_path(repo)?);
+        let base = format!("refs/remotes/origin/{}", self.main);
+        let listed = self.git(&clone, &["ls-tree", "-r", "-z", "--name-only", &base])?;
+        Ok((listed.split('\0')).any(|path| Path::new(path).file_name() == Some(file.as_ref())))
+    }
+
     /// Whether `path`, with symlinks resolved, is inside the worktree root.
     fn inside_root(&self, path: &Path) -> Result<bool, PortError> {
         let root = fs::canonicalize(&self.worktrees)

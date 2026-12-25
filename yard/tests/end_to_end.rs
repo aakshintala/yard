@@ -26,6 +26,8 @@ mod ci_fix;
 mod ci_mac;
 #[path = "end_to_end/ci_merge_save.rs"]
 mod ci_merge_save;
+#[path = "end_to_end/ci_stall.rs"]
+mod ci_stall;
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
 #[path = "end_to_end/ci_wait.rs"]
@@ -46,6 +48,8 @@ mod fix_ci;
 mod flake_policy;
 #[path = "end_to_end/group.rs"]
 mod group;
+#[path = "end_to_end/group_checks.rs"]
+mod group_checks;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
 #[path = "../src/testing/hermetic.rs"]

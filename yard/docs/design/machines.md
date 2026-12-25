@@ -1,0 +1,420 @@
+# Design: how yard uses a rented machine
+
+Status: design. Nothing here is built. Written against `cae4c95de964`. The two services were checked by reading their public documentation on 2026-12-24; nothing was run on either, and no account was opened.
+
+Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
+
+What is settled:
+
+- A rented machine stays. It keeps its disk between tickets and is stopped when idle. There is no fresh machine per ticket.
+- boat.dev is the first service. Fly.io Sprites is checked on paper only. Modal, E2B and Daytona are out of 1.0.
+- A service is compiled into yard's own code. Nothing is loaded at run time.
+- The person has their own account with the service and pays it.
+- One yes covers one machine, up to a monthly limit (section 4).
+- A rented machine joins the person's private network, a tailnet today. Yard adds no TLS, tunnel or public address for it (D-1781-1).
+- A machine the person owns works as it does today, with no service involved.
+
+Words used here:
+
+| Word | Means |
+|---|---|
+| Service | A company that rents machines by an API: boat.dev, Fly.io Sprites |
+| Rented host | A lane host whose machine a service runs. Its `[hosts.<name>]` has a `rented` table (section 5) |
+| Machine | The service's object behind a rented host, with the service's own id |
+| Asleep | Stopped because yard wanted it stopped. The disk is kept |
+| Deadline | A time after which the service stops the machine by itself, whatever is running on it or connected to it, unless yard moves it later |
+| The yes | The person's answer to the `spend` question for one machine |
+| Adapter | The code that implements the operations for one service |
+
+One rule decides most of what follows, as in code-hosts.md: **the service reports facts, and yard judges them.** Whether a machine is idle, dead, over its limit or worth waking are yard's rules, written once. No adapter answers any of them.
+
+## Weak points
+
+| Question | boat.dev | Fly.io Sprites |
+|---|---|---|
+| Can the machine join a tailnet? | Not documented. In its favour: a full virtual machine with its own kernel, root and systemd, and open outbound traffic | Not documented. Its own private network feature reaches Fly's network only |
+| Does it rejoin after a stop? | Not documented. Changes under `/var` and enabled services are kept, and the network client keeps its identity there, so it should | Not documented. The disk is kept, so it should |
+| Does the disk survive? | Yes, for at least 14 days after each stop | Yes. No time limit is documented |
+| Does the address survive? | No, nor does the hostname | No |
+| Do running processes survive? | No, after about 10 minutes. Enabled services start again | Not a cold stop. A suspend keeps them |
+
+The links are in section 6. The first row is the one that can end this: **if the boat.dev trial shows that a machine cannot join a tailnet, or does not rejoin after a stop, the work stops there and goes back to yard's role.** No tunnel is designed in its place.
+
+The other rows shape the design. Yard never relies on a machine's address or on a process outliving a stop: a machine that starts is treated as one that rebooted.
+
+## 1. The operations
+
+A service is a port, `Rental`, in `src/ports/rental/`, with one adapter per service and a fake. No method has a default body, so an adapter that lacks an operation does not compile. Every call has a time limit, and every failure is one of these:
+
+| Failure | Means | What yard does |
+|---|---|---|
+| `Refused` | The service answered no: bad size, no plan, no money, key not allowed | Does not repeat it. Tells the person the service's words |
+| `Busy` | Not now: a stop is still running, a rate limit, no machine free. Carries a wait when the service gives one | Repeats after the wait |
+| `Gone` | No machine with this id | Section 3, "Asleep, waking or dead" |
+| `NoAnswer` | Timed out or cut off. The service may have done it | Reads first, then repeats, as below |
+
+**A lost answer.** Before each call that changes something, yard writes a row to `machine_ops`: the operation, the machine, a random key and the time. It writes the answer to the same row. After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again. One machine has one open row at a time.
+
+| Operation | Takes | Returns | Fails | Safe to repeat because |
+|---|---|---|---|---|
+| `make` | Host name, size, disk, the operation's random key, the first deadline | The machine's id and state | `Refused`, `Busy`, `NoAnswer` | The machine carries a label unique to this yard and host. Yard looks for the label before every send: one found is adopted. The random key also goes to a service that takes one. See "Two machines" below |
+| `find` | The label | Every machine that carries it, with id and state | `NoAnswer` | It only reads |
+| `start` | Id, deadline | The state | `Refused`, `Busy`, `Gone`, `NoAnswer` | It means "be up". Yard reads first and sends it only to a stopped machine. An answer of "already running" is success |
+| `stop` | Id | The state, `stopping` or `stopped` | `Busy`, `Gone`, `NoAnswer`, and `Refused` when the service cannot save the disk | It means "be stopped". Stopping a stopped machine is success. Yard reads until it says `stopped` |
+| `set_deadline` | Id, a time | The deadline now in force | `Refused`, `Gone`, `NoAnswer` | The same time sent twice gives the same deadline |
+| `delete` | Id, the id again as confirmation | `deleting` or `gone` | `Refused`, `Gone`, `NoAnswer` | `Gone` is success. Yard reads until the machine is gone. An id is never used twice |
+| `read` | Id | State, deadline, size, when it last started, and why it stopped where the service says | `Gone`, `NoAnswer` | It only reads |
+| `cost` | Id, a month | Dollars, absent when the service has no such figure | `NoAnswer` | It only reads |
+| `price` | Size | Dollars for an hour of running at that size as the service states it now, absent when it states none; dollars a month stopped; the plan it needs | `NoAnswer` | It only reads |
+| `run` | Id, a command, a user, bytes for its standard input, a time limit | Exit status and output | `Refused`, `Gone`, `NoAnswer` | Yard runs only setup steps this way, and each step checks whether it is already done (below) |
+
+States are `starting`, `up`, `stopping`, `stopped`, `deleting`, `failed` and `unknown`. A state the adapter does not know is `unknown`, never a guess.
+
+An adapter also states fixed facts: how many days a stopped disk is kept, how far ahead a deadline may be, its size names, and how many times the base rate each size costs where the service prices that way. How long a machine ran is yard's own clock: no running time is taken from a service, whose seconds may be weighted by size.
+
+**Two machines.** The random key guards against a second machine only as long as the service remembers it, 24 hours on boat.dev. After that the label is the guard. If `find` ever returns two, yard keeps the one whose id it recorded, or else the older, stops the other and asks the person to have it deleted. It never deletes one by itself.
+
+### First-time setup
+
+Setup is a list of steps run through `run`, each recorded when it passes. Each step is a check and an action: yard runs the check, runs the action only if the check fails, and runs the check again. So a lost answer or a restart costs one more check. An action that can outlast the service's limit on one command (10 minutes on both services) runs as a systemd unit on the machine, and yard reads its end.
+
+| Step | What it does | From INSTALL.md section 9 |
+|---|---|---|
+| 1 `users` | Makes `yard-worker`, `yard-lane` and `yard-clients`, their directories and the git identity | Steps 3, 4 |
+| 2 `binary` | Installs the update helper from yard's repo at `yardd`'s commit, then has the helper fetch `yardd`'s own build | Step 2 |
+| 3 `network` | Joins the private network and checks the access rules (section 2) | New |
+| 4 `token` | Puts the worker token in place (section 2) | Step 5 |
+| 5 `services` | Writes `worker.toml`, installs and enables the `yard-runner` and `yard-worker` units | Steps 6, 9 |
+| 6 `clones` | Clones the repos the host serves | Step 8 |
+| 7 `toolchain` | Runs the person's own script for compilers and the like, when the config names one | Step 7 |
+| 8 `logins` | Waits for the person to sign in to each model tool as `yard-lane` | Step 7 |
+| 9 `check` | The manual checks of step 10, run by yard: the worker is connected, each login works, a build slot runs | Step 10 |
+
+- Yard makes the units and files the same way for a rented host as INSTALL.md says for any other. The step scripts live in the repo and hold no secret.
+- Step 8 is the person's. Yard never copies a model login from another machine. It gives the command that opens a terminal on the machine through the service, and stops the machine if nobody has signed in after an hour. `yard host rent <name>` starts it again at that step.
+- A step that fails three times stops the machine and tells the person which step and its last error line. A half-made machine is never left running.
+- The host takes no ticket until step 9 passes.
+
+## 2. Joining and leaving
+
+A rented machine runs the same worker and runner as any lane host. The worker connects out to `[service] worker_listen`, `yardd`'s address on the private network, over the plain connection worker.md section 1 describes. Jobs reach `yardd`'s network API at `[client] url`. Nothing connects in to the machine, so neither it nor a laptop at home needs a public address.
+
+### Secrets on their way in
+
+Four secrets go to the machine: the join key, the worker token, and two short-lived read-only GitHub tokens for steps 2 and 6. All of them go the same way:
+
+- `run` carries the secret as **standard input**, to a program that writes it to a file only its reader can open, prints nothing and takes only the file's path as an argument.
+- A secret is never in a command's text, an environment variable, a label, the machine's name, a setup script or any setting given to `make`. Services show and keep all of those.
+- The join key's file is under `/run`, which is memory, so it is never in the service's copy of the disk. It is removed once used.
+- The machine is made with the service's recording of commands and output turned off, where it has one, and with none of the account's own secrets put on it. An adapter whose service cannot keep standard input out of its records is not shipped.
+- Yard's own log of a `run` holds the step's name and exit status, never the input. The output is passed through the redaction the GitHub port uses (`src/ports/github/redact.rs`, which moves to a shared place).
+
+This keeps secrets out of the service's logs. It does not hide them from the service: whoever runs the machine can read its disk, and the disk holds the worker token and the network identity. Renting a machine means trusting the service that far, and the `spend` question says so.
+
+### The join key
+
+- Yard makes one key per join through the private network's API: used once, expires after 10 minutes, already approved, not ephemeral, and tagged `tag:yard-rented`. An ephemeral machine is dropped from the network within an hour of going offline, which would break every sleep ([ephemeral nodes](https://tailscale.com/docs/features/ephemeral-nodes)).
+- The machine joins with `tailscale up --auth-key=file:<path> --shields-up`. `--shields-up` refuses every connection in.
+- After a sleep the machine rejoins with the identity on its disk and needs no key. A tagged machine's identity does not expire by default ([auth keys](https://tailscale.com/docs/features/access-control/auth-keys)).
+- If the identity is lost, yard runs step 3 again with a new key. That is inside the yes: it is the same machine. The old entry in the network is removed first.
+
+The private network is a second small port, `PrivateNetwork`, in `src/ports/network/`: `join_key`, `find` and `remove`. Tailscale is its one adapter.
+
+### What the machine may reach
+
+The network's rules let `tag:yard-rented` reach `yardd`'s worker port and its network API, and nothing else on the network. The person adds them once:
+
+```json
+{
+  "tagOwners": { "tag:yard-rented": ["autogroup:admin"] },
+  "grants": [
+    { "src": ["tag:yard-rented"], "dst": ["<yardd's address>"], "ip": ["tcp:7879", "tcp:443"] }
+  ],
+  "tests": [
+    { "src": "tag:yard-rented",
+      "accept": ["<yardd's address>:7879", "<yardd's address>:443"],
+      "deny": ["<yardd's address>:22", "<another device>:22"] }
+  ]
+}
+```
+
+- Rules only add access, so a rule whose source is `*` must change to `autogroup:member`, the person's own devices. A network's first policy usually has one. Tailscale refuses to save a policy whose `tests` fail.
+- Yard prints this text with the real addresses filled in. It does not edit the policy: a key that can do that can open the whole network.
+- `yardd`'s host is named by address and not by a tag, because tagging a laptop changes whose device it is.
+- Setup step 3 checks from the machine that both ports answer and that a port `yardd` does not use is blocked rather than refused. A refusal means the packet arrived, so the rules are open, and setup stops there with the text to add.
+- The rules cover the private network only. The machine still reaches the internet, which jobs need for models and packages.
+
+### The worker token
+
+- `yardd` issues the token itself for a rented host, in step 4, for `worker:<host>`, with the usual life of `worker_token_days`. The person's yes is what allows it, and the question names it. No role or person gains `yard token issue`; the row and its `audit` line name the yes.
+- While the machine is up the worker rotates its token as any worker does.
+- A machine can sleep past its token's end, and an expired token cannot rotate. So at each start `yardd` looks at the token's row, and if it has under a day left it revokes it and runs step 4 again before it waits for the worker. No admin is needed.
+
+### Leaving
+
+`yard host delete <name>` needs its own yes, because the disk is lost (section 4). Then, in this order:
+
+1. No new job starts there. Tickets placed on it park `host_lost`, as after `yard host forget`. The question lists them first, with any commit not pushed.
+2. The worker token is revoked, which closes the connection at once.
+3. The machine is removed from the private network.
+4. The service deletes the machine, and yard reads until it is gone.
+
+Each step is recorded, and a restart goes on from the one it was in. Steps 2 and 3 come first so that a service that fails to delete keeps a machine that can reach nothing of the person's. If step 4 cannot finish, the person is told what to delete on the service's own page.
+
+A machine that vanished by itself goes through steps 1 to 3 with no question: no disk is left to lose.
+
+## 3. Idle and wake
+
+`yardd` records what it wants of each machine, `up` or `asleep`, and why, before it asks the service for it. Everything below is judged from that, the service's answer and whether the worker is connected.
+
+### When it sleeps
+
+A rented host is idle while all of these hold:
+
+- No job, check or build runs there, and none waits for a slot there.
+- No ticket placed there has a step that could start now. A ticket waiting for CI, a review elsewhere, an answer or a park does not keep the machine up.
+- No ready ticket would be placed there.
+- No setup step, tools install or deploy is under way there.
+
+After `idle_minutes` of that (default 20), `yardd` puts it to sleep:
+
+1. It writes `asleep`. From here no job is sent there.
+2. It has the runner stop its build daemons and flush the disk, and gives that two minutes.
+3. It sends `stop` and reads until the service says `stopped`. A ticket that needs the machine meanwhile waits for the stop to end, then wakes it.
+
+A stop the service refuses, or one not done after 10 minutes, is repeated. After three tries the person is told, since the machine may still cost money, and the deadline is no longer moved, so it ends the machine in any case.
+
+### When it wakes
+
+- **A ticket already placed there** has a step to run: its CI ended, its answer came. The machine is woken for it, because its worktree is on that disk.
+- **A new ticket** goes to a connected host that serves its repo and has a free lane, as today. Only when there is none does placement count an asleep host, by the lanes, repos and system it last reported, which `yardd` keeps in the store. The ticket is placed, and the machine is woken.
+- **The disk would run out.** A service that keeps a stopped disk for a limited time gets a wake at five days before the end, day 9 of boat.dev's 14, and the machine sleeps again as soon as it is up.
+
+A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating`. The worker connecting ends it. A machine that slept through a deploy is refused for its old version and updated by the update helper, as worker.md section 9a has it for any host left out of a deploy; an asleep host is left out of a deploy without anyone naming it.
+
+### Asleep, waking or dead
+
+| Yard wants | The service says | Worker | Yard's reading |
+|---|---|---|---|
+| `asleep` | `stopped` | Away | Asleep. Not down: no `host_alert_secs` clock, no alert, `yard status` says `asleep` with the reason |
+| `asleep` | `up`, over 10 minutes | Any | It costs money unasked. Stop it again; tell the person after three tries |
+| `up` | `starting`, or `up` for under 10 minutes | Away | Waking. No alert |
+| `up` | `up` | Away for longer | Down, as any host today: worker.md section 5, with its alert after `host_alert_secs` |
+| `up` | `stopped` | Away | Stopped by the deadline, the person or the service. Yard writes `asleep` with that reason, ends its jobs as lost, and wakes it when a ticket needs it. A second time within an hour is an alert, and yard stops waking it |
+| Any | `failed` | Away | Down, with the alert at once. Yard tries one stop and one start first |
+| Any | `Gone` | Away | Lost. "Leaving", steps 1 to 3, and an alert |
+| Any | No answer | Connected | Up. The reading is late, not the host |
+| Any | No answer | Away | Unknown. Not started. An alert after `host_alert_secs` |
+
+- After a restart, `yardd` reads what it wanted before it calls a host with no worker down.
+- `yard host forget` refuses an asleep host and names `yard host delete`.
+- Jobs on a machine that stopped under them end as lost and uncounted, as after a host's reboot.
+
+## 4. Money
+
+### The question
+
+`yard host rent <name>` files one `spend` question (identities.md, "Keep-list names") from the host's config. It spends nothing itself. For example:
+
+> Rent a machine for yard? Service boat.dev, size `default` (4 vCPU, 8 GB, 51 GB disk). $0.036 an hour while it runs, nothing while it sleeps. Needs boat.dev's $20 a month plan, which you buy yourself and which includes $20 of running time. Yard will use at most $40 a month. Yard will start and stop it without asking, put it on your private network where it can reach only yard, and give it yard's own access to your repos. boat.dev can read what is on its disk.
+
+The question holds the service, size, hourly price, storage price, plan and limit as fields, and the yes copies them to the machine's row. Later edits of the config change nothing until a new yes.
+
+| Without asking, inside the yes | A new yes |
+|---|---|
+| Making it the first time | Another machine |
+| Starting and stopping it | A bigger size |
+| A wake that keeps its disk | A higher price, or a higher limit |
+| Joining the network again | A new or larger plan |
+| | Making it again after a delete, or after it vanished |
+
+A smaller limit or size needs no yes. Stopping never needs one. Deleting always does, as `deletion`. Yard never buys or changes a plan, tops up a balance or gives the service a card: the person does those on the service's own page.
+
+### The count
+
+- Yard counts each machine's cost itself, for the calendar month in UTC: seconds it was up at the price in the yes, or at the price read where that is higher, plus each charge per start, plus storage for the whole month where the service charges for a stopped disk. It counts from the send of `make` or `start`, the time in its `machine_ops` row, to the read of `stopped`. A lost answer counts the same, and only a `Refused` call counts nothing, so an error is on the high side.
+- Storage for the rest of the month and one keep-the-disk wake are set aside from the limit first.
+- At each start, each stop and every hour between, yard reads `cost`. The higher of the two figures counts. When they differ by more than a tenth and more than $1, the person is told once.
+- The limit is on use at the listed price. A plan paid by the month is stated beside it and not added, since its price buys the same use. `yard host rent` refuses a limit below the plan's price, because the plan alone would cost more than the limit says.
+
+### At the limit
+
+1. **No new ticket** is placed when the hours left, the rest of the limit divided by the price, are fewer than a ticket needs: the 90th percentile of host hours over the repo's last 50 closed tickets, or 4 hours with fewer than 10.
+2. **The machine is stopped before the limit**, also in the middle of a job. Yard moves the deadline only as far as the money left allows, so the service holds the limit even if `yardd` is gone. Ten minutes before that time yard stops the jobs as it stops any job, so their work is on the disk, then the machine.
+3. **The tickets wait** with the reason `host_spend`. One that has not started may go to another host. One that has started waits, because its worktree is there; a role can move it by the existing rules.
+4. **The person is told once** a month per machine: what was spent, which tickets wait, and that a new yes with a higher limit goes on at once. Otherwise yard goes on by itself on the first of the next month.
+
+**A price or state that cannot be read starts nothing.** Yard reads `price` before every `make` and `start`, and before every move of the deadline. It takes only what the service states now: nothing worked out from past cost, which would average an old rate with a new one, and no number of its own in place of a missing one.
+
+- With no price read, yard sends no `make` and no `start`, and the tickets wait with `host_spend`. If that holds back a wake that keeps a disk, the person is told the day the disk goes.
+- A price that cannot be read while the machine is up leaves the deadline where it is. Unless a read succeeds first, yard stops the jobs and then the machine before that time, as at the limit.
+- A price higher than the yes stops the jobs and then the machine at once, the same way, and yard asks for a new yes.
+- If only `cost` fails while the machine runs, yard's own count holds the limit until the next stop.
+
+On boat.dev the price is `overagePrices.vmHourDollars` of [`GET /limits`](https://docs.boat.dev/api/reference/account/get-boat-limits), the dollars for an hour of a `default` machine, times the size's multiplier: 0.5 `small`, 1 `default`, 2 `large`, 50/9 `xlarge`. A machine also reports its multiplier as `billingMultiplier`, and a higher one than the adapter's counts as a higher price. The `seconds` of a usage answer already carry the multiplier (a `large` machine that ran ten minutes reads 1200), so dollars over seconds is never a price. An account whose answer has no `vmHourDollars` cannot rent.
+
+### A machine nobody remembers
+
+Five things end it, each without the ones above it:
+
+1. Idle: it sleeps after `idle_minutes`.
+2. **The deadline.** While yard wants a machine up it moves the deadline every 10 minutes to `worker_lease_secs` plus 10 minutes from now. If `yardd` dies, or the laptop it runs on closes, the service stops the machine. By then the lease has already ended its jobs, so nothing running is cut. Where the service allows less (2 hours in a boat.dev trial), yard does not start the machine until `worker_lease_secs` is set at least 10 minutes shorter than that.
+3. The monthly limit, held by the same deadline.
+4. A rented host that leaves the config, or a labelled machine yard has no row for, is stopped and the person is asked whether to delete it. Yard lists the label at its start and once a day.
+5. A machine that ran no ticket for 30 days: the person is asked once whether to delete it, with what keeping it costs each month. Until they answer, only the wakes that keep its disk go on.
+
+A service with no deadline that yard can move is not shipped. A lease that only holds a machine awake, after which the service's idle rule decides, is not a deadline.
+
+## 5. Config
+
+```toml
+[rentals.boat]                      # one per account with a service
+kind = "boat"                       # an adapter compiled into yard
+key_credential = "boat-key"         # or key_path = "/etc/yard/boat.key"
+
+[network]                           # the private network rented hosts join
+kind = "tailscale"
+tag = "tag:yard-rented"
+key_credential = "tailnet-client"   # or key_path
+
+[hosts.rented-1]
+lanes = 2
+builds = 1
+
+[hosts.rented-1.rented]
+rental = "boat"
+size = "default"                    # the service's own name for it
+monthly_limit_usd = 40
+idle_minutes = 20                   # default
+toolchain = "rented-toolchain.sh"   # optional: beside yard.toml, holds no secret
+```
+
+- The table is `[rentals]`, since `[service]` already names `yardd`'s own settings.
+- `rented` says that the host runs through a worker. `worker_token` beside it is refused: `yardd` issues that token. A host with no `rented` table loads and behaves as today.
+- Refused at load: a `rental` that names no `[rentals]` entry, an unknown `kind`, a `rented` host with no `[network]` or no `[service] worker_listen`, no `monthly_limit_usd`, and `yardd`'s own host as a rented one. Like the rest of the file these tables refuse unknown keys.
+- When the config and the yes differ, the lower limit holds and the size stays the agreed one, until a new yes.
+- **Keys** follow a GitHub App's: `key_path`, or `key_credential`, a name under `$CREDENTIALS_DIRECTORY`. They are files on `yardd`'s host that only its user can read, read at each use and never copied to the store, a log or any lane host. The person makes them.
+- The service key gets the narrowest scope that works. On boat.dev that is create, read, update, stop, resume, run a command, read the account's limits (`account.read`, where the price is), and delete only what this key made. A replaced key therefore may not delete an older machine; yard says so and the person deletes it by hand.
+- The network key is an OAuth client limited to `tag:yard-rented`, with the scopes `auth_keys` and `devices:core` ([OAuth clients](https://tailscale.com/docs/features/oauth-clients)).
+
+Commands, for the chief of staff and admin only, and refused over the network as every role's are:
+
+| Command | Does |
+|---|---|
+| `yard host rent <name>` | Files the `spend` question, or goes on with a setup that stopped |
+| `yard host sleep <name>` | Puts it to sleep now, once its jobs end; `--now` ends them |
+| `yard host delete <name>` | Files the `deletion` question |
+| `yard host list` | Every rented host: wanted, state, reason, spent, limit, disk kept until |
+
+There is no `wake`: a ticket wakes a machine, and nothing else needs one.
+
+## 6. Paper check
+
+Read and not run, 2026-12-24. "Not documented" means the public pages do not say.
+
+| Operation | boat.dev | Fly.io Sprites (Sprites 2) |
+|---|---|---|
+| `make` | [Yes](https://docs.boat.dev/api/reference/sandboxes/create-sandbox). An `Idempotency-Key` returns the same machine for [24 hours](https://docs.boat.dev/api/v1#idempotent-sandbox-creation). Takes labels. `noEnv` leaves the account's secrets off, `monitoring: false` turns recording off, `requireDiskRetention` refuses an account that keeps no disks | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/create-a-sprite). The name is unique: a second create answers 409 `already_exists`. Takes labels |
+| `find` | [Yes](https://docs.boat.dev/api/reference/sandboxes/list-sandboxes), by label | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/get-a-sprite), by name |
+| `start` | [Yes](https://docs.boat.dev/api/reference/sandboxes/resume-sandbox), the same id. 409 while a stop runs. Resuming a running one: not documented | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/start-a-sprite). `already_running` only for a cold start |
+| `stop` | [Yes](https://docs.boat.dev/snapshots/stop). Repeating it returns the running or last stop. An exact stop is safe for databases. Fails when the disk cannot be saved | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/stop-a-sprite), warm or cold. Repeating a cold stop: not documented |
+| `set_deadline` | [Yes](https://docs.boat.dev/long-running-tasks/auto-stop): `ttlSeconds`, counted from the change, up to 30 days. A free trial allows at most 2 hours | A hard stop: not documented. [Keep-awake](https://docs.fly.io/sprites/api/2026-12-01/sprites/keep-a-sprite-awake) is a lease of at most one hour; after it the [idle rule](https://docs.fly.io/sprites/concepts/lifecycle) applies, and a running exec or shell session, or an open connection to the machine's URL or services, keeps it running |
+| `delete` | [Yes](https://docs.boat.dev/data-retention/delete), confirmed by a header and polled to its end. Repeating it: not documented | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/delete-a-sprite). A name being deleted answers `name_being_deleted` |
+| `read` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox), with the deadline and a health mark | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/get-a-sprite); the [states](https://docs.fly.io/sprites/concepts/lifecycle) |
+| `cost` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage): dollars for a period, and billable seconds weighted by size | [Partly](https://docs.fly.io/sprites/api/2026-12-01/usage/read-sprite-usage): CPU and memory used, no dollars |
+| `price` | [Yes](https://docs.boat.dev/api/reference/account/get-boat-limits): dollars an hour of a `default` machine, other sizes by [multiplier](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage). [On the pricing page](https://docs.boat.dev/pricing): $0.036 an hour for `default`; a stopped one is free; plans from $20 a month; extra charges past a number of starts | [On a page](https://docs.fly.io/sprites/sprites-2/overview#pricing), or a command over SSH. By CPU and memory used, so no fixed hourly price. Stored data is charged while stopped |
+| `run` and setup | [Yes](https://docs.boat.dev/api/reference/agent/execute-sandbox-command), as root, 10 minutes at most. Standard input is [not kept in the history](https://docs.boat.dev/long-running-tasks/command-history) | [Yes](https://docs.fly.io/sprites/api/2026-12-01/exec/run-a-command), 10 minutes at most. Standard input: not documented. A [file write](https://docs.fly.io/sprites/api/2026-12-01/filesystem/write-a-file) could carry a secret; whether it is recorded: not documented |
+
+And the weak points:
+
+| Question | boat.dev | Fly.io Sprites (Sprites 2) |
+|---|---|---|
+| Join a tailnet | Not documented. [Own kernel, root, systemd](https://docs.boat.dev/machines); [outbound open except port 25](https://docs.boat.dev/network-policy/outbound) | Not documented. [Private networking](https://docs.fly.io/sprites/sprites-2/fly-private-network) reaches Fly's network only, TCP only |
+| Rejoin after a stop | Not documented. [Kept](https://docs.boat.dev/snapshots/whats-saved): `/etc`, `/usr`, `/var`, every home, enabled services | Not documented |
+| Disk after a stop | [At least 14 days](https://docs.boat.dev/data-retention), counted again from each stop | [Kept](https://docs.fly.io/sprites/sprites-2/disks) across stops. A time limit: not documented |
+| Address after a stop | [Not kept](https://docs.boat.dev/snapshots/whats-saved), nor hostname or firewall rules | [New address](https://docs.fly.io/sprites/concepts/lifecycle) |
+| Processes after a stop | [Kept for about 10 minutes](https://docs.boat.dev/snapshots/resume-and-fork), then a new machine | [Kept by a suspend](https://docs.fly.io/sprites/concepts/lifecycle), not by a cold stop |
+| A worker that only connects out | Runs until the deadline | [Put to sleep](https://docs.fly.io/sprites/concepts/lifecycle) after 30 seconds, unless [always on](https://docs.fly.io/sprites/keeping-sprites-running) or on a lease |
+| The service's own monthly limit | A personal account has [no dollar cap](https://docs.boat.dev/billing) | [Per machine](https://docs.fly.io/sprites/sprites-2/spend-limits), not counting stored data |
+
+What the check changed:
+
+- The deadline became an operation of its own. boat.dev documents one and Sprites does not, and it is the only thing that stops a machine when yard is gone.
+- `price` is what the service states now, which may be nothing. yard works none out.
+- Setup writes no firewall rules, because boat.dev does not keep them.
+
+A Sprites adapter cannot be shipped under this contract until a hard stop is found and verified. Its [per-machine spend limit](https://docs.fly.io/sprites/sprites-2/spend-limits) stops at a dollar figure and not at a time, so it is not one as it stands. Its price is also not by the hour, so the yes would have to name the highest one.
+
+### What the boat.dev trial must answer
+
+Before any code, by hand, once the owner has an account. Questions 1, 2 and 9 come first; a no to 1 or 2, or no price to read in 9, stops the work.
+
+1. Can a machine join a tailnet as an ordinary network interface, so that a plain TCP connection to `yardd`'s address works? The client's proxy mode, for machines without one, is not enough: the worker does not speak it.
+2. After a stop of over an hour, does it rejoin with no key, as the same device with the same tailnet address? And after 10 days?
+3. Do the rules of section 2 hold: both ports answer, everything else on the network is blocked, and a blocked port can be told from a refused one? Does the tailnet clash with boat.dev's own network on the machine?
+4. Do `yard-worker`, `yard-lane`, their homes, file modes and enabled units come back after a stop, and does an exact stop keep git worktrees and build caches whole?
+5. Does a secret sent as standard input show anywhere in the account: command history, output, process list, the web page? Is that so with recording on as well as off?
+6. How long do a stop and a start take with a 30 GB disk in use, and does a large build cache slow them?
+7. What does a second `start` on a running machine answer, and a second `delete`?
+8. Is `ttlSeconds` obeyed when nobody calls again, also with a command running and a connection open, and does a stop at that time save the disk as an ordinary stop does?
+9. Does `GET /limits` give the scoped key `overagePrices.vmHourDollars`, on the plan the person bought and before any overage, and is it the pricing page's figure? Does a `small` machine run for an hour report a multiplier of 0.5, 1800 seconds and half the `default` dollars? How late is the cost figure, and are start charges in it?
+10. Which plan is needed for a deadline over 2 hours, and which key scopes do the calls of section 1 need, `cost` included?
+11. Is the disk still there on day 13, and does a short wake restart the 14 days?
+
+## 7. The tickets
+
+Paths are relative to `yard/`. A path marked new does not exist yet. Each ticket carries its own tests; 2 to 9 use the fakes and need no account.
+
+| # | Ticket | Needs | Files |
+|---|---|---|---|
+| 1 | Try boat.dev by hand and write the answers into section 6 | The owner's account | `docs/design/machines.md` |
+| 2 | The two ports with their fakes, and shared redaction | 1 | `src/ports/mod.rs`; new `src/ports/rental/mod.rs`, `rental/fake.rs`, `src/ports/network/mod.rs`, `network/fake.rs`; `src/ports/github/redact.rs`; `docs/contracts.md` |
+| 3 | Config: `[rentals]`, `[network]`, `rented` | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`; new `src/config/rentals.rs`; `yard.example.toml`; `docs/contracts.md` |
+| 4 | The store: machines, their operations, their runs and cost | 2 | New `src/store/machines.rs`, one migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` (last lanes, repos and system) |
+| 5 | `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs`, `src/service/machines/asks.rs`; `docs/design/identities.md` |
+| 6 | Sleep, wake and the deadline, and an asleep host is not down | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`; `docs/design/worker.md` |
+| 7 | The cost count and the limit | 6 | New `src/service/machines/cost.rs`; `src/service/machines/pass.rs`, `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`; `docs/design/worker.md` |
+| 8 | Setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs`, step scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`; `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
+| 9 | A deploy leaves asleep hosts out, and a waking one updates | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`; `docs/design/worker.md` |
+| 10 | The Tailscale adapter | 2, 3 | New `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
+| 11 | The boat.dev adapter | 2, 3 | New `src/ports/rental/boat.rs`; `src/service/mod.rs` |
+| 12 | The console and app show an asleep host, its cost and its limit | 7 | `docs/design/console-api.md` first, which names the files |
+| 13 | Rent one for real: one ticket from claim to merge, a sleep, a wake, a limit reached, a delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
+
+Ticket 7's tests count a first run from the send of `make`, its answer lost. Ticket 11's tests price a `small` and a `large` machine from one rate, take no running time from the service's seconds, and start nothing when the rate is missing.
+
+Adding another service later is ticket 11 again, plus its row in section 6.
+
+## 8. Rejected
+
+- **TLS on the worker's connection, with no private network.** `yardd` would need an address the machine can reach from the internet. A laptop at home has none, and giving it one opens a listener that hands out GitHub tokens to the whole internet. It would also need certificates issued and renewed. worker.md section 1 adds TLS only if the listener leaves the private network, and here it does not.
+- **A tunnel through the service, or a public address for the machine.** Either is a second way in to build and guard, different for each service.
+- **A fresh machine per ticket.** Every ticket would wait for setup, clones and a cold build, and the person would have to sign in to the model tools each time.
+- **Plugins.** A service's code holds a paid key and starts paid machines. It is reviewed and released with yard.
+- **Asking at each wake.** The machine sleeps many times a day, so the person would be asked as often. The limit protects them instead.
+- **The service's own idle rule.** Neither service can see that a ticket is about to need the machine, and one counts from the start and not from the last work.
+- **The join key or token in the setup script or environment.** Services store and show both.
+- **Rotating the token before each sleep** so that it outlasts the sleep. It still fails after a long one, so the fresh token at start would be needed anyway.
+
+## 9. Open
+
+- UNVERIFIED: that boat.dev gives a scoped key the price on every plan (section 6, question 9).
+- OPEN: whether a second person on the same yard could rent. This design has one person, who owns the account, the network and the yes.
+- UNVERIFIED: that a machine on either service can join a tailnet and rejoin (section 6).
+- UNVERIFIED: that a port blocked by the network's rules times out rather than being refused, which the check in setup step 3 relies on.
+- UNVERIFIED: that an OAuth client limited to one tag can remove only devices with that tag. If it can remove others, the question must say so.
+- UNVERIFIED: that a lane of each configured repo builds on the Linux machines these services rent. A ticket that needs a Mac still needs one.
+
+## Where this shows elsewhere
+
+| Where | Change |
+|---|---|
+| `AGENTS.md`, "Owning docs" | A line for this document |
+| spec.md section 4.9 | A lane host may be rented, marked not built |
+| worker.md section 5 | An asleep host is not a host that is gone, marked not built |
+| worker.md section 6b | The reasons `host_waking` and `host_spend`, in tickets 6 and 7 |
+| worker.md section 9a | Asleep hosts are left out of a deploy, in ticket 9 |
+| identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |
+| contracts.md | The two ports and the config tables, in tickets 2 and 3 |
+| INSTALL.md section 9 | A rented host is set up by yard, in ticket 8 |
+| console-api.md, hosts | The asleep state, cost and limit, in ticket 12 |
