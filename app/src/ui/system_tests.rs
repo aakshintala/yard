@@ -590,9 +590,86 @@ fn one_failed_system_read_keeps_the_last_read_without_a_warning() {
     rt.frame(1.0 / 60.0);
     let all = texts(&rt);
     assert!(
-        !all.iter().any(|t| t.starts_with("yardd is not answering since ")),
+        !all.iter()
+            .any(|t| t.starts_with("yardd is not answering since ")),
         "one failed read must not show a warning: {all:?}"
     );
+}
+
+#[test]
+fn system_waits_for_three_failures_and_uses_the_first_failure_time() {
+    static FAILURE_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
+    fn failure_clock() -> i64 {
+        FAILURE_CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", SYSTEM);
+    let mut rt = runtime_on(&fake, kept(KEPT), WIDE, failure_clock);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    let mut rt = opened(rt);
+    fake.fall_silent();
+    for count in 1..=3 {
+        FAILURE_CLOCK.store(
+            NOW + (count - 1) * 60_000,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        rt.update(|st, _| super::system::refresh(st));
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+        let all = texts(&rt);
+        let warning = all
+            .iter()
+            .find(|t| t.starts_with("yardd is not answering since "));
+        if count < 3 {
+            assert!(warning.is_none(), "failure {count}: {all:?}");
+        } else {
+            assert_eq!(
+                warning.map(String::as_str),
+                Some("yardd is not answering since 2 Dec 12:00. Nothing is running.")
+            );
+        }
+    }
+}
+
+#[test]
+fn system_success_resets_consecutive_failures() {
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    fake.fall_silent();
+    for _ in 0..2 {
+        rt.update(|st, _| super::system::refresh(st));
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+    }
+    fake.come_back();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+    fake.fall_silent();
+    for _ in 0..2 {
+        rt.update(|st, _| super::system::refresh(st));
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+        assert!(
+            !texts(&rt)
+                .iter()
+                .any(|t| t.starts_with("yardd is not answering since "))
+        );
+    }
+}
+
+#[test]
+fn system_without_a_read_loads_until_the_third_failure() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home_on(&fake, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::open(st));
+    for count in 1..=3 {
+        if count > 1 {
+            rt.update(|st, _| super::system::refresh(st));
+        }
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+        assert_eq!(has(&rt, "system-error"), count == 3);
+        if count < 3 {
+            assert!(shows(&rt, "Loading"));
+        }
+    }
 }
 
 #[test]
