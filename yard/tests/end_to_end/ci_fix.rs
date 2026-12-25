@@ -678,3 +678,38 @@ fn a_stale_quarantine_entry_goes_to_the_fix_with_no_rerun_and_never_groups() {
         .unwrap();
     assert!(posts.is_empty(), "{posts:?}");
 }
+
+/// A missed mutant is cleared only by a test the branch lacks: with its line
+/// named by `fix_first_pattern`, the failure goes to the fix with no merge of
+/// main, though main moved, and no rerun (t-1770).
+#[test]
+fn a_fix_first_match_goes_to_the_fix_with_no_merge_of_main_or_rerun() {
+    let world = World::new().parking_ci();
+    let ticket = ci_failed_after_main_moved(&world);
+    let mutant = "src/a.rs:12:5: replace f with ()";
+    world
+        .github
+        .add_failed_log(&sha("c1"), "ci", &format!("MISSED   {mutant}\n"));
+
+    world.run_with(ticket, |repo| {
+        // A table that does not load leaves the repo as it was, so the
+        // assertions below say what the conductor does with the log.
+        if let Ok(mut keyed) = toml::from_str::<yard::config::Repo>(
+            "base_branch = \"main\"\ncheck = \"false\"\n\
+             fix_first_pattern = '^MISSED +(.+)$'\n",
+        ) {
+            keyed.pipeline = repo.pipeline.clone();
+            *repo = keyed;
+        }
+    });
+
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"wait_ci.merged_main_before_rerun".to_string()),
+        "{record:?}"
+    );
+    assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
+    let fixes = fixes(&world);
+    assert_eq!(fixes.len(), 1, "{record:?}");
+    assert!(fixes[0].brief.contains(mutant), "{}", fixes[0].brief);
+}

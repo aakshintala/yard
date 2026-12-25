@@ -774,6 +774,11 @@ impl Config {
                         serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                     })?;
             }
+            if let Some(patterns) = &repo.fix_first_pattern {
+                patterns.compile_for("fix_first_pattern").map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
             if let Some(pattern) = &repo.running_test_pattern {
                 crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
                     .map_err(|error| {

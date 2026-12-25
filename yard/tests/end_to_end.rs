@@ -46,6 +46,8 @@ mod fix_again;
 mod fix_cancel;
 #[path = "end_to_end/fix_ci.rs"]
 mod fix_ci;
+#[path = "end_to_end/fix_first.rs"]
+mod fix_first;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
 #[path = "end_to_end/group.rs"]

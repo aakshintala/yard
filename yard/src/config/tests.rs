@@ -1226,6 +1226,15 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
     let config = Config::parse(&set, Path::new("")).unwrap();
     let patterns = config.repos["example/widgets"].passed_test_pattern.clone();
     assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+    // So is `fix_first_pattern` (t-1770).
+    for bad in [
+        "fix_first_pattern = '('",
+        "fix_first_pattern = 'MISSED .*'",
+        "fix_first_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("fix_first_pattern"), "{error}");
+    }
     for bad in [
         "running_test_pattern = '('",
         "running_test_pattern = 'running .*'",
@@ -1274,6 +1283,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         check_env: None,
         failed_test_pattern: None,
         passed_test_pattern: None,
+        fix_first_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],

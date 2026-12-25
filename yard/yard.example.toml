@@ -69,6 +69,11 @@ check_tests = "cargo test -- --exact"
 # `test <name> ... ok`; a runner that prints another line (nextest's) must set
 # it, or its reruns never pass a test.
 # passed_test_pattern = 'PASS \[.*\] \S+ (.+)'
+# The CI log lines only a change to the branch can clear, such as a missed
+# mutant's, written as `failed_test_pattern` is: the group names the failure.
+# A failed check whose log has one goes to the fix with no merge of main and
+# no CI rerun. Unset, none does.
+# fix_first_pattern = '^MISSED +(.+)$'
 # Yard's own repo: libtest, then console/check.sh's app.test.js and
 # browser.test.js lines.
 #   failed_test_pattern = [
