@@ -512,7 +512,13 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     let (x, y) = (x + 60.0, y + (h / 2.0).min(20.0));
     rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
     for i in 1..=15 {
-        rt.touch(1, rune::TouchPhase::Moved, x + 20.0 * i as f32, y, 0.02 * i as f64);
+        rt.touch(
+            1,
+            rune::TouchPhase::Moved,
+            x + 20.0 * i as f32,
+            y,
+            0.02 * i as f64,
+        );
         rt.frame(1.0 / 60.0);
     }
     rt.touch(1, rune::TouchPhase::Ended, x + 300.0, y, 0.3);

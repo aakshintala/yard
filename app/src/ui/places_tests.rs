@@ -78,7 +78,11 @@ fn thread_ready(id: u64) -> impl Fn(&State) -> bool {
 /// Opens the first thread the channel on screen lists, and waits for its read.
 fn open_first(rt: &mut Runtime<State>) -> u64 {
     let id = first_row(rt);
-    let key = if has(rt, &format!("replies-{id}")) { format!("replies-{id}") } else { format!("acts-entry-{id}-reply") };
+    let key = if has(rt, &format!("replies-{id}")) {
+        format!("replies-{id}")
+    } else {
+        format!("acts-entry-{id}-reply")
+    };
     tap(rt, &key);
     rt.frame(1.0 / 60.0);
     until(rt, thread_ready(id));
