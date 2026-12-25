@@ -74,12 +74,15 @@ impl Conductor<'_> {
         // pick: a stop another lane recorded since the last one bars its
         // entry now.
         let (host, step_node) = (self.exec_host(spec.kind, None)?, self.stop_node(spec)?);
+        // The job a build that gave up moved to takes the list's next entry
+        // in a new session.
+        let moved = self.follows_gave_up(spec, job.id)?;
         let spec = &JobSpec {
             not_harness: ticket.not_harness.clone(),
             lane: LaneJob {
                 session_model: session
                     .as_ref()
-                    .filter(|session| session.job.is_some())
+                    .filter(|session| session.job.is_some() && !moved)
                     .and_then(|session| session.model.clone()),
                 ..spec.lane.clone()
             },
@@ -184,6 +187,11 @@ impl Conductor<'_> {
             (Some(_), LanePlan::Fresh(_)) => LanePlan::Fresh(Some("context")),
             (Some(_), _) => LanePlan::New(Some("context")),
             (None, plan) => plan,
+        };
+        let plan = match plan {
+            LanePlan::Fresh(why) => LanePlan::Fresh(why),
+            _ if moved => LanePlan::New(Some("gave_up")),
+            plan => plan,
         };
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another

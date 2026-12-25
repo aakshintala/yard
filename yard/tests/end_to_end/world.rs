@@ -253,6 +253,7 @@ impl World {
                 name != "placed"
                     && name != "job.started"
                     && name != "build.baseline"
+                    && name != "build.start_state"
                     && !name.starts_with("ci.queued_")
             })
             // A wip save follows every job; `wip_saves` reads them.
