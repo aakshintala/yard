@@ -460,30 +460,7 @@ impl Store {
     /// columns. A role sees `journal` as the view it reads it through.
     pub fn query_schema(&self) -> Result<Vec<QueryTable>, StoreError> {
         let reader = self.lookup_reader("query")?;
-        let mut tables = Vec::new();
-        for table in QUERY_TABLES {
-            let mut statement = self
-                .conn
-                .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
-            let columns: Vec<String> = statement
-                .query_map([table], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            if columns.is_empty() {
-                continue;
-            }
-            let name = match (
-                GUARDED.iter().find(|(guarded, _)| guarded == table),
-                &reader,
-            ) {
-                (Some((_, view)), Some(_)) => view,
-                _ => table,
-            };
-            tables.push(QueryTable {
-                name: name.to_string(),
-                columns,
-            });
-        }
-        Ok(tables)
+        schema_on(&self.conn, reader.as_deref())
     }
 
     /// Run `sql`, one `SELECT`, on a read-only connection of its own under
@@ -511,11 +488,10 @@ impl Store {
             .filter(|path| !path.is_empty())
             .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))?
             .to_string();
-        let tables = self.query_schema()?;
         let (send, receive) = std::sync::mpsc::channel();
         let (own_reader, own_sql) = (reader.clone(), sql.to_string());
         std::thread::spawn(move || {
-            let _ = send.send(run_query(&path, own_reader, &own_sql, time, &tables));
+            let _ = send.send(run_query(&path, own_reader, &own_sql, time));
         });
         let result = match receive.recv_timeout(time) {
             Ok(result) => result,
@@ -557,14 +533,35 @@ fn starts_a_select(sql: &str) -> bool {
     word.eq_ignore_ascii_case("select") || word.eq_ignore_ascii_case("with")
 }
 
+/// [`Store::query_schema`] as `reader` sees it, read on `conn`.
+fn schema_on(conn: &Connection, reader: Option<&str>) -> Result<Vec<QueryTable>, StoreError> {
+    let mut tables = Vec::new();
+    for table in QUERY_TABLES {
+        let mut statement = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+        let columns: Vec<String> = statement
+            .query_map([table], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if columns.is_empty() {
+            continue;
+        }
+        let name = match (GUARDED.iter().find(|(guarded, _)| guarded == table), reader) {
+            (Some((_, view)), Some(_)) => view,
+            _ => table,
+        };
+        tables.push(QueryTable {
+            name: name.to_string(),
+            columns,
+        });
+    }
+    Ok(tables)
+}
+
 /// Run `sql` on a read-only connection of its own under the authorizer.
-/// `tables` is the caller's `--schema`, for the names an error gives.
 fn run_query(
     path: &str,
     reader: Option<String>,
     sql: &str,
     time: Duration,
-    tables: &[QueryTable],
 ) -> Result<QueryRows, StoreError> {
     {
         let started = Instant::now();
@@ -574,6 +571,9 @@ fn run_query(
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(time)?;
+        // The caller's `--schema`, for the names an error gives: read here,
+        // so its wait is inside the deadline, and before the views below.
+        let tables = schema_on(&conn, reader.as_deref())?;
         // The view is defined before the authorizer is set, in the
         // connection's own temporary schema; the store's file is not
         // written. A role's view holds its own lines, the owner's every line.
@@ -657,7 +657,7 @@ fn run_query(
                 .take();
             match (why, &error) {
                 (Some(why), _) if why.ends_with(NOT_LISTED) => {
-                    StoreError::Lookup(format!("refused: {why}\n{}", table_list(tables)))
+                    StoreError::Lookup(format!("refused: {why}\n{}", table_list(&tables)))
                 }
                 (Some(why), _) => StoreError::Lookup(format!("refused: {why}")),
                 (None, rusqlite::Error::MultipleStatement) => StoreError::Lookup(
@@ -668,7 +668,7 @@ fn run_query(
                 {
                     StoreError::Lookup(stopped(time))
                 }
-                (None, _) => StoreError::Lookup(match real_names(&error, sql, tables) {
+                (None, _) => StoreError::Lookup(match real_names(&error, sql, &tables) {
                     Some(names) => format!("the query failed: {error}\n{names}"),
                     None => format!("the query failed: {error}"),
                 }),
@@ -879,6 +879,25 @@ mod tests {
             let found = store.search("zebra", &SearchFilter::default()).unwrap();
             assert_eq!(found.len(), hits, "{caller}");
         }
+    }
+
+    #[test]
+    fn a_query_waits_on_the_store_connection_for_nothing_outside_its_deadline() {
+        let (mut store, _files) = on_disk("schema-deadline");
+        let stall = Duration::from_secs(2);
+        // A store connection that is slow to answer, as one waiting on a
+        // lock is: whatever `query_within` reads on it is outside `time`.
+        store
+            .conn
+            .authorizer(Some(move |_: AuthContext<'_>| {
+                std::thread::sleep(stall);
+                Authorization::Allow
+            }))
+            .unwrap();
+        let started = Instant::now();
+        let result = store.query_within("SELECT 1", Duration::from_secs(1));
+        assert!(started.elapsed() < stall, "{:?}", started.elapsed());
+        assert_eq!(result.unwrap().rows.len(), 1);
     }
 
     #[test]
