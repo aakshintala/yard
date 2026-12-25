@@ -27,7 +27,9 @@ pub mod thumb;
 use crate::ui::Fit as _;
 use crate::ui::post_actions::At;
 use remove::Removing;
-use super::icons::{RETRY, SHARE, glyph};
+use super::icons::{RETRY, glyph};
+#[cfg(not(target_os = "linux"))]
+use super::icons::SHARE;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -39,6 +41,8 @@ use rune::{
     KeyEvent, PointerPress, Spring, SurfaceFit, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, Stage, StageZoom};
+#[cfg(target_os = "linux")]
+use rune_kit::{Button, ButtonVariant};
 
 use super::{Device, Screen, State, attach, mark};
 use crate::client::files::{self, File};
@@ -625,16 +629,23 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     // original bytes are the read's own, so nothing is read again to share them.
     if !failed {
         let (origin, id, name, face) = (i.origin.clone(), i.id, i.name.clone(), i.face.clone());
-        bar = bar.child(
-            glyph(&SHARE, "Share")
-                .disabled(pixels.is_none())
-                .on_press(move |st: &mut State, tx: &mut Tx| match &face {
-                    Some(face) => share::press_face(st, &origin, face, &name, tx),
-                    None => share::press(st, &origin, id, &name, tx),
-                })
-                .build(k)
-                .key("image-share"),
-        );
+        let press = move |st: &mut State, tx: &mut Tx| match &face {
+            Some(face) => share::press_face(st, &origin, face, &name, tx),
+            None => share::press(st, &origin, id, &name, tx),
+        };
+        #[cfg(target_os = "linux")]
+        let button = Button::new("Save a copy…")
+            .variant(ButtonVariant::Ghost)
+            .disabled(pixels.is_none())
+            .on_press(press)
+            .build(k)
+            .min_h(44.0);
+        #[cfg(not(target_os = "linux"))]
+        let button = glyph(&SHARE, "Share")
+            .disabled(pixels.is_none())
+            .on_press(press)
+            .build(k);
+        bar = bar.child(button.key("image-share"));
     }
     // The stage is what the stack leaves under the bar: under 900 points the bottom bar keeps its
     // room clear (`bar::CLEAR`) on this screen too, so the picture fits that height at every text
@@ -846,7 +857,7 @@ fn file_row(origin: &str, at: At, f: &File, k: &Kit) -> El {
             if file.reads_in_app() {
                 super::text_file::open(st, origin.clone(), &file);
             } else {
-                crate::platform::open_url(tx, &url);
+                crate::platform::open_url(st, tx, &url);
             }
         })
         .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {

@@ -1,7 +1,8 @@
 //! Calls to Apple APIs (app.md, Where the code lives). The rest of the app is plain Rust.
 //!
 //! Here and under `src/platform/`: the one-image picker and the files picker (Rune's photo library
-//! and Files picker on iPhone, Rune's open panel on the Mac), opening a page in the browser, the
+//! and Files picker on iPhone, Rune's open panel on the Mac and desktop file picker on Linux),
+//! opening a page in the browser, the
 //! Mac's character palette (`mac.rs`), and the passkey prompts, signing and making one
 //! (`passkey.rs`). Tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`).
 //! Notifications and the push address are `notify.rs`; the notification key's private half in the
@@ -235,7 +236,17 @@ pub fn pick_files<S: 'static>(
             let picked = match answer {
                 Ok(Some(paths)) => read_all(&paths, most),
                 Ok(None) => Ok(Vec::new()),
-                Err(e) => Err(e.0),
+                Err(e) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let _ = e;
+                        Err("Couldn't open the file picker.".into())
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        Err(e.0)
+                    }
+                }
             };
             done(s, picked, tx);
         });
@@ -284,8 +295,25 @@ pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
 }
 
 /// Opens `url` in the system's browser. A test reads the request instead.
-pub fn open_url(tx: &mut Tx, url: &str) {
-    let _ = tx.open_url(url);
+pub fn open_url(st: &mut crate::ui::State, tx: &mut Tx, url: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        if tx
+            .open_url_then(url, |st: &mut crate::ui::State, result, tx| {
+                if result.is_err() {
+                    crate::ui::attach::notice(st, "Couldn't open the link.", tx);
+                }
+            })
+            .is_err()
+        {
+            crate::ui::attach::notice(st, "Couldn't open the link.", tx);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = st;
+        let _ = tx.open_url(url);
+    }
 }
 
 /// A picture's bytes from the open panel, unless it is over [`MOST`].

@@ -114,7 +114,7 @@ pub fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
         .child(
             Button::new("Open in browser")
                 .variant(ButtonVariant::Ghost)
-                .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+                .on_press(move |st: &mut State, tx: &mut Tx| crate::platform::open_url(st, tx, &url))
                 .build(k)
                 .key("file-browser"),
         );
