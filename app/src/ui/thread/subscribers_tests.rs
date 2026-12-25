@@ -186,3 +186,148 @@ fn under_900_points_the_threads_own_menu_starts_with_the_subscribers_and_a_rows_
         assert!(!has(&rt, "thread-subscriber-0"), "actions only");
     }
 }
+
+/// Thread 10 with its list of subscribers open, where `design` has retired.
+fn listed(size: (f32, f32)) -> Runtime<State> {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    let direct = nav["direct"].as_array_mut().unwrap();
+    direct.retain(|row| row["role"] != "design");
+    nav["roles"].as_object_mut().unwrap().remove("design");
+    nav["retired"] = json!({"design": {"name": null, "picture": null,
+        "mark": {"glyph": "key", "colour": "green"}}});
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = opened(&fake, size, 10);
+    let wide = has(&rt, "thread-subscribers");
+    tap(&mut rt, if wide { "thread-subscribers" } else { "thread-more" });
+    settle(&mut rt);
+    rt
+}
+
+const SIZES: [(f32, f32); 3] = [WIDE, (800.0, 720.0), PHONE];
+
+fn line(rt: &Runtime<State>, i: usize) -> rune::ElementInfo {
+    let key = format!("thread-subscriber-{i}");
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+        .unwrap_or_else(|| panic!("no {key}"))
+}
+
+/// The role whose sheet is on top.
+fn sheet(rt: &mut Runtime<State>) -> Option<String> {
+    crate::ui_tests::read(rt, |st| match st.top() {
+        crate::ui::Screen::Sheet(s) => Some(s.role.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_roles_line_is_a_button_and_yours_and_a_retired_roles_are_plain_text() {
+    for size in SIZES {
+        let mut rt = listed(size);
+        let list = [0, 1, 2, 3, 4, 5].map(|i| line(&rt, i));
+        for (i, who) in ALL.iter().enumerate() {
+            let button = !["owner", "design"].contains(who);
+            let e = &list[i];
+            assert_eq!(e.role == "button", button, "{size:?} {who}: {}", e.role);
+            assert_eq!(e.focusable, button, "{size:?} {who}");
+            if button {
+                assert_eq!(e.accessible_name, Some(name(who)), "{size:?}");
+                assert_eq!(e.rect[2], list[0].rect[2], "the whole row");
+                assert!(size != PHONE || e.rect[3] >= 44.0, "{who}: {:?}", e.rect);
+            }
+        }
+        for i in [0, 2] {
+            tap(&mut rt, &format!("thread-subscriber-{i}"));
+            settle(&mut rt);
+            assert_eq!(sheet(&mut rt), None, "{size:?}: a press does nothing");
+            assert!(has(&rt, "thread-subscriber-0"), "the list stays");
+        }
+    }
+}
+
+#[test]
+fn a_press_on_a_lines_picture_opens_the_sheet_as_the_line_does() {
+    for size in SIZES {
+        let mut rt = listed(size);
+        let row = line(&rt, 1).rect;
+        let [x, y, w, h] = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref() == Some("mark-surveyor")
+                    && e.rect[1] >= row[1]
+                    && e.rect[1] < row[1] + row[3]
+                    && e.rect[0] >= row[0]
+                    && e.rect[0] < row[0] + row[2]
+            })
+            .expect("the line's picture")
+            .rect;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(&mut rt);
+        assert_eq!(sheet(&mut rt).as_deref(), Some("surveyor"), "{size:?}");
+        assert!(!has(&rt, "thread-subscriber-0"), "{size:?}: the list closed");
+    }
+}
+
+/// The colour drawn near the right end of line `i`, past its name.
+fn ground(rt: &mut Runtime<State>, width: f32, i: usize) -> [u8; 4] {
+    let [x, y, w, h] = line(rt, i).rect;
+    let (x, y) = ((x + w - 12.0) as u32, (y + h / 2.0) as u32);
+    let (across, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("its pixels");
+    let scale = across as f32 / width;
+    let at = (((y as f32 * scale) as u32 * across + (x as f32 * scale) as u32) * 4) as usize;
+    [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+}
+
+#[test]
+fn a_roles_line_takes_hover_and_the_keyboard_and_return_presses_it() {
+    for size in [WIDE, (800.0, 720.0)] {
+        let mut rt = listed(size);
+        for (i, lit) in [(0, false), (1, true), (2, false), (4, true)] {
+            rt.pointer_move(1.0, 1.0);
+            settle(&mut rt);
+            let rest = ground(&mut rt, size.0, i);
+            let [x, y, w, h] = line(&rt, i).rect;
+            rt.pointer_move(x + w - 12.0, y + h / 2.0);
+            settle(&mut rt);
+            assert_eq!(ground(&mut rt, size.0, i) != rest, lit, "{size:?}: line {i}");
+        }
+        // The list again, opened from the keyboard.
+        let mut rt = listed(size);
+        rt.pointer_move(1.0, 1.0);
+        crate::ui_tests::press(&mut rt, rune::Key::Escape);
+        settle(&mut rt);
+        assert!(!has(&rt, "thread-subscriber-0"), "{size:?}: Escape closes it");
+        // A menu's rows go by the arrows.
+        let (control, next) = match size == WIDE {
+            true => ("thread-subscribers", rune::Key::Tab),
+            false => ("thread-more", rune::Key::Down),
+        };
+        rt.update(|_, tx| tx.focus(control, true));
+        settle(&mut rt);
+        crate::ui_tests::press(&mut rt, rune::Key::Text(" ".into()));
+        settle(&mut rt);
+        let mut reached = Vec::new();
+        for _ in 0..40 {
+            if let Some(i) = (0..ALL.len()).find(|i| line(&rt, *i).focused) {
+                reached.push(i);
+            }
+            if reached.last() == Some(&4) {
+                break;
+            }
+            crate::ui_tests::press(&mut rt, next.clone());
+        }
+        assert_eq!(reached, [1, 3, 4], "{size:?}: the keyboard passes over the plain lines");
+        crate::ui_tests::press(&mut rt, rune::Key::Enter);
+        settle(&mut rt);
+        assert_eq!(sheet(&mut rt).as_deref(), Some("flywheel"), "{size:?}");
+        assert!(!has(&rt, "thread-subscriber-0"), "{size:?}: the list closed");
+    }
+}
