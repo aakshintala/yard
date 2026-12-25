@@ -2249,7 +2249,7 @@ fn answer_needs_the_questions_park_last() {
     let park = Event::Parked(ParkReport {
         step: Step::Questions,
         reason: ParkReason::Questions,
-        seen: "questions no doc answers, for surveyor: Fade or cut?".to_string(),
+        seen: "questions no doc answers: Fade or cut?".to_string(),
         logs: Vec::new(),
     });
     let (name, payload) = park.to_row().unwrap();

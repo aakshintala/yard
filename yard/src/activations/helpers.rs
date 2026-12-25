@@ -446,6 +446,7 @@ fn launch_with_token(
         }),
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let handle = match jobs.start(&helper.key, &spec) {
         Ok(handle) => handle,

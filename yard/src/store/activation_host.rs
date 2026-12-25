@@ -82,8 +82,6 @@ impl Store {
             key: Some(KEY.to_string()),
         };
         // Direct to the owner: routing this through a role would start the loop again.
-        self.keep_hosts.set(true);
-        let _reset = super::conditions::ResetFlag(&self.keep_hosts);
         self.write_card(PostKind::Alert, super::posts::OWNER, None, None, &card)?;
         Ok(())
     }
@@ -176,7 +174,7 @@ mod tests {
                         "flywheel",
                         vec![],
                         "failed",
-                        "surveyor",
+                        Some("surveyor"),
                         &Default::default(),
                     ),
                     ticket: None,

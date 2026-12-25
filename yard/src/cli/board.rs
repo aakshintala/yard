@@ -347,6 +347,12 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         let id = id.ok_or_else(|| CliError::Usage("--history needs --id".into()))?;
         return super::post_edits::history(store, id);
     }
+    // The socket skips clap's conflicts, so the refusal is repeated here.
+    if *decisions && topic.is_some() && after.is_some() {
+        return Err(CliError::Usage(
+            "--after with --topic and --decisions: --decisions takes no --after".into(),
+        ));
+    }
     match (id, topic, for_name) {
         (None, None, name) if let Some(slug) = work => {
             let mut topics = store.open_topics_in(slug)?;
@@ -460,12 +466,28 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                 .chain(&topic.replies)
                 .map(|post| post.id)
                 .collect();
-            store.pick_up_as_caller(&ids)?;
             let newest = ids.iter().copied().max().unwrap_or(topic.root.id);
-            let text = format!("{}\nseen: {newest}", topic_lines(&topic));
+            // `--after` shows only the posts above it; 0 is the whole thread.
+            // The posts shown are the ones picked up and given their files.
+            let above = after.unwrap_or(0);
+            let shown: Vec<i64> = ids.iter().copied().filter(|&id| id > above).collect();
+            store.pick_up_as_caller(&shown)?;
+            let text = format!("{}\nseen: {newest}", topic_lines(&topic, above));
             let mut value = serde_json::to_value(&topic)?;
+            if after.is_some() {
+                if topic.root.id <= above {
+                    value["root"] = Value::Null;
+                }
+                value["replies"] = serde_json::to_value(
+                    topic
+                        .replies
+                        .iter()
+                        .filter(|post| post.id > above)
+                        .collect::<Vec<_>>(),
+                )?;
+            }
             value["seen"] = json!(newest);
-            file::with_files(store, Output::new(value, text)?, &ids)
+            file::with_files(store, Output::new(value, text)?, &shown)
         }
         (None, None, Some(name)) if *decisions => store.atomically(|| {
             let answers = store.owner_answers(name)?;
@@ -955,8 +977,9 @@ pub(super) fn post_line(post: &Post) -> String {
 
 /// A topic as `yard read --topic` prints it: `topic`, the root's id,
 /// `open` or `closed` and its subscribers (`-` with none); then each post
-/// in the `read` format.
-pub(super) fn topic_lines(topic: &Topic) -> String {
+/// in the `read` format. Only the posts with an id above `above` (`--after`;
+/// 0 for all) are printed.
+pub(super) fn topic_lines(topic: &Topic, above: i64) -> String {
     let state = match topic.open {
         true => "open",
         false => "closed",
@@ -966,6 +989,7 @@ pub(super) fn topic_lines(topic: &Topic) -> String {
     lines.extend(
         std::iter::once(&topic.root)
             .chain(&topic.replies)
+            .filter(|post| post.id > above)
             .map(post_line),
     );
     lines.join("\n")
