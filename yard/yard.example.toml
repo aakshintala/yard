@@ -756,6 +756,8 @@ every_hours = 4
 # owner_after_minutes = 60
 # quota = "flywheel"
 # fit = "switchyard"
+# Who is told when yardd's own memory or CPU stays over its limit; unset, `host`'s.
+# yardd = "switchyard"
 # github = ["switchyard", "flywheel"]
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
 # open PR with no event for 45 minutes, a ticket churning, a host's lanes idle

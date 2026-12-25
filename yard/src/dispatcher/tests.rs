@@ -25,6 +25,7 @@ mod mark_refusals;
 mod open_prs;
 mod output_retention;
 mod outside_main;
+mod own_samples;
 mod panics;
 mod quarantine_read;
 mod quota;
