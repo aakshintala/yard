@@ -597,6 +597,79 @@ fn one_failed_system_read_keeps_the_last_read_without_a_warning() {
 }
 
 #[test]
+fn system_retries_at_one_and_two_seconds_then_on_the_page_schedule() {
+    fn system_requests(fake: &Fake) -> usize {
+        fake.asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/system"))
+            .count()
+    }
+    fn land(rt: &mut Runtime<State>) {
+        let start = std::time::Instant::now();
+        loop {
+            rt.frame(1.0 / 60.0);
+            if read(rt, |st| find_ref(st).is_some_and(|s| !s.busy())) {
+                return;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "System read did not land"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    // Only System fails: Home's polling must keep its ordinary ten-second schedule.
+    fake.serve("/api/system", "not JSON");
+    let initial = system_requests(&fake);
+    rt.update(|st, _| {
+        st.due = Some(st.clock + 10.0);
+        super::system::refresh(st);
+    });
+    land(&mut rt);
+    assert_eq!(system_requests(&fake), initial + 1);
+    for (delay, expected) in [(1.0, initial + 2), (2.0, initial + 3)] {
+        let remaining = read(&mut rt, |st| find_ref(st).unwrap().retry_due().unwrap() - st.clock);
+        assert!(
+            (delay - 0.04..=delay).contains(&remaining),
+            "{delay}s retry has {remaining}s remaining"
+        );
+        rt.frame(remaining - 0.001);
+        assert_eq!(
+            system_requests(&fake),
+            expected - 1,
+            "before {delay}s retry"
+        );
+        assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy())));
+        rt.frame(0.002);
+        assert!(
+            read(&mut rt, |st| find_ref(st).is_some_and(|s| s.busy())),
+            "retry at {delay}s"
+        );
+        land(&mut rt);
+        assert_eq!(system_requests(&fake), expected);
+    }
+    assert!(read(&mut rt, |st| find_ref(st)
+        .is_some_and(|s| s.failed_at.is_some())));
+    let remaining = read(&mut rt, |st| st.due.unwrap() - st.clock);
+    assert!(remaining > 0.001);
+    rt.frame(remaining - 0.001);
+    assert_eq!(
+        system_requests(&fake),
+        initial + 3,
+        "before the ten-second tick"
+    );
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy())));
+    rt.frame(0.002);
+    assert!(
+        read(&mut rt, |st| find_ref(st).is_some_and(|s| s.busy())),
+        "the ten-second tick"
+    );
+    land(&mut rt);
+    assert_eq!(system_requests(&fake), initial + 4);
+}
+
+#[test]
 fn system_waits_for_three_failures_and_uses_the_first_failure_time() {
     static FAILURE_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
     fn failure_clock() -> i64 {

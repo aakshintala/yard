@@ -104,6 +104,12 @@ impl System {
         self.reading
     }
 
+    /// The retry deadline, for checking polling against the frame clock.
+    #[cfg(test)]
+    pub(super) fn retry_due(&self) -> Option<f64> {
+        self.retry_due
+    }
+
     /// The newest read of the rounds report has landed, whole or failed, when there is one to
     /// wait for.
     #[cfg(test)]
