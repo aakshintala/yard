@@ -1395,6 +1395,14 @@ impl Config {
     /// exactly one harness, and every harness is one yard can drive.
     fn check_harnesses(&self) -> Result<(), String> {
         for name in self.harness.keys() {
+            // Cursor's program is now Grok Build: say what took its place.
+            if name == "cursor" {
+                return Err(
+                    "[harness.cursor]: yard has no driver for harness \"cursor\": \
+                            use \"grok\" (Grok Build, the program `grok`)"
+                        .to_string(),
+                );
+            }
             if harness::Driver::named(name).is_none() {
                 return Err(format!(
                     "[harness.{name}]: yard has no driver for harness {name:?} (it drives {})",
