@@ -582,6 +582,20 @@ fn work_switches_between_running_parked_and_waiting() {
 }
 
 #[test]
+fn one_failed_system_read_keeps_the_last_read_without_a_warning() {
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+    rt.frame(1.0 / 60.0);
+    let all = texts(&rt);
+    assert!(
+        !all.iter().any(|t| t.starts_with("yardd is not answering since ")),
+        "one failed read must not show a warning: {all:?}"
+    );
+}
+
+#[test]
 fn a_read_that_fails_keeps_the_last_and_draws_yardd_not_answering() {
     let (fake, mut rt) = system(SYSTEM, WIDE);
     fake.fall_silent();
