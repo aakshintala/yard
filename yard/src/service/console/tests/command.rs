@@ -10,7 +10,7 @@ use crate::service::server::{Request as Command, Response, Server};
 use crate::store::NewToken;
 use crate::testing::wait::wait_until;
 
-const LANE: &str = "yard_lane_testtokenforthenetworkapi";
+pub(super) const LANE: &str = "yard_lane_testtokenforthenetworkapi";
 const WORKER: &str = "yard_worker_testtokenforthenetworkapi";
 const ROLE: &str = "yard_role_testtokenforthenetworkapi";
 
@@ -76,13 +76,13 @@ fn host_leaves(world: &World) {
     }
 }
 
-fn tokens(world: &World) {
+pub(super) fn tokens(world: &World) {
     issue(world, "lane:t-1", LANE, None);
     issue(world, "worker:lane-host", WORKER, None);
     issue(world, "role:surveyor", ROLE, Some(actor::own_uid() + 1));
 }
 
-fn url(world: &World) -> String {
+pub(super) fn url(world: &World) -> String {
     format!("http://{}", world.addr)
 }
 
@@ -113,7 +113,7 @@ fn by_http(world: &World, argv: &[&str], token: &str) -> Response {
     }
 }
 
-fn command(argv: &[&str]) -> Command {
+pub(super) fn command(argv: &[&str]) -> Command {
     let args = ["yard", "--config", "unused.toml"].iter().chain(argv);
     let cli = Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{argv:?}: {error}"));
     crate::cli::request(&cli.command).unwrap()
@@ -1166,7 +1166,7 @@ fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer()
         client.write_all(request.as_bytes()).unwrap();
         let mut client = (!leaves).then_some(client);
         let names = Names::new(world.addr, None, None);
-        console.connection(&stream, &names, &AtomicUsize::new(0), &mut Slot(None));
+        console.connection(&stream, &names);
         drop(stream);
         if let Some(client) = &mut client {
             let mut answer = String::new();
@@ -1381,18 +1381,20 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
         wait_body.len()
     );
     let mut clients = Vec::new();
-    for _ in 0..crate::service::console::MAX_WAITS {
+    for _ in 0..MAX_WAITS {
         let mut client = TcpStream::connect(world.addr).unwrap();
         client.write_all(wait.as_bytes()).unwrap();
         clients.push(client);
     }
     wait_until("every wait to begin", || {
-        world.shared.waits.load(Ordering::SeqCst) == crate::service::console::MAX_WAITS
+        world.shared.waits.load(Ordering::SeqCst) == MAX_WAITS
     });
     // One more command is refused at once, not queued behind the others.
     let over = send(world.addr, wait.as_bytes());
     assert_eq!(status(&over), "503", "{over}");
     assert!(body(&over).contains("retry"), "{over}");
+    let logged = "yardd: dropped 127.0.0.1: 8 waits are open: answered 503";
+    assert!(world.shared.drops.lines().iter().any(|l| l == logged));
     // The console, and a command that does not wait, still answer.
     assert_eq!(status(&owner_get(&world, "/api/system")), "200");
     let status_cmd = serde_json::to_string(&command(&["ticket", "list"])).unwrap();
@@ -1406,4 +1408,111 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     );
     assert_eq!(status(&quick), "200", "{quick}");
     drop(clients);
+}
+
+/// A world whose only build slot is taken, and `MAX_COMMANDS` lanes' takes
+/// that wait for it: every place a command can have.
+fn crowd_of_takes(name: &str) -> (World, Vec<TcpStream>) {
+    use std::io::Write as _;
+    let world = world_from(
+        name,
+        Duration::from_secs(30),
+        None,
+        None,
+        &crate::config::testing::text("yard.db"),
+    );
+    tokens(&world);
+    let host = world.config.service.host.clone();
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    let run = world.store.start_run(id, &host).unwrap();
+    let job = world
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap()
+        .key;
+    world.shared.slots(&host).set_cap(1);
+    let take = |run: &str| {
+        let request = Command {
+            command: crate::cli::Command::Build(crate::cli::BuildCommand::Slot {
+                command: crate::cli::SlotCommand::Take {
+                    job: job.clone(),
+                    wait_ms: None,
+                    run: Some(run.to_string()),
+                },
+            }),
+            stdin: String::new(),
+            token: None,
+        };
+        let body = serde_json::to_string(&request).unwrap();
+        format!(
+            "POST {COMMAND} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {LANE}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            world.addr,
+            body.len()
+        )
+    };
+    // One lane holds the only slot.
+    let first = send(world.addr, take("1").as_bytes());
+    assert!(first.contains("key"), "{first}");
+    let waiting: Vec<TcpStream> = (0..MAX_COMMANDS)
+        .map(|n| {
+            let mut client = TcpStream::connect(world.addr).unwrap();
+            client
+                .write_all(take(&format!("{}", n + 2)).as_bytes())
+                .unwrap();
+            client
+        })
+        .collect();
+    wait_until("every take to hold its place", || {
+        world.shared.places.commands.open() == MAX_COMMANDS
+    });
+    (world, waiting)
+}
+
+/// None of the takes was answered: each still holds its connection.
+fn still_waiting(waiting: &[TcpStream]) {
+    for client in waiting {
+        client.set_nonblocking(true).unwrap();
+        let peeked = client.peek(&mut [0; 1]);
+        assert!(peeked.is_err(), "a take was answered: {peeked:?}");
+    }
+}
+
+/// t-1848: lanes waiting for a build slot leave the app's reads answered.
+#[test]
+fn slot_takes_that_wait_leave_the_app_its_connections() {
+    let (world, waiting) = crowd_of_takes("command-take-crowd");
+    let read = owner_get(&world, "/api/nav");
+    still_waiting(&waiting);
+    assert_eq!(status(&read), "200", "{read}");
+}
+
+/// A command over the cap gets a 503 with no body, which the client takes
+/// as no answer of yardd's, so a lane asks again; it runs once there is room.
+#[test]
+fn a_command_over_the_cap_is_told_to_ask_again() {
+    let (world, waiting) = crowd_of_takes("command-over-cap");
+    let mut request = command(&["ticket", "list"]);
+    let list = serde_json::to_string(&request).unwrap();
+    let head = format!(
+        "Host: {}\r\nAuthorization: Bearer {LANE}\r\nContent-Type: application/json\r\n",
+        world.addr
+    );
+    let over = post(&world, &head, &list);
+    assert_eq!(status(&over), "503", "{over}");
+    assert_eq!(header(&over, "retry-after"), Some("1"), "{over}");
+    assert_eq!(body(&over), "", "{over}");
+    request.token = Some(LANE.to_string());
+    let asked = crate::service::server::ask_url(&url(&world), &request);
+    assert!(matches!(asked, Err(CliError::Unreachable(_))), "{asked:?}");
+    still_waiting(&waiting);
+    let logged = "yardd: dropped 127.0.0.1: 64 commands are open: answered 503";
+    assert!(world.shared.drops.lines().iter().any(|l| l == logged));
+
+    drop(waiting);
+    wait_until("the takes to end with their clients", || {
+        world.shared.places.commands.open() == 0
+    });
+    let asked = crate::service::server::ask_url(&url(&world), &request);
+    assert!(asked.is_ok(), "{asked:?}");
 }

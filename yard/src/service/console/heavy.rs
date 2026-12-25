@@ -7,8 +7,9 @@
 //! Edit it for: A read that takes tens of MB to answer, or the number that
 //! may run or be open together.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
+
+use super::places::{Count, Place};
 
 /// Each takes about 30 MB while it is built, on a database of 1,500 tickets
 /// and 20,000 posts: with no bound the peak follows the number of clients.
@@ -16,8 +17,8 @@ use std::sync::{Condvar, Mutex, PoisonError};
 pub(super) const AT_ONCE: usize = 4;
 
 /// Heavy reads open at once, those waiting for a turn among them. They are
-/// counted apart from [`super::MAX_CONNECTIONS`], so a burst of them takes
-/// no connection from the rest of the console.
+/// counted apart from [`super::MAX_REQUESTS`], so a burst of them takes
+/// no place from the rest of the console.
 pub(super) const MAX_OPEN: usize = 16;
 
 const HEAVY: [&str; 4] = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
@@ -29,14 +30,14 @@ pub(super) fn is(path: &str) -> bool {
 
 /// The heavy reads one `yardd` is answering.
 pub struct Reads {
-    open: AtomicUsize,
+    open: Count,
     turns: Gate,
 }
 
 impl Default for Reads {
     fn default() -> Reads {
         Reads {
-            open: AtomicUsize::new(0),
+            open: Count::new(MAX_OPEN),
             turns: Gate::new(AT_ONCE),
         }
     }
@@ -45,9 +46,8 @@ impl Default for Reads {
 impl Reads {
     /// Count one more heavy read as open until the place is dropped; `None`
     /// at once when [`MAX_OPEN`] are.
-    pub(super) fn place(&self) -> Option<Place<'_>> {
-        let place = Place(&self.open);
-        (self.open.fetch_add(1, Ordering::SeqCst) < MAX_OPEN).then_some(place)
+    pub(super) fn place(&self) -> Option<Place> {
+        self.open.place()
     }
 
     /// Wait for a turn to build a heavy answer. Dropping it also gives freed
@@ -59,16 +59,7 @@ impl Reads {
 
     #[cfg(test)]
     pub(super) fn open(&self) -> usize {
-        self.open.load(Ordering::SeqCst)
-    }
-}
-
-/// One open heavy read.
-pub(super) struct Place<'a>(&'a AtomicUsize);
-
-impl Drop for Place<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.open.open()
     }
 }
 
