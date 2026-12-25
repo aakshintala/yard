@@ -44,15 +44,7 @@ A repo's rules (`review`, `merge_approval`, `no_ci`, `required_checks`, `added_c
 
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload. So is a repo's round limit: when a ticket parks before a round, how many rounds one unpark admits and the last round it may start are its pipeline's `fix` limit (`park`, `per_unpark`, `max_round`; pipeline.md section 1), not keys `yard set` takes. Unset, one unpark admits every later round and no round is the last, yard's own rule; Fiber sets `park = 3`, `per_unpark = 1` and `max_round = 4` (t-1199).
 
-Operating settings, the whole list (the additional repo keys are planned in Repo settings, not yet settable):
-
-| Planned repo keys | Default and bound |
-|---|---|
-| `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours` | The file's; templates refuse the skip markers above |
-| `pull_requests.labels`, `pull_requests.draft`, `pull_requests.draft_checks`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` | The file's; a ratified decision is required |
-| `deep_paths` | The file's; a ratified decision is required and all file entries must remain |
-
-Existing operating settings:
+Operating settings, the whole list:
 
 | Key | Default | Bound on a set value |
 |---|---|---|
@@ -101,6 +93,12 @@ Rejected: every key settable by command. A role could then grant itself a right,
 ## Repo settings: approved rollout (t-1746)
 
 This section is the approved design. Only the chief override protection is built in t-2044; the repo-key groups, decision checks, command options, reload message and decision display below are later slices. Until those slices land, the existing operating-key list and command behavior below remain in force. `yard set` stores values and never writes `yard.toml`.
+
+| Planned repo keys | Default and bound |
+|---|---|
+| `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours` | The file's; templates refuse the skip markers below |
+| `pull_requests.labels`, `pull_requests.draft`, `pull_requests.draft_checks`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` | The file's; a ratified decision is required |
+| `deep_paths` | The file's; a ratified decision is required and all file entries must remain |
 
 For `repos.<name>.*`, the role must own the repo (`role` names it), irrespective of `enforce`; the chief's role token follows the same rule. Admin needs no decision but cannot set refused keys. Other-repo keys and refused keys say they are the chief's to change in the file. Repo rules instead say `yard set` never changes them and name repo-policy.md section 3.
 
