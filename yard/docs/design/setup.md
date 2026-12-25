@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part) and steps 5a to 5c of `yard-setup base` (`deploy/setup/yard-setup`). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-25. Nothing here is built, but for starting without GitHub (section 8, its last part) and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, all without the chief's parts. Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -89,7 +89,7 @@ The `yard.toml` it writes:
 - `[repos]` with no entry, which config load takes (checked: `config ok: 0 routes`). Without the table at all, load fails.
 - `[identity] enforce = "on"`, from the first start. Checked on a scratch `yardd`: with `enforce = "on"` and a `worker_token` configured whose file did not exist yet, it started, and `admin` issued the worker's and the chief's tokens. So there is no later switch to forget.
 - `[models]` with the tool's own models, and `review_family = "prefer_different"`. `[models]` is required, and with one family and `"different"` load fails, so `yardd` could not start with a single login. This is a value to start with, not the person's answer. Nothing can be reviewed under it: there is no repo and launching is paused. The interview asks (section 4, step 3), and the first repo waits for the answer.
-- `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`. The defaults name roles that a new install does not have.
+- `[alerts]` with `host`, `github_repo`, `ci_queued`, `activation_failed`, `token_cap`, `quota`, `idle` and `github` set to `chief`. The defaults name roles that a new install does not have. Until the chief's parts are built (t-1786) there is no `chief` to name, and config load takes no role that does not exist. So the file has no `[alerts]`, and `[tickets] unknown_filer`, which must name a role, names a stand-in, `caretaker`, that never activates; alerts that name no role go to it. t-1786 replaces it with `chief`. `base` never overwrites `yard.toml`, so an install made before then keeps the stand-in until its file is edited.
 - `[service] worker_listen`, `[hosts.<name>] worker_token` and `[console] listen`, all on loopback.
 
 ### Running it again
@@ -98,6 +98,7 @@ It is safe, and it is the first thing to try after a broken install. Each step l
 
 - An account, group or folder that is right is left. One that exists with another owner or mode stops the script, which names it: it may be someone else's.
 - `/etc/yard/*` is never overwritten. A missing file is written.
+- The `yard.toml` it writes names the tool, and `yard doctor` needs it. So `base` refuses, before any change, a release folder with no `tools/claude` on a machine where `claude` is not installed. A release archive carries no tool; step 4 puts it in the folder.
 - The accounts `yard`, `yard-lane` and `yard-worker` get the git identity `yard` (`user.name`) and `yard@localhost` (`user.email`), set as each account and only where unset. A value already there is kept.
 - A token whose file is there and which `yard token list` shows as live is left.
 - Missing or damaged programs are put back from the release that is installed. When this script's release is newer and `yardd` answers, the script says which build runs, asks, and starts the upgrade through the update helper, so there is an undo. It never writes a newer build over a yard that is down: that is a repair, and section 6's.
@@ -321,7 +322,7 @@ A step the person skips is recorded as skipped and listed at the end, with the w
 
 Changes to `yard.toml` go one way. The chief writes a proposed file in `notes/`, and the person runs `sudo yard-setup config <file>`, which shows the difference, asks, checks it and installs it (section 5). Operator settings that `yard set` takes need neither.
 
-A new store starts with launching paused (seen in `yard status` on a fresh store), so no work starts by surprise before step 9. Step 9 is `yard resume --why "the first repo is ready"`, which the chief may run after the person's yes to `yard repo on` (repo-add.md section 8): a role may lift any pause but one the owner set.
+A new store starts with launching on, so `yard-setup base` runs `yard pause` as soon as the first `yardd` answers, and no work starts by surprise before step 9. It does so once: a later run of `base` leaves launching as it finds it. Step 9 is `yard resume --why "the first repo is ready"`, which the chief may run after the person's yes to `yard repo on` (repo-add.md section 8): a role may lift any pause but one the owner set.
 
 ### Step 3, one family or two
 
@@ -630,7 +631,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 1 | t-1912: make a public release of programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | t-1807 for ARM |
 | 2 | `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
 | 3 | One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
-| 4 | The script and `yard-setup base`, `status`, `login`: accounts, config, services, tokens, spare file | `deploy/setup/install.sh`, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. For a Mac, t-1804's tickets |
+| 4 | The script and `yard-setup base`, `status`, `login`: accounts, config, services, tokens, spare file | `deploy/setup/install.sh`, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |
 | 5 | The chief on Claude Code: `yard-chief`, `chief-session`, the sudoers rule, the folder, its starter charter and role table | `deploy/setup/yard-chief`, `deploy/setup/chief-session`, `deploy/setup/desk/`, `deploy/starter/chief.md` | 4 |
 | 6 | `yard-setup key`, `config`, `families`, `answer`, `token`, `report`, with the key search as a test | `deploy/setup/yard-setup`, its tests | 4 |
 | 7 | The interview: its text, the checks behind `status`, resume. Calls the add-a-repo commands | `deploy/setup/interview.md`, `deploy/setup/yard-setup`, `deploy/starter/chief.md` | 5, 6; 3 for one App; rows 11 and 12 of repo-policy.md section 5 for step 8; the t-1727 tickets for a role's own account on Linux |
