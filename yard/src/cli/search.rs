@@ -7,7 +7,7 @@
 //! (`docs/design/roles.md`, section 10).
 
 use super::{CliError, Output, escape};
-use crate::store::{QUERY_ROWS, SearchFilter, Store, age_words};
+use crate::store::{QUERY_ROWS, QueryTable, SearchFilter, Store, age_words};
 
 pub(super) fn search(
     store: &Store,
@@ -45,7 +45,7 @@ pub(super) fn query(store: &Store, select: Option<&str>, schema: bool) -> Result
             let tables = store.query_schema()?;
             let text = tables
                 .iter()
-                .map(|table| format!("{}: {}", table.name, table.columns.join(", ")))
+                .map(QueryTable::line)
                 .collect::<Vec<_>>()
                 .join("\n");
             Output::new(tables, text)

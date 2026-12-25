@@ -179,6 +179,54 @@ pub struct QueryTable {
     pub columns: Vec<String>,
 }
 
+impl QueryTable {
+    /// The table as `yard query --schema` and a failed query print it.
+    pub fn line(&self) -> String {
+        format!("{}: {}", self.name, self.columns.join(", "))
+    }
+}
+
+/// How the refusal of a table that is neither listed, guarded nor an
+/// identity table ends: the one refusal the list of tables follows.
+const NOT_LISTED: &str = "is not a table yard query reads; `yard query --schema` lists them";
+
+/// The one line that names every table of `tables`.
+fn table_list(tables: &[QueryTable]) -> String {
+    let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
+    format!("tables: {}", names.join(", "))
+}
+
+/// The lines that follow SQLite's `error` on `sql` when it is an unknown
+/// table (the list of tables) or an unknown column (the columns of each
+/// table `sql` names as a whole word, or the list when it names none).
+/// `tables` is what `--schema` shows this caller, so no other name is given.
+fn real_names(error: &rusqlite::Error, sql: &str, tables: &[QueryTable]) -> Option<String> {
+    let message = match error {
+        rusqlite::Error::SqlInputError { msg, .. } => msg,
+        rusqlite::Error::SqliteFailure(_, Some(msg)) => msg,
+        _ => return None,
+    };
+    if message.starts_with("no such table: ") {
+        return Some(table_list(tables));
+    }
+    if !message.starts_with("no such column: ") {
+        return None;
+    }
+    let words: HashSet<String> = sql
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let named: Vec<String> = tables
+        .iter()
+        .filter(|table| words.contains(&table.name))
+        .map(QueryTable::line)
+        .collect();
+    Some(match named.is_empty() {
+        true => table_list(tables),
+        false => named.join("\n"),
+    })
+}
+
 /// `words` as an FTS5 query: each word a quoted phrase, all required, so
 /// no word is read as FTS5 syntax.
 pub(super) fn fts_query(words: &str) -> Option<String> {
@@ -273,9 +321,7 @@ fn refused(
             let cte = db.is_none() && !stored.contains(&table);
             match QUERY_TABLES.contains(&table.as_str()) || cte {
                 true => None,
-                false => Some(format!(
-                    "{table_name} is not a table yard query reads; `yard query --schema` lists them"
-                )),
+                false => Some(format!("{table_name} {NOT_LISTED}")),
             }
         }
         AuthAction::Insert { .. } => Some(format!("INSERT is refused: {only}")),
@@ -444,7 +490,8 @@ impl Store {
     /// the authorizer of section 10: at most [`QUERY_ROWS`] rows and
     /// [`QUERY_TIME`]. Any other statement, a second statement, an
     /// unlisted or identity table, and a role's read of `journal` other
-    /// than through `journal_own` are refused with the reason.
+    /// than through `journal_own` are refused with the reason. An unknown
+    /// column or table is answered with the real names after the error.
     pub fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
         self.query_within(sql, QUERY_TIME)
     }
@@ -464,10 +511,11 @@ impl Store {
             .filter(|path| !path.is_empty())
             .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))?
             .to_string();
+        let tables = self.query_schema()?;
         let (send, receive) = std::sync::mpsc::channel();
         let (own_reader, own_sql) = (reader.clone(), sql.to_string());
         std::thread::spawn(move || {
-            let _ = send.send(run_query(&path, own_reader, &own_sql, time));
+            let _ = send.send(run_query(&path, own_reader, &own_sql, time, &tables));
         });
         let result = match receive.recv_timeout(time) {
             Ok(result) => result,
@@ -510,11 +558,13 @@ fn starts_a_select(sql: &str) -> bool {
 }
 
 /// Run `sql` on a read-only connection of its own under the authorizer.
+/// `tables` is the caller's `--schema`, for the names an error gives.
 fn run_query(
     path: &str,
     reader: Option<String>,
     sql: &str,
     time: Duration,
+    tables: &[QueryTable],
 ) -> Result<QueryRows, StoreError> {
     {
         let started = Instant::now();
@@ -606,6 +656,9 @@ fn run_query(
                 .unwrap_or_else(|poison| poison.into_inner())
                 .take();
             match (why, &error) {
+                (Some(why), _) if why.ends_with(NOT_LISTED) => {
+                    StoreError::Lookup(format!("refused: {why}\n{}", table_list(tables)))
+                }
                 (Some(why), _) => StoreError::Lookup(format!("refused: {why}")),
                 (None, rusqlite::Error::MultipleStatement) => StoreError::Lookup(
                     "refused: a second statement; yard query runs one SELECT".to_string(),
@@ -615,7 +668,10 @@ fn run_query(
                 {
                     StoreError::Lookup(stopped(time))
                 }
-                (None, _) => StoreError::Lookup(format!("the query failed: {error}")),
+                (None, _) => StoreError::Lookup(match real_names(&error, sql, tables) {
+                    Some(names) => format!("the query failed: {error}\n{names}"),
+                    None => format!("the query failed: {error}"),
+                }),
             }
         };
         let mut statement = conn.prepare(sql).map_err(refusal)?;
@@ -834,6 +890,93 @@ mod tests {
                 .any(|line| line.starts_with("posts: ") && line.contains("body")),
             "{why}"
         );
+    }
+
+    /// The lines of `why` after the first, which is the error itself.
+    fn names_after(why: &str) -> Vec<&str> {
+        why.lines().skip(1).collect()
+    }
+
+    #[test]
+    fn an_unknown_column_in_a_join_lists_each_named_tables_columns() {
+        let (store, _files) = on_disk("unknown-join");
+        let store = store.with_caller("flywheel");
+        let schema = store.query_schema().unwrap();
+        let line = |name: &str| schema.iter().find(|t| t.name == name).unwrap().line();
+        let sql = "SELECT p.nope, t.id FROM Posts p JOIN tickets t ON t.id = p.ticket_id";
+        let why = refusal(&store, sql);
+        assert!(
+            why.starts_with("the query failed: no such column: p.nope"),
+            "{why}"
+        );
+        assert_eq!(names_after(&why), [line("posts"), line("tickets")]);
+        // A role's view is named whole; `journal` is not a word of the query.
+        let why = refusal(&store, "SELECT nope FROM journal_own");
+        assert_eq!(names_after(&why), [line("journal_own")]);
+        // No listed table is named: the list of tables, never an identity
+        // table's columns.
+        for sql in ["SELECT nope", "SELECT nope FROM tokens"] {
+            let why = refusal(&store, sql);
+            assert_eq!(names_after(&why), [table_list(&schema)], "{sql}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_unlisted_table_lists_the_callers_tables() {
+        let (store, _files) = on_disk("unknown-table");
+        let mut store = store;
+        for (caller, has, lacks) in [
+            ("flywheel", "journal_own", "journal"),
+            ("owner", "journal", "journal_own"),
+        ] {
+            store = store.with_caller(caller);
+            for (sql, first) in [
+                (
+                    "SELECT * FROM nope",
+                    "the query failed: no such table: nope",
+                ),
+                (
+                    "SELECT * FROM sqlite_master",
+                    "refused: sqlite_master is not a table yard query reads; \
+                     `yard query --schema` lists them",
+                ),
+            ] {
+                let why = refusal(&store, sql);
+                assert!(why.starts_with(first), "{sql}: {why}");
+                let after = names_after(&why);
+                assert_eq!(after.len(), 1, "{sql}: {why}");
+                let names: Vec<&str> = after[0]
+                    .strip_prefix("tables: ")
+                    .unwrap()
+                    .split(", ")
+                    .collect();
+                assert!(names.contains(&"posts") && names.contains(&has), "{why}");
+                assert!(!names.contains(&lacks), "{caller}: {why}");
+                assert!(
+                    !names.iter().any(|name| IDENTITY_TABLES.contains(name)),
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_refusals_and_errors_add_no_names() {
+        let (store, _files) = on_disk("no-names");
+        let store = store.with_caller("flywheel");
+        assert_eq!(
+            refusal(&store, "SELECT * FROM tokens"),
+            "refused: tokens is an identity table: yard query never reads it"
+        );
+        for sql in [
+            "SELECT * FROM journal",
+            "DELETE FROM posts",
+            "SELECT 1 FROM posts; SELECT 2",
+            "SELECT id FROM posts WHERE",
+        ] {
+            let why = refusal(&store, sql);
+            assert_eq!(names_after(&why), [""; 0], "{sql}");
+        }
     }
 
     #[test]
