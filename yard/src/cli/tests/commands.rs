@@ -1037,6 +1037,12 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
         "{}",
         output.value
     );
+    // `--against` keeps the report, its facts and the exit 1, and adds after.
+    let against = check_file(&path, Some(&path)).unwrap();
+    assert_eq!(against.code, 1, "{}", against.text);
+    assert_eq!(against.text, format!("{}\nno change", output.text));
+    assert_eq!(against.value["changed"], output.value["changed"]);
+    assert_eq!(against.value["alerts"], output.value["alerts"]);
     assert!(!database.exists(), "the check opened no store");
 }
 
