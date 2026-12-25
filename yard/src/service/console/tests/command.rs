@@ -1419,7 +1419,7 @@ fn crowd_of_takes(name: &str) -> (World, Vec<TcpStream>) {
         Duration::from_secs(30),
         None,
         None,
-        &crate::config::testing::text("yard.db"),
+        &crate::config::testing::full("yard.db"),
     );
     tokens(&world);
     let host = world.config.service.host.clone();
