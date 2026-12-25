@@ -1351,7 +1351,8 @@ impl Config {
             .roles
             .iter()
             .flatten()
-            .filter_map(|(_, role)| role.model.as_ref());
+            .flat_map(|(_, role)| role.model_steps())
+            .map(|(_, step)| step);
         self.models
             .steps()
             .into_iter()
@@ -1394,17 +1395,19 @@ impl Config {
             .steps()
             .into_iter()
             .map(|(step, list)| (format!("[models] {step}"), list));
-        let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
-            Some((format!("[roles.{name}] model"), role.model.as_ref()?))
+        let roles = self.roles.iter().flatten().flat_map(|(name, role)| {
+            role.model_steps()
+                .into_iter()
+                .map(move |(key, step)| (format!("[roles.{name}] {key}"), step))
         });
         for (name, role) in self.roles.iter().flatten() {
             if role.prompt_cache.is_none() {
                 continue;
             }
             let on_claude = role
-                .model
+                .model_steps()
                 .iter()
-                .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+                .flat_map(|(_, step)| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
                 .any(|entry| {
                     self.harness_for(&entry.model)
                         .is_some_and(|(harness, _)| harness == "claude")

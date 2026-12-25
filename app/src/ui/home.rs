@@ -23,7 +23,7 @@ use crate::client::needs_you::NeedsYou;
 use crate::client::topics::Channel;
 use crate::profile;
 
-mod reads;
+pub(super) mod reads;
 pub use reads::{EVERY, refresh};
 pub(super) use reads::{
     foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
@@ -179,7 +179,7 @@ pub(crate) fn reading(st: &State) -> bool {
 }
 
 /// Whether every Home read in this pass has landed.
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
 }

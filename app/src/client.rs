@@ -31,7 +31,9 @@ pub mod tickets;
 pub mod topics;
 pub mod works;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -141,6 +143,7 @@ pub trait Fetch: Send + Sync {
 /// How long an upload may take: a file is at most 10 MB, where a write is a few bytes.
 pub const UPLOAD_LIMIT: Duration = Duration::from_secs(300);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Reads `body` and tells `sent` how far it has got.
 struct Counted<'a> {
     body: &'a [u8],
@@ -148,6 +151,7 @@ struct Counted<'a> {
     sent: &'a (dyn Fn(u64) + Sync),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::io::Read for Counted<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = buf.len().min(self.body.len() - self.at).min(64 * 1024);
@@ -160,6 +164,7 @@ impl std::io::Read for Counted<'_> {
 
 /// `scheme://host[:port]` of `url`: what a browser sends as `Origin` and what a session token is
 /// bound to.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn origin_of(url: &str) -> &str {
     let rest = url.find("://").map_or(0, |i| i + 3);
     let end = url[rest..]
@@ -170,8 +175,10 @@ pub(crate) fn origin_of(url: &str) -> &str {
 
 /// The real client: `GET` with a [`LIMIT`] on the whole request, and each console's session
 /// token, by origin, for the requests to it that need a signed-in session.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Http(ureq::Agent, RwLock<HashMap<String, String>>, Duration);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Http {
     /// A client with no session: sign-in gives it one, or the one kept in the Keychain
     /// (`ui::signin`).
@@ -200,6 +207,7 @@ impl Http {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The agent's settings: every read gives up after `limit`.
 fn agent_config(limit: Duration) -> ureq::config::Config {
     ureq::Agent::config_builder()
@@ -211,12 +219,14 @@ fn agent_config(limit: Duration) -> ureq::config::Config {
         .build()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for Http {
     fn default() -> Self {
         Http::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Fetch for Http {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
         let mut res = self
@@ -328,6 +338,7 @@ impl Fetch for Http {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The status and body of what a write got back.
 fn answer(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, NoAnswer> {
     let mut res = sent.map_err(|_| NoAnswer)?;
@@ -336,6 +347,7 @@ fn answer(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result
     Ok(Answer { status, body })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `request` with `headers` and `Accept: application/json`, and the console's own `Origin` unless
 /// `headers` name one: a write with no session is held to the `Origin` rule and answered 403
 /// without it, before the console says `sign_in`.

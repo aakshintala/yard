@@ -230,9 +230,7 @@ fn new_thread(st: &mut State, tx: &mut Tx) {
         channel::open_bare(st, Place::Channel(Channel::General, "General".into()));
     }
     // A thread drawn over the channel goes, so its box shows.
-    if super::rail_covers(st) {
-        super::back(st);
-    }
+    super::uncover_main(st);
     super::focus_opened(st, tx, "compose-text", true);
 }
 

@@ -178,7 +178,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
   - Going back to a place, by Back or by choosing it again, reopens the thread it had open, scrolled where it was, as Slack does. It reads again at once (t-1741), as does a thread carried to a new place: one left at its foot opens at the newest reply, and one scrolled up stays there and says there are "New messages".
   - A press on the notification of a record to confirm opens Needs you with no thread, even when Needs you is already on screen with one or kept one: the press asks for the card, and under the width that fits both a thread would cover it. The thread stays kept, and choosing Needs you again reopens it (t-1450).
   - A thread belongs to its own home: its channel, or the role's page or Direct conversation for a thread with no channel. Opening it by any route (a link to a thread or a post, a notification, search, a card's "Ask <role>", or Next thread that needs you) goes to its home with the thread open beside it, and that is the thread kept for that place. Going to the open thread's own home, such as by the place in its bar, keeps it open beside it. A result picked in search leaves the main column to the thread's home; Command-K then shows the panel again as it was, with its words and results.
-  - A role's Direct page keeps its open sheet for the session in the same way (console-api.md, A role's sheet; D-1426-1). From 900 points the sheet is in the right pane, and a thread whose home is that page goes over it; closing the thread brings the sheet back. A thread that lives in a channel opens in that channel, and Back (Command-[) from there returns to the Direct page with the sheet open, on the same tab. Under 900 points nothing changes: a thread is pushed over the sheet and going back shows the sheet.
+  - A role's Direct page keeps its open sheet for the session in the same way (console-api.md, A role's sheet; D-1426-1). A sheet opened from a thread is not kept by a place. From 900 points the sheet is in the right pane, and a thread whose home is that page goes over it; closing the thread brings the sheet back. A thread that lives in a channel opens in that channel, and Back (Command-[) from there returns to the Direct page with the sheet open, on the same tab. Under 900 points nothing changes: a thread is pushed over the sheet and going back shows the sheet.
   - The one exception is Next and Previous thread (Option-Down, Option-Up), which walk the list on screen: they keep the current place and swap only the thread.
   - On iPhone, screens stack and one shows at a time: another place shows with no thread over it, and Back from it goes to Home, not to the thread left. Kept threads and Back between places are the wide window's.
 - The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you`, which counts each pending record once. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
@@ -268,7 +268,9 @@ Untested: opening a file or picture, and a picture's Share (in code it would say
 
 ### The web
 
-The unchanged app does not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
+**Today (t-1782).** The app builds for the web and opens straight on Home, on sample data: the console's made-up fixtures (`yard/console/fixtures/`), with no address or sign-in screen. Reads are answered from those fixtures. A read with none, and every write, upload and sign-in call, is refused as "not available yet". Nothing reaches a Yard. The app keeps no setting across a reload. `app/build-web.sh` makes the release bundle with Rune's `jspi` off, and CI opens it in headless Chrome and waits for Home (`app/web-test.mjs`). Safari, Firefox and a real GPU have not run this bundle.
+
+The rest of this section is the trial. The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
 
 With the stubs below it builds and draws the sample data in headless Chromium 161 and Firefox 162. Both drew with Rune's CPU fallback by default. Chromium also drew with WebGPU on a software adapter (SwiftShader), only with the fallback forced off and flags for a software Vulkan. Firefox offered no adapter. Safari and every real GPU are untried.
 
@@ -286,9 +288,7 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 
 | Gap | Cause | Size |
 |---|---|---|
-| Does not build; no library target or entry point | `getrandom` features; the library is not a `cdylib` and exports no entry | S |
 | No network calls | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
-| Crashes at start | `std::fs`, `SystemTime::now` and `std::thread::spawn` are missing in a browser | S |
 | Times do not refresh | No threads; the refresh timers need another source | S |
 | Sign-in: "this device cannot use a passkey" | No web passkey code | M |
 | The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
@@ -301,7 +301,7 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 | The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
 | The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
 
-Also not measured or tried: a release build and its size (the debug one is 65 MB), input methods, time zones. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
+Also not measured or tried: input methods, time zones. The release bundle is about 22 MB, 9.0 MB under gzip. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
 
 A web app needs no build per person if the user's own `yardd` serves it: its page is then at the console's address, which the passkey already belongs to, and the app can take the address from the page. It must be that origin, as `yardd` allows no cross-origin calls. UNVERIFIED: read in code; no browser signed in with a passkey.
 
@@ -543,7 +543,7 @@ A Needs you row's second line is "<asker> in <place>". Every row whose thread is
 
 The standing topic opened or acted on from anywhere else is the Direct conversation too (t-1480, D-1480-1), so a role's conversation has one screen and no action that acts on all of it:
 
-- Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen. Back returns to the sheet on its Threads tab. From 900 points that page is already beside the sheet, so the press changes nothing.
+- Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen, at every width when that page is not already on screen. Under 900 points Back returns to the sheet on its Threads tab. From 900 points this moves to another place, closing a sheet opened from a thread and leaving its thread kept. When the Direct page is already on screen, the press changes nothing.
 - Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. Below 900 points it starts with the subscribers (console-api.md, The thread's bar) and holds Details when there is any; with neither, and from 900 points, the ⋯ button is not drawn. No thread has the button until it is read, since only the read says whether it is a standing topic. A long press or right click on its Inbox or Home row opens no menu.
 
 The Unread heading has "Mark all read" at its right, the words a channel uses, at least 44 points tall on the iPhone; an empty Unread list has none (t-1521).
@@ -728,7 +728,7 @@ The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-
 
 ## The last good read
 
-System and Tickets keep their last read that landed, by origin, for as long as the app runs (t-1178). Opening either again draws that read at once while its own read is under way, and the read replaces it in place when it lands; until then System's ages run on from the kept read as they do between polls. A read that fails keeps the kept one drawn, System marking `yardd` not answering as of when it was read, so "Could not read System" or "Could not read the tickets" shows only when no read has landed since the app started. The copy is in memory only: a launch starts with none.
+System and Tickets keep their last read that landed, by origin, for as long as the app runs (t-1178). Opening either again draws that read at once while its own read is under way, and the read replaces it in place when it lands; until then System's ages run on from the kept read as they do between polls. A failed read keeps the kept one drawn. System marks `yardd` not answering only after three consecutive failed reads, since the first failure; before then it shows the last read without a warning. It retries after one second, then two, then follows the page's schedule; any successful read resets the count, and a pull to refresh counts as a read. With no read yet, System shows Loading until the third failure, then "Could not read System". Tickets shows "Could not read the tickets" only when no read has landed since the app started. The copy is in memory only: a launch starts with none.
 
 System's open tab and whether its "Rounds and waits" and "Check times by repo" folds are open are kept the same way, in memory for as long as the app runs, and so is the last rounds report read, by origin, which the fold draws at once when it is opened again, still "as of <time>" when its newest read failed (console-api.md, Rounds and waits). `app/src/ui/system_tabs.rs` holds the tabs, and `app/src/ui/tabbed.rs` the row of tabs and the layout under the head that System and the ticket page share. Work, Machines and Fuel are laid out the same at every width (console-api.md, System): `system_work.rs`, `system_machines.rs` and `system_fuel.rs` in `app/src/ui/` hold them (D-1542-1). Overview's "At a glance", a line for each of the three that opens its tab, is in `system_glance.rs` (console-api.md, At a glance).
 

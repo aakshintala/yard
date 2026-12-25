@@ -127,6 +127,11 @@ fn idle_worktree(
     if busy.contains(&ticket.id) {
         return Ok(None);
     }
+    // Its repo's git is not reached for a ticket the config no longer names:
+    // its close does not touch the repo (t-1776).
+    if !config.repos.contains_key(&ticket.repo) {
+        return Ok(None);
+    }
     let events = store.events(ticket.id)?;
     let Some(made) = events.iter().rposition(|event| {
         [PLACED, "claim.done", "worktree.rerooted"].contains(&event.name.as_str())
