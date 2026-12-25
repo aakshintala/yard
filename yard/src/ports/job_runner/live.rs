@@ -373,6 +373,10 @@ pub struct LiveConfig {
     /// (`yard supervise --send-socket`): a directory the worker enters when
     /// it cannot enter the job's own. `None` where `ctl` is reached.
     pub send_dir: Option<PathBuf>,
+    /// The one user a builtin job's supervisor takes a `send` from, on `ctl`
+    /// and on `send_dir`'s socket (`yard supervise --sender-uid`), over
+    /// `own_uid_sends`: a role runner's, `yardd`'s user.
+    pub sender_uid: Option<u32>,
     /// The `RUST_TEST_THREADS` every model job but an activation runs with,
     /// set over the order's environment and the host's (worker.md section
     /// 6c). A check gets none. 0 sets nothing.
