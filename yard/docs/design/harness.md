@@ -407,7 +407,7 @@ A **reviewer** here is a model or service built into the tool that judges a call
 
 So a reviewer is optional and a real boundary is required (D-1780-1). A role may run on a tool with no reviewer only when both hold:
 
-1. The role runs in its own Linux account (`identities.md` section 3, "A Unix user per role").
+1. The role runs in its own account (`identities.md` section 3, "A Unix user per role"). On a Mac that is yardd's host every role does, and a tool that can log in only through a Keychain is refused there (`identities.md` section 3, "yardd's host (a Mac)", Logins).
 2. `[identity] enforce = "on"`. Under `off` and `warn`, `yardd` refuses little.
 
 Both are needed. A role that shares `yardd`'s account has admin access, so refusing its commands by identity doesn't bind it; and an account of its own does little if `yardd` accepts whatever it asks. There is no key to opt out.
@@ -506,7 +506,7 @@ Config load checks every role that can activate, against **every** model its `mo
 |---|---|
 | yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, muse, cursor)` |
 | The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "composer-3" runs on cursor, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
-| No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own Linux account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
+| No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
 
 - "Missing" lists only what is missing. The tools it offers are those with a reviewer that this config also has a `[harness.<name>]` for; with none, that half is left out.
@@ -590,6 +590,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | roles.md section 3, "The status note" | A `status` activation's prompt is its facts pack, and its fixed part is `briefs/status.md`, the authority file and the charter (A status activation's prompt) |
 | roles.md sections 1 and 10 | `auto_mode_rules` only for a role that can reach Claude Code; compactions a tool doesn't report (What a role needs from its tool) |
 | identities.md section 3, "A Unix user per role" | A role on a tool with no reviewer needs its own account and `enforce = "on"` (What limits a role with no reviewer) |
+| identities.md section 3, "yardd's host (a Mac)" | Which tools can log in for a role there without a Keychain |
 | eval.md section 12 | The activation check, and the drivers that join the canary (When a tool updates) |
 | spec.md, the list of tools; contracts.md Harnesses | The seven tools, and the check of a role's tool (How config names a tool, and what it refuses) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
