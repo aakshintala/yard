@@ -431,7 +431,7 @@ pub enum JobCommand {
         until: Option<String>,
     },
     /// Move a running job to another tools version: the host's current one,
-    /// or `--to`. Appends `tools.changed` and reports to flywheel.
+    /// or `--to`. Appends `tools.changed` and reports to the chief of staff.
     Retool {
         /// The job's id.
         job: i64,
@@ -891,8 +891,8 @@ pub enum CommitmentCommand {
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
         /// passed at that commit or a later one), host:<name>:free,
         /// deploy:done, or, for a deadline only and with --no-event,
-        /// at:<YYYY-MM-DDTHH:MMZ> (UTC), in:<n>m, in:<n>h, in:<n>d (stored
-        /// as at:). With --repeat:
+        /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
+        /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
         /// every:<n>h or every:<n>d.
@@ -929,6 +929,26 @@ pub enum CommitmentCommand {
         #[arg(long)]
         #[serde(default)]
         no_event: Option<String>,
+        /// The run it wakes is on the role's `model`, not its
+        /// `wake_models` entry. A sweep holding it is too.
+        #[arg(long)]
+        #[serde(default)]
+        normal_model: bool,
+    },
+    /// Mark an open or fired commitment as needing the role's `model`, or
+    /// clear that.
+    Mark {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// Its run is on the role's `model`.
+        #[arg(long, required_unless_present = "clear")]
+        #[serde(default)]
+        normal_model: bool,
+        /// Take the mark off.
+        #[arg(long)]
+        #[serde(default)]
+        clear: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

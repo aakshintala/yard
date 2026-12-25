@@ -475,7 +475,7 @@ fn a_host_whose_worker_never_registered_is_disconnected_unless_it_runs_in_yardd(
     // A store opened from the config knows which hosts those are.
     let dir = crate::testing::TempDir::new("brief", "local-hosts");
     std::fs::create_dir_all(dir.join("backups")).unwrap();
-    let text = crate::config::testing::text("yard.db");
+    let text = crate::config::testing::full("yard.db");
     let mut config = crate::config::Config::parse(&text, dir.path()).unwrap();
     let host = config.host_order[0].clone();
     let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));

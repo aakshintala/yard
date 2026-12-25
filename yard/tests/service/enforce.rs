@@ -348,7 +348,7 @@ pub(super) fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
     let rules = hermetic::temp_path(&format!("{name}-auto-mode.json"));
     std::fs::write(&rules, r#"{"autoMode":{"environment":[],"allow":[]}}"#).unwrap();
     let tables = format!(
-        "\n[roles]\nauthority = {:?}\nauto_mode_rules = {:?}\n\n[roles.coordinator]\n\
+        "\n[roles]\nstandup_chair = \"surveyor\"\nauthority = {:?}\nauto_mode_rules = {:?}\n\n[roles.coordinator]\n\
          charter = {:?}\nmax_tokens_per_day = 1000000\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
         authority.display().to_string(),

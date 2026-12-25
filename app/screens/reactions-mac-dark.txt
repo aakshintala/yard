@@ -1,0 +1,96 @@
+home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
+- "Identities" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
+side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+main "" 300 28 328 692 bg=#000000 ink=#e0e0e0
+channel "" 301 36 318 676 bg=#000000 ink=#e0e0e0
+- "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#000000 ink=#c0c0c0
+channel-shelf "" 559 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
+channel-list "" 301 89 318 426 bg=#000000 ink=#e0e0e0
+- "2 Dec" 445 259 30 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 332 29 12 bg=#000000 ink=#000000
+- "Y" 327 291 8 12 bg=#000000 ink=#e0e0e0
+- "Yard" 355 283 28 20 bg=#000000 ink=#e0e0e0
+- "needs you" 397 287 55 12 bg=#202020 ink=#e0a060
+- "12:58" 466 287 28 12 bg=#000000 ink=#c0c0c0
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 307 248 67 bg=#000000 ink=#e0e0e0
+- "2 replies" 355 380 44 12 bg=#000000 ink=#e0e0e0
+- "Y" 454 380 8 12 bg=#000000 ink=#e0e0e0
+- "Last reply 13:00" 471 380 82 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 448 29 12 bg=#000000 ink=#000000
+mark-owner "" 317 410 28 28 bg=#000000 ink=#e0e0e0
+- "Y" 327 418 8 12 bg=#000000 ink=#e0e0e0
+- "You" 355 410 24 20 bg=#000000 ink=#e0e0e0
+- "12:30" 387 414 28 12 bg=#000000 ink=#c0c0c0
+- "Nothing has merged since noon. What's stuck?" 355 434 248 45 bg=#000000 ink=#e0e0e0
+- "1 reply" 367 485 34 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 451 483 16 16 bg=#000000 ink=#e0e0e0
+- "Y" 455 485 8 12 bg=#000000 ink=#e0e0e0
+- "Last reply 12:48" 473 485 83 12 bg=#000000 ink=#c0c0c0
+new-replies "" 335 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
+- "1 unread thread" 364 103 96 20 bg=#000000 ink=#e0e0e0
+- "Mark all read" 492 103 81 20 bg=#000000 ink=#e0e0e0
+compose "" 313 519 294 182 bg=#000000 ink=#e0e0e0
+compose-text "" 315 609 290 34 bg=#000000 ink=#c0c0c0
+compose-send "" 549 642 44 44 bg=#606060 ink=#000000 label="Send"
+rail "" 628 28 472 692 bg=#000000 ink=#e0e0e0
+thread "" 628 36 464 676 bg=#000000 ink=#e0e0e0
+thread-bar "" 628 36 464 52 bg=#000000 ink=#e0e0e0
+thread-heading "Thread" 644 52 58 21 bg=#000000 ink=#e0e0e0
+thread-place "Coordinator" 710 52 73 20 bg=#000000 ink=#e0e0e0 label="Coordinator"
+mark-owner "" 887 50 24 24 bg=#000000 ink=#e0e0e0
+- "Y" 895 56 8 12 bg=#000000 ink=#e0e0e0
+- "2" 935 56 7 12 bg=#000000 ink=#e0e0e0
+- "Expand" 966 52 46 20 bg=#000000 ink=#e0e0e0
+thread-close "" 1032 40 44 44 bg=#000000 ink=#e0e0e0 label="Close"
+thread-posts "" 628 89 464 447 bg=#000000 ink=#e0e0e0
+thread-top "" 644 -79 432 16 empty
+- "Wed 2 Dec 2026" 816 -51 88 12 empty
+- "Reply" 667 196 29 12 bg=#000000 ink=#000000
+mark-owner "" 644 -23 28 28 bg=#000000 ink=#000000
+- "Y" 654 -15 8 12 empty
+- "You" 682 -23 24 20 empty
+- "12:20" 712 -19 28 12 empty
+- "How long until the Touch ID prompt is gone?" 682 -1 394 22 cut by the top
+- "+1 1" 694 414 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 667 475 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 682 448 74 20 bg=#000000 ink=#e0e0e0
+- "12:23" 762 452 28 12 bg=#000000 ink=#c0c0c0
+- "About two hours." 682 470 394 22 bg=#000000 ink=#e0e0e0
+- "🎉 1" 694 502 17 20 bg=#000000 ink=#e0e0e0
+reply "" 646 595 428 51 bg=#000000 ink=#c0c0c0
+send "" 1018 646 44 44 bg=#606060 ink=#000000 label="Send"

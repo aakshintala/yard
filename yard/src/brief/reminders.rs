@@ -36,7 +36,7 @@ pub(super) fn entries(store: &Store, batch: i64) -> Result<Vec<String>, BriefErr
             Ok(format!(
                 "{}{repeating} when {}: {}\n{}\n",
                 one.name(),
-                one.trigger,
+                crate::store::shown_trigger(&one.trigger),
                 plain(one.text.trim_end()),
                 ticket_facts(store, &one)?
             ))

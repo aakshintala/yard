@@ -1,7 +1,8 @@
 //! Who takes what `yardd` routes by role name: the roles `[alerts]` names
 //! for each alert and condition, the role `[questions]` names for each
-//! question kind, and each role's ratifier (yard#650). Today's routes are
-//! the defaults; a name that is not a configured role fails the load.
+//! question kind, and each role's ratifier (yard#650). No role is built in:
+//! an unset route goes to the chief or to `[tickets] unknown_filer`'s role
+//! (D-1708-1), and a name that is not a configured role fails the load.
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -10,8 +11,9 @@ use super::Config;
 
 /// One role or a list of roles, as an `[alerts]` key takes them. The first
 /// takes the alert; each of the others gets a copy, and the copy is closed
-/// with the alert. A role named twice counts once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// with the alert. A role named twice counts once. Empty is a key the file
+/// leaves out, until the load fills it ([`Alerts::fill`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoleList(Vec<String>);
 
 impl RoleList {
@@ -19,14 +21,14 @@ impl RoleList {
         RoleList(names.iter().map(|name| name.to_string()).collect())
     }
 
-    /// The role that takes the alert.
+    /// The role that takes the alert, or `""` for a key not filled.
     pub fn first(&self) -> &str {
-        &self.0[0]
+        self.0.first().map_or("", String::as_str)
     }
 
     /// The roles sent the same.
     pub fn rest(&self) -> &[String] {
-        &self.0[1..]
+        self.0.get(1..).unwrap_or_default()
     }
 
     pub fn names(&self) -> &[String] {
@@ -78,24 +80,26 @@ impl<'de> Deserialize<'de> for RoleList {
 
 /// `[alerts]` (console-api.md Amendment 15): the roles each alert and
 /// condition from `yardd` goes to, and how long it may go unanswered by its
-/// role before the owner gets it.
+/// role before the owner gets it. A key that says nothing of when it is unset
+/// then goes to the chief, or with no chief to `[tickets] unknown_filer`'s
+/// role.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Alerts {
     /// A host is down, and its disk, memory and harness conditions.
-    #[serde(default = "machines")]
+    #[serde(default)]
     pub host: RoleList,
     /// GitHub does not answer for a repo.
-    #[serde(default = "machines")]
+    #[serde(default)]
     pub github_repo: RoleList,
     /// A required check has been queued too long.
-    #[serde(default = "machines")]
+    #[serde(default)]
     pub ci_queued: RoleList,
     /// A role reached its day's token cap.
-    #[serde(default = "pacing")]
+    #[serde(default)]
     pub token_cap: RoleList,
     /// An activation ended badly twice.
-    #[serde(default = "machines")]
+    #[serde(default)]
     pub activation_failed: RoleList,
     /// A repo's main is red (`main:<repo>`). Unset, the repo's role.
     #[serde(default)]
@@ -109,7 +113,7 @@ pub struct Alerts {
     #[serde(default)]
     pub workflow_failed: Option<RoleList>,
     /// A provider's quota holds tickets (`quota:<kind>`).
-    #[serde(default = "pacing")]
+    #[serde(default)]
     pub quota: RoleList,
     /// A ticket of the repo has waited too long on its checks
     /// (`ci:<repo>`). Unset, the repo's role.
@@ -123,7 +127,7 @@ pub struct Alerts {
     #[serde(default)]
     pub yardd: Option<RoleList>,
     /// GitHub does not answer at all (`github`).
-    #[serde(default = "github")]
+    #[serde(default)]
     pub github: RoleList,
     /// A check outside a repo's `main_checks` failed on main. Unset, the
     /// repo's role.
@@ -140,8 +144,7 @@ pub struct Alerts {
     #[serde(default)]
     pub churn: Option<RoleList>,
     /// A host has free lanes while placeable tickets wait (`idle:<host>`).
-    /// Unset, `coordinator` when the config configures that role.
-    #[serde(default = "pacing")]
+    #[serde(default)]
     pub idle: RoleList,
     /// Minutes an alert may go unanswered by its role before the owner gets
     /// it. At least 1.
@@ -156,23 +159,23 @@ pub struct Alerts {
 impl Default for Alerts {
     fn default() -> Alerts {
         Alerts {
-            host: machines(),
-            github_repo: machines(),
-            ci_queued: machines(),
-            token_cap: pacing(),
-            activation_failed: machines(),
+            host: RoleList::default(),
+            github_repo: RoleList::default(),
+            ci_queued: RoleList::default(),
+            token_cap: RoleList::default(),
+            activation_failed: RoleList::default(),
             main: None,
             release: None,
             workflow_failed: None,
-            quota: pacing(),
+            quota: RoleList::default(),
             ci: None,
             fit: None,
             yardd: None,
-            github: github(),
+            github: RoleList::default(),
             check_outside_main: None,
             stall: None,
             churn: None,
-            idle: pacing(),
+            idle: RoleList::default(),
             owner_after_minutes: owner_after_minutes(),
             present_minutes: present_minutes(),
         }
@@ -189,6 +192,25 @@ pub enum RepoOf<'a> {
 }
 
 impl Alerts {
+    /// Send each alert whose key the file leaves out to `role`. The keys
+    /// that follow the repo's role, or `host`, stay unset.
+    pub fn fill(&mut self, role: &str) {
+        for list in [
+            &mut self.host,
+            &mut self.github_repo,
+            &mut self.ci_queued,
+            &mut self.token_cap,
+            &mut self.activation_failed,
+            &mut self.quota,
+            &mut self.github,
+            &mut self.idle,
+        ] {
+            if list.0.is_empty() {
+                *list = RoleList::of(&[role]);
+            }
+        }
+    }
+
     /// Each role key with its roles, as the config names them.
     pub fn roles(&self) -> Vec<(&'static str, &RoleList)> {
         let mut roles = vec![
@@ -269,18 +291,6 @@ fn of_repo(key: &Option<RoleList>, repo_role: impl FnOnce() -> String) -> RoleLi
     key.clone().unwrap_or_else(|| RoleList(vec![repo_role()]))
 }
 
-fn machines() -> RoleList {
-    RoleList::of(&["switchyard"])
-}
-
-fn pacing() -> RoleList {
-    RoleList::of(&["flywheel"])
-}
-
-fn github() -> RoleList {
-    RoleList::of(&["switchyard", "flywheel"])
-}
-
 fn owner_after_minutes() -> u32 {
     60
 }
@@ -313,27 +323,18 @@ impl Questions {
     }
 }
 
-/// Who ratifies a major decision of `role`'s own area when `--to` is left
-/// out and `[roles.<role>] ratifier` is unset (roles.md section 2b):
-/// flywheel for surveyor's, surveyor for flywheel's and switchyard's.
-pub fn default_ratifier(role: &str) -> Option<&'static str> {
-    match role {
-        "surveyor" => Some("flywheel"),
-        "flywheel" | "switchyard" => Some("surveyor"),
-        _ => None,
-    }
-}
-
 impl Config {
-    /// Each role's ratifier: its `ratifier`, else [`default_ratifier`].
+    /// Who ratifies a major decision of each role's own area when `--to` is
+    /// left out (roles.md section 2b): its `ratifier`, else the chief. A
+    /// chief that sets none has none, and with no chief neither has a role
+    /// that sets none.
     pub fn ratifiers(&self) -> std::collections::BTreeMap<String, String> {
+        let chief = self.chief();
         self.role_names()
             .into_iter()
             .filter_map(|name| {
-                let ratifier = self
-                    .role(name)
-                    .ratifier
-                    .or_else(|| default_ratifier(name).map(String::from))?;
+                let unset = || chief.filter(|chief| *chief != name).map(String::from);
+                let ratifier = self.role(name).ratifier.or_else(unset)?;
                 Some((name.to_string(), ratifier))
             })
             .collect()
@@ -392,12 +393,12 @@ mod tests {
     use crate::config::testing;
 
     fn parse(extra: &str) -> Result<Config, String> {
-        let text = format!("{}\n{extra}", testing::text("yard.db"));
-        Config::parse(&text, Path::new("")).map_err(|error| error.to_string())
+        let text = format!("{}\n{extra}", testing::full("yard.db"));
+        testing::parse(&text, Path::new("")).map_err(|error| error.to_string())
     }
 
     #[test]
-    fn todays_config_routes_as_today() {
+    fn an_unset_alert_goes_to_its_repos_role_or_the_unknown_filer() {
         let config = parse("").unwrap();
         let alerts = &config.alerts;
         let of = |name: &str| {
@@ -412,15 +413,18 @@ mod tests {
         for name in ["stall:t-1", "churn:t-1"] {
             assert_eq!(of(name), Some(RoleList::of(&["role-of-the-repo-of-t-1"])));
         }
-        for name in ["quota:build", "idle:box"] {
-            assert_eq!(of(name), Some(RoleList::of(&["flywheel"])));
+        for name in [
+            "quota:build",
+            "idle:box",
+            "github",
+            "host:box:disk",
+            "fit:build",
+            "github:r",
+            "ci-queued:r",
+        ] {
+            assert_eq!(of(name), Some(RoleList::of(&["surveyor"])));
         }
         assert_eq!(of("ci:r"), Some(RoleList::of(&["role-of-r"])));
-        for name in ["host:box:disk", "fit:build", "github:r", "ci-queued:r"] {
-            assert_eq!(of(name), Some(RoleList::of(&["switchyard"])));
-        }
-        let github = RoleList::of(&["switchyard", "flywheel"]);
-        assert_eq!(of("github"), Some(github));
         assert_eq!(of("other:x"), None);
         let outside = alerts.outside_main(|| "role-of-r".to_string());
         assert_eq!(outside, "role-of-r");

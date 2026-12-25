@@ -84,6 +84,14 @@ pub struct Repo {
     /// `failed_test_pattern` is.
     #[serde(default)]
     pub passed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    /// Optional: the CI log lines only a change to the branch can clear, as
+    /// `failed_test_pattern` is written: a regex with one group, the
+    /// failure's name, or a list of them. A failed check whose log has a
+    /// match goes to the fix with no merge of main and no CI rerun
+    /// (repos.md section 2). Unset: none. Checked as `failed_test_pattern`
+    /// is; the local check does not read it.
+    #[serde(default)]
+    pub fix_first_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check
@@ -909,9 +917,11 @@ pub struct Import {
     /// [`crate::config::Config::repo_triage`] (D-741-1, D-1064-1).
     #[serde(default)]
     pub triage: Option<String>,
-    /// The role that takes a park file's park when it names none.
-    #[serde(default = "default_scheduler_role")]
-    pub scheduler: String,
+    /// The role that takes a park file's park when it names none. Unset,
+    /// the repo's `role` does; read it through
+    /// [`crate::config::Config::repo_scheduler`] (D-1708-1).
+    #[serde(default)]
+    pub scheduler: Option<String>,
 }
 
 impl Default for Import {
@@ -930,7 +940,7 @@ impl Default for Import {
             plan_pattern: None,
             blocked_marker: default_blocked_marker(),
             triage: None,
-            scheduler: default_scheduler_role(),
+            scheduler: None,
         }
     }
 }
@@ -944,10 +954,6 @@ fn default_kind() -> crate::store::TicketKind {
 
 fn default_blocked_marker() -> String {
     DEFAULT_BLOCKED_MARKER.to_string()
-}
-
-fn default_scheduler_role() -> String {
-    "flywheel".to_string()
 }
 
 impl Import {

@@ -86,7 +86,7 @@ impl Lanes for LanesCapture {
 #[test]
 fn job_run_resolves_slot_output_limits_into_worker_orders() {
     let dir = crate::testing::TempDir::new("slot-host", "outputs");
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[jobs]",
         "[jobs]\noutput_max_files = 7\noutput_max_mb = 3\noutput_total_mb = 11",
         1,

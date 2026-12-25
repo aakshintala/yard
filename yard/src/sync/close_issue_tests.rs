@@ -14,7 +14,7 @@ use crate::types::{CommitSha, PrNumber, Tier};
 const REPO: &str = "example/widgets";
 
 fn config(close_issue: &str) -> Config {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         &format!("[repos.\"example/widgets\"]\nclose_issue = \"{close_issue}\"\n"),
         1,
@@ -61,7 +61,7 @@ fn sync(store: &Store, config: &Config, github: &FakeGitHub) {
 
 #[test]
 fn the_key_loads_and_defaults_to_always() {
-    let text = crate::config::testing::text("yard.db");
+    let text = crate::config::testing::full("yard.db");
     let config = Config::parse(&text, Path::new("etc")).unwrap();
     assert_eq!(config.repos[REPO].close_issue, CloseIssue::Always);
     for (value, want) in [

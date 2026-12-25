@@ -217,7 +217,7 @@ impl OpenWait {
         format!(
             "waiting: {}{on} since {}",
             self.reason,
-            super::commitments::format_at(self.since)
+            super::shown_at(self.since)
         )
     }
 }
