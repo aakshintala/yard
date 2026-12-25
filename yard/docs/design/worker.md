@@ -229,7 +229,7 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | Reason | The limit | Today's source |
 |---|---|---|
 | `lane_cap` | Every lane on the host was taken for the whole tick. `cause` is `placed` for a ticket resuming and `unplaced` for a new one | admission |
-| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `cause` is that ticket and the key that ranked it (`t-12 priority`), one per key of order.md section 3 and section 6a: `main_fix`, `priority`, `urgent_time`, `placed`, `started`, `waited_longer`, `claimed_earlier` (a job slot, section 6a), `marked` (a ticket marked for the host, order.md section 3), `milestone` or `id` | admission |
+| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `cause` is that ticket and the key that ranked it (`t-12 priority`), one per key of order.md section 3 and section 6a: `main_fix`, `priority`, `urgent_time`, `placed`, `started`, `waited_longer`, `claimed_earlier` (a job slot, section 6a), `marked` (a ticket marked for the host, order.md section 3), `milestone`, `share` (the winner was behind this one with no lane share, order.md section 3, A share of lanes for some milestones) or `id` | admission |
 | `repo_lanes` | The repo is at its lane ceiling | admission |
 | `open_prs` | The repo's open ticket pull requests are at its lane count, so no unstarted ticket starts (order.md section 3, Open pull requests limit new starts) | admission |
 | `job_cap` | Every job slot on the host was taken for the whole tick (section 6a). `cause` as for `lane_cap` | admission |

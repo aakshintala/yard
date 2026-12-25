@@ -6,8 +6,9 @@ use super::super::actor::{self, Caller, Presented};
 use super::super::authz;
 use super::super::holder;
 use crate::cli::{
-    CliError, Command, HostCommand, JobCommand, Output, Pace, RestartCommand, SlotCommand,
-    TicketCommand, execute_store_on, named, outcome, record_lane_stop, stop_why, wait_output,
+    CliError, Command, HostCommand, JobCommand, MilestoneCommand, Output, Pace, RestartCommand,
+    SlotCommand, TicketCommand, execute_store_on, named, outcome, record_lane_stop, stop_why,
+    wait_output,
 };
 use crate::config::Enforce;
 use crate::dispatcher::{self, admit, pass};
@@ -155,6 +156,26 @@ impl Server {
                         .sync_issues(&new.repo, false, &self.shared)
                         .map_err(|error| error.to_string())
                 })
+            }
+            // A repo's lane share is counted over the sets this service
+            // holds, read under one lock with the claims (order.md section 3).
+            Command::Ticket {
+                command: TicketCommand::Ready,
+            }
+            | Command::Milestone {
+                command: MilestoneCommand::List { .. },
+            } => {
+                let config = self.config.get();
+                let shares = {
+                    let state = self.shared.lock();
+                    dispatcher::Shares::count(
+                        &store,
+                        &config,
+                        &state.running,
+                        &state.harness_resumed,
+                    )?
+                };
+                crate::cli::share_read(command, &store, &config, shares)
             }
             _ => execute_store_on(command, &store, &self.config.get(), stdin, &guard, &on_base),
         }

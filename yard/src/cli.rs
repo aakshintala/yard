@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
+use crate::dispatcher::Shares;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{Git, WorktreeState};
@@ -2370,10 +2371,7 @@ pub fn execute_store_on(
         }
         Command::Milestone {
             command: MilestoneCommand::List { repo },
-        } => {
-            let rows = store.milestone_list(repo.as_deref())?;
-            Output::new(&rows, milestone_lines(&rows))
-        }
+        } => milestones_direct(store, config, repo.as_deref()),
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -2385,6 +2383,39 @@ pub fn execute_store_on(
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
         Command::Settle(_) => settle_command(command, store, config),
         Command::Finding { .. } => finding::finding_command(command, store),
+    }
+}
+
+/// `milestone list` with no service: no dispatcher runs, so the sets a share
+/// counts over are empty (order.md section 3).
+fn milestones_direct(
+    store: &Store,
+    config: &Config,
+    repo: Option<&str>,
+) -> Result<Output, CliError> {
+    let none = BTreeSet::new();
+    let config = crate::settings::in_force(config, store)?;
+    let shares = Shares::count(store, &config, &none, &none)?;
+    milestones_shared(store, repo, &shares)
+}
+
+/// `ticket ready` and `milestone list`, which read a repo's lane share, over
+/// lanes already counted in `shares`: yardd counts them with the sets it
+/// holds in memory.
+pub fn share_read(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    shares: Shares,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Ticket {
+            command: TicketCommand::Ready,
+        } => tickets::ready_shared(store, config, shares),
+        Command::Milestone {
+            command: MilestoneCommand::List { repo },
+        } => milestones_shared(store, repo.as_deref(), &shares),
+        _ => Err(not_this_command(command)),
     }
 }
 

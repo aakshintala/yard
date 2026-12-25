@@ -484,6 +484,13 @@ impl LaneKey {
         )
     }
 
+    /// Whether a repo's lane share may move this ticket among its own: not a
+    /// red main's fix, not `urgent`, not leading as started, and marked for no
+    /// host (order.md section 3).
+    pub fn share_may_move(&self) -> bool {
+        self.not_fix && self.tier() == 2 && !self.lead && !self.marked
+    }
+
     /// Whether a marked ticket keyed `self` may go before `ahead`, an
     /// unmarked ticket of its level, neither a red main's fix nor `urgent`.
     fn passes(&self, ahead: &LaneKey) -> bool {
