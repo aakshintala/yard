@@ -222,6 +222,14 @@ pub struct RunJob {
     pub seconds: u64,
 }
 
+/// A finished push run and its failed checks, for outside-main alerts.
+#[derive(Debug, Clone)]
+pub struct FinishedMainRun {
+    pub commit: CommitSha,
+    pub run: i64,
+    pub failed: Vec<Check>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub name: String,
@@ -859,6 +867,12 @@ pub trait GitHub {
         Err(writes_no_issues())
     }
 
+    /// The newest finished, non-cancelled push run of the base branch and
+    /// its failed checks. This does not decide the colour of main.
+    fn base_finished_run(&self, _repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
+        Ok(Vec::new())
+    }
+
     /// The failed checks on the head of the base branch, each with its run,
     /// for the alert a red main sends. An adapter that cannot say lists
     /// none.
@@ -1320,6 +1334,10 @@ impl GitHub for ForTicket<'_> {
 
     fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
         self.scoped(|github| github.remove_label(repo, issue, label))
+    }
+
+    fn base_finished_run(&self, repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
+        self.scoped(|github| github.base_finished_run(repo))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

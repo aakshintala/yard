@@ -47,6 +47,13 @@ impl Lanes for LiveMain {
         Ok(self.github().base_ci(repo)?)
     }
 
+    fn main_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        Ok(self.github().base_finished_run(repo)?)
+    }
+
     fn main_failed(&self, repo: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
         Ok(self.github().base_failed(repo)?)
     }
@@ -198,6 +205,15 @@ fn merge_held(shared: &Shared, repo: &str) -> bool {
 
 #[test]
 fn a_failed_run_behind_a_waiting_head_alerts() {
+    older_failure_alerts(false);
+}
+
+#[test]
+fn a_passing_app_run_does_not_hide_an_older_failed_yard_run() {
+    older_failure_alerts(true);
+}
+
+fn older_failure_alerts(with_app: bool) {
     let (mut config, _dir) = config("main-read-older-failure");
     let repo = config.repos.keys().next().unwrap().clone();
     let settings = config.repos.get_mut(&repo).unwrap();
@@ -206,10 +222,38 @@ fn a_failed_run_behind_a_waiting_head_alerts() {
     let named = repo.clone();
     let stub = Stub::serve(move |line| {
         if line.contains("/actions/runs?") && !line.contains("head_sha=") {
-            return reply("", 200, r#"{"total_count":2,"workflow_runs":[{"id":2,"name":"yard","head_sha":"4d057ec2","status":"pending","conclusion":null},{"id":1,"name":"yard","head_sha":"older","status":"completed","conclusion":"failure"}]}"#);
+            let app = if with_app {
+                r#"{"id":4,"workflow_id":20,"name":"app","head_sha":"newer","status":"completed","conclusion":"success"},"#
+            } else {
+                ""
+            };
+            return reply(
+                "",
+                200,
+                &format!(
+                    r#"{{"total_count":4,"workflow_runs":[{{"id":2,"workflow_id":10,"name":"yard","head_sha":"4d057ec2","status":"pending","conclusion":null}},{app}{{"id":3,"workflow_id":10,"name":"yard","head_sha":"cancelled","status":"completed","conclusion":"cancelled"}},{{"id":1,"workflow_id":10,"name":"yard","head_sha":"older","status":"completed","conclusion":"failure"}}]}}"#
+                ),
+            );
+        }
+        if line.contains("/commits/newer/check-runs?") {
+            return reply("", 200, r#"{"total_count":0,"check_runs":[]}"#);
+        }
+        if line.contains("/commits/newer/status?") {
+            return reply("", 200, r#"{"state":"pending","statuses":[]}"#);
         }
         if line.contains("/commits/older/check-runs?") {
-            return reply("", 200, r#"{"total_count":1,"check_runs":[{"id":4,"name":"check-macos","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}]}"#);
+            return reply(
+                "",
+                200,
+                r#"{"total_count":1,"check_runs":[{"id":4,"name":"check-macos","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}]}"#,
+            );
+        }
+        if line.starts_with(&format!("GET /repos/{named}/actions/jobs/")) {
+            return reply(
+                "",
+                200,
+                r#"{"run_id":1,"run_attempt":1,"labels":["macOS"]}"#,
+            );
         }
         if line.contains("/commits/older/status?") {
             return reply("", 200, r#"{"state":"pending","statuses":[]}"#);
@@ -217,7 +261,10 @@ fn a_failed_run_behind_a_waiting_head_alerts() {
         answer(&named, Phase::Queued, line)
     });
     let key = key_file("dispatcher-main-older-failure");
-    let lanes = Arc::new(LiveMain { api: stub.url.clone(), key: key.to_path_buf() });
+    let lanes = Arc::new(LiveMain {
+        api: stub.url.clone(),
+        key: key.to_path_buf(),
+    });
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
     let shared = Arc::new(Shared::new(1));
     let mut dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes, shared).unwrap();
@@ -225,10 +272,25 @@ fn a_failed_run_behind_a_waiting_head_alerts() {
     dispatcher.tick().unwrap();
     dispatcher.settle();
     let store = Store::open(&config.database, clock).unwrap();
-    let alerts = store.read_posts(&crate::store::PostFilter {
-        addressee: "flywheel", after: 0, kind: Some(crate::store::PostKind::Alert), open_questions: false,
-    }).unwrap();
-    assert_eq!(alerts.len(), 1, "the failed older run should alert once: {alerts:?}");
+    let alerts = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(
+        alerts.len(),
+        1,
+        "the failed older run should alert once: {alerts:?}"
+    );
+    let text = format!(
+        "{} {}",
+        alerts[0].body,
+        alerts[0].detail.as_deref().unwrap_or("")
+    );
+    assert!(text.contains("older") && text.contains("run 1"), "{text}");
 }
 
 #[test]

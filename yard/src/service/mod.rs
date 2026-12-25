@@ -682,6 +682,15 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The newest finished push run for outside-main alerts, separately
+    /// from the head-based main-colour read.
+    fn main_finished_run(
+        &self,
+        _repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        Ok(Vec::new())
+    }
+
     /// The failed checks on the head of the repo's base branch, named in
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
