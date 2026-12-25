@@ -164,6 +164,14 @@ fn a_search_gives_the_two_shapes_of_the_fixture_and_no_state_or_muted_on_a_threa
 }
 
 #[test]
+fn standing_root_hidden_words_are_not_search_results() {
+    let world = world("search-standing-hidden", Duration::from_secs(5));
+    world.store.open_standing_topic("flywheel").unwrap();
+    let answer = search(&world, "q=standing+topic");
+    assert!(ids(&answer).is_empty(), "hidden root matched: {answer}");
+}
+
+#[test]
 fn every_word_must_match_the_last_as_a_prefix_without_case_or_accents() {
     let world = world("search-words", Duration::from_secs(5));
     let cafe = post(
