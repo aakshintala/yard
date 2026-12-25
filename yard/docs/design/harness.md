@@ -284,7 +284,7 @@ Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `sid
 | Reader | May read |
 |---|---|
 | The owner | Everything, in the console and by command |
-| A role | Everything, with one exception: a run in the owner's standing topic with another role (roles.md section 10) is read by the owner and that role only |
+| A role | Everything, with one exception: a run on the owner's old standing topic with another role, of session kind `dm` (roles.md section 10), is read by the owner and that role only |
 | A job on a ticket's author side (build, fix, diagnose, questions, check repair, merge repair) | Runs of its own ticket's author side, unless the ticket is `outside`: their `told` and `said` events, and each `tool` event's name and input. Never a tool's result |
 | A review or verify job, and a helper job | Nothing |
 
