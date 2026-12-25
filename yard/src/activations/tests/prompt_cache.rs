@@ -4,8 +4,8 @@
 
 use super::standup::{OTHER, improve_settled, opens, turn, two};
 use super::*;
-use crate::store::OWNER;
 use crate::store::second_review::SecondReviewAsk;
+use crate::store::{NewPost, OWNER};
 
 #[test]
 fn wake_cache_applies_without_wake_models_and_records_reason() {
@@ -116,6 +116,28 @@ fn a_second_review_alert_has_no_key_and_a_reply_in_its_thread_is_a_topic() {
         let [reply] = h.tick().try_into().unwrap();
         assert_eq!(h.row(reply).subject, format!("topic:{}", alert.id));
         assert_cache(&h, reply, "topic", "5m");
+    }
+}
+
+/// An answer or decision wakes under its own post, and is still the thread's.
+#[test]
+fn an_owners_answer_or_decision_inside_a_thread_takes_the_topic_key() {
+    for reply in [PostKind::Answer, PostKind::Decision] {
+        let h = harness("wake_cache.post = \"5m\"\nwake_cache.topic = \"1h\"\n");
+        let root = h.post(ROLE, "owner", PostKind::Question, None);
+        h.tick();
+        let new = NewPost {
+            sender: OWNER.to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "text".to_string(),
+        };
+        let id = h.store.new_post(&new).unwrap().id;
+        let [run] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(run).subject, format!("post:{id}"), "{reply:?}");
+        assert_cache(&h, run, "topic", "1h");
     }
 }
 

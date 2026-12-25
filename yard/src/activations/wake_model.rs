@@ -10,7 +10,7 @@
 
 use crate::brief::Owners;
 use crate::config::{Model, Role};
-use crate::store::{Activation, Store, StoreError, Subject, SubjectKind, Wake};
+use crate::store::{Activation, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
 use crate::types::Tier;
 
 /// The key a session holds once it is on the role's `model`.
@@ -82,11 +82,17 @@ pub(super) fn run_reason(
     if row.standup.is_some() {
         return Ok("standup".into());
     }
-    // The alert or its reminder itself. A run in its thread is `topic`.
-    if let (SubjectKind::Post, Some(id)) = (subject.kind, subject.id)
-        && store.post_is_second_review(id).map_err(failed)?
-    {
-        return Ok("second_review".into());
+    if let (SubjectKind::Post, Some(id)) = (subject.kind, subject.id) {
+        // The alert or its reminder itself. A run in its thread is `topic`.
+        if store.post_is_second_review(id).map_err(failed)? {
+            return Ok("second_review".into());
+        }
+        // An answer or decision in a thread wakes under its own post. A
+        // decision replies to a post there and carries no topic of its own.
+        let post = store.post(id).map_err(failed)?;
+        if post.topic.is_some() || (post.kind == PostKind::Decision && post.reply_to.is_some()) {
+            return Ok("topic".into());
+        }
     }
     Ok(match (subject.kind, subject.id, subject.wake) {
         (SubjectKind::Post, _, _) => "post".into(),
