@@ -49,12 +49,43 @@ fn direct_counts(rt: &mut Runtime<State>, unread: u32, needs_you: u32) -> String
 }
 
 fn direct_label(rt: &Runtime<State>, role: &str) -> String {
-    let key = format!("role-{role}");
+    row_label(rt, &format!("role-{role}"))
+}
+
+/// The accessible label of the row keyed `key`.
+fn row_label(rt: &Runtime<State>, key: &str) -> String {
     rt.elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(key.as_str()))
+        .find(|e| e.key.as_deref() == Some(key))
         .and_then(|e| e.label)
         .unwrap_or_else(|| panic!("no label on {key}"))
+}
+
+#[test]
+fn a_channel_row_draws_its_unread_count_and_says_it_to_voiceover() {
+    let mut rt = opened(kept(KEPT), MAC);
+    rt.update(|st, _| {
+        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+            panic!("read")
+        };
+        l.nav.general.unread = 2;
+        l.nav.general.needs_you = 0;
+    });
+    rt.frame(1.0 / 60.0);
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(texts.iter().any(|text| text == "2"), "channel count missing: {texts:?}");
+    let label = row_label(&rt, "channel-general");
+    assert!(label.ends_with(", 2 unread"), "VoiceOver says the count: {label}");
+
+    rt.update(|st, _| {
+        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+            panic!("read")
+        };
+        l.nav.general.unread = 0;
+    });
+    rt.frame(1.0 / 60.0);
+    let label = row_label(&rt, "channel-general");
+    assert!(!label.contains("unread"), "no count once read: {label}");
 }
 
 #[test]
