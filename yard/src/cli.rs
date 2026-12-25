@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
+use crate::dispatcher::Shares;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{Git, WorktreeState};
@@ -34,7 +35,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -1545,6 +1546,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
+    set_command_zone(&config)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value
@@ -1563,6 +1565,13 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let mut command = cli.command.clone();
     set_by(&mut command, &direct_name(), true);
     execute(&command, &env, &mut std::io::stdin())
+}
+
+/// Count days in `config`'s zone, for a command that runs in this process.
+fn set_command_zone(config: &Config) -> Result<(), CliError> {
+    let console = config.console.as_ref();
+    crate::store::cards::set_command_zone(console.and_then(|console| console.time_zone.as_deref()))
+        .map_err(CliError::Usage)
 }
 
 /// The repo whose base branch and check a `--direct` command reads: the
@@ -1936,7 +1945,17 @@ pub fn execute_store_on(
             ..
         }) => {
             let id = store.note_status(repo, named(by)?)?;
-            Output::new(json!({ "activation": id, "repo": repo }), format!("A-{id}"))
+            let preparation = store.is_status_prep(id)?;
+            let text = match preparation {
+                true => format!(
+                    "A-{id}, the preparation run: {repo}'s status note follows when it ends"
+                ),
+                false => format!("A-{id}"),
+            };
+            Output::new(
+                json!({ "activation": id, "repo": repo, "preparation": preparation }),
+                text,
+            )
         }
         Command::Status(StatusArgs {
             role: Some(role),
@@ -2362,10 +2381,7 @@ pub fn execute_store_on(
         }
         Command::Milestone {
             command: MilestoneCommand::List { repo },
-        } => {
-            let rows = store.milestone_list(repo.as_deref())?;
-            Output::new(&rows, milestone_lines(&rows))
-        }
+        } => milestones_direct(store, config, repo.as_deref()),
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -2377,6 +2393,39 @@ pub fn execute_store_on(
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
         Command::Settle(_) => settle_command(command, store, config),
         Command::Finding { .. } => finding::finding_command(command, store),
+    }
+}
+
+/// `milestone list` with no service: no dispatcher runs, so the sets a share
+/// counts over are empty (order.md section 3).
+fn milestones_direct(
+    store: &Store,
+    config: &Config,
+    repo: Option<&str>,
+) -> Result<Output, CliError> {
+    let none = BTreeSet::new();
+    let config = crate::settings::in_force(config, store)?;
+    let shares = Shares::count(store, &config, &none, &none)?;
+    milestones_shared(store, repo, &shares)
+}
+
+/// `ticket ready` and `milestone list`, which read a repo's lane share, over
+/// lanes already counted in `shares`: yardd counts them with the sets it
+/// holds in memory.
+pub fn share_read(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    shares: Shares,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Ticket {
+            command: TicketCommand::Ready,
+        } => tickets::ready_shared(store, config, shares),
+        Command::Milestone {
+            command: MilestoneCommand::List { repo },
+        } => milestones_shared(store, repo.as_deref(), &shares),
+        _ => Err(not_this_command(command)),
     }
 }
 

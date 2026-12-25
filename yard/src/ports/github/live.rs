@@ -7,6 +7,7 @@
 
 mod artifact;
 mod auth;
+pub(crate) use auth::check_key;
 mod fix_runs;
 pub use fix_runs::is_cancel_unconfirmed;
 mod main_read;
@@ -112,6 +113,8 @@ pub enum TokenSource {
     /// login the App's own comments carry (`<slug>[bot]`): finding it needs
     /// the key.
     GhToken { fetch: FetchToken, login: String },
+    /// No `[github]`: neither App has a key, and no request is sent.
+    NotConnected,
 }
 
 impl std::fmt::Debug for TokenSource {
@@ -121,6 +124,7 @@ impl std::fmt::Debug for TokenSource {
             TokenSource::GhToken { login, .. } => {
                 f.debug_struct("GhToken").field("login", login).finish()
             }
+            TokenSource::NotConnected => f.write_str("NotConnected"),
         }
     }
 }

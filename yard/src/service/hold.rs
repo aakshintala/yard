@@ -363,6 +363,13 @@ impl GitHub for HoldMerges<'_> {
         self.github.remove_label(repo, issue, label)
     }
 
+    fn base_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
+        self.github.base_finished_run(repo)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
     }

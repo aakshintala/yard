@@ -85,6 +85,36 @@ fn span(ms: i64) -> String {
     }
 }
 
+/// A ticket that stopped or failed one way twice or more.
+pub(super) struct Repeat {
+    pub ticket: TicketId,
+    title: String,
+    /// The event's name, or ``parked `<reason>` ``.
+    way: String,
+    times: i64,
+    /// The seq of the newest.
+    pub newest: i64,
+    /// Whether the way is a stop, not a failure.
+    pub stop: bool,
+    /// The owner's marks on the stop ([`Store::park_marks`]).
+    pub marks: String,
+    /// Why, for the newest few, newest first.
+    pub reasons: Vec<Reason>,
+}
+
+impl Repeat {
+    /// The ticket, its title, the way and how often.
+    pub fn says(&self) -> String {
+        format!(
+            "{} {}: {} {} times",
+            self.ticket,
+            one_line(&self.title, LINE_MAX),
+            self.way,
+            self.times
+        )
+    }
+}
+
 impl Store {
     /// The first lines of the findings a `review.done` or `verify.done`
     /// left open, or `None` when it left none.
@@ -211,64 +241,89 @@ impl Store {
 
     /// Each open ticket of `repo` that since `since` parked with one reason,
     /// or wrote one `*.failed` event, two or more times, with the reasons of
-    /// the newest.
-    pub(super) fn repeats_section(
+    /// the newest. `role` is who reads the marks.
+    pub(super) fn repeats(
         &self,
         repo: &str,
         role: &str,
         since: Timestamp,
-    ) -> Result<Section, StoreError> {
+    ) -> Result<Vec<Repeat>, StoreError> {
         const WAY: &str = "CASE WHEN e.name = 'parked'
              THEN 'parked `' || COALESCE(json_extract(e.payload, '$.reason'), '') || '`'
              ELSE e.name END";
         let mut statement = self.conn.prepare(&format!(
-            "SELECT e.ticket_id, t.title, {WAY} AS way, COUNT(*) AS n
+            "SELECT e.ticket_id, t.title, {WAY} AS way, COUNT(*) AS n, MAX(e.seq)
              FROM events e JOIN tickets t ON t.id = e.ticket_id
              WHERE t.repo = ?1 AND t.state = 'open' AND e.at >= ?2
                AND (e.name IN ('parked', 'ci.tests_failed', 'spend.stopped') OR e.name LIKE '%.failed')
              GROUP BY e.ticket_id, way HAVING COUNT(*) >= ?3
              ORDER BY n DESC, e.ticket_id"
         ))?;
-        let groups = statement
+        let mut repeats = statement
             .query_map(params![repo, since.0, REPEATS], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok(Repeat {
+                    ticket: TicketId(row.get(0)?),
+                    title: row.get(1)?,
+                    way: row.get(2)?,
+                    times: row.get(3)?,
+                    newest: row.get(4)?,
+                    stop: false,
+                    marks: String::new(),
+                    reasons: Vec::new(),
+                })
             })?
-            .collect::<Result<Vec<(i64, String, String, i64)>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         let mut newest = self.conn.prepare(&format!(
             "SELECT e.name, e.payload, e.at, e.seq FROM events e
              WHERE e.ticket_id = ?1 AND e.at >= ?2 AND {WAY} = ?3
              ORDER BY e.seq DESC LIMIT ?4"
         ))?;
-        let mut lines = Vec::new();
-        for (id, title, way, n) in groups {
-            let parked = way
+        for repeat in &mut repeats {
+            let parked = repeat
+                .way
                 .strip_prefix("parked `")
                 .and_then(|rest| rest.strip_suffix('`'));
-            let marks = match parked {
-                Some(reason) => self.park_marks(TicketId(id), reason, true, role)?,
-                None if way == "spend.stopped" => self.park_marks(TicketId(id), "", false, role)?,
+            let spent = repeat.way == crate::dispatcher::SPEND_STOPPED;
+            repeat.marks = match parked {
+                Some(reason) => self.park_marks(repeat.ticket, reason, true, role)?,
+                None if spent => self.park_marks(repeat.ticket, "", false, role)?,
                 None => String::new(),
             };
-            let mut line = Line::new(
-                Kind::Other,
-                format!(
-                    "- {} {}: {way} {n} times{marks}",
-                    TicketId(id),
-                    one_line(&title, LINE_MAX)
-                ),
-            );
-            line.reasons = newest
-                .query_map(params![id, since.0, way, REPEAT_REASONS], |row| {
-                    let (name, payload): (String, String) = (row.get(0)?, row.get(1)?);
-                    let payload = serde_json::from_str(&payload).unwrap_or(Value::Null);
-                    Ok(Reason {
-                        at: (row.get(2)?, row.get(3)?),
-                        text: reason_line(event_reason(&name, &payload)),
-                    })
-                })?
+            repeat.stop = parked.is_some() || spent;
+            repeat.reasons = newest
+                .query_map(
+                    params![repeat.ticket.0, since.0, repeat.way, REPEAT_REASONS],
+                    |row| {
+                        let (name, payload): (String, String) = (row.get(0)?, row.get(1)?);
+                        let payload = serde_json::from_str(&payload).unwrap_or(Value::Null);
+                        Ok(Reason {
+                            at: (row.get(2)?, row.get(3)?),
+                            text: reason_line(event_reason(&name, &payload)),
+                        })
+                    },
+                )?
                 .collect::<Result<_, _>>()?;
-            lines.push(line);
         }
+        Ok(repeats)
+    }
+
+    /// The pack's section of [`Store::repeats`].
+    pub(super) fn repeats_section(
+        &self,
+        repo: &str,
+        role: &str,
+        since: Timestamp,
+    ) -> Result<Section, StoreError> {
+        let lines = self
+            .repeats(repo, role, since)?
+            .into_iter()
+            .map(|repeat| {
+                let mut line =
+                    Line::new(Kind::Other, format!("- {}{}", repeat.says(), repeat.marks));
+                line.reasons = repeat.reasons;
+                line
+            })
+            .collect();
         Ok(Section::new(
             "Stopped or failed the same way twice or more (7 days)",
             Why::Repeats,

@@ -36,6 +36,7 @@ home-tickets "" 0 682 300 39 bg=#e0e0e0 ink=#202020 label="Tickets"
 home-system "" 0 721 300 39 empty label="System"
 - "System" 16 729 268 23 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 text-size "" 300 36 792 676 bg=#e0e0e0 ink=#202020
 back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"

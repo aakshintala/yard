@@ -199,6 +199,11 @@ fn one_repo_narrows_every_figure_and_an_unknown_one_is_refused() {
     assert_eq!(one["jobs_without_cost"], 1);
     assert_eq!(one["not_tied_usd"], 0.0);
     let all = json_of(&world, "/api/reports?range=week");
+    assert_eq!(
+        all["repos"],
+        json!(["example/cogs", "example/gadgets", "example/widgets"])
+    );
+    assert_eq!(one["repos"], all["repos"]);
     assert_eq!(all["days"][6]["filed"], 2);
     assert_eq!(all["days"][6]["spend_usd"], 3.75);
     for repo in ["example%2Fnone", "", "%zz"] {

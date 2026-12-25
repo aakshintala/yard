@@ -463,7 +463,10 @@ impl Store {
     /// The topic the park's ticket was filed from: the topic, or the topic
     /// of the post, that the filing activation had as its subject
     /// (console-api.md, `refs[]`). `None` when it was filed from none.
-    fn filing_topic(&self, ticket: crate::types::TicketId) -> Result<Option<i64>, StoreError> {
+    pub(super) fn filing_topic(
+        &self,
+        ticket: crate::types::TicketId,
+    ) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(

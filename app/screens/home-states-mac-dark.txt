@@ -36,6 +36,7 @@ home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
 home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
 - "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
 side-settings "" 5 756 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+side-glance "" 49 756 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
 main "" 300 28 900 772 bg=#000000 ink=#e0e0e0
 channel "" 301 36 890 756 bg=#000000 ink=#e0e0e0
 - "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0

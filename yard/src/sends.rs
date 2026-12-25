@@ -130,6 +130,21 @@ pub fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), St
     }
 }
 
+/// `text` as the session is given it: one marked as not for it
+/// (`harness::NO_MORE_TURN`) goes with yard's line saying so.
+pub(crate) fn as_sent(briefs: &std::path::Path, text: &str) -> String {
+    if !text.starts_with(harness::NO_MORE_TURN) {
+        return text.to_string();
+    }
+    match crate::briefs::shared(briefs, crate::briefs::HAND_OVER_MESSAGE_FILE) {
+        Ok(line) => format!("{text}\n\n{}", line.trim_end()),
+        Err(error) => {
+            eprintln!("yardd: the line sent with a message: {error}");
+            text.to_string()
+        }
+    }
+}
+
 /// The thread that queues and delivers messages to running jobs.
 pub struct Deliverer {
     pub config: crate::config::Live,
@@ -201,7 +216,7 @@ impl Deliverer {
             crate::service::named_thread("deliver-job", move || {
                 let sent = Self::store(&config, &clock).and_then(|store| {
                     deliver_job(&store, &job, &|ticket, handle, text| {
-                        lanes.send(ticket, handle, text)
+                        lanes.send(ticket, handle, &as_sent(&config.jobs.briefs, text))
                     })
                 });
                 if let Err(error) = sent {
@@ -807,5 +822,39 @@ mod tests {
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert!(sent[0].contains(&format!("P-{}", post.id)), "{sent:?}");
         }
+    }
+
+    /// One pass of the deliverer, which runs every 2 s, costs what the
+    /// running jobs and their tickets' decisions cost, however many posts,
+    /// decisions and ended jobs the store holds (t-1989).
+    #[test]
+    fn a_deliverer_pass_costs_the_same_in_a_larger_store() {
+        let pass = |settled: i64| {
+            let (mut store, clock) = store();
+            crate::store::testing::seed_settled_rows(&store, settled);
+            let mut jobs = Vec::new();
+            for n in 0..3 {
+                let t = ticket(&store, &format!("running {n}"), &[]).id;
+                for _ in 0..10 {
+                    store.new_post(&decision(t, "Use the old crate.")).unwrap();
+                }
+                clock.advance(Duration::from_secs(1));
+                jobs.push((t, running(&store, t, JobKind::Build)));
+            }
+            clock.advance(Duration::from_secs(1));
+            let new = store
+                .new_post(&decision(jobs[0].0, "Use the new crate."))
+                .unwrap();
+            let work = crate::store::testing::count_work(&mut store);
+            queue_ticket_sends(&store).unwrap();
+            let steps = work.taken().1;
+            let queued: Vec<_> = store.pending_sends().unwrap();
+            assert_eq!(queued.len(), 1, "{queued:?}");
+            assert_eq!(queued[0].job, jobs[0].1.key);
+            assert_eq!(queued[0].item, format!("P-{}", new.id));
+            steps
+        };
+        let (small, large) = (pass(100), pass(2_000));
+        assert!(large <= small + 2, "{small}k steps grew to {large}k");
     }
 }

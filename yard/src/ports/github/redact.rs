@@ -93,8 +93,10 @@ impl Known {
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
     pub fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
-        files.extend(config.github.agents.key_path.as_ref());
-        files.extend(config.github.reviewer.key_path.as_ref());
+        for github in config.github.iter() {
+            files.extend(github.agents.key_path.as_ref());
+            files.extend(github.reviewer.key_path.as_ref());
+        }
         files.extend(config.client.token_file.as_ref());
         files.extend(
             config
@@ -654,6 +656,13 @@ impl GitHub for Redacting<'_> {
 
     fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
         self.github.remove_label(repo, issue, label)
+    }
+
+    fn base_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
+        self.github.base_finished_run(repo)
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

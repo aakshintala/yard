@@ -179,6 +179,33 @@ fn a_box_laid_out_as_install_md_says_passes_every_line() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// setup.md section 8: with no `[github]` there is no key to look for, and
+/// the box passes with a note.
+#[test]
+fn a_box_with_no_github_passes_with_a_note() {
+    let dir = temp_dir("unconnected");
+    let (mut config, worker, credentials) = the_box(&dir);
+    config.github = None;
+    fs::remove_dir_all(&credentials).unwrap();
+    fs::create_dir_all(&credentials).unwrap();
+    mode(&credentials, 0o700);
+    let _socket = crate::service::bind(&config.service.socket, None).unwrap();
+    let mut accounts = Fake::new();
+    accounts.name = "yard-role-surveyor".to_string();
+    let lines = lines(&config, Some(&worker), &credentials, &accounts);
+    let note = lines.iter().find(|line| line.label == "GitHub").unwrap();
+    assert_eq!(note.to_string(), "skip  GitHub: not connected yet");
+    // With no App there is no key directory to check either.
+    let skipped: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.outcome != Outcome::Ok)
+        .map(|line| line.label.as_str())
+        .collect();
+    assert_eq!(skipped, ["credentials source directory", "GitHub"]);
+    assert_eq!(exit_code(&lines), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_mismatch_exits_1_and_names_what_the_path_has() {
     let dir = temp_dir("mismatch");

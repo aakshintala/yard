@@ -56,7 +56,7 @@ impl When {
     }
 
     /// The ticket the trigger names, if any.
-    fn ticket(&self) -> Option<TicketId> {
+    pub(super) fn ticket(&self) -> Option<TicketId> {
         match self {
             When::Shared(trigger) => trigger.ticket(),
             When::Unparked(ticket) => Some(*ticket),
@@ -289,6 +289,18 @@ impl Store {
             .conn
             .query_row(
                 "SELECT trigger FROM park_untils WHERE ticket_id = ?1 AND outcome IS NULL",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The newest event when the pending trigger of `ticket` was set.
+    pub(super) fn pending_until_seq(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT set_seq FROM park_untils WHERE ticket_id = ?1 AND outcome IS NULL",
                 [ticket.0],
                 |row| row.get(0),
             )

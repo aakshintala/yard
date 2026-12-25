@@ -218,7 +218,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 
 By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED except where a row names its test. Each harness's channel is tested when that harness is added, and the result written in this table, and a harness is `held` until its test passes.
 
-- Held messages are not lost and are not late for the result. When a turn ends with messages waiting (`held`, or arrived after the turn began), the supervisor gives them in one more turn, and again while any are waiting. When a turn ends with none waiting, the supervisor closes `ctl` to `send` in the same step, so a later one is answered `ended`, and only then reports the job's end. So a job's result is always given by a session that has read every message the supervisor accepted. `yardd` waits for those turns, inside `job_timeout_secs`.
+- Held messages are not lost and are not late for the result. When a turn ends with messages waiting (`held`, or arrived after the turn began), the supervisor gives them in one more turn, and again while any are waiting. When a turn ends with none waiting, the supervisor closes `ctl` to `send` in the same step, so a later one is answered `ended`, and only then reports the job's end. So a job's result is always given by a session that has read every message the supervisor accepted. `yardd` waits for those turns, inside `job_timeout_secs`. One exception: a message yard marks as the normal model's, sent to a role's run on a cheaper one, gets no further turn; not given mid-run, it is answered `held` and goes to the following run (roles.md section 10, "Boundaries"). That holds for one written to the harness and not confirmed when the turn ends, too: it keeps no channel open. UNVERIFIED that Claude Code then leaves the line it was already written unread.
 - A message for a job that has ended is not sent. A decision is in the next brief's Amendments, and a note waits as above.
 
 ### What is recorded
@@ -525,6 +525,8 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 1. **Every run.** Each job's row records `harness_version`. A driver that meets output it can't read, or that has no result line, fails the run and says so; it never reads it as success.
 2. **On a new version.** Before each activation, yard reads the installed version of its tool. A version passes when no required step of the activation check below fails on it. When the installed one differs from the last that passed, yard runs the check, and no activation on that tool starts until that version passes. A check that can't run yet holds the activation; it never runs first and gets checked after.
 3. **Once a day.** The canary plays each driver (`eval.md`, section 12). It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
+
+Before each release, all seven tools also get this check and a lane's job (release.md section 3; not built).
 
 The **activation check** is one short run per tool on a cheap model:
 
