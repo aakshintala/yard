@@ -294,6 +294,87 @@ fn older_failure_alerts(with_app: bool) {
 }
 
 #[test]
+fn failures_without_an_actions_run_still_alert_once_per_day() {
+    for kind in ["status", "external-app", "missing-job"] {
+        let (mut config, _dir) = config(&format!("main-read-{kind}"));
+        let repo = config.repos.keys().next().unwrap().clone();
+        let settings = config.repos.get_mut(&repo).unwrap();
+        settings.main_checks = vec!["check".to_string()];
+        let named = repo.clone();
+        let stub = Stub::serve(move |line| {
+            if line.contains("/actions/runs?") {
+                let runs = if kind == "status" {
+                    "[]"
+                } else {
+                    r#"[{"id":7,"workflow_id":10,"head_sha":"4d057ec2","status":"completed","conclusion":"failure"}]"#
+                };
+                return reply("", 200, &format!(r#"{{"workflow_runs":{runs}}}"#));
+            }
+            if line.contains("/check-runs?") {
+                let app = if kind == "missing-job" {
+                    "github-actions"
+                } else {
+                    "external"
+                };
+                let checks = if kind == "status" {
+                    "[]".to_string()
+                } else {
+                    format!(
+                        r#"[{{"id":4,"name":"outside","status":"completed","conclusion":"failure","app":{{"slug":"{app}"}}}}]"#
+                    )
+                };
+                return reply("", 200, &format!(r#"{{"check_runs":{checks}}}"#));
+            }
+            if line.contains("/commits/4d057ec2/status?") {
+                return reply(
+                    "",
+                    200,
+                    if kind == "status" {
+                        r#"{"statuses":[{"context":"outside","state":"failure"}]}"#
+                    } else {
+                        r#"{"statuses":[]}"#
+                    },
+                );
+            }
+            if line.contains("/actions/jobs/") {
+                return reply("", 404, r#"{"message":"Not Found"}"#);
+            }
+            answer(&named, Phase::Passed, line)
+        });
+        let key = key_file(&format!("dispatcher-main-{kind}"));
+        let lanes = Arc::new(LiveMain {
+            api: stub.url.clone(),
+            key: key.to_path_buf(),
+        });
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes, shared).unwrap();
+        dispatcher.read_main();
+        dispatcher.read_main();
+        let store = Store::open(&config.database, clock).unwrap();
+        let alerts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap();
+        assert_eq!(alerts.len(), 1, "{kind}: {alerts:?}");
+        let text = format!(
+            "{} {}",
+            alerts[0].body,
+            alerts[0].detail.as_deref().unwrap_or("")
+        );
+        assert!(
+            text.contains("outside") && text.contains("4d057ec2"),
+            "{kind}: {text}"
+        );
+        assert!(!text.contains("The run:"), "{kind}: {text}");
+    }
+}
+
+#[test]
 fn a_failed_run_on_mains_head_makes_main_red_and_holds_merges_once_it_ends() {
     let (mut config, _dir) = config("main-read-live");
     let repo = config.repos.keys().next().unwrap().clone();

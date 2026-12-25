@@ -154,10 +154,15 @@ impl Dispatcher {
                 );
                 let body = format!(
                     "{key}, but it does not make main red\n\nThe check `{}` failed on main of \
-                 {repo} at commit {}. The run: {}. It is not in the repo's main_checks, so merges are not \
+                 {repo} at commit {}. {}: {}. It is not in the repo's main_checks, so merges are not \
                  held for it.",
                     check.name,
                     run.commit.0,
+                    if run.run.is_some() {
+                        "The run"
+                    } else {
+                        "The check"
+                    },
                     check.named()
                 );
                 for role in self.store.outside_main_roles(repo).names() {

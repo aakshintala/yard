@@ -109,7 +109,7 @@ Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under th
 
 Main's state is read on the head of the base branch: its checks once every push workflow run on that commit has finished. While one is queued, waiting or running, main is pending and keeps what it had, as with a check still running (repos.md section 4). Under yard's own light-gate trial a push to main waits for the run before it, and its jobs, and so their checks, do not exist until then; the head lists only the other workflows' checks, which may all have passed. So main's state is decided by the push run of the head commit once it has run, and not by checks of a workflow that finished while the run of the suite waited (t-717). A red read holds merges, so the head stays the same until a fix lands, and the run on it decides.
 
-Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Cancelled runs give no result and are skipped; the alert names its commit and run. This read does not decide main's colour or hold merges (repos.md section 4).
+Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Cancelled runs give no result and are skipped; the alert names its commit and run. Failures with no known Actions run are also read on the head once no push run there is unfinished, including a head with no Actions runs; these alerts name the commit without a run. This read does not decide main's colour or hold merges (repos.md section 4).
 
 ### Whether a red main holds merges
 

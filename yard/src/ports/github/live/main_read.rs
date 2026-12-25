@@ -46,6 +46,7 @@ impl LiveGitHub {
 
     /// Read the newest completed, non-cancelled push run for each workflow
     /// among the most recent 10 pages, independently of the head's state.
+    /// Also retain failures without a known run from the finished head.
     pub(super) fn read_base_finished_run(
         &self,
         repo: &str,
@@ -110,9 +111,28 @@ impl LiveGitHub {
                 .collect();
             finished.push(FinishedMainRun {
                 commit: CommitSha(run.head_sha),
-                run: run.id,
+                run: Some(run.id),
                 failed,
             });
+        }
+        // Preserve the head-based read for statuses, other Apps' checks,
+        // and Actions jobs whose run lookup is unavailable. They cannot be
+        // assigned to a workflow, and need not have any Actions runs at all.
+        if let Some((head, runs)) = self.base_runs(repo)?
+            && !unfinished(&runs)
+        {
+            let failed: Vec<_> = self
+                .checks(repo, &head.0)?
+                .into_iter()
+                .filter(|check| check.state == CheckState::Failed && check.run.is_none())
+                .collect();
+            if !failed.is_empty() {
+                finished.push(FinishedMainRun {
+                    commit: head,
+                    run: None,
+                    failed,
+                });
+            }
         }
         Ok(finished)
     }

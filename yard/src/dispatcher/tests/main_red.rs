@@ -414,7 +414,7 @@ impl Lanes for MainFailing {
     ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
         Ok(vec![crate::ports::github::FinishedMainRun {
             commit: crate::types::CommitSha("test-commit".to_string()),
-            run: 9,
+            run: Some(9),
             failed: self.main_failed(repo)?,
         }])
     }

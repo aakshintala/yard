@@ -222,11 +222,13 @@ pub struct RunJob {
     pub seconds: u64,
 }
 
-/// A finished push run and its failed checks, for outside-main alerts.
+/// A finished push run and its failed checks, or unassociated failures on
+/// the finished head, for outside-main alerts.
 #[derive(Debug, Clone)]
 pub struct FinishedMainRun {
     pub commit: CommitSha,
-    pub run: i64,
+    /// None for head checks without a known Actions run.
+    pub run: Option<i64>,
     pub failed: Vec<Check>,
 }
 
@@ -867,8 +869,9 @@ pub trait GitHub {
         Err(writes_no_issues())
     }
 
-    /// The newest finished, non-cancelled push run of the base branch and
-    /// its failed checks. This does not decide the colour of main.
+    /// The newest finished, non-cancelled push run per workflow on the base
+    /// branch and its failed checks, plus head failures without a known run
+    /// once no head push run is unfinished. This does not decide main's colour.
     fn base_finished_run(&self, _repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
         Ok(Vec::new())
     }
