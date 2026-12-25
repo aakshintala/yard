@@ -198,7 +198,7 @@ impl Deliverer {
                 self.lanes.clone(),
                 self.busy.clone(),
             );
-            std::thread::spawn(move || {
+            crate::service::named_thread("deliver-job", move || {
                 let sent = Self::store(&config, &clock).and_then(|store| {
                     deliver_job(&store, &job, &|ticket, handle, text| {
                         lanes.send(ticket, handle, text)

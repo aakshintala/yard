@@ -22,7 +22,7 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 ## 2. Constraints (owner)
 
 1. Runs on macOS (the Mac) and Linux (the box).
-2. Can run work on Claude Code, pi, Fiber and Muse. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
+2. Can run work, and roles, on Claude Code, Fiber, Muse, Cursor, Codex, Pi and Antigravity. The person picks; yard assumes no Claude login. Codex, Pi and Antigravity have no driver yet, and roles run only on Claude Code today. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
 3. One role per repo manages all of that repo, and a chief of staff outside yard holds the machines and the tools across the repos (owner 2026-12-19, one role per repo; design/roles.md section 1, Areas). Until 2026-12-19 three roles split the areas: design, the lanes and the tooling.
 4. The owner interacts through something better than chat, ideally without opening Claude Code.
 5. GitHub stays for code, PRs and free CI.

@@ -343,18 +343,20 @@ impl Console {
             let (us, mut slot) = (console.clone(), Slot(Some(open.clone())));
             let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
-            let spawned = std::thread::Builder::new().spawn(move || {
-                // The origin in force when the request arrives, so a reload
-                // of `console.origin` takes effect with no restart.
-                let config = us.config.get();
-                let origin = config.console.as_ref().and_then(|c| c.origin.clone());
-                let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
-                let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                us.connection(&stream, &names, &waits, &mut slot);
-                // Before the stream closes, so a client that saw its answer
-                // end finds the slot free.
-                slot.leave();
-            });
+            let spawned = std::thread::Builder::new()
+                .name("console-request".to_string())
+                .spawn(move || {
+                    // The origin in force when the request arrives, so a reload
+                    // of `console.origin` takes effect with no restart.
+                    let config = us.config.get();
+                    let origin = config.console.as_ref().and_then(|c| c.origin.clone());
+                    let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
+                    let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
+                    us.connection(&stream, &names, &waits, &mut slot);
+                    // Before the stream closes, so a client that saw its answer
+                    // end finds the slot free.
+                    slot.leave();
+                });
             // The closure that was not run gave its slot back as it dropped.
             if let Err(error) = spawned {
                 let reason = format!("no thread for its connection: {error}");
