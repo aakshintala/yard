@@ -41,36 +41,36 @@ channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
 channel-counts "4 threads, 1 needs you" 400 50 103 24 bg=#e0e0e0 ink=#808080
 channel-shelf "" 511 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 -295 30 12 empty
-- "Reply" 324 -221 29 12 empty
-mark-owner "" 317 -271 28 28 empty
-- "Y" 327 -263 8 12 empty
-- "You" 355 -271 24 20 empty
-- "needs you" 393 -267 55 12 empty
-- "11:10" 461 -267 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 355 -247 252 67 empty
-- "8 replies" 367 -174 45 12 empty
-- "+3" 484 -174 14 12 empty
-- "Last reply 12:06" 504 -174 83 12 empty
-- "Reply" 324 -105 29 12 empty
-mark-owner "" 317 -144 28 28 empty
-- "Y" 327 -136 8 12 empty
-- "You" 355 -144 24 20 empty
-- "11:50" 387 -140 26 12 empty
-- "If I answer in two places, which counts?" 355 -120 252 45 empty
-- "2 replies" 355 -69 44 12 empty
-- "Last reply 12:01" 427 -69 80 12 empty
-- "29 Nov" 443 -35 38 12 empty
-- "Reply" 324 27 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 317 -11 28 28 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 327 -3 8 12 cut by the top
-- "You" 355 -11 24 20 cut by the top
-- "18:20" 387 -7 28 12 cut by the top
-- "The sign-in page reads like a legal notice." 355 13 252 45 bg=#e0e0e0 ink=#202020
-- "2 replies" 355 64 44 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 427 62 16 16 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 432 64 8 12 bg=#e0e0e0 ink=#e0e0e0
-- "Last reply 18:40" 449 64 82 12 bg=#e0e0e0 ink=#202020
+- "2 Dec" 447 -331 30 12 empty
+- "Reply" 324 -247 29 12 empty
+mark-owner "" 317 -307 28 28 empty
+- "Y" 327 -299 8 12 empty
+- "You" 355 -307 24 20 empty
+- "needs you" 393 -303 55 12 empty
+- "11:10" 461 -303 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 355 -283 252 67 empty
+- "+3" 431 -206 14 12 empty
+- "8 replies" 451 -206 45 12 empty
+- "Last reply 12:06" 502 -206 83 12 empty
+- "Reply" 324 -117 29 12 empty
+mark-owner "" 317 -160 28 28 empty
+- "Y" 327 -152 8 12 empty
+- "You" 355 -160 24 20 empty
+- "11:50" 387 -156 26 12 empty
+- "If I answer in two places, which counts?" 355 -136 252 45 empty
+- "2 replies" 387 -81 44 12 empty
+- "Last reply 12:01" 437 -81 80 12 empty
+- "29 Nov" 443 -43 38 12 empty
+- "Reply" 324 23 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 317 -19 28 28 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 327 -11 8 12 cut by the top
+- "You" 355 -19 24 20 cut by the top
+- "18:20" 387 -15 28 12 empty
+- "The sign-in page reads like a legal notice." 355 5 252 45 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 387 58 16 16 bg=#e0e0e0 ink=#606060
+- "Y" 391 60 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "2 replies" 409 60 44 12 bg=#e0e0e0 ink=#808080
+- "Last reply 18:40" 459 60 82 12 bg=#e0e0e0 ink=#202020
 - "2 Dec" 447 98 30 12 bg=#e0e0e0 ink=#202020
 - "Reply" 324 344 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 317 122 28 28 bg=#e0e0e0 ink=#202020

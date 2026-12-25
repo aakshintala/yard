@@ -40,8 +40,8 @@ channel "" 301 36 690 756 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#606060
 channel-shelf "" 931 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 690 550 bg=#e0e0e0 ink=#202020
-mark-owner "" 317 556 28 28 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 451 607 16 16 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 317 548 28 28 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 409 603 16 16 bg=#e0e0e0 ink=#806000
 new-replies "" 521 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 compose "" 313 643 666 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 689 662 34 bg=#e0e0e0 ink=#808080

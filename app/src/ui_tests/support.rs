@@ -871,7 +871,10 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
         if !(e.text.is_some() || e.focusable) {
             continue;
         }
-        let [x, y, w, h] = e.rect;
+        let [x, y, w, h] = e.visible;
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
         for [lx, ly, lw, lh] in lights {
             assert!(
                 !(x < lx + lw && lx < x + w && y < ly + lh && ly < y + h),

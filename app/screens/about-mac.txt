@@ -41,23 +41,23 @@ channel "" 301 36 790 676 bg=#c0c0c0 ink=#202020
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
 channel-shelf "" 1031 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
 channel-list "" 301 89 790 470 bg=#c0c0c0 ink=#202020
-- "Reply" 324 421 29 12 bg=#c0c0c0 ink=#a0a0a0
-- "Y" 327 402 8 12 bg=#a0a0a0 ink=#202020
-- "Yard" 355 394 28 20 bg=#c0c0c0 ink=#202020
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 418 720 22 bg=#c0c0c0 ink=#202020
-- "2 replies" 355 446 44 12 bg=#c0c0c0 ink=#404040
-- "Y" 454 446 8 12 bg=#a0a0a0 ink=#202020
-- "Last reply 13:00" 471 446 82 12 bg=#c0c0c0 ink=#606060
-- "Reply" 324 503 29 12 bg=#c0c0c0 ink=#a0a0a0
-mark-owner "" 317 476 28 28 bg=#a0a0a0 ink=#202020
-- "Y" 327 484 8 12 bg=#a0a0a0 ink=#202020
-- "You" 355 476 24 20 bg=#c0c0c0 ink=#202020
-- "12:30" 387 480 28 12 bg=#c0c0c0 ink=#606060
-- "Nothing has merged since noon. What's stuck?" 355 500 720 22 bg=#c0c0c0 ink=#202020
-- "1 reply" 367 529 34 12 bg=#c0c0c0 ink=#202020
-mark-owner "" 451 527 16 16 bg=#a0a0a0 ink=#202020
-- "Y" 455 529 8 12 bg=#a0a0a0 ink=#202020
-- "Last reply 12:48" 473 529 83 12 bg=#c0c0c0 ink=#606060
+- "Reply" 324 409 29 12 bg=#c0c0c0 ink=#c0c0c0
+- "Y" 327 386 8 12 bg=#a0a0a0 ink=#202020
+- "Yard" 355 378 28 20 bg=#c0c0c0 ink=#202020
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 402 720 22 bg=#c0c0c0 ink=#202020
+- "Y" 413 434 8 12 bg=#a0a0a0 ink=#202020
+- "2 replies" 431 434 44 12 bg=#a0a0a0 ink=#2060a0
+- "Last reply 13:00" 481 434 82 12 bg=#a0a0a0 ink=#606060
+- "Reply" 324 499 29 12 bg=#c0c0c0 ink=#c0c0c0
+mark-owner "" 317 468 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 327 476 8 12 bg=#a0a0a0 ink=#202020
+- "You" 355 468 24 20 bg=#c0c0c0 ink=#202020
+- "12:30" 387 472 28 12 bg=#c0c0c0 ink=#606060
+- "Nothing has merged since noon. What's stuck?" 355 492 720 22 bg=#c0c0c0 ink=#202020
+mark-owner "" 409 523 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 413 525 8 12 bg=#a0a0a0 ink=#202020
+- "1 reply" 431 525 34 12 bg=#c0c0c0 ink=#2060a0
+- "Last reply 12:48" 471 525 83 12 bg=#c0c0c0 ink=#606060
 new-replies "" 571 101 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 600 103 96 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 728 103 81 20 bg=#c0c0c0 ink=#202020

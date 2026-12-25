@@ -637,7 +637,7 @@ fn edit_on_a_channel_entry_opens_its_thread_with_the_box_in_the_edit() {
         }
         frames(&mut rt);
         assert!(has(&rt, "edited-75"), "{size:?}: the entry says it was edited");
-        menu(&mut rt, size, "acts-entry-75");
+        menu(&mut rt, size, "edited-75");
         assert!(has(&rt, "menu-edit"), "{size:?}: {:?}", texts(&rt));
         crate::ui_tests::tap(&mut rt, "menu-edit");
         frames(&mut rt);

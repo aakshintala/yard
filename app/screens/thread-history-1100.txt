@@ -41,17 +41,18 @@ channel "" 301 36 318 676 bg=#c0c0c0 ink=#202020
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
 channel-shelf "" 559 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
 channel-list "" 301 89 318 426 bg=#c0c0c0 ink=#202020
-- "2 Dec" 445 259 30 12 bg=#c0c0c0 ink=#606060
-- "Reply" 324 332 29 12 bg=#e0e0e0 ink=#a0a0a0
-- "Y" 327 291 8 12 bg=#a0a0a0 ink=#202020
-- "Reply" 324 448 29 12 bg=#c0c0c0 ink=#e0e0e0
-mark-owner "" 317 410 28 28 bg=#a0a0a0 ink=#202020
-- "Y" 327 418 8 12 bg=#a0a0a0 ink=#202020
-- "Nothing has merged since noon. What's stuck?" 355 434 248 45 bg=#e0e0e0 ink=#202020
-- "1 reply" 367 485 34 12 bg=#c0c0c0 ink=#202020
-mark-owner "" 451 483 16 16 bg=#a0a0a0 ink=#202020
-- "Y" 455 485 8 12 bg=#a0a0a0 ink=#202020
-- "Last reply 12:48" 473 485 83 12 bg=#c0c0c0 ink=#606060
+- "2 Dec" 445 243 30 12 bg=#c0c0c0 ink=#606060
+- "Reply" 324 320 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "Y" 327 275 8 12 bg=#a0a0a0 ink=#202020
+- "Yard" 355 267 28 20 bg=#e0e0e0 ink=#a0a0a0
+- "Reply" 324 444 29 12 bg=#e0e0e0 ink=#8080a0
+mark-owner "" 317 402 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 327 410 8 12 bg=#a0a0a0 ink=#202020
+- "Nothing has merged since noon. What's stuck?" 355 426 248 45 bg=#e0e0e0 ink=#202020
+mark-owner "" 409 479 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 413 481 8 12 bg=#a0a0a0 ink=#202020
+- "1 reply" 431 481 34 12 bg=#c0c0c0 ink=#2060a0
+- "Last reply 12:48" 471 481 83 12 bg=#c0c0c0 ink=#606060
 new-replies "" 335 101 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 364 103 96 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 492 103 81 20 bg=#c0c0c0 ink=#202020

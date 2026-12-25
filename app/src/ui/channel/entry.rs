@@ -71,18 +71,10 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
     };
     let id = r.id;
     let title = r.title.clone();
-    let mut line = row().key(format!("replies-{id}"))
+    let mut line = row().key(format!("reply-bubble-{id}"))
         .min_w(0.0).shrink().gap(6.0).center_y().flex_wrap().px(10.0).py(4.0)
         .border(1.0, k.c.border_muted).radius(100.0)
-        .hover(k.c.hover).cursor(Cursor::Pointer)
-        .role("button").label(label).focusable(true)
-        .on_press(move |st: &mut State| {
-            if let Some(origin) = st.kept() {
-                read_one(st, id);
-                crate::ui::thread::open(st, origin, id, title.clone());
-            }
-        });
-    if phone { line = line.min_h(44.0); }
+        .hover(k.c.hover);
     let mut marked: Vec<&String> = r.subscribers.iter().collect();
     marked.sort_by_cached_key(|who| home::name(who).to_lowercase());
     if r.replies > 0 {
@@ -101,7 +93,17 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
             .font(if new { k.ty.small_medium } else { k.ty.small }).color(k.c.text_faint));
     }
     if new { line = line.child(sign(r.id, k).a11y_hidden()); }
-    Some(row().w_full().min_w(0.0).child(line))
+    let press = row().key(format!("replies-{id}"))
+        .min_w(0.0).shrink().items_start().cursor(Cursor::Pointer)
+        .role("button").label(label).focusable(true)
+        .on_press(move |st: &mut State| {
+            if let Some(origin) = st.kept() {
+                read_one(st, id);
+                crate::ui::thread::open(st, origin, id, title.clone());
+            }
+        }).child(line);
+    let press = if phone { press.min_h(44.0) } else { press };
+    Some(row().w_full().min_w(0.0).child(press))
 }
 
 /// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
@@ -274,11 +276,13 @@ pub(super) fn entry_with(
     if let Some(line) = replies(r, nav, k, phone) {
         body = body.child(line);
     }
+    let has_bubble = r.replies > 0 || r.needs_you() || r.marked;
     let entry = row()
         .key(format!("entry-{id}"))
         .w_full()
         .px(16.0)
-        .py(8.0)
+        .pt(8.0)
+        .pb(if phone && has_bubble { 0.0 } else { 8.0 })
         .gap(10.0)
         .on_layout(move |st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
@@ -318,7 +322,7 @@ mod tests {
     use super::super::tests::{EVAL, channel, opened};
     use crate::fixtures::Fake;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, element, texts, until};
+    use crate::ui_tests::{MAC, PHONE, element, texts, until};
 
     /// The eval channel holding thread 500, its root cut to "The start", whose thread's root
     /// reads "The start and the rest".
@@ -343,6 +347,82 @@ mod tests {
         thread["posts"][0]["text"] = whole.into();
         fake.serve("/api/topics/500", thread.to_string());
         opened(&fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn reply_bubble_has_a_phone_target_and_an_accessible_name() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["replies"] = 2.into();
+        row["unread"] = true.into();
+        let expected = format!("2 replies, Last reply {}, Unread", super::hm(row["last_at"].as_i64().unwrap()));
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        let target = element(&rt, "replies-500").unwrap();
+        let bubble = element(&rt, "reply-bubble-500").unwrap();
+        assert_eq!(target.role, "button");
+        assert_eq!(target.accessible_name.as_deref(), Some(expected.as_str()));
+        assert!(target.rect[3] >= 44.0, "{:?}", target.rect);
+        assert!(bubble.rect[3] < target.rect[3], "{:?} {:?}", bubble.rect, target.rect);
+    }
+
+    #[test]
+    fn keyboard_reaches_the_reply_bubble_and_opens_it() {
+        use rune::Key;
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.set_full_keyboard_access(true);
+        let mut reached = false;
+        for _ in 0..80 {
+            crate::ui_tests::press(&mut rt, Key::Tab);
+            if element(&rt, "replies-80").is_some_and(|e| e.focused) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach the bubble");
+        crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 80));
+    }
+
+    #[test]
+    fn keyboard_reaches_actions_on_an_entry_with_no_replies() {
+        use rune::Key;
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["replies"] = 0.into();
+        row["owes"] = json!([]);
+        row["marked"] = false.into();
+        row["unread"] = false.into();
+        row["root_more"] = true.into();
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut rt = opened(&fake, MAC, "channel-eval");
+        rt.set_full_keyboard_access(true);
+        assert!(!crate::ui_tests::has(&rt, "replies-500"));
+        let mut reached = false;
+        for _ in 0..80 {
+            crate::ui_tests::press(&mut rt, Key::Tab);
+            if element(&rt, "more-500").is_some_and(|e| e.focused) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach Show more");
+        let mut reached_reply = false;
+        for _ in 0..80 {
+            crate::ui_tests::press(&mut rt, Key::Tab);
+            if element(&rt, "acts-entry-500-reply").is_some_and(|e| e.focused) {
+                reached_reply = true;
+                break;
+            }
+        }
+        assert!(reached_reply, "Tab did not reach the entry's Reply action");
     }
 
     #[test]

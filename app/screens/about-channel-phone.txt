@@ -4,19 +4,21 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 channel-counts "2 threads, 2 need you" 68 29 202 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 278 2 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
-- "2 Dec" 180 514 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 23 579 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 54 538 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 142 542 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 210 542 26 12 bg=#e0e0e0 ink=#808080
-about-500 "" 54 562 320 44 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
-- "About t-844: Panes keep their names when the window is split, moved or restored" 54 562 320 12 bg=#e0e0e0 ink=#606060
-- "Headless screenshot for this finding." 54 610 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 23 666 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 54 649 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 142 653 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 210 653 26 12 bg=#e0e0e0 ink=#808080
-- "Headless screenshot for this finding." 54 673 320 22 bg=#e0e0e0 ink=#202020
+- "2 Dec" 180 434 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 519 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 458 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 142 462 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 210 462 26 12 bg=#e0e0e0 ink=#808080
+about-500 "" 54 482 320 44 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
+- "About t-844: Panes keep their names when the window is split, moved or restored" 54 482 320 12 bg=#e0e0e0 ink=#606060
+- "Headless screenshot for this finding." 54 530 320 22 bg=#e0e0e0 ink=#202020
+- "Open thread" 64 561 65 12 bg=#e0e0e0 ink=#2080e0
+- "Reply" 23 646 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 609 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 142 613 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 210 613 26 12 bg=#e0e0e0 ink=#808080
+- "Headless screenshot for this finding." 54 633 320 22 bg=#e0e0e0 ink=#202020
+- "Open thread" 64 663 65 12 bg=#e0e0e0 ink=#2080e0
 phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 16 719 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 compose-text "" 64 724 310 34 bg=#e0e0e0 ink=#808080

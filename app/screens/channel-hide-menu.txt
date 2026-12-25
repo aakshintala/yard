@@ -41,13 +41,13 @@ channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
 channel-counts "3 threads" 423 56 49 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 1079 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
-- "2 Dec" 731 379 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 431 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 370 403 69 20 bg=#e0e0e0 ink=#202020
-- "08:00" 447 407 31 12 bg=#e0e0e0 ink=#808080
-- "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 370 427 790 22 bg=#e0e0e0 ink=#202020
-- "2 replies" 370 456 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 10:00" 464 456 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 731 371 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 427 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 370 395 69 20 bg=#e0e0e0 ink=#202020
+- "08:00" 447 399 31 12 bg=#e0e0e0 ink=#808080
+- "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 370 419 790 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 424 452 44 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 10:00" 474 452 82 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 503 29 12 bg=#e0e0e0 ink=#c02060
 - "Flywheel" 370 486 56 20 bg=#e0e0e0 ink=#202020
 - "12:00" 434 490 28 12 bg=#e0e0e0 ink=#808080
