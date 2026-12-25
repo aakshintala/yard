@@ -413,7 +413,9 @@ impl Store {
                     };
                     if self.sighted_after(seen, test, close.seq)? {
                         let mut ticket = ticket.clone();
-                        ticket.body.push_str(&close.words(known));
+                        ticket
+                            .body
+                            .push_str(&close.words(known, &self.date_of(close.at)));
                         again.push((test.clone(), ticket));
                     }
                 } else if self.sighted(seen, test)? {
@@ -621,8 +623,7 @@ struct Close {
 
 impl Close {
     /// What the new ticket's body says of the closed one, `ticket`.
-    fn words(&self, ticket: TicketId) -> String {
-        let day = &super::format_at(self.at)[..10];
+    fn words(&self, ticket: TicketId, day: &str) -> String {
         let mut words = format!(
             "\n\nSeen again after {ticket} closed as {} on {day}.",
             self.reason

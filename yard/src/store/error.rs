@@ -175,6 +175,11 @@ pub enum StoreError {
     Files(String),
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
+    #[error(
+        "at:{0} is skipped: the clocks go forward past it and never read it; name another \
+         time"
+    )]
+    SkippedTime(String),
     #[error("{0} is not in the future: act now instead")]
     PastTime(String),
     #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]

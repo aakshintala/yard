@@ -431,7 +431,7 @@ pub enum JobCommand {
         until: Option<String>,
     },
     /// Move a running job to another tools version: the host's current one,
-    /// or `--to`. Appends `tools.changed` and reports to flywheel.
+    /// or `--to`. Appends `tools.changed` and reports to the chief of staff.
     Retool {
         /// The job's id.
         job: i64,
@@ -454,8 +454,8 @@ pub enum JobCommand {
     /// End the job you are running with an outcome and its handoff form, a
     /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
     /// the form against the job's node and stores it, or refuses with one
-    /// line per fault: correct the file and run it again. It runs once per
-    /// job, and only for the lane's own job.
+    /// line per fault: correct the file and run it again. An identical repeat
+    /// is accepted; only the lane's own job can end itself.
     End {
         /// `done`, `question` or `blocked` for an author's job.
         outcome: String,
@@ -891,8 +891,8 @@ pub enum CommitmentCommand {
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
         /// passed at that commit or a later one), host:<name>:free,
         /// deploy:done, or, for a deadline only and with --no-event,
-        /// at:<YYYY-MM-DDTHH:MMZ> (UTC), in:<n>m, in:<n>h, in:<n>d (stored
-        /// as at:). With --repeat:
+        /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
+        /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
         /// every:<n>h or every:<n>d.
@@ -1614,7 +1614,7 @@ pub enum ActivationCommand {
         #[arg(long)]
         fixed_hash: Option<String>,
     },
-    /// Per role and UTC day: the activations' tokens, wall time and cost,
+    /// Per role and day in the owner's time zone: the activations' tokens, wall time and cost,
     /// the count of unprompted notes, and the long session's recorded day
     /// beside them.
     Cost {
@@ -1631,7 +1631,7 @@ pub enum ActivationCommand {
         /// replaced or corrected within 7 days, and those the owner replaced.
         #[arg(long)]
         quality: bool,
-        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// With --quality, only this day (`YYYY-MM-DD`), in place of
         /// --days.
         #[arg(long, requires = "quality")]
         day: Option<String>,

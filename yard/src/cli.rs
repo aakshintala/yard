@@ -34,7 +34,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -47,6 +47,7 @@ pub mod doctor;
 mod entry;
 pub(crate) mod file;
 mod form_path;
+mod job_end;
 mod journal;
 mod ledger;
 mod lessons;
@@ -900,6 +901,22 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     run_in(cli, &|name| std::env::var(name).ok())
 }
 
+/// Set the zone a `--direct` or `--backup` command prints its times in: the
+/// config's `[console] time_zone`, else the host's. Every other command's
+/// text is `yardd`'s, in its zone. Call it before any thread starts.
+pub fn use_config_zone(cli: &Cli) -> Result<(), CliError> {
+    if !cli.direct && cli.backup.is_none() {
+        return Ok(());
+    }
+    // A config that does not load is for `run` to report.
+    let config = cli.config.as_deref().map(Config::load);
+    let config = config.and_then(Result::ok);
+    let zone = config
+        .as_ref()
+        .and_then(|c| c.console.as_ref()?.time_zone.as_deref());
+    crate::store::cards::set_process_zone(zone).map_err(CliError::Usage)
+}
+
 /// [`run`], with `env` standing for the process environment where it decides
 /// how `yardd` is reached (`YARD_URL`, `YARD_TOKEN`), so a test passes its
 /// own and never the one a lane's check runs under.
@@ -1049,6 +1066,17 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
     request.token = token;
     if let Command::Wait(_) = &cli.command {
         return wait_retrying(
+            &Pace::real(),
+            &request,
+            &mut |request, within| send_to_within(config.as_ref(), request, url.clone(), within),
+            &mut |line| eprintln!("yard: {line}"),
+        );
+    }
+    if let Command::Job {
+        command: JobCommand::End { .. },
+    } = &cli.command
+    {
+        return job_end::retrying(
             &Pace::real(),
             &request,
             &mut |request, within| send_to_within(config.as_ref(), request, url.clone(), within),
@@ -1358,6 +1386,10 @@ fn check_arguments(command: &Command) -> Result<(), CliError> {
 /// the caller, and sent as stdin, so yardd needs no access to the caller's
 /// files.
 pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
+    request_with_input(command, &mut std::io::stdin())
+}
+
+fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
     // A park directory's files go as JSON `[[name, text], ...]`.
@@ -1378,9 +1410,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         stdin = match charter.as_os_str() == "-" {
             true => {
                 let mut text = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut text)
-                    .map_err(CliError::Body)?;
+                input.read_to_string(&mut text).map_err(CliError::Body)?;
                 text
             }
             false => std::fs::read_to_string(&*charter).map_err(CliError::Body)?,
@@ -1399,9 +1429,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         let bytes = match path.as_os_str() == "-" {
             true => {
                 let mut bytes = Vec::new();
-                std::io::stdin()
-                    .read_to_end(&mut bytes)
-                    .map_err(CliError::Body)?;
+                input.read_to_end(&mut bytes).map_err(CliError::Body)?;
                 bytes
             }
             false => std::fs::read(&*path).map_err(CliError::Body)?,
@@ -1418,11 +1446,11 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         command: ActivationCommand::Restore,
     } = &command
     {
-        let mut input = String::new();
-        std::io::stdin()
-            .read_to_string(&mut input)
+        let mut hook_input = String::new();
+        input
+            .read_to_string(&mut hook_input)
             .map_err(CliError::Body)?;
-        let hook: Value = serde_json::from_str(input.trim()).unwrap_or(Value::Null);
+        let hook: Value = serde_json::from_str(hook_input.trim()).unwrap_or(Value::Null);
         let (before, after, mark) = crate::activations::compaction_of(&hook);
         stdin = json!({ "before": before, "after": after, "mark": mark }).to_string();
     }
@@ -1484,7 +1512,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
                 && let Some(path) = ruling_file.take()
             {
                 both_stdin(Some(&path), body.as_deref())?;
-                *ruling = Some(read_text(&path, &mut std::io::stdin())?);
+                *ruling = Some(read_text(&path, input)?);
             }
             match body.is_some() {
                 true => Some(body),
@@ -1501,9 +1529,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         stdin = match path.as_os_str() == "-" {
             true => {
                 let mut body = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut body)
-                    .map_err(CliError::Body)?;
+                input.read_to_string(&mut body).map_err(CliError::Body)?;
                 body
             }
             false => std::fs::read_to_string(path).map_err(CliError::Body)?,
@@ -1519,6 +1545,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
+    set_command_zone(&config)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value
@@ -1537,6 +1564,13 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let mut command = cli.command.clone();
     set_by(&mut command, &direct_name(), true);
     execute(&command, &env, &mut std::io::stdin())
+}
+
+/// Count days in `config`'s zone, for a command that runs in this process.
+fn set_command_zone(config: &Config) -> Result<(), CliError> {
+    let console = config.console.as_ref();
+    crate::store::cards::set_command_zone(console.and_then(|console| console.time_zone.as_deref()))
+        .map_err(CliError::Usage)
 }
 
 /// The repo whose base branch and check a `--direct` command reads: the
@@ -2231,6 +2265,7 @@ pub fn execute_store_on(
             let row = store.move_park(*ticket, to, by, ruling.as_deref(), guard)?;
             let mut text = event_line(&row);
             if let Some(trigger) = row.payload["dropped_until"].as_str() {
+                let trigger = crate::store::shown_trigger(trigger);
                 text +=
                     &format!("\nthe stop's `--until {trigger}` is dropped: the new taker decides");
             }

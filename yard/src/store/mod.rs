@@ -33,6 +33,7 @@ pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
 mod cpu_readings;
+mod days;
 mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
@@ -83,6 +84,7 @@ pub use entries::{
 };
 mod journal;
 mod lessons;
+mod local_time;
 pub mod major;
 mod marks;
 mod merge_holds;
@@ -241,6 +243,7 @@ pub use conditions::{
     release_headline,
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
+pub use days::{Day, hold_end};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, past_max_round_refusal,
     round_limit_acknowledgement,
@@ -273,6 +276,8 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
 };
+pub(crate) use local_time::instant_of;
+pub use local_time::{shown_at, shown_trigger};
 pub use major::{
     DecisionRef, DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line,
 };
@@ -636,6 +641,7 @@ impl Store {
     fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        days::add_zone_date(&conn, clock.clone())?;
         let store = Store {
             conn,
             instance: next_instance(),
@@ -957,17 +963,51 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config whose `[roles]` table sets up the built-in
-    /// roles with nothing changed, so a card to the owner names them, and
-    /// whose one repo, `example/widgets` as in `yard.example.toml`, names
-    /// flywheel its role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of `yard.example.toml`, its three roles and what each
+    /// takes, less its repo's role.
+    pub(crate) fn team() -> super::ParkRouting {
+        use crate::config::RoleList;
+        let switchyard = RoleList::of(&["switchyard"]);
+        let flywheel = RoleList::of(&["flywheel"]);
+        super::ParkRouting {
+            roles: ["surveyor", "flywheel", "switchyard"]
+                .map(String::from)
+                .to_vec(),
+            workflows: vec!["switchyard".to_string()],
+            unknown_filer: "surveyor".to_string(),
+            triage: "surveyor".to_string(),
+            ratifiers: [
+                ("surveyor", "flywheel"),
+                ("flywheel", "surveyor"),
+                ("switchyard", "surveyor"),
+            ]
+            .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
+            .into(),
+            alerts: crate::config::Alerts {
+                host: switchyard.clone(),
+                github_repo: switchyard.clone(),
+                ci_queued: switchyard.clone(),
+                activation_failed: switchyard.clone(),
+                token_cap: flywheel.clone(),
+                quota: flywheel.clone(),
+                idle: flywheel,
+                github: RoleList::of(&["switchyard", "flywheel"]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// [`team`] with its set-up roles, so a card to the owner names them,
+    /// and with its one repo, `example/widgets`, as flywheel's: a park
+    /// on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
             set_up: ["flywheel", "surveyor", "switchyard"]
                 .map(String::from)
                 .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
-            ..Default::default()
+            ..team()
         }
     }
 

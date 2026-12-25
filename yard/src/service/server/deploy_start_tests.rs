@@ -111,7 +111,7 @@ fn unconnected(name: &str) -> World {
 /// [`unconnected`], with `more` at the end of the config.
 fn serving(name: &str, more: &str) -> World {
     let dir = crate::testing::TempDir::new("deploy-start", name);
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
         1,
@@ -375,7 +375,7 @@ fn start_refuses_when_yardd_serves_several_repos_and_none_is_named_as_yards() {
 #[test]
 fn start_runs_with_yards_own_repo_named_and_another_served() {
     let mut world = unconnected("own-repo");
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nworker_listen = \"127.0.0.1:0\"\nown_repo = \"example/gears\"\n",
         1,
@@ -412,7 +412,7 @@ fn pick_reads_yards_own_repo_and_a_named_one_wins() {
 
 #[test]
 fn a_config_whose_own_repo_is_not_served_is_refused() {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nown_repo = \"example/gears\"\n",
         1,

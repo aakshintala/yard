@@ -326,8 +326,8 @@ fn the_migration_at_start_knows_the_configured_roles() {
         )
         .unwrap();
 
-    let text = crate::config::testing::text("yard.db") + "\n[roles.glazer]\n";
-    let mut config = crate::config::Config::parse(&text, &world.dir).unwrap();
+    let text = crate::config::testing::full("yard.db") + "\n[roles.glazer]\n";
+    let mut config = crate::config::testing::parse(&text, &world.dir).unwrap();
     config.database = world.dir.join("yard.db");
     config.service.backup_dir = world.dir.join("backups");
     assert!(!store.is_role("glazer"));

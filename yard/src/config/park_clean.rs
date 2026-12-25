@@ -58,7 +58,7 @@ mod tests {
     use crate::config::Config;
 
     fn parse(keys: &str) -> Result<Config, String> {
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         let text = text.replacen(
             "check = \"cargo test\"\n",
             &format!("check = \"cargo test\"\n{keys}\n"),

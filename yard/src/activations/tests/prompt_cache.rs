@@ -33,9 +33,11 @@ fn a_start_gives_the_job_and_the_row_the_roles_setting_on_claude_code_only() {
         let mut h = harness("");
         let text = format!(
             "{}\n[roles.{ROLE}]\nmodel = {models}\n",
-            crate::config::testing::text("yard.db")
+            crate::config::testing::full("yard.db")
         );
-        let listed = Config::parse(&text, Path::new("")).unwrap().role(ROLE);
+        let listed = crate::config::testing::parse(&text, Path::new(""))
+            .unwrap()
+            .role(ROLE);
         let roles = h.config.roles.as_mut().unwrap();
         roles.get_mut(ROLE).unwrap().model = listed.model;
         reload(&mut h, ROLE, setting);
