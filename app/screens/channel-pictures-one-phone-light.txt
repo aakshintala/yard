@@ -4,32 +4,32 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 channel-counts "3 threads" 68 29 202 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 278 2 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
-- "30 Nov" 176 364 38 12 bg=#e0e0e0 ink=#808080
-- "Reply" 23 415 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 54 388 74 20 bg=#e0e0e0 ink=#202020
-- "00:54" 136 392 31 12 bg=#e0e0e0 ink=#808080
-- "Thread 1" 54 412 320 22 bg=#e0e0e0 ink=#202020
-- "1 reply" 66 440 34 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 128 438 16 16 bg=#e0e0e0 ink=#202020
-- "Y" 132 440 8 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:10" 150 440 81 12 bg=#e0e0e0 ink=#808080
-- "Reply" 23 535 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 54 470 74 20 bg=#e0e0e0 ink=#202020
-- "00:55" 136 474 30 12 bg=#e0e0e0 ink=#808080
-- "Thread 2" 54 494 320 22 bg=#e0e0e0 ink=#202020
-file-801 "" 54 521 72 72 bg=#e0e0e0 ink=#000080 label="Image, screen-801.png"
-- "1 reply" 66 599 34 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 128 597 16 16 bg=#e0e0e0 ink=#202020
-- "Y" 132 599 8 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:10" 150 599 81 12 bg=#e0e0e0 ink=#808080
-- "Reply" 23 656 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 54 629 74 20 bg=#e0e0e0 ink=#202020
-- "00:56" 136 633 30 12 bg=#e0e0e0 ink=#808080
-- "Thread 3" 54 653 320 22 bg=#e0e0e0 ink=#202020
-- "1 reply" 66 681 34 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 128 679 16 16 bg=#e0e0e0 ink=#202020
-- "Y" 132 681 8 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:10" 150 681 81 12 bg=#e0e0e0 ink=#808080
+- "30 Nov" 176 280 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 345 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 304 74 20 bg=#e0e0e0 ink=#202020
+- "00:54" 136 308 31 12 bg=#e0e0e0 ink=#808080
+- "Thread 1" 54 328 320 22 bg=#e0e0e0 ink=#202020
+mark-owner "" 86 368 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 90 370 8 12 bg=#e0e0e0 ink=#202020
+- "1 reply" 108 370 34 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 12:10" 148 370 81 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 493 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 414 74 20 bg=#e0e0e0 ink=#202020
+- "00:55" 136 418 30 12 bg=#e0e0e0 ink=#808080
+- "Thread 2" 54 438 320 22 bg=#e0e0e0 ink=#202020
+file-801 "" 54 465 72 72 bg=#e0e0e0 ink=#000080 label="Image, screen-801.png"
+mark-owner "" 86 555 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 90 557 8 12 bg=#e0e0e0 ink=#202020
+- "1 reply" 108 557 34 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 12:10" 148 557 81 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 642 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 601 74 20 bg=#e0e0e0 ink=#202020
+- "00:56" 136 605 30 12 bg=#e0e0e0 ink=#808080
+- "Thread 3" 54 625 320 22 bg=#e0e0e0 ink=#202020
+mark-owner "" 86 665 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 90 667 8 12 bg=#e0e0e0 ink=#202020
+- "1 reply" 108 667 34 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 12:10" 148 667 81 12 bg=#e0e0e0 ink=#808080
 new-replies "" 65 61 147 24 bg=#e0e0e0 ink=#202020 label="3 unread threads"
 - "3 unread threads" 94 63 106 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 232 63 81 20 bg=#e0e0e0 ink=#202020

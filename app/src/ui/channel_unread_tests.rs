@@ -224,7 +224,7 @@ fn an_entry_taller_than_the_view_is_read_once_its_foot_has_shown_for_a_second() 
 fn opening_a_thread_drops_the_count_by_one() {
     let (_, mut rt) = eval_with(|_| {});
     assert_eq!(channel(&mut rt, Channel::unseen).len(), 12);
-    crate::ui_tests::tap(&mut rt, "entry-12");
+    crate::ui_tests::tap(&mut rt, "replies-12");
     rt.frame(1.0 / 60.0);
     assert_eq!(channel(&mut rt, Channel::unseen).len(), 11);
 }
@@ -802,7 +802,7 @@ fn the_pill_floats_at_the_top_of_the_channel_centred_and_lets_presses_through() 
     let (left, right) = (a[0], b[0] + b[2]);
     let page = rect(&rt, "channel");
     assert!(((left + right) / 2.0 - (page[0] + page[2] / 2.0)).abs() < 2.0, "{a:?} {b:?} {page:?}");
-    // An entry under the strip beside the buttons is pressed through it.
+    // The strip lets the entry's inert space receive the press without opening it.
     let mid = pill[1] + pill[3] / 2.0;
     let mut steps = 0;
     let under = loop {
@@ -823,7 +823,7 @@ fn the_pill_floats_at_the_top_of_the_channel_centred_and_lets_presses_through() 
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(channel(&mut rt, Channel::unseen).len(), before - 1, "entry {under} was opened");
+    assert_eq!(channel(&mut rt, Channel::unseen).len(), before, "entry {under} stayed closed");
 }
 
 /// The font weight the left column draws eval's name in: the longest text inside its row.
@@ -921,8 +921,8 @@ fn the_fold_shows_a_mark_alone_as_the_sign_and_keeps_new_replies_as_they_are() {
         t["replies"] = (if id == 11 { 2 } else { 0 }).into();
     });
     let label = |key: &str| crate::ui_tests::element(&rt, key).and_then(|e| e.accessible_name);
-    assert_eq!(label("new-12").as_deref(), Some("Unread"), "a mark alone");
-    assert!(!has(&rt, "replies-12"), "no line of replies, and no number");
+    assert_eq!(label("replies-12").as_deref(), Some("Open thread, Unread"), "a mark alone");
+    assert!(has(&rt, "replies-12"), "a marked thread has a bubble");
     assert!(has(&rt, "replies-11") && has(&rt, "new-11"));
     assert!(texts(&rt).contains(&"2 replies".to_owned()), "{:?}", texts(&rt));
 }

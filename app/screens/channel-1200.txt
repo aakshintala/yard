@@ -41,36 +41,36 @@ channel "" 301 36 890 1056 bg=#e0e0e0 ink=#202020
 channel-counts "4 threads, 1 needs you" 410 56 117 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 1079 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 890 850 bg=#e0e0e0 ink=#202020
-- "2 Dec" 731 363 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 414 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 332 387 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 395 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 387 24 20 bg=#e0e0e0 ink=#202020
-- "needs you" 408 391 55 12 bg=#e0e0e0 ink=#806000
-- "11:10" 476 391 24 12 bg=#e0e0e0 ink=#808080
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 370 411 790 22 bg=#e0e0e0 ink=#202020
-- "8 replies" 382 439 45 12 bg=#e0e0e0 ink=#202020
-- "+3" 499 439 14 12 bg=#e0e0e0 ink=#808080
-- "Last reply 12:06" 519 439 83 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 496 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 332 469 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 477 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 469 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 402 473 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?" 370 493 790 22 bg=#e0e0e0 ink=#202020
-- "2 replies" 370 521 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 12:01" 442 521 80 12 bg=#e0e0e0 ink=#808080
-- "29 Nov" 727 555 38 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 607 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 332 579 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 587 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 579 24 20 bg=#e0e0e0 ink=#202020
-- "18:20" 402 583 28 12 bg=#e0e0e0 ink=#808080
-- "The sign-in page reads like a legal notice." 370 603 790 22 bg=#e0e0e0 ink=#202020
-- "2 replies" 370 632 44 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 442 630 16 16 bg=#e0e0e0 ink=#202020
-- "Y" 447 632 8 12 bg=#e0e0e0 ink=#202020
-- "Last reply 18:40" 464 632 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 731 339 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 394 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 332 363 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 371 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 363 24 20 bg=#e0e0e0 ink=#202020
+- "needs you" 408 367 55 12 bg=#e0e0e0 ink=#806000
+- "11:10" 476 367 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 370 387 790 22 bg=#e0e0e0 ink=#202020
+- "+3" 446 419 14 12 bg=#e0e0e0 ink=#808080
+- "8 replies" 466 419 45 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 12:06" 517 419 83 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 484 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 332 453 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 461 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 453 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 402 457 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 370 477 790 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 402 509 44 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 12:01" 452 509 80 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 727 547 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 603 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 332 571 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 579 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 571 24 20 bg=#e0e0e0 ink=#202020
+- "18:20" 402 575 28 12 bg=#e0e0e0 ink=#808080
+- "The sign-in page reads like a legal notice." 370 595 790 22 bg=#e0e0e0 ink=#202020
+mark-owner "" 402 626 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 406 628 8 12 bg=#e0e0e0 ink=#202020
+- "2 replies" 424 628 44 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 18:40" 474 628 82 12 bg=#e0e0e0 ink=#808080
 - "2 Dec" 731 666 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 800 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 332 690 28 28 bg=#e0e0e0 ink=#202020
