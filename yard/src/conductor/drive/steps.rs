@@ -1784,6 +1784,30 @@ impl Conductor<'_> {
             }
         }
         let elsewhere = filed_elsewhere;
+        // A verify that could not check any remaining finding because its
+        // own slot request timed out must be retried, not recorded as a
+        // verdict that sends the ticket to fix. Use the effective causes
+        // after refusing unsupported environment claims and filing findings.
+        let current = self.store.open_findings(ticket.id)?;
+        let remaining: Vec<_> = current
+            .iter()
+            .filter(|finding| open.contains(&finding.id))
+            .filter(|finding| !preexisting.iter().any(|(filed, _)| *filed == finding.id))
+            .collect();
+        if !remaining.is_empty()
+            && new.is_empty()
+            && branch.is_empty()
+            && remaining.iter().all(|finding| {
+                causes
+                    .iter()
+                    .find(|(known, _)| *known == finding.id)
+                    .map_or(finding.cause, |(_, cause)| *cause)
+                    == crate::store::Cause::Environment
+            })
+            && let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)?
+        {
+            return Err(wait);
+        }
         let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
