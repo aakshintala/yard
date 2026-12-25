@@ -30,9 +30,7 @@ use super::{
 use crate::config::{BARE_TOKEN_ROLES, Config};
 use crate::ports::clock::SystemClock;
 use crate::service::actor;
-use crate::store::{
-    Store, copy_reader, format_at, hourly_copy_time, is_compressed, pre_migration_copy_time,
-};
+use crate::store::{Store, copy_reader, hourly_copy_time, is_compressed, pre_migration_copy_time};
 use crate::types::Timestamp;
 
 /// The reads that run over a copy. Every other command is refused.
@@ -293,7 +291,7 @@ fn headed(mut output: Output, copy: &Copy) -> Output {
     let line = format!(
         "backup: {}, taken {}",
         copy.path.display(),
-        format_at(copy.taken)
+        crate::store::shown_at(copy.taken)
     );
     output.text = match output.text.is_empty() {
         true => line,

@@ -1717,13 +1717,13 @@ fn read_decisions_marks_the_later_said_answer_another_role_recorded() {
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains("recorded by surveyor"), "{text}");
         assert!(
-            lines[0].contains(&crate::store::format_at(Timestamp(earlier))),
+            lines[0].contains(&crate::store::shown_at(Timestamp(earlier))),
             "{text}"
         );
         assert!(lines[0].contains("(replaced): Yes, go on."), "{text}");
         assert!(lines[1].contains("recorded by flywheel"), "{text}");
         assert!(
-            lines[1].contains(&crate::store::format_at(Timestamp(later))),
+            lines[1].contains(&crate::store::shown_at(Timestamp(later))),
             "{text}"
         );
         assert!(lines[1].contains("(holds): No, stop."), "{text}");
@@ -1801,7 +1801,7 @@ fn read_decisions_owner_lists_the_rulings_that_hold() {
         args.extend_from_slice(extra);
         world.yard(&args).unwrap()
     };
-    let at = |ms| crate::store::format_at(Timestamp(ms));
+    let at = |ms| crate::store::shown_at(Timestamp(ms));
     assert_eq!(
         read(&[]).text,
         format!(

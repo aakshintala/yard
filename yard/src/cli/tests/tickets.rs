@@ -2438,11 +2438,12 @@ fn approve_takes_only_the_role_and_the_pushed_head() {
         )
         .unwrap();
     let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    let since = crate::store::shown_at(crate::types::Timestamp(0));
     assert!(
-        shown.text.contains(
-            "waiting: merge since 1970-01-01T00:00Z, cause second_review: surveyor's \
+        shown.text.contains(&format!(
+            "waiting: merge since {since}, cause second_review: surveyor's \
              approval of c1 (`yard approve`)"
-        ),
+        )),
         "{}",
         shown.text
     );

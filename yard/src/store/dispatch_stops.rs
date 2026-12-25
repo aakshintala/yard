@@ -53,7 +53,7 @@ impl DispatchStop {
             "dispatch stopped: {} on {} since {}, {} instant failures: {}",
             self.step(),
             self.host,
-            super::format_at(self.at),
+            super::shown_at(self.at),
             self.count,
             self.error
         )

@@ -15,7 +15,7 @@ use serde_json::json;
 use super::board::read_text;
 use super::{CliError, Output, named};
 use crate::config::Config;
-use crate::store::{Entry, EntryRow, EntryRowKind, EntryScope, Store, format_at};
+use crate::store::{Entry, EntryRow, EntryRowKind, EntryScope, Store, shown_at};
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -230,9 +230,9 @@ pub(super) fn read(command: &EntryCommand, store: &Store) -> Result<Output, CliE
     }
 }
 
-/// The date of an instant, `YYYY-MM-DD`.
+/// The day of an instant in the owner's time zone, `YYYY-MM-DD`.
 fn date(at: crate::types::Timestamp) -> String {
-    format_at(at)[..10].to_string()
+    crate::store::cards::local_date(at)
 }
 
 /// `ended <date> by <role>`.
@@ -248,7 +248,7 @@ fn show_text(entry: &Entry) -> String {
         entry.name,
         entry.version,
         entry.by,
-        format_at(entry.at)
+        shown_at(entry.at)
     );
     if let Some(end) = &entry.ended {
         head.push_str(&format!(" ({})", ended_mark(end)));
@@ -278,7 +278,7 @@ fn history_line(row: &EntryRow) -> String {
         EntryRowKind::Set => format!("v{}", row.version.unwrap_or_default()),
         EntryRowKind::End => "ended".to_string(),
     };
-    let mut line = format!("{head} {} {}", row.by, format_at(row.at));
+    let mut line = format!("{head} {} {}", row.by, shown_at(row.at));
     if let Some(why) = &row.why {
         line.push_str(&format!(" -- {why}"));
     }
