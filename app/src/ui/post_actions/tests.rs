@@ -768,6 +768,12 @@ fn on_the_iphone_a_tap_outside_closes_the_pill_and_the_menu() {
 fn copy_text_copy_link_and_share_take_the_post() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 90);
+    #[cfg(target_os = "linux")]
+    let clip = {
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        clip
+    };
     long_press(&mut rt, "acts-91");
     crate::ui_tests::tap(&mut rt, "menu-copy");
     frames(&mut rt, 2);
@@ -789,6 +795,17 @@ fn copy_text_copy_link_and_share_take_the_post() {
         shared,
         vec![format!("> About two hours.\n\n— {who}, in {who}")]
     );
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            clip.text().as_deref().map(|s| s.as_str()),
+            Some(shared[0].as_str())
+        );
+        assert_eq!(
+            read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+            Some("Copied")
+        );
+    }
 }
 
 #[test]

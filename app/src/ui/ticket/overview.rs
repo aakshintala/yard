@@ -17,7 +17,7 @@ fn web(key: String, words: String, url: String, k: &Kit) -> El {
         .wrap()
         .role("link")
         .label(words)
-        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .on_press(move |st: &mut State, tx: &mut Tx| crate::platform::open_url(st, tx, &url))
         .key(key)
 }
 
