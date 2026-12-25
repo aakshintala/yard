@@ -253,7 +253,7 @@ The unchanged app builds, and its own binary starts and draws the sample data in
 
 | Gap | Cause | Size |
 |---|---|---|
-| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`) | L |
+| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`). Designed, not built: the owner approves the app in their browser (Sign-in, On Linux) | L |
 | No notifications and no badge | Both are Apple only, and the server pushes to APNs only | L |
 | Attach (+) says file dialogs need Rune's `native-file-dialog` feature | `Cargo.toml` turns it on for the Mac only; on Linux it adds D-Bus | S |
 | Ctrl+K does nothing, and labels show ⌘ | On Linux Ctrl+letter arrives as a command key, and `ui.rs` matches the text key | S |
@@ -290,7 +290,7 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 | Crashes at start | `std::fs`, `SystemTime::now` and `std::thread::spawn` are missing in a browser | S |
 | Times do not refresh | No threads; the refresh timers need another source | S |
 | Sign-in: "this device cannot use a passkey" | No web passkey code | M |
-| The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app | M |
+| The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
 | `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
 | No notifications | Apple only; the server would need Web Push | L |
 | Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
@@ -356,7 +356,7 @@ Written from Apple's documentation, then rewritten from the owner's sign-in on e
 - Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. Seen on a Mac: with developer mode switched on, the app installed with `install.py mac` signed in with its passkey, and `yardd` accepted the assertion.
 - Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. Seen on an iPhone and a Mac: both signed in against that entry.
 - Origin in the assertion: the device writes `https://<rp_id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. Seen on an iPhone and a Mac: `yardd` logged `(its origin: "https://<rp_id>")` for each, the bare `rp_id` with no port (the next bullet).
-- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code that only `yard owner enroll` on the host makes, and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
+- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code, which only `yard owner enroll` on the host makes or, once built, a signed-in device after a fresh passkey assertion (`identities.md` section 4), and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, an enrolment that also signs in (`"sign_in": true`, not built), registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
 
 The owner signed in once on each device; on the Mac, the owner first ran `sudo swcutil developer-mode -e true`. Had the Mac not signed in, the iPhone's part would have merged alone and the Mac's sheet would read "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close". The Mac signed in, so its sheet is the same as the iPhone's.
 
@@ -401,7 +401,21 @@ The app makes passkeys itself, so the console's enrol page is not needed to add 
 - After a passkey is added, from Settings: the sheet closes and the passkey list is read again, so the new row shows at once.
 - "Cancel" closes the sheet and returns to where it was opened, as it was. An enrolment still waiting on the device when the owner cancels changes nothing when it lands.
 
-Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
+### Add a device
+
+Designed in t-1784, not built. Settings' "Add a device" will open this sheet in place of "Enrol with a code". The rules are `identities.md` section 4, "Showing the QR code from a signed-in computer"; the route is `POST /api/passkeys/codes` (`console-api.md`, A code for another device).
+
+- Title "Add a device", the line "Put the new device on the tailnet first.", one field, "Name", and the buttons "Continue" and "Cancel". "Continue" asks for the passkey; a cancelled prompt leaves the sheet as it was.
+- Then the QR code, drawn by the app, with "Scan this with the new device's camera.", the address and the code as text, and the minutes left. When the code has run out the picture goes and "This code has run out." shows with "New code", which asks for the passkey again.
+- When the new passkey is in the list, the sheet shows "Added: <label>" and "Done".
+- "Enter a code on this device" stays under the buttons and opens "Enrol with a code".
+- On Linux the row opens the web version in the browser, since the app cannot make the assertion.
+
+### On Linux
+
+Designed in t-1784, not built. The app cannot use a passkey there, so "Sign in" opens the owner's browser at the console's `/approve` page, and the app is given its session token when the owner approves. The steps, the times and what the page and the sheet show are in `identities.md` section 4, "Approving an app from the browser". The sheet offers no "Enrol with a code" there: a passkey is added in the browser. Where the app keeps the token is not decided here.
+
+Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added. The browser page above is the owner's own browser, not one inside the app.
 
 ## Install
 
@@ -479,6 +493,7 @@ A device that holds both the installed page and the app would be sent each notif
 |---|---|
 | `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
 | `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset. Besides the hosts every path takes, `Host` may be the `rp_id` host bare or on port 443, so the file can be forwarded from port 443 when `origin` names another port (`console-api.md`, #115) |
+| `/auth/enrol`, `/auth/approve`, `/auth/collect`, `/api/passkeys/codes` | Not built: signing in at enrolment on the console's page, approving an app from the browser, and a code for another device (`console-api.md`, Passkey) |
 | `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label", "key"}`, its only form since the Web Push form went (t-1129); `environment` is `sandbox` or `production`; `key`, optional, is the device's P-256 public key, raw X9.63 in base64, stored with the subscription and refused 400 `key` when malformed (Encrypted notifications) |
 | APNs payload | The role-only alert, the badge, `device`, the subscription's id, `thread` when there is one and, for a record to confirm, its name as `confirm`; the ids are strings. A device with a key also gets `mutable-content` 1, `ct` and `enc` (HPKE of `{title, card_id, origin, subtitle, text}`); with no key, or when encryption fails, neither |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |

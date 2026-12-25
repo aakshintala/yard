@@ -137,6 +137,10 @@ impl Conductor<'_> {
         let Some((pending, is_draft)) = pending else {
             return Ok(());
         };
+        // What the watch holds a stall back on: a pass that waits on anything
+        // else has seen the checks stop.
+        self.store
+            .see_checks(ticket.id, pending.iter().any(|check| !check.queued))?;
         // `ci:<repo>`: the ticket's own clock on the head's checks, from the
         // step that began the wait, not from the push: a head that waited on
         // reviews is not late on its checks.

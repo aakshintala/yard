@@ -58,7 +58,7 @@ use gate::{BuildSlots, Starts};
 
 pub use daemon::{ServiceError, bind, main, pipeline_parks, started};
 use daemon::{check_install, load_keys};
-pub(crate) use daemon::{restart_text, restart_workers, workers_up};
+pub(crate) use daemon::{named_thread, restart_text, restart_workers, workers_up};
 use live_lanes::live_ports;
 pub use live_lanes::{LiveLanes, branch_heads, lane_token_from, ticket_host};
 use pass::FreshJobs;
