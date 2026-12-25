@@ -784,12 +784,12 @@ pub(in crate::ui) fn view(week: &Week, k: &Kit, device: &Device) -> El {
                         .child(text(format!("{} · {:.0}%", dollars(value), value / total * 100.0)).font(k.ty.ui).color(k.c.text_base)));
                 }
             }
-            if week.repo.is_none() {
-                if let Some(value) = w.not_tied_usd.filter(|v| *v > 0.0) {
-                    out = out.child(row().w_full().px(16.0).pt(8.0).justify_between()
-                        .child(text("Not tied to a repo").font(k.ty.ui).color(k.c.text_muted))
-                        .child(text(dollars(value)).font(k.ty.ui).color(k.c.text_muted)));
-                }
+            if week.repo.is_none()
+                && let Some(value) = w.not_tied_usd.filter(|v| *v > 0.0)
+            {
+                out = out.child(row().w_full().px(16.0).pt(8.0).justify_between()
+                    .child(text("Not tied to a repo").font(k.ty.ui).color(k.c.text_muted))
+                    .child(text(dollars(value)).font(k.ty.ui).color(k.c.text_muted)));
             }
         }
     }
