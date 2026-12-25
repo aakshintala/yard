@@ -312,7 +312,7 @@ impl Store {
 
     /// The commitment a fire's due post `post` is about: its body names it
     /// after the headline, `C-<id>: <text>`.
-    pub(in crate::store) fn fire_commitment(
+    pub(crate) fn fire_commitment(
         &self,
         post: i64,
     ) -> Result<Option<crate::store::Commitment>, StoreError> {

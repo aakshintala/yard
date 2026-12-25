@@ -107,19 +107,11 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
                 true => None,
                 false => key("reminder"),
             },
-            // The due post a repeating commitment's fire wrote opens
-            // `C-<n>: `.
-            Some(Wake::Fire) => {
-                let body = store.post(id).map_err(failed)?.body;
-                let commitment = body
-                    .strip_prefix("C-")
-                    .and_then(|rest| rest.split_once(':'))
-                    .and_then(|(id, _)| id.parse().ok());
-                match commitment.map(marked).transpose()? {
-                    Some(true) => None,
-                    _ => key("reminder"),
-                }
-            }
+            // `id` is the due post a repeating commitment's fire wrote.
+            Some(Wake::Fire) => match store.fire_commitment(id).map_err(failed)? {
+                Some(commitment) if commitment.normal_model => None,
+                _ => key("reminder"),
+            },
             Some(Wake::Reminders) => {
                 let batch = store.current_reminders(id).map_err(failed)?;
                 match batch.iter().any(|commitment| commitment.normal_model) {

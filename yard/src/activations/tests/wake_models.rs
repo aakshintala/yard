@@ -2,6 +2,7 @@
 //! 10, "The model of a session"; t-1795).
 
 use super::*;
+use crate::ports::job_runner::{JobKind, JobState};
 use crate::store::second_review::SecondReviewAsk;
 use crate::store::{CommitmentState, NewReach, OWNER};
 use crate::types::TicketId;
@@ -326,11 +327,206 @@ fn a_commitment_the_owner_fired_runs_normal_and_one_a_role_fired_runs_on_its_key
         h.post(by, ROLE, PostKind::Post, None);
         h.tick();
         later(&h);
-        // A role's post also wakes the role directly, and the fired
-        // commitment's run may share that wake's session and cheap model.
-        let model = if by == OWNER { NORMAL } else { "model-b-" };
+        let model = if by == OWNER {
+            NORMAL
+        } else {
+            "model-b-reminder"
+        };
         assert_on(&h, started_on(&h, "due:"), model);
     }
+}
+
+#[test]
+fn a_commitment_fired_by_an_answer_is_judged_by_who_answered() {
+    for by in [OWNER, "surveyor"] {
+        let h = harness(&every_key());
+        // A question to a role is of old: today's go to the owner only, so
+        // only such a one has a role's answer.
+        let asked = h
+            .store
+            .insert_old_post(&NewPost {
+                sender: ROLE.into(),
+                addressee: Some("surveyor".into()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: None,
+                body: "Which way?".into(),
+            })
+            .unwrap()
+            .id;
+        remind(&h, &format!("topic:{asked}:closed"));
+        h.post(by, ROLE, PostKind::Answer, Some(asked));
+        h.tick();
+        later(&h);
+        let model = if by == OWNER {
+            NORMAL
+        } else {
+            "model-b-reminder"
+        };
+        assert_on(&h, started_on(&h, "due:"), model);
+    }
+}
+
+#[test]
+fn a_commitment_fired_by_a_decision_is_judged_by_who_decided() {
+    for by in [OWNER, "surveyor"] {
+        let h = harness(&every_key());
+        remind(&h, "post:decision");
+        let t = ticket(&h.store, "one", &[]).id;
+        h.store
+            .new_post(&NewPost {
+                sender: by.into(),
+                addressee: Some(ROLE.into()),
+                kind: PostKind::Decision,
+                ticket: Some(t),
+                reply_to: None,
+                body: "A ruling\nRead at: none.\nRule.".into(),
+            })
+            .unwrap();
+        h.tick();
+        later(&h);
+        let model = if by == OWNER {
+            NORMAL
+        } else {
+            "model-b-reminder"
+        };
+        assert_on(&h, started_on(&h, "due:"), model);
+    }
+}
+
+#[test]
+fn a_marked_repeating_commitment_fires_on_the_normal_model() {
+    for marked in [false, true] {
+        let h = harness(&every_key());
+        let id = h
+            .store
+            .add_repeating_commitment(
+                ROLE,
+                "post:post",
+                "check the pull request",
+                30,
+                Some(100_000_000),
+            )
+            .unwrap()
+            .id;
+        if marked {
+            h.store.mark_commitment(id, true).unwrap();
+        }
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.tick();
+        later(&h);
+        let model = if marked { NORMAL } else { "model-b-reminder" };
+        assert_on(&h, started_on(&h, "due:"), model);
+    }
+}
+
+/// How a park's owner reply stands with the role before the park's run.
+enum Seen {
+    Never,
+    Given,
+}
+
+/// A park whose thread holds an owner's reply that woke nobody, so only what
+/// the prompt gives can move the run up. Returns the run and the reply.
+fn park_with_owners_reply(h: &mut Harness, seen: Seen) -> (i64, i64) {
+    // An earlier session of the role, on another subject.
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [earlier] = h.tick().try_into().unwrap();
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park(t);
+    let reply = owners_reply_on_the_park(h, t);
+    if let Seen::Given = seen {
+        let session = h.row(earlier).session_id.expect("a session");
+        h.store
+            .record_post_deliveries(session, &[(reply, 1)], false)
+            .unwrap();
+    }
+    h.clock.advance(MINUTE);
+    h.tick();
+    (started_on(h, "park:"), reply)
+}
+
+fn owners_reply_on_the_park(h: &Harness, ticket: TicketId) -> i64 {
+    let root = h.store.old_park_root(ticket).unwrap();
+    h.store
+        .insert_old_post(&NewPost {
+            sender: OWNER.into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: Some(ticket),
+            reply_to: Some(root),
+            body: "Hold the release.".into(),
+        })
+        .unwrap()
+        .id
+}
+
+fn key_of(h: &Harness, id: i64) -> Option<String> {
+    let session = h.row(id).session_id.expect("a session");
+    h.store.session_wake_key(session).unwrap()
+}
+
+/// The model of the launched job that was given the owner's `post`.
+#[track_caller]
+fn launched_with(h: &Harness, post: i64) -> String {
+    let name = format!("post P-{post} by owner");
+    h.jobs
+        .started()
+        .into_iter()
+        .filter_map(|spec| spec.activation)
+        .find(|a| a.owner_messages.iter().any(|m| m.contains(&name)))
+        .expect("a job given the post")
+        .model
+}
+
+/// D-1795-1: the launched job's model and the session's key follow what the
+/// park's prompt gives.
+#[test]
+fn a_fresh_park_session_is_judged_by_whether_its_owners_words_are_new() {
+    for (seen, model, key) in [
+        (Seen::Given, "model-b-park-job_failed", "park.job_failed"),
+        (Seen::Never, NORMAL, "normal"),
+    ] {
+        let mut h = harness(&every_key());
+        let (id, reply) = park_with_owners_reply(&mut h, seen);
+        let launched = launched_with(&h, reply);
+        assert!(launched.starts_with(model), "{launched} is not {model}");
+        assert_on(&h, id, model);
+        assert_eq!(key_of(&h, id).as_deref(), Some(key));
+    }
+}
+
+/// An owner's message the run did not take, or held for a turn a failed run
+/// never had, is new again to the run that follows.
+#[test]
+fn an_owners_words_a_run_did_not_take_move_the_next_one_up() {
+    let h = harness(&every_key());
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park(t);
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    assert_on(&h, first, "model-b-park-job_failed");
+    let reply = owners_reply_on_the_park(&h, t);
+    let session = h.row(first).session_id.expect("a session");
+    h.store
+        .record_post_deliveries(session, &[(reply, 1)], false)
+        .unwrap();
+    h.store
+        .record_owner_messages(session, first, &[reply])
+        .unwrap();
+    h.jobs.use_usage(Usage {
+        owner_unread: Some(1),
+        ..Usage::default()
+    });
+    h.jobs.hold(false);
+    h.tick();
+    h.tick();
+    let next = h.rows().pop().expect("a restart");
+    assert!(next.id != first, "no restart");
+    assert_on(&h, next.id, NORMAL);
+    assert_eq!(key_of(&h, next.id).as_deref(), Some("normal"));
 }
 
 #[test]
