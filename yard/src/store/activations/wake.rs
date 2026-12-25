@@ -154,6 +154,9 @@ impl Store {
             )
             .optional()?;
         if let Some((live, state)) = live {
+            if self.owner_wake.get() {
+                self.mark_owner_caused(live)?;
+            }
             if state == "running" {
                 self.conn
                     .execute("UPDATE activations SET again = 1 WHERE id = ?1", [live])?;
@@ -172,8 +175,11 @@ impl Store {
             }
             return Ok(None);
         }
-        self.insert_activation(role, subject, ticket, uncapped, started_by, None, None)
-            .map(Some)
+        let id = self.insert_activation(role, subject, ticket, uncapped, started_by, None, None)?;
+        if self.owner_wake.get() {
+            self.mark_owner_caused(id)?;
+        }
+        Ok(Some(id))
     }
 
     /// Queue a new activation; `standup` is the stand-up it is a run of.

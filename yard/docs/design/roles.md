@@ -121,6 +121,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
+| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
@@ -283,6 +284,7 @@ Rules:
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 - A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep, up to 10 minutes". With an event trigger: "--on-time works with at: or in: only; an event reminder starts its run when the event happens". A refused add stores nothing. Event reminders start their run when they fire.
+- A reminder that needs the role's `model` whatever `wake_models` says is marked: `yard commitment add --normal-model`, or `yard commitment mark <id> --normal-model` on an open or fired one (`--clear` undoes it). `add` and `list` show a marked one as ", normal model". Who may `mark` is who may `done` and `drop`.
 - A one-time timed reminder says what it stands in for: `yard commitment add` with `at:` or `in:` is refused without `--no-event "<what you are waiting for>"` (at most 400 bytes, not blank), and the refusal lists the event triggers to wait on instead. The text is kept in `commitments.no_event`, so `yard query` finds the events still missing. `--no-event` is refused on an event trigger and on `every:`; repeating reminders are unchanged (t-1581).
 
 #### CI ending on a head
@@ -536,7 +538,9 @@ Entries are not in `yard search` or `yard query` yet.
 
 ## 3. Activations
 
-An activation is one session `yardd` starts for one subject.
+An activation is one session `yardd` starts for one subject. Which model it
+runs on depends on what woke it, when the role sets `wake_models` (section 10,
+"The model of a session").
 
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
@@ -601,7 +605,9 @@ before it. The batch is frozen: one that falls due later waits for the next
 sweep. One that fires again while it waits keeps its first wait, so a later
 `every:` fire does not move it past a boundary it was due at. Immediately before launch, members marked done or dropped are left out,
 and nothing launches when none remain. Each batch has its own session, never resumed, and no run of
-a timed reminder is resumed or restarted, an `--on-time` one included.
+a timed reminder is resumed or restarted, an `--on-time` one included. A batch
+with any marked reminder runs on the role's `model`, the unmarked ones with it
+(section 10, "The model of a session").
 
 The run closes each reminder with `done` or `drop`; a repeating one stays open.
 What a run leaves returns by these rules, each reminder on its own:
@@ -1013,6 +1019,8 @@ A long session that idles past the cache lifetime writes its whole context to th
 
 The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1). Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Another harness's lifetime is unmeasured.
 
+Cheaper models by wake. A role may name a cheaper model for wakes that need less, such as a reminder that only checks whether something merged (`wake_models`, section 1; which model a run takes, section 10, "The model of a session"). A session that moves up to the role's `model` starts fresh, so it pays one full brief's cache write.
+
 The cost of the choice. A 5-minute cache write costs 1.25 times the input price and a 1-hour write 2 times, so `"5m"` is cheaper for every write it covers. It costs more only when a session is resumed 5 to 60 minutes after it last ran, or when no run of the role has touched the fixed part for 5 minutes: then the 5-minute write is paid again where the 1-hour entry would have been read. Measured on the coordinator over 48 hours to 12-23: cache writes were about 60% of its cost on Opus 5.6, runs averaged 1.2 minutes, and replaying the period with those misses counted gave an estimated net saving of $7. Checked by hand on Claude Code 2.1.356 with a subscription login: with `FORCE_PROMPT_CACHING_5M=1` set, all cache writes are reported as `ephemeral_5m_input_tokens`, and the harness's own cost figure uses the lower rate.
 
 The cached block. On Claude Code the fixed part (parts 1 to 3 and the authority file) is not in the first prompt: it is the session's appended system prompt, so a breakpoint falls at its end and the next activation of the role, on any subject, reads it from the cache. The first prompt is the rest of the brief. Measured on a lane: with the fixed part in the prompt, every activation wrote about 9,100 tokens of it to the cache again; in the system prompt, a second subject wrote 2,732 tokens in all. A resume keeps the system prompt its session started with. Another harness gets the fixed part first in its prompt, as before. The launch, the material it leaves out, and why the default cache lifetime is 1 hour are in harness.md, "An activation's launch".
@@ -1199,7 +1207,30 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 - A session's first activation starts a conversation in the harness with the full brief (section 6).
 - Every later activation resumes that conversation when the session-age rule allows it (pipeline.md section 4, "The session-age rule": a different model or harness goes fresh; inside the harness's cache TTL it resumes, whatever its size; past it, only under `[jobs] role_resume_max_tokens` (default 40,000), and over it the activation starts fresh with the earlier activation's final text whole and its ticket's unsettled findings, the brief leaving out the 1,500-byte copy of that text (section 3, "A returning subject")). The limit is a role's own and lower than a lane's `resume_max_tokens`: past the cache's lifetime a resumed session is written again in full, at about twice the input price, and the first paragraph of this section says what that costs. Its prompt is the boundary prompt below.
-- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when the role's `model` changed, or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the decisions of the parts that block it first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
+- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when its model changed (the role's `model` or a `wake_models` entry was edited, or the session moved up, below), or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the decisions of the parts that block it first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
+
+### The model of a session
+
+A role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
+
+| Wake | Key |
+|---|---|
+| A fired commitment, timed or on an event, not marked `--normal-model`; a reminder batch with none marked | `reminder` |
+| A `wake_on` match with no commitment | `wake_on` |
+| An alert batch | `alert` |
+| A status note | `status` |
+| A park | `park.<reason>` |
+| Any other `post` or `topic` wake | `post` |
+
+Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a batch holding one.
+
+Three rules say when a session moves up and which owner posts count (D-1795-1):
+
+1. A reason with no entry needs `model`, so it moves a cheaper session up for good: leaving a key out is how a role says "normal". A key set to the role's `model` does the same. A key set to another cheaper model does not move the session, which keeps the model its first wake gave it.
+2. A run takes `model` when the owner's post, answer or decision caused it, even if an earlier session was given that post, or when its prompt gives an owner's post that no session of the role was given before, as a message or in yard's text. One given again because the earlier run did not take it, a `held` one included, counts as new. An older owner post marked "already given to an earlier session of yours" does not count by itself. This is judged when the run starts and its prompt is built, not when the wake is queued.
+3. A commitment or `wake_on` match fired by the owner's own answer or decision takes `model`, and one such member puts its whole batch there. The same trigger fired by a role's answer or decision keeps its `reminder` or `wake_on` key.
+
+A post that reaches a run already going does not change its model; when it causes a following run, that run takes rule 2.
 
 ### Two kinds of state
 

@@ -518,6 +518,8 @@ pub struct Commitment {
     /// The ticket a timed reminder is about, whose facts its run is given.
     /// Its close settles nothing.
     pub about_ticket: Option<TicketId>,
+    /// Marked by its role: the run it wakes is on the role's `model`.
+    pub normal_model: bool,
 }
 
 impl Commitment {
@@ -529,7 +531,7 @@ impl Commitment {
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
-     subject_kind, subject_id, even_if_closed, about_ticket";
+     subject_kind, subject_id, even_if_closed, about_ticket, normal_model";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -562,6 +564,7 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
         },
         even_if_closed: row.get(19)?,
         about_ticket: row.get::<_, Option<i64>>(20)?.map(TicketId),
+        normal_model: row.get(21)?,
     })
 }
 
@@ -923,6 +926,28 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Mark an open or fired commitment as needing the role's normal model,
+    /// or clear the mark. Refused, writing nothing, on a closed one.
+    pub fn mark_commitment(&self, id: i64, normal_model: bool) -> Result<Commitment, StoreError> {
+        self.joined(|| {
+            let commitment = self.commitment(id)?;
+            if !matches!(
+                commitment.state,
+                CommitmentState::Open | CommitmentState::Fired
+            ) {
+                return Err(StoreError::CommitmentNotLive {
+                    id,
+                    state: text_of(commitment.state)?,
+                });
+            }
+            self.conn.execute(
+                "UPDATE commitments SET normal_model = ?2 WHERE id = ?1",
+                params![id, normal_model],
+            )?;
+            self.commitment(id)
+        })
+    }
+
     /// Close an open or fired commitment as `done` or `dropped`, by its
     /// role, with `text`. Refused, writing nothing, on any other state, a
     /// blank text for a drop, a text over [`TEXT_MAX_BYTES`], and `done` on
@@ -1083,6 +1108,10 @@ impl Store {
     /// the asker's own on the note that closes its question, which starts
     /// the asker itself ([`Store::start_for_close_note`]).
     pub(super) fn fire_on_post_waking(&self, post: &Post, wake: bool) -> Result<(), StoreError> {
+        self.caused_by(post, || self.fire_and_wake_on_post(post, wake))
+    }
+
+    fn fire_and_wake_on_post(&self, post: &Post, wake: bool) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM commitments
              WHERE state = ?1 AND (trigger LIKE 'post:%' OR trigger LIKE 'topic:%')

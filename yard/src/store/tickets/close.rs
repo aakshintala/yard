@@ -1,8 +1,8 @@
 //! Closing a ticket: asking for a close, finishing one and what it unblocks.
 //!
 //! Holds: `close_requested`, `closed_saves_before`, `close_ticket`,
-//! `close_returned`, `request_close`, `request_close_checked`,
-//! `finish_ticket` and the close writes they share.
+//! `close_returned`, `close_without_repo`, `request_close`,
+//! `request_close_checked`, `finish_ticket` and the close writes they share.
 //!
 //! Edit it for: how a ticket closes and what a close writes or ends.
 
@@ -140,6 +140,33 @@ impl Store {
             self.withdraw_questions(id, &super::super::withdrawn_line(id, Some(why)))?;
         }
         self.fire_on_close(id, false)?;
+        tx.commit()?;
+        Ok(unblocked)
+    }
+
+    /// Close an open ticket whose requested close is pending and whose repo
+    /// the config no longer names (t-1776). Writes what a close at once
+    /// writes, with no note owed on the issue: nothing of the repo is touched,
+    /// so the worktree, branch, PR and issue stay as they are. The caller ends
+    /// the ticket's unfinished jobs first. Returns the tickets this unblocks.
+    pub fn close_without_repo(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        let tx = self.transaction()?;
+        let reason = self
+            .events(id)?
+            .iter()
+            .rev()
+            .find(|row| row.name == "close.requested")
+            .and_then(|row| row.payload["reason"].as_str().map(str::to_string));
+        let unblocked = self.close(id)?;
+        self.withdraw_questions(id, &super::super::withdrawn_line(id, reason.as_deref()))?;
+        self.fire_on_close(id, true)?;
+        self.append_event(
+            id,
+            "after_merge.done",
+            &serde_json::json!({ "unblocked": unblocked, "note_owed": false }),
+        )?;
+        self.fire_on_close(id, false)?;
+        self.reopen_if_sighted_in_close(id)?;
         tx.commit()?;
         Ok(unblocked)
     }

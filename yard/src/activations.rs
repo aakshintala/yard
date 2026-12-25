@@ -12,11 +12,11 @@
 //! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
 //! sections 3, 5, 6, 7 and 8).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::brief::Owners;
-use crate::config::Config;
+use crate::config::{Config, Model, Role};
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
 use crate::session_age::Verdict;
@@ -29,6 +29,7 @@ use crate::types::{TicketId, Tier};
 pub(crate) mod edit;
 mod helpers;
 mod start_failure;
+mod wake_model;
 
 pub use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
@@ -595,6 +596,169 @@ fn activation_handoff(store: &Store, before: &Activation) -> Result<(String, Opt
     Ok((handoff, carried))
 }
 
+/// The job of an activation: what it is told and nothing of a ticket's.
+fn activation_spec(worktree: PathBuf, brief: String, activation: ActivationJob) -> JobSpec {
+    JobSpec {
+        edit: false,
+        models: None,
+        command: None,
+        quota: Default::default(),
+        not_harness: Vec::new(),
+        head: None,
+        builds: None,
+        // No ticket: the key and order name ticket 0 (`Activation::job_key`).
+        ticket: TicketId(0),
+        ticket_kind: TicketKind::Task,
+        kind: JobKind::Activation,
+        worktree,
+        brief,
+        // An activation's brief is not a ticket's text: nothing to pin.
+        revision: 0,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        family_preference: None,
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
+        // The activation's own token travels in `ActivationJob`; it is not a
+        // lane's.
+        token: None,
+        activation: Some(activation),
+        slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
+        compare_base: false,
+    }
+}
+
+/// The prompt cache lifetime a run on the model `name` records.
+fn prompt_cache_of(config: &Config, role: &Role, name: &str) -> Option<String> {
+    (config.harness_for(name).map(|(harness, _)| harness) == Some("claude"))
+        .then(|| role.prompt_cache_setting().to_string())
+}
+
+/// Put run `id`, not launched yet, on `normal`, in its row and in `spec`,
+/// when its prompt gives an owner's post for the first time: that of the
+/// session it would resume, `resumed`, else the brief, `fresh`.
+#[allow(clippy::too_many_arguments)]
+fn move_up_on_owner_words(
+    store: &Store,
+    config: &Config,
+    role: &Role,
+    id: i64,
+    name: &str,
+    normal: &Model,
+    resumed: Option<(&str, &Owners)>,
+    fresh: (&[i64], &Owners),
+    spec: &mut JobSpec,
+) -> Result<bool, String> {
+    let (shown, text, owners) = match resumed {
+        Some((prompt, owners)) => (crate::brief::shown_posts(prompt), prompt, owners),
+        None => (fresh.0.to_vec(), spec.brief.as_str(), fresh.1),
+    };
+    if !wake_model::gives_new_owner_words(store, name, shown, text, owners)? {
+        return Ok(false);
+    }
+    let model = normal.recorded();
+    let prompt_cache = prompt_cache_of(config, role, &model);
+    store
+        .set_activation_model(id, &model, &normal.family, prompt_cache.as_deref())
+        .map_err(|error| error.to_string())?;
+    if let Some(activation) = &mut spec.activation {
+        activation.model = model;
+        activation.prompt_cache = prompt_cache;
+    }
+    Ok(true)
+}
+
+/// Leave to the next sweep the reminders of `subject`'s batch that its brief
+/// has no room for.
+fn leave_over_reminders(store: &Store, role: &Role, subject: Subject) -> Result<(), String> {
+    if let (Some(Wake::Reminders), Some(batch)) = (subject.wake, subject.id) {
+        let over =
+            crate::brief::reminders_over(store, role, batch).map_err(|error| error.to_string())?;
+        store
+            .leave_to_next_sweep(batch, &over)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// What a launched run's prompt leaves in its session.
+struct SessionPrompt<'a> {
+    activation: i64,
+    wake_key: &'a str,
+    revisions: &'a [(i64, i64)],
+    fresh: bool,
+    owners: &'a Owners,
+    /// The run a one-line resume went on from.
+    one_line: Option<&'a Activation>,
+    /// The write and action cursors of a prompt that is not one line.
+    cursor: (i64, i64),
+    fixed_hash: String,
+    shown_event: Option<i64>,
+    handle: &'a str,
+}
+
+/// Every prompt stores the point it read the store at, the fixed part the
+/// session now holds, the wake key of its model and the conversation it
+/// went to.
+fn record_session_prompt(
+    store: &Store,
+    session: &crate::store::RoleSession,
+    prompt: SessionPrompt<'_>,
+) -> Result<(), String> {
+    store
+        .set_session_wake_key(session.id, prompt.wake_key)
+        .map_err(|error| error.to_string())?;
+    store
+        .record_post_deliveries(session.id, prompt.revisions, prompt.fresh)
+        .map_err(|error| error.to_string())?;
+    // Whether the session took the owner's messages is known when the run
+    // ends (`Store::end_activation`).
+    let given: Vec<i64> = prompt.owners.below.iter().map(|m| m.post).collect();
+    store
+        .record_owner_messages(session.id, prompt.activation, &given)
+        .map_err(|error| error.to_string())?;
+    // A one-line resume showed neither the new writes nor the brief's fixed
+    // part: the cursor and hash stay where the session last held them, so
+    // the next boundary carries what came since.
+    let (seq, action, hash) = match prompt.one_line {
+        Some(before) => (
+            match session.shown_seq {
+                Some(seq) => seq,
+                None => store
+                    .write_seq_at(before.started_at.unwrap_or(before.queued_at))
+                    .map_err(|error| error.to_string())?,
+            },
+            store
+                .shown_action(session, before)
+                .map_err(|error| error.to_string())?,
+            session
+                .fixed_hash
+                .clone()
+                .or(before.stable_hash.clone())
+                .unwrap_or_default(),
+        ),
+        None => (prompt.cursor.0, prompt.cursor.1, prompt.fixed_hash),
+    };
+    store
+        .record_prompt(
+            session.id,
+            seq,
+            prompt.shown_event,
+            action,
+            &hash,
+            prompt.handle,
+        )
+        .map_err(|error| error.to_string())
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -607,7 +771,7 @@ fn start(
         .charter
         .as_ref()
         .ok_or_else(|| format!("[roles.{}] names no charter", row.role))?;
-    let model = role
+    let normal = role
         .model
         .as_ref()
         .and_then(|step| step.get(Tier::Normal).first())
@@ -622,12 +786,9 @@ fn start(
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let name = model.recorded();
     let key = row.job_key();
     // A Claude Code activation records its role's prompt cache lifetime, `1h`
     // when the role sets none; another harness records none (roles.md section 1).
-    let prompt_cache = (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
-        .then(|| role.prompt_cache_setting().to_string());
     // The session this one belongs to and the activation of it this one
     // follows, and whether its harness conversation is resumed: only when
     // the session has one (none after `yard session reset`), after
@@ -669,6 +830,19 @@ fn start(
             .session_before(row)
             .map_err(|error| error.to_string())?,
     };
+    // A batch's run is counted as having delivered each of its reminders, so
+    // those its brief has no room for leave the batch before it is built.
+    leave_over_reminders(store, &role, subject)?;
+    // The model, by what woke the run and what its session holds. A restart
+    // whose session is new goes by the one it follows.
+    let sessions = [
+        row.session_id,
+        unsettled.as_ref().and_then(|earlier| earlier.session_id),
+    ];
+    let choice = wake_model::choose(store, &role, row, subject, sessions, normal)?;
+    let (model, mut wake_key) = (choice.model, choice.key);
+    let name = model.recorded();
+    let prompt_cache = prompt_cache_of(config, &role, &name);
     // Without the hooks that put state back, a session is never compacted
     // on purpose: one whose last turn read more than half the window starts
     // fresh, and so does one whose last turn's size is not known, since a
@@ -793,7 +967,7 @@ fn start(
                 && session.job.is_none()
                 && session.reset_at.is_none() =>
         {
-            improve_to_adopt(store, config, jobs, &role, standup, &row.role, model)?
+            improve_to_adopt(store, config, jobs, &role, standup, &row.role, normal)?
         }
         _ => None,
     };
@@ -805,15 +979,6 @@ fn start(
         (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
         _ => (String::new(), None),
     };
-    // A batch's run is counted as having delivered each of its reminders, so
-    // those its brief has no room for leave the batch before it is built.
-    if let (Some(Wake::Reminders), Some(batch)) = (subject.wake, subject.id) {
-        let over =
-            crate::brief::reminders_over(store, &role, batch).map_err(|error| error.to_string())?;
-        store
-            .leave_to_next_sweep(batch, &over)
-            .map_err(|error| error.to_string())?;
-    }
     // The fixed part between its two lines, as after every compaction.
     let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
     let brief = activation_brief(
@@ -887,54 +1052,23 @@ fn start(
     // the authority file, read now, so an owner's edit is in the next
     // launch (roles.md section 1). An activation never starts without them.
     let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
-    let spec = JobSpec {
-        edit: false,
-        models: None,
-        command: None,
-        quota: Default::default(),
-        not_harness: Vec::new(),
-        head: None,
-        builds: None,
-        // No ticket: the key and order name ticket 0 (`Activation::job_key`).
-        ticket: TicketId(0),
-        ticket_kind: TicketKind::Task,
-        kind: JobKind::Activation,
+    let mut spec = activation_spec(
         worktree,
-        brief: text,
-        // An activation's brief is not a ticket's text: nothing to pin.
-        revision: 0,
-        findings: Vec::new(),
-        authors: Vec::new(),
-        family_preference: None,
-        builder: None,
-        tier: Tier::Normal,
-        repair: None,
-        conflict: None,
-        merge_review: None,
-        docs: String::new(),
-        lane: Default::default(),
-        token_limit: None,
-        // The activation's own token travels in `ActivationJob`; it is not a
-        // lane's.
-        token: None,
-        activation: Some(ActivationJob {
+        text,
+        ActivationJob {
             outputs: None,
             id: row.id,
-            model: name,
+            model: name.clone(),
             // The engine stops it at `activation_max_minutes`; the
             // supervisor's limit, a minute later, holds while yardd is down.
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
-            prompt_cache,
+            prompt_cache: prompt_cache.clone(),
             auto_mode_settings: Some(auto_mode_settings),
             owner_messages,
-        }),
-        slot: None,
-        build_only: false,
-        failed_first: Vec::new(),
-        compare_base: false,
-    };
+        },
+    );
     // A resume that fails starts fresh, from the full brief.
     let held_event = session.as_ref().and_then(|held| held.shown_event);
     let adopted = adopt
@@ -964,7 +1098,7 @@ fn start(
             fixed_hash: held.fixed_hash.clone().or(before.stable_hash.clone()),
         })
     };
-    let attempt = match resume {
+    let mut attempt = match resume {
         Some((before, session, from)) => {
             // A one-line prompt still carries the met commitments no cleanly
             // ended run was told of (section 2a, D-1475-1).
@@ -1102,6 +1236,27 @@ fn start(
             )
         }),
     };
+    // The owner's words move a run to the role's `model` when its prompt
+    // gives one for the first time, judged now that the prompt is built.
+    if wake_key != wake_model::NORMAL
+        && move_up_on_owner_words(
+            store,
+            config,
+            &role,
+            row.id,
+            &row.role,
+            normal,
+            attempt
+                .as_ref()
+                .map(|(_, _, prompt, _, _, owners)| (prompt.as_str(), owners)),
+            (&brief.posts, &brief.owners),
+            &mut spec,
+        )?
+    {
+        // Another model: a fresh start from the full brief.
+        attempt = None;
+        wake_key = wake_model::NORMAL.to_string();
+    }
     let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line, owners)| {
         // The one line shows no decision: the session has read what the
         // earlier activation had, no more. The horizon moves before the
@@ -1191,43 +1346,23 @@ fn start(
     store
         .activation_restarted(row.id)
         .map_err(|error| error.to_string())?;
-    // Every prompt stores the point it read the store at, the fixed part
-    // the session now holds and the conversation it went to.
     if let Some(session) = &session {
-        store
-            .record_post_deliveries(session.id, &revisions, fresh)
-            .map_err(|error| error.to_string())?;
-        // Whether the session took the owner's messages is known when the
-        // run ends (`Store::end_activation`).
-        let given: Vec<i64> = owners.below.iter().map(|message| message.post).collect();
-        store
-            .record_owner_messages(session.id, row.id, &given)
-            .map_err(|error| error.to_string())?;
-        // A one-line resume showed neither the new writes nor the brief's
-        // fixed part: the cursor and hash stay where the session last
-        // held them, so the next boundary carries what came since.
-        let (seq, action, hash) = match &one_line {
-            Some(before) => (
-                match session.shown_seq {
-                    Some(seq) => seq,
-                    None => store
-                        .write_seq_at(before.started_at.unwrap_or(before.queued_at))
-                        .map_err(|error| error.to_string())?,
-                },
-                store
-                    .shown_action(session, before)
-                    .map_err(|error| error.to_string())?,
-                session
-                    .fixed_hash
-                    .clone()
-                    .or(before.stable_hash.clone())
-                    .unwrap_or_default(),
-            ),
-            None => (shown_seq, shown_action, fixed_hash),
-        };
-        store
-            .record_prompt(session.id, seq, shown_event, action, &hash, &handle.0)
-            .map_err(|error| error.to_string())?;
+        record_session_prompt(
+            store,
+            session,
+            SessionPrompt {
+                activation: row.id,
+                wake_key: &wake_key,
+                revisions: &revisions,
+                fresh,
+                owners: &owners,
+                one_line: one_line.as_ref(),
+                cursor: (shown_seq, shown_action),
+                fixed_hash,
+                shown_event,
+                handle: &handle.0,
+            },
+        )?;
     }
     // The met commitments this run was told of, used up if it ends cleanly.
     let listed: Vec<i64> = store

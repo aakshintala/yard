@@ -910,7 +910,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
     })
 }
 
-fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
+pub(crate) fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
     let ticket: Option<i64> = store.event_ticket(seq)?;
     let Some(ticket) = ticket else {
         return Err(StoreError::NoParkEvent(seq).into());

@@ -22,6 +22,7 @@ pub(super) fn commitment_command(
             on_time,
             ticket,
             no_event,
+            normal_model,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
@@ -49,11 +50,16 @@ pub(super) fn commitment_command(
                 Some(ticket) => store.add_commitment_about(*ticket, when, add),
                 None => add(),
             };
-            match no_event {
-                Some(no_event) => store.add_commitment_standing_in(no_event, about)?,
-                None => about()?,
+            let standing = || match no_event {
+                Some(no_event) => store.add_commitment_standing_in(no_event, about),
+                None => about(),
+            };
+            match normal_model {
+                true => store.add_commitment_on_normal_model(standing)?,
+                false => standing()?,
             }
         }
+        CommitmentCommand::Mark { id, clear, .. } => store.mark_commitment(*id, !*clear)?,
         CommitmentCommand::List { role, state } => {
             let states: &[CommitmentState] = match state.as_deref() {
                 Some("open") => &[CommitmentState::Open],
@@ -97,6 +103,9 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
     let mut state = word(&commitment.state).unwrap_or_default();
     if commitment.repeat {
         state = format!("{state}, repeats, fired {}", commitment.fires);
+    }
+    if commitment.normal_model {
+        state = format!("{state}, normal model");
     }
     format!(
         "{}\t{}\t{}\t{}\t{}",
@@ -438,7 +447,17 @@ pub(super) fn ticket_command(
                     Output::new(row, format!("{ticket} closed"))
                 }
                 crate::store::CloseDone::Requested(row) => {
-                    let text = format!("{ticket} close requested; yardd's next pass closes it");
+                    let repo = store.ticket(*ticket)?.repo;
+                    let text = match config.repos.contains_key(&repo) {
+                        true => format!("{ticket} close requested; yardd's next pass closes it"),
+                        // No pass runs over a repo the config no longer names
+                        // (t-1776): yardd closes it with no git or GitHub call.
+                        false => format!(
+                            "{ticket} close requested; its repo {repo} is not in the config, \
+                             so yardd closes it with no git or GitHub call and leaves its \
+                             worktree, branch, PR and issue as they are"
+                        ),
+                    };
                     Output::new(row, text)
                 }
             }

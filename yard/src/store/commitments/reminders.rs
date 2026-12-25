@@ -96,6 +96,17 @@ impl Store {
         })
     }
 
+    /// Run `add` of a commitment and mark it as needing the normal model.
+    pub fn add_commitment_on_normal_model(
+        &self,
+        add: impl FnOnce() -> Result<Commitment, StoreError>,
+    ) -> Result<Commitment, StoreError> {
+        self.joined(|| {
+            let id = add()?.id;
+            self.mark_commitment(id, true)
+        })
+    }
+
     /// Run `add` of a commitment on `trigger` and record `ticket` as the one
     /// it is about, in place of the adding run's (`--ticket`, D-1477-1).
     /// Refused, storing nothing, for a trigger that is not timed or a ticket
