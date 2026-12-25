@@ -387,6 +387,14 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     )
     .unwrap();
     mode(&file, 0o644).unwrap();
+    // A worker starts only with a git identity to commit as, and a test's
+    // child reads no config of the host's.
+    let identity = dir.join("gitconfig");
+    fs::write(
+        &identity,
+        "[user]\n\tname = yard test\n\temail = test@example.invalid\n",
+    )
+    .unwrap();
 
     // The runner, as the lane user in the test user's group; then the worker.
     let mut started = Started(Vec::new());
@@ -402,6 +410,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     let worker = crate::testing::command(&yard)
         .args(["worker", "--config"])
         .arg(&file)
+        .env("GIT_CONFIG_GLOBAL", &identity)
         // Something in the worker's environment only it may read.
         .env("YARD_PROBE_SECRET", RIGHT)
         .spawn()
