@@ -1,0 +1,44 @@
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","todo_write","spawn_subagent","search_tool","use_tool","send_feedback","write","exit_plan_mode","ask_user_question","web_search","image_gen","image_edit","image_to_video","reference_to_video","web_fetch","Delete","glob"],"commands":[]}
+{"type":"thought","data":"The"}
+{"type":"thought","data":" user"}
+{"type":"thought","data":" wants"}
+{"type":"thought","data":" me"}
+{"type":"thought","data":" to"}
+{"type":"thought","data":" run"}
+{"type":"thought","data":" `sleep"}
+{"type":"thought","data":" 30`"}
+{"type":"thought","data":" in"}
+{"type":"thought","data":" the"}
+{"type":"thought","data":" foregrou"}
+{"type":"thought","data":"nd"}
+{"type":"thought","data":" and"}
+{"type":"thought","data":" wait"}
+{"type":"thought","data":" for"}
+{"type":"thought","data":" it,"}
+{"type":"thought","data":" then"}
+{"type":"thought","data":" reply"}
+{"type":"thought","data":" \"done\".\n\nThe final reply must"}
+{"type":"thought","data":" end with a STATUS line."}
+{"type":"thought","data":"\n\nThis is a foreground"}
+{"type":"thought","data":" task, not a background one, so the long-running skill does not apply. I will set the block timeout to about 40 seconds."}
+{"type":"text","data":"I'll"}
+{"type":"text","data":" run"}
+{"type":"text","data":" `"}
+{"type":"text","data":"sleep"}
+{"type":"text","data":" "}
+{"type":"text","data":"30"}
+{"type":"text","data":"`"}
+{"type":"text","data":" in"}
+{"type":"text","data":" the"}
+{"type":"text","data":" foreground"}
+{"type":"text","data":" and"}
+{"type":"text","data":" wait"}
+{"type":"text","data":" for"}
+{"type":"text","data":" it"}
+{"type":"text","data":" to"}
+{"type":"text","data":" finish"}
+{"type":"text","data":"."}
+{"type":"usage","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0}}
+{"type":"tool_call","toolCallId":"call-f8e384dc-7f99-4cd2-bc48-0b2cf455339e-0\nfc_5f0753d9-1df9-9156-bacd-f74261787be4_0","title":"run_terminal_command","kind":"execute","status":"pending","toolName":"run_terminal_command","rawInput":{"command":"sleep 30","description":"Wait 30 seconds in foreground"},"content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-f8e384dc-7f99-4cd2-bc48-0b2cf455339e-0\nfc_5f0753d9-1df9-9156-bacd-f74261787be4_0","status":null,"content":[{"type":"content","content":{"type":"text","text":"Wait 30 seconds in foreground"}}],"rawOutput":null,"locations":[]}
+{"type":"end","stopReason":"cancelled","sessionId":"f689ba02-118a-4489-84c5-9661e8dfb092","requestId":"","cwd":"/tmp/w","usage_is_incomplete":true}

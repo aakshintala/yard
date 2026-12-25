@@ -493,6 +493,13 @@ fn a_hub_refusing_the_resumed_models_switch_is_a_refused_session() {
 }
 
 #[test]
+fn grok_finding_no_session_to_resume_is_a_refused_session() {
+    let errors =
+        "Error: No session found with ID: 3d81548b-4aa9-4d56-85a2-b4d5d9737e27. Sessions saved";
+    assert!(session_refused(errors));
+}
+
+#[test]
 fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
     let dir = crate::testing::temp_path("passes");
     let id = TicketId(1);
