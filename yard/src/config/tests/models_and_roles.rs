@@ -722,3 +722,37 @@ fn review_family_is_different_unless_the_file_says_prefer_different() {
         "{error}"
     );
 }
+
+/// `[roles.<n>.wake_models]` entries are checked as `model` is, and name
+/// only wake keys and park reasons.
+#[test]
+fn a_wake_models_entry_is_refused_where_a_model_would_be() {
+    let with = |entry: &str| {
+        let text = testing::text("yard.db") + &format!("\n[roles.surveyor.wake_models]\n{entry}\n");
+        Config::parse(&text, Path::new(""))
+    };
+    let model = |name: &str| format!("{{ model = \"{name}\", family = \"family-a\" }}");
+    let served = model("model-a");
+    for key in [
+        "reminder",
+        "alert",
+        "status",
+        "post",
+        "wake_on",
+        "park.job_failed",
+    ] {
+        with(&format!("{key} = {served}")).unwrap();
+        let unserved = with(&format!("{key} = {}", model("nobody-serves-this")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unserved.contains(&format!("[roles.surveyor] wake_models.{key}"))
+                && unserved.contains("is served by no harness"),
+            "{unserved}"
+        );
+    }
+    let unknown = with(&format!("standup = {served}")).unwrap_err();
+    assert!(unknown.to_string().contains("unknown field"), "{unknown}");
+    let reason = with(&format!("park.nonsense = {served}")).unwrap_err();
+    assert!(reason.to_string().contains("is no park reason"), "{reason}");
+}

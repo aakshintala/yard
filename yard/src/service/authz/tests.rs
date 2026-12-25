@@ -707,6 +707,11 @@ fn every_row_of_the_table_for_every_column() {
         &facts,
         "-yy------",
     );
+    row(
+        &["commitment", "mark", "C-1", "--normal-model"],
+        &facts,
+        "-yy------",
+    );
     row(&["token", "list"], &facts, "-y-------");
     row(&["token", "revoke", "--all"], &facts, "-y-------");
 }
