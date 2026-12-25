@@ -380,7 +380,7 @@ The predictors from Evidence, and where each is answered:
 |---|---|
 | An unconfirmed cause | Section 2a, for bugs. A `task` has no cause to confirm |
 | A bug that shows only on a platform the gate does not run | Section 2c |
-| A change to test seams or the gate's own rules | `[repos.<name>] deep_paths` raises the review tier (`tier.raised`) when configured for those paths; no question |
+| A change to test seams or the gate's own rules | `[repos.<name>] deep_paths` raises the review and verify tier (`tier.raised`) when configured for those paths, not the build or fix tier; no question |
 | New behaviour the area's document does not cover | The question pass, below |
 | A fix mixed with the check that proves it | The question pass, below |
 
