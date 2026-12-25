@@ -198,7 +198,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; role_names; pictures |
-| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and still has a row in pictures, role_names or role_marks. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | role_marks, else derived; role_names; pictures |
+| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and has written a post or still has a row in pictures, role_names or role_marks. `owner`, `admin`, `yardd`, `lane`, a ticket's own sender (`t-<n>`) and a lane (`lane-t-<n>`) are no roles, whatever they post. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | posts.sender; role_marks, else derived; role_names; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
 
@@ -1180,7 +1180,7 @@ A channel is a place to talk: something such as one design being built, or a flo
 | `yard work edit <slug> [--name <text>] [--scope <one line>] [--keeper <role> \| --no-keeper]` | Changes a channel's name, purpose or keeper ("Editing and names") | The owner; a role, for the name and purpose of a channel it opened or keeps |
 | `yard work hide <slug>`, `yard work show <slug>` | Hides or shows a channel | The owner |
 
-The triage role is `[console] triage`; unset, the role of the first repo in config order (amended: owner 2026-12-19, one role per repo).
+The triage role is `[console] triage`; unset, or with no console, the role `[tickets] unknown_filer` names (D-1708-1). It is not the chief of staff: triage is done in an activation, and the chief has none.
 
 | Item | Rule |
 |---|---|
@@ -1384,7 +1384,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `yardd:memory`, `yardd:cpu` | `yardd`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
 | `stall:<ticket>`, `churn:<ticket>` (pipeline.md section 8, the watch) | `stall`, `churn`, each unset: the role of the ticket's repo (`[repos.<name>] role`) |
-| `idle:<host>` (the watch) | `idle = "<chief of staff>"`; unset, the `coordinator` role when the config configures one |
+| `idle:<host>` (the watch) | `idle = "<chief of staff>"` |
 | A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
@@ -1666,7 +1666,7 @@ There is no home page. The console and the app open to the place the owner last 
 | The health dot | Beside "Yard": good while yard runs, the paused mark while paused, bad while `yardd` is not answering. Paused and down also show the word. It opens System. The System row shows the same dot and word while yard is paused or down, and nothing while it runs |
 | A channel's row | Bold while it holds an unread thread (Unread). Its count is the threads in it that need the owner |
 | A role's row under Direct | Follows the channel rule: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero. Its mark or picture carries the dot of `direct[].state` (app.md, "A role's state under Direct") |
-| A new channel | "+" beside the "Channels" heading, named "New channel", drawn while the heading or a channel row is hovered or the button has focus, and always in the focus order. It opens a sheet for the name and the scope, which sends `POST /api/works`. Direct has no "+" |
+| A new channel | "+" beside the "Channels" heading, named "New channel", drawn while the heading or a channel row is hovered or the button has focus, and always in the focus order. A touch device (the iPhone and the iPad, at every width) has no hover, so it always draws the "+"; the Mac, at every width, draws it on hover or focus only. It opens a sheet for the name and the scope, which sends `POST /api/works`. Direct has no "+" |
 | A card | Each content pane is a card on the base: a hairline border, corners of 14px, and a header row 52px tall holding the pane's title at 17px, one quiet line after it, and its controls at the right. A line is drawn under the header only while the content is scrolled. Nothing floats over content |
 | Two cards | A channel beside its thread, and Tickets beside one ticket. The second card is 560px wide at first and at least 460px |
 | Widths | A chat column and System are at most 860px wide, a report 760px, the Tickets list 1000px, and a ticket 760px |

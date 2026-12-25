@@ -4,6 +4,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "support/roles_d.rs"]
+mod roles_d;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,9 +22,9 @@ fn setup(name: &str) -> (PathBuf, PathBuf) {
     let dir = PathBuf::from("/tmp").join(format!("wait-reconnect-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = include_str!("../yard.example.toml");
+    let text = roles_d::move_tables(&dir, include_str!("../yard.example.toml"));
     std::fs::write(dir.join("yard.toml"), text).unwrap();
-    let config = yard::config::Config::parse(text, &dir).unwrap();
+    let config = yard::config::Config::load(&dir.join("yard.toml")).unwrap();
     (dir, config.service.socket)
 }
 

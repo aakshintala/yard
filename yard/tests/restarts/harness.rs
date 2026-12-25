@@ -207,7 +207,7 @@ impl Yard {
     ) -> (yard::config::Config, String) {
         let text = format!("{text}\n[console]\nlisten = \"{listen}\"\n");
         fs::write(root.join("yard.toml"), &text).unwrap();
-        let config = yard::config::Config::parse(&text, root).unwrap();
+        let config = yard::config::Config::load(&root.join("yard.toml")).unwrap();
         let url = config.job_api_url().unwrap();
         (config, url)
     }

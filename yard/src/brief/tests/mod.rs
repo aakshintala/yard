@@ -453,7 +453,7 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
 fn a_briefs_dir_without_triage_md_serves_every_other_activation() {
     let (store, _) = store();
     let config = crate::config::Config::parse(
-        &crate::config::testing::text("yard.db"),
+        &crate::config::testing::full("yard.db"),
         std::path::Path::new("etc"),
     )
     .unwrap();
@@ -2654,7 +2654,7 @@ fn a_decisions_part_keeps_a_set_that_fits_whole_though_a_prefix_footer_would_not
         })
         .unwrap()
         .id;
-    for (n, size) in [(0, 60), (1, 270)] {
+    for (n, size) in [(0, 54), (1, 264)] {
         clock.advance(Duration::from_secs(1));
         let reach = NewReach {
             repos: vec![repo.clone()],

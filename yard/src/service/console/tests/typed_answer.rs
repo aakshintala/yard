@@ -281,7 +281,7 @@ fn a_typed_yes_naming_no_post_is_told_of_a_card_without_keep_list_below() {
 
 /// `world`'s store with activations on for `roles`.
 fn activating(world: &World, roles: &[&str]) -> Store {
-    let mut routing = crate::store::ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     for role in roles {
         let on = crate::store::Activating {
             wake_on: Vec::new(),

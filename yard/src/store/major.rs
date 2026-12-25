@@ -586,7 +586,7 @@ mod tests {
         let store = store.with_routing(ParkRouting {
             charters,
             starting: vec!["surveyor".into(), "flywheel".into(), "switchyard".into()],
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         });
         (store, clock)
     }
@@ -856,7 +856,7 @@ mod tests {
                 .iter()
                 .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
                 .collect(),
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         });
         for (author, ratifier) in [("ops", "design"), ("design", "pace")] {
             let post = decide(&store, author, None, Some(major())).unwrap();
@@ -881,7 +881,7 @@ mod tests {
         let store = store.with_routing(ParkRouting {
             charters,
             roles: vec!["coordinator".into(), "surveyor".into(), "flywheel".into()],
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         });
         let new = decision("coordinator", None, None, &charter_diff("coordinator.md"));
         let post = post(&store, &new).unwrap();

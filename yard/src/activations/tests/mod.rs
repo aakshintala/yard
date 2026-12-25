@@ -193,7 +193,7 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
     let role = role.replace("{CHARTER}", &format!("{:?}", charter.display().to_string()));
     let role = role.as_str();
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "briefs = \"briefs\"",
         &format!("briefs = {:?}", briefs.display().to_string()),
         1,
@@ -205,7 +205,8 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
             charter.display().to_string()
         );
-    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    let text = crate::config::testing::team_alerts(&text);
+    let mut config = crate::config::testing::parse(&text, Path::new("")).unwrap();
     // A park would make a status note due (roles.md section 3, The status
     // note); `status.rs` turns it back on.
     config.status.every_hours = 0;

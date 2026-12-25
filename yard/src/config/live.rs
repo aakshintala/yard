@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_replaced_config_is_seen_through_every_clone() {
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         let config = Config::parse(&text, &crate::testing::temp_path("live-config")).unwrap();
         let live = Live::from(config.clone());
         let held = live.clone();

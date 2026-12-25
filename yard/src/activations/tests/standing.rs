@@ -13,13 +13,12 @@ fn standing() -> (Harness, i64) {
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
          max_tokens_per_day = 100000000\n"
     ));
-    let [root] = h
+    let opened = h
         .store
         .open_standing_topics(&h.config.role_names())
-        .unwrap()[..1]
-        .try_into()
         .unwrap();
-    assert_eq!(h.store.standing_topic(ROLE).unwrap(), Some(root));
+    let root = h.store.standing_topic(ROLE).unwrap().unwrap();
+    assert!(opened.contains(&root), "{opened:?}");
     (h, root)
 }
 

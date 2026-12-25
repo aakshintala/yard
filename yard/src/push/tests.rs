@@ -99,12 +99,14 @@ fn bench(name: &str) -> Bench {
 /// bench's directory.
 fn bench_with(name: &str, more: impl FnOnce(&Path) -> String) -> Bench {
     let dir = crate::testing::TempDir::new("push", name);
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         + &format!("\n[console]\nlisten = \"127.0.0.1:7878\"\npush_contact = \"{CONTACT}\"\n")
         + &more(&dir);
     let config = Config::parse(&text, &dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     let hub = Arc::new(Hub::default());
     let fake = Arc::new(Fake::default());
     let pusher = Pusher::new(
@@ -922,7 +924,9 @@ fn the_key_is_made_once_as_a_0600_file_and_its_private_half_goes_nowhere() {
         assert!(!bytes.windows(32).any(|window| window == private), "{file}");
     }
     // A rotate: a new pair, and every device removed.
-    let store = Store::open(&bench.config.database, bench.clock.clone()).unwrap();
+    let store = Store::open(&bench.config.database, bench.clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     device_in(&store, 2, &binding(&bench.config, &key));
     assert_eq!(rotate(&bench.config, &store, "admin").unwrap(), 2);
     assert!(store.push_devices().unwrap().is_empty());
@@ -1219,7 +1223,9 @@ fn a_cleanup_waiting_on_a_rotation_keeps_the_subscription_made_under_it() {
             let config = bench.config.clone();
             let clock = bench.clock.clone();
             let waiting = std::thread::spawn(move || {
-                let store = Store::open(&config.database, clock).unwrap();
+                let store = Store::open(&config.database, clock)
+                    .unwrap()
+                    .with_routing(crate::store::testing::team());
                 end_stale(&config, &store, YARDD, "key or origin changed")
                     .unwrap()
                     .1

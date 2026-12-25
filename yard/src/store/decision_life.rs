@@ -249,7 +249,7 @@ impl SessionRecord {
     /// The life as a reader sees it: `once`, `until <time>`, `standing`.
     pub fn life_line(&self) -> String {
         let mut line = match (self.life, self.until) {
-            (Life::Until, Some(at)) => format!("until {}", super::format_at(at)),
+            (Life::Until, Some(at)) => format!("until {}", super::shown_at(at)),
             (life, _) => life.word().to_string(),
         };
         if let Some(ends) = &self.ends_when {

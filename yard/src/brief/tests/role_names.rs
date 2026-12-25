@@ -13,7 +13,7 @@ fn shipped() -> std::path::PathBuf {
 }
 
 fn config() -> crate::config::Config {
-    crate::config::Config::parse(&crate::config::testing::text("yard.db"), Path::new("etc"))
+    crate::config::Config::parse(&crate::config::testing::full("yard.db"), Path::new("etc"))
         .unwrap()
 }
 

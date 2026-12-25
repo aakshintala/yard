@@ -785,7 +785,7 @@ mod tests {
 
     /// A routing under which `ROLE` has activations on.
     fn activating() -> crate::store::ParkRouting {
-        let mut routing = crate::store::ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             ROLE.to_string(),
             crate::store::Activating {

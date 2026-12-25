@@ -9,7 +9,7 @@ fn restart_reaps_a_dead_supervisor_with_its_lock_present() {
     setup.record("DONE", "Done.");
     fs::write(setup.bin("hold"), "").unwrap();
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &setup.root)
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &setup.root)
             .unwrap();
     let (store, _) = crate::store::testing::store();
     let id = crate::store::testing::ticket(&store, "restart", &[]).id;

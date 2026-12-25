@@ -51,7 +51,11 @@ struct Watched {
 impl Watched {
     fn new(name: &str) -> (Watched, TempDir) {
         let dir = TempDir::new("disp", name);
-        let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+        let config = crate::config::testing::parse(
+            &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+            dir.path(),
+        )
+        .unwrap();
         (Watched::with(config, name), dir)
     }
 
@@ -922,7 +926,11 @@ fn park_churn_clears_on_unpark_and_alerts_again_on_recurrence() {
 #[test]
 fn idle_counts_only_a_ticket_the_host_could_take() {
     let dir = TempDir::new("disp", "watch-idle");
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let a = config.hosts.keys().next().unwrap().clone();
     let second = config.hosts[&a].clone();
     config.hosts.insert("fit-host".to_string(), second);
@@ -956,7 +964,11 @@ fn idle_detail(name: &str, jobs: usize) -> Option<String> {
 /// whose next step is the check (`check`) or a build job.
 fn idle_detail_at(name: &str, jobs: usize, check: bool, build_taken: bool) -> Option<String> {
     let dir = TempDir::new("disp", name);
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let a = config.hosts.keys().next().unwrap().clone();
     config.hosts.get_mut(&a).unwrap().lanes = 6;
     let mut watched = Watched::with(config, name);
@@ -1068,7 +1080,11 @@ fn idle_needs_a_build_slot_only_for_a_step_that_runs_in_one() {
 #[test]
 fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
     let dir = TempDir::new("disp", "watch-idle-min");
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let a = config.hosts.keys().next().unwrap().clone();
     config.hosts.get_mut(&a).unwrap().lanes = 6;
     let mut watched = Watched::with(config, "watch-idle-min");
@@ -1105,7 +1121,11 @@ fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
 #[test]
 fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
     let dir = TempDir::new("disp", "watch-idle-fresh");
-    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let host = config.hosts.keys().next().unwrap().clone();
     let mut watched = Watched::with(config, "watch-idle-fresh");
     // Two lanes, both taken by claimed tickets; the waiter holds none.
@@ -1150,7 +1170,11 @@ fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
 /// waiting on a lane for as long as the test lets time pass.
 fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     let dir = TempDir::new("disp", name);
-    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let host = config.hosts.keys().next().unwrap().clone();
     let mut watched = Watched::with(config, name);
     let filler = ticket(&watched.store, "filler", &[]).id;
