@@ -51,7 +51,9 @@ pub enum Presented {
     /// A lane token that is not valid, or a live role token whose role has
     /// left the config. Refused as `unauthorized` under every `enforce`
     /// value: a lane's token dies with its claim, or at `yard lane stop`,
-    /// whatever the mode (D-159-1).
+    /// whatever the mode (D-159-1). So is a role session's token that is bound
+    /// to an account and came from another one (t-1999): it is handed out as
+    /// that account's alone.
     Retired,
 }
 
@@ -108,6 +110,12 @@ pub fn resolve(
                     && store.token_used(row.id, &format!("socket:{peer}"))? =>
             {
                 Presented::Valid(Box::new(row))
+            }
+            // A session's token bound to an account, from any other.
+            Some(row)
+                if row.activation_id.is_some() && row.bind_uid.is_some_and(|uid| uid != peer) =>
+            {
+                Presented::Retired
             }
             // A lane token that is revoked, expired or whose claim is gone.
             Some(row) if row.claim_gen.is_some() => Presented::Retired,
@@ -640,7 +648,7 @@ mod tests {
         let network = |token: &str| resolve_bearer(&store, token, "10.0.0.2:1").unwrap();
 
         let refused = socket("bound", other);
-        assert_eq!(refused.token, Presented::Bad);
+        assert_eq!(refused.token, Presented::Retired);
         assert_eq!(refused.actor, Actor::Uid(other));
         assert!(network("bound").is_none());
         // Neither refusal counts as a use.

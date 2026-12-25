@@ -546,7 +546,7 @@ fn a_report_write_is_held_to_its_from_and_admin_may_name_a_role() {
 }
 
 /// A server on the test config that runs no pass and has no store to read.
-fn quiet_server() -> Server {
+pub(super) fn quiet_server() -> Server {
     use crate::conductor::ConductorError;
     struct NoLanes;
     impl Lanes for NoLanes {
