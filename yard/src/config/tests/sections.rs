@@ -974,8 +974,7 @@ fn the_example_gives_the_box_host_a_worker_token() {
 /// a worker, and no role that starts anything (setup.md, section 1).
 #[test]
 fn the_setup_programs_config_files_load() {
-    let etc = std::env::temp_dir().join(format!("yard-setup-etc-{}", std::process::id()));
-    std::fs::create_dir_all(&etc).unwrap();
+    let etc = crate::testing::TempDir::new("config", "setup-etc");
     for file in [
         "setup/yard.toml",
         "starter/authority.md",
@@ -984,9 +983,7 @@ fn the_setup_programs_config_files_load() {
         let name = Path::new(file).file_name().unwrap();
         std::fs::copy(Path::new("deploy").join(file), etc.join(name)).unwrap();
     }
-    let loaded = Config::load(&etc.join("yard.toml"));
-    std::fs::remove_dir_all(&etc).unwrap();
-    let config = loaded.unwrap();
+    let config = Config::load(&etc.join("yard.toml")).unwrap();
     assert!(config.github.is_none());
     assert!(config.repos.is_empty());
     assert!(config.remote(&config.service.host));
