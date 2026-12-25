@@ -208,6 +208,7 @@ impl Store {
                 (Some(ticket), _) => self.ticket_words(ticket)?,
                 (None, SubjectKind::Improve) => Words::bare("Its improvement work"),
                 (None, SubjectKind::Status) => Words::bare("Its status note"),
+                (None, SubjectKind::StatusPrep) => Words::bare("Its work before a status note"),
                 (None, _) => Words::bare(ITS_WORK),
             },
         };

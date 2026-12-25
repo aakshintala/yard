@@ -656,6 +656,7 @@ impl Store {
             (SubjectKind::Due, _) => vec![words("something it had promised to do")],
             (SubjectKind::Improve, _) => vec![words("its improvement work")],
             (SubjectKind::Status, _) => vec![words("its status note")],
+            (SubjectKind::StatusPrep, _) => vec![words("its work before a status note")],
             _ => vec![words("its work")],
         })
     }
@@ -826,6 +827,9 @@ impl Store {
                      WHERE id = ?1",
                     params![id, self.now().0],
                 )?;
+                if subject.kind == SubjectKind::StatusPrep {
+                    self.finish_status_prep(subject.id.unwrap_or_default())?;
+                }
             }
             ActivationState::Running => {
                 // An event that came before the stop is dropped with the

@@ -46,7 +46,7 @@ system-panel "" 0 -165 390 967 under the bar label="Machines"
 - "12 GB free" 119 123 54 12 cut by the top
 - "Memory" 28 142 64 14 cut by the top
 - "6 GB free" 119 143 49 12 cut by the top
-- "Worker" 28 162 64 28 bg=#e0e0e0 ink=#e0e0e0
+- "Worker" 28 162 64 28 cut by the top ink=#606369cc
 - "0.1.0, 2 threads" 100 162 174 12 cut by the top
 - "token expires in 3 days" 119 177 120 12 bg=#e0e0e0 ink=#202020
 - "Check times by repo" 16 220 137 21 bg=#e0e0e0 ink=#202020

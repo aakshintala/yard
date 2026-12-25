@@ -41,15 +41,23 @@ pub(super) fn chosen_repo(query: &str, config: &Config) -> Result<Option<String>
         .ok_or(())
 }
 
-pub(super) fn week(store: &Store, days: usize, repo: Option<&str>) -> Result<Value, StoreError> {
+pub(super) fn week(
+    store: &Store,
+    days: usize,
+    repo: Option<&str>,
+    config: &Config,
+) -> Result<Value, StoreError> {
     let figures = store.report_figures(days, repo)?;
     let range = match days {
         7 => "week",
         30 => "30d",
         _ => "90d",
     };
+    let mut repos: Vec<_> = config.repos.keys().collect();
+    repos.sort();
     Ok(json!({
         "range": range,
+        "repos": repos,
         "days": figures.days,
         "lead_time": figures.lead_time,
         "findings": figures.findings,

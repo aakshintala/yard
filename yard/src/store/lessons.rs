@@ -20,7 +20,7 @@ use crate::types::{TicketId, Timestamp};
 /// The scope forms a lesson may name, as the refusal of any other lists
 /// them.
 pub const SCOPE_FORMS: &str = "always, repo:<owner/name>, tool:<name>, \
-     kind:topic|post|park|due|alerts|improve|status, park:<reason>, ticket:<id>";
+     kind:topic|post|park|due|alerts|improve|status|status_prep, park:<reason>, ticket:<id>";
 
 /// The reasons a `park:<reason>` scope takes: every reason a `parked` event
 /// can carry, and `spend.stopped` (parks.md, section 2).
@@ -57,6 +57,9 @@ pub enum SubjectKind {
     /// A repo's status note (section 3, "The status note"; t-1181): the
     /// id is the `status_notes` row naming the repo.
     Status,
+    /// The run before a repo's status note (t-1772): the id is the
+    /// `status_preps` row.
+    StatusPrep,
 }
 
 impl SubjectKind {
@@ -895,6 +898,10 @@ impl Store {
                 post_repo = Some(self.status_note(id)?.repo);
                 (None, String::new())
             }
+            (SubjectKind::StatusPrep, Some(id)) => {
+                post_repo = Some(self.status_prep(id)?.repo);
+                (None, self.status_prep_items(id)?.concat())
+            }
             (_, None) => return Err(StoreError::BadSubject(subject.to_string())),
         };
         let repo = match ticket {
@@ -1021,6 +1028,7 @@ mod tests {
             ("due:C-2", SubjectKind::Due, Some(2)),
             ("improve", SubjectKind::Improve, None),
             ("status:3", SubjectKind::Status, Some(3)),
+            ("status_prep:3", SubjectKind::StatusPrep, Some(3)),
         ] {
             assert_eq!(Subject::parse(written).unwrap(), Subject::of(kind, id));
         }
