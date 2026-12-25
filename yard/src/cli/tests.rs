@@ -40,6 +40,7 @@ mod ruling_reason;
 mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
+mod status_note;
 mod subscriptions;
 mod tickets;
 mod work_edit;

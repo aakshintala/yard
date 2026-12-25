@@ -231,6 +231,20 @@ fn a_park_with_a_recorded_wait_starts_none_until_the_wait_ends_or_it_parks_anew(
     );
     assert!(items(&store).contains("- Park: "));
 
+    // A fired commitment that is not done yet is still open.
+    execute(
+        &store,
+        "UPDATE commitments SET state = 'fired' WHERE id = ?1",
+        [promise.id],
+    );
+    assert_eq!(items(&store), "");
+    execute(
+        &store,
+        "UPDATE commitments SET state = 'done' WHERE id = ?1",
+        [promise.id],
+    );
+    assert!(items(&store).contains("- Park: "));
+
     // A stop's `--until`.
     execute(
         &store,
@@ -239,6 +253,20 @@ fn a_park_with_a_recorded_wait_starts_none_until_the_wait_ends_or_it_parks_anew(
         [id.0],
     );
     assert_eq!(items(&store), "");
+}
+
+#[test]
+fn the_roles_own_stop_starts_none_nor_does_its_repeat() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Stopped by the role", &[]).id;
+    let payload = json!({"step": "build", "reason": "stopped", "stopped_by": ROLE, "for": ROLE});
+    for _ in 0..2 {
+        store.append_event(id, "parked", &payload).unwrap();
+    }
+    assert_eq!(store.parks().unwrap()[0].taker, ROLE);
+    assert_eq!(items(&store), "");
+    let note = store.note_status(REPO, OWNER).unwrap();
+    assert_eq!(kind(&store, note), SubjectKind::Status);
 }
 
 #[test]

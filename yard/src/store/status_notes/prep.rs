@@ -34,7 +34,8 @@ pub struct StatusPrep {
 enum Left {
     /// Its own activation is queued or running, and has the whole ticket.
     ToItsRun,
-    /// The owner chose it, or it has a wait still pending.
+    /// The owner chose it, the role stopped it itself, or it has a wait
+    /// still pending.
     Waiting,
 }
 
@@ -201,9 +202,11 @@ impl Store {
         if running {
             return Ok(Some(Left::ToItsRun));
         }
-        let waits = !self
-            .park_marks(park.ticket, &park.reason, false, role)?
-            .is_empty()
+        // The role's own stop starts no run of it (parks.md, section 2).
+        let waits = self.own_stopper(park.ticket)?.as_deref() == Some(role)
+            || !self
+                .park_marks(park.ticket, &park.reason, false, role)?
+                .is_empty()
             || self.pending_until(park.ticket)?.is_some()
             || self.asked_or_promised(park, role)?;
         Ok(waits.then_some(Left::Waiting))
@@ -220,7 +223,8 @@ impl Store {
         if asked {
             return Ok(true);
         }
-        for commitment in self.commitments(Some(role), &[CommitmentState::Open])? {
+        let open = [CommitmentState::Open, CommitmentState::Fired];
+        for commitment in self.commitments(Some(role), &open)? {
             if commitment.created_at >= from
                 && (commitment.about_ticket == Some(park.ticket)
                     || self.commitment_ticket(&commitment)? == Some(park.ticket))

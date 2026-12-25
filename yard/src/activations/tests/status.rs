@@ -172,3 +172,19 @@ fn a_failed_preparation_run_is_followed_by_the_note_and_alerts_nobody() {
     h.tick();
     assert_eq!(status_rows(&h), 1);
 }
+
+#[test]
+fn the_tick_queues_the_note_of_a_preparation_run_that_ended_without_one() {
+    let mut h = harness("");
+    let (prep, _) = preparing(&mut h);
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE activations SET state = 'ended', end_reason = 'settled' WHERE id = ?1",
+        [prep],
+    );
+    assert_eq!(status_rows(&h), 0);
+    let [note] = h.tick().try_into().unwrap();
+    assert!(h.row(note).subject.starts_with("status:"));
+    h.tick();
+    assert_eq!(status_rows(&h), 1);
+}
