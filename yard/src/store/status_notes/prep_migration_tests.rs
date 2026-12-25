@@ -2,7 +2,7 @@
 //! id and what refers to it.
 use rusqlite::{Connection, types::Value};
 
-const NAME: &str = "202612250630_status_prep";
+const NAME: &str = "202612251121_status_prep";
 
 fn rows(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
     conn.prepare(sql)

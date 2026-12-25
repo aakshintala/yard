@@ -56,7 +56,7 @@ impl When {
     }
 
     /// The ticket the trigger names, if any.
-    fn ticket(&self) -> Option<TicketId> {
+    pub(super) fn ticket(&self) -> Option<TicketId> {
         match self {
             When::Shared(trigger) => trigger.ticket(),
             When::Unparked(ticket) => Some(*ticket),

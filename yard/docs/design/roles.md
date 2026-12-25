@@ -778,7 +778,7 @@ The preparation run (t-1772, D-1772-1). The note's own run may only read and pos
   - For the last three, a repeated stop is left out with its park; a repeated failure is still listed, since its cause can be found while the park waits.
 - Its brief is the role's ordinary one with that list as its subject, and its rights are the role's ordinary ones. The ask: act on each park or leave it, find and fix the cause of each repeat, and leave one journal line on each ticket (section 10, the journal's Write rule). It posts nothing to the owner except a question only they can answer. It counts against `max_tokens_per_day` like any other run.
 - When it ends, for any reason, being stopped while queued included, `yardd` queues the note in the same transaction, so a failed run delays a note and never loses it. The `status_notes` row, its marks and so the schedule's clock are written then, and the pack is built after that. A run that ended with no note queued gets it at the next activations tick; until then it still blocks a second note.
-- Table `status_preps` (migration `202612250630_status_prep`): `id`, `repo`, `role`, `by` (who the note is for), `at`, and `note`, the `status_notes` row its end queued, NULL until then.
+- Table `status_preps` (migration `202612251121_status_prep`): `id`, `repo`, `role`, `by` (who the note is for), `at`, and `note`, the `status_notes` row its end queued, NULL until then.
 
 The facts pack. `yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts. Each section is a `###` heading, then one line per item, or "None.". A failed round or a repeat has its reasons on lines under its item. Every item is listed unless the byte limit below leaves it out:
 

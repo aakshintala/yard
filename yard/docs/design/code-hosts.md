@@ -301,7 +301,7 @@ Reading test names out of a log (`failed_tests`, `TestPatterns` and the rest) ha
 | Lacking | What yard does |
 |---|---|
 | Issues | The issue sync does not run for the repo, `yard import` and `yard export` refuse it, and a ticket has no issue link. Tickets live in yard's store, so nothing else changes. A PR's comments are not issues: they are required |
-| A merge block: a rule on the host that stops others from merging without `yard/review` | Yard's own merges are as safe as before, since its guard is its merge step. What is lost is the fence against a person or another tool merging by hand. `yard doctor` warns, and that host's install guide says so |
+| A merge block: a rule on the host that stops others from merging without `yard/review` | Yard's own merges are as safe as before, since its guard is its merge step. What is lost is the fence against a person or another tool merging by hand. `yard doctor` warns, and that host's install guide says so. What the person is told on GitHub: repo-add.md section 6 |
 | A rerun of only the failed jobs | Yard reruns the whole run. It costs more runner time and decides the same way |
 | The result of a job's earlier try | For a job that ran again, yard reads its first try's log and takes only the tests the log names. It does not name the job itself (`job:<workflow>/<job>`), since that try may have passed, so a log that names none sights no flake. A rerun yard asks of a run of which nothing has run again loses nothing: yard reads the failed jobs before it asks, while their first try is the newest |
 | Any rerun | Yard goes straight to its CI fix round, as with `rerun_failed_checks = false`. A flaky test is then found only by the local check |
@@ -332,13 +332,17 @@ A repo says it has no CI with one key (D-1778-1). **Not built**: the tickets for
 - **Unset, nothing changes.** An empty list past `ci_start_minutes` parks `ci_missing`, and green needs at least one check (repos.md section 4). Yard never works out from an empty list that a repo has no CI: an outage, a path filter and a conflicting PR all look the same (parks.md section 2).
 - **Set, an empty list at the pushed head passes** the CI wait and the merge step at once. Yard's own check, the reviews, and the head and claim guards of section 1 all still apply.
 - **Checks that do appear are judged as usual.** A failed one is a failure and a pending one is waited for.
-- **It is refused at config load** together with a `required_checks` that is not empty, or with `ci_verdict`: each says the repo has CI.
+- **It is refused at config load** together with a `required_checks` or `added_checks` that is not empty, or with `ci_verdict`: each says the repo has CI.
+- **It is refused at config load on the repo `[service] own_repo` names** (D-1994-1): "`no_ci` on <repo>: yard deploys itself from it, and picks a commit by its finished CI run". `yard deploy pick` takes only a commit whose push run passed (worker.md section 9a), and there is no second meaning of green. With `own_repo` unset the load does not refuse, even when the one repo served stands in for it: `deploy pick` then finds no green commit and refuses, as today.
+- **It is allowed on the `[tools]` repo.** The tools follow each merge there and no pipeline is read (worker.md section 9).
 - **On main**, an empty list is neither green nor red, as today, so it holds no merge.
 - **A conflicting PR** also has an empty list. The host still refuses to merge it, and yard takes it to the merge of main, as today.
 
 The host's part is only to report the checks it sees. "None" is an ordinary answer and not an error, and no adapter decides whether none is enough.
 
-`no_ci` has nothing to do with the park reason `no_ci_job`, which is about a bug no CI job would catch (review-rounds.md section 2c).
+`no_ci` is not the park reason `no_ci_job`, which is about a bug no CI job would catch. In a repo with `no_ci` no bug can be proved by a CI job, so its proof is a run by yard itself (review-rounds.md section 2c, "In a repo with `no_ci`").
+
+Turning it on or off needs the owner's yes, in either direction (repo-policy.md section 3).
 
 ## 5. Outside the trait
 
@@ -643,8 +647,8 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 
 ## 9. Open
 
-- OPEN: whether a repo with `no_ci` may be the `[tools]` repo that yard deploys itself from. Picking a commit to deploy needs a finished pipeline on it. Until that is decided, the two together should be refused.
-- OPEN: how a bug in a `no_ci` repo proves its fix. Today a diagnosis names the CI job that would have caught it. The per-repo test policy decides this.
+- Decided (D-1994-1): a repo with `no_ci` may not be the one `[service] own_repo` names, and may be the `[tools]` repo (section 4, "A repo with no CI").
+- Decided (D-1994-1): a bug in a `no_ci` repo proves its fix by a run on one of yard's hosts, never by a CI job (review-rounds.md section 2c).
 - UNVERIFIED: that a GitLab status posted by yard (`post_verdict`) shows as a pipeline of its own. If it does, that adapter must leave such pipelines out of `runs`, or yard would wait on itself.
 - UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request. A late merge is harmless, and moving the head stops one, only if so (section 1).
 - UNVERIFIED: that GitLab's count of replaced jobs gives a steady attempt number when two retries overlap.
@@ -658,3 +662,5 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 | contracts.md, the GitHub port | Becomes the code host port at step 5 |
 | console-api.md, `/api/nav` | Each repo's link shapes, in the `console` batch |
 | identities.md section 5 | `yard host-token` beside `yard gh-token`, in the `cli` batch |
+| repo-policy.md, repo-add.md (t-1994) | Who may set `no_ci`; what a person with no merge block is told |
+| review-rounds.md section 2c; worker.md section 9a | A bug's proof with `no_ci`; `no_ci` refused on `own_repo` |
