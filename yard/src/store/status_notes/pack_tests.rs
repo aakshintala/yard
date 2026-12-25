@@ -196,7 +196,7 @@ fn a_failed_check_with_no_test_gives_what_its_log_names() {
     store
         .claim(id, "run@test", Duration::from_secs(3600))
         .unwrap();
-    let log = std::env::temp_dir().join(format!("yard-pack-check-{}.log", std::process::id()));
+    let log = crate::testing::temp_path("pack-check.log");
     std::fs::write(
         &log,
         "error[E0425]: cannot find value `x` in this scope\nerror: could not compile `yard`\n",
