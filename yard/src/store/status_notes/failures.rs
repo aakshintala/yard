@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::trim::{Kind, Line, Reason, Section, Why};
 use super::{LINE_MAX, REPEATS, one_line};
-use crate::conductor::{Event, Facts, Shape};
+use crate::conductor::{Event, Facts, Shape, log_failures};
 use crate::service::console::{doing_of, step_of};
 use crate::store::flakes::TICKET_REOPENED;
 use crate::store::{EventRow, Store, StoreError, TicketState, last_record};
@@ -36,11 +36,21 @@ fn string(payload: &Value, field: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// What the check's log, at the path the event holds, names as failed: the
+/// compiler errors, format diffs, lints and scans of a failure with no test.
+fn named_in_log(payload: &Value) -> Option<String> {
+    let log = std::fs::read(string(payload, "log")?).ok()?;
+    let names = log_failures(&String::from_utf8_lossy(&log));
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
 /// What a `*.failed` or park event holds of why, if anything.
 fn event_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => string(payload, "seen"),
-        "check.failed" => list(payload, "tests").or_else(|| list(payload, "running")),
+        "check.failed" => list(payload, "tests")
+            .or_else(|| list(payload, "running"))
+            .or_else(|| named_in_log(payload)),
         "ci.tests_failed" => list(payload, "tests"),
         "wait_ci.failed" => list(payload, "new").or_else(|| list(payload, "checks")),
         "command.failed" => list(payload, "files"),
@@ -205,6 +215,7 @@ impl Store {
     pub(super) fn repeats_section(
         &self,
         repo: &str,
+        role: &str,
         since: Timestamp,
     ) -> Result<Section, StoreError> {
         const WAY: &str = "CASE WHEN e.name = 'parked'
@@ -230,10 +241,18 @@ impl Store {
         ))?;
         let mut lines = Vec::new();
         for (id, title, way, n) in groups {
+            let parked = way
+                .strip_prefix("parked `")
+                .and_then(|rest| rest.strip_suffix('`'));
+            let marks = match parked {
+                Some(reason) => self.park_marks(TicketId(id), reason, true, role)?,
+                None if way == "spend.stopped" => self.park_marks(TicketId(id), "", false, role)?,
+                None => String::new(),
+            };
             let mut line = Line::new(
                 Kind::Other,
                 format!(
-                    "- {} {}: {way} {n} times",
+                    "- {} {}: {way} {n} times{marks}",
                     TicketId(id),
                     one_line(&title, LINE_MAX)
                 ),

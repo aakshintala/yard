@@ -436,7 +436,7 @@ impl Store {
             } else {
                 format!(" {}", one_line(cause, LINE_MAX))
             };
-            let marks = self.park_marks(park.ticket, &park.reason)?;
+            let marks = self.park_marks(park.ticket, &park.reason, false, &note.role)?;
             parked.push(format!(
                 "- {} {}: `{}`, taken by {}, since {}. {headline}.{cause}{marks}",
                 park.ticket,
@@ -451,7 +451,7 @@ impl Store {
             "Open milestone gates",
             self.open_gates(repo)?,
         ));
-        sections.push(self.repeats_section(repo, Timestamp(now.0 - WEEK_MS))?);
+        sections.push(self.repeats_section(repo, &note.role, Timestamp(now.0 - WEEK_MS))?);
         let cost = self.cost_section(repo, note.at, since)?;
         sections.push(Section::plain(
             "Cost",
@@ -470,17 +470,26 @@ impl Store {
         ))
     }
 
-    /// What the note must know of a role's park of `ticket` with `reason`:
-    /// that the owner stopped it, and the first line of an owner's decision
-    /// recorded after it began.
-    fn park_marks(&self, ticket: TicketId, reason: &str) -> Result<String, StoreError> {
+    /// What the note of `role` must know of a role's park of `ticket` with
+    /// `reason`: that the owner stopped it, and the first line of an owner's
+    /// decision recorded after it began. The park is the newest, or with
+    /// `of_reason` the newest with that reason. A record for its recorder
+    /// alone keeps its words from another role (D-1452-1).
+    fn park_marks(
+        &self,
+        ticket: TicketId,
+        reason: &str,
+        of_reason: bool,
+        role: &str,
+    ) -> Result<String, StoreError> {
         let parked: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
                 "SELECT seq, json_extract(payload, '$.stopped_by') FROM events
                  WHERE ticket_id = ?1 AND name IN ('parked', 'spend.stopped')
+                   AND (?2 IS NULL OR json_extract(payload, '$.reason') = ?2)
                  ORDER BY seq DESC LIMIT 1",
-                [ticket.0],
+                params![ticket.0, of_reason.then_some(reason)],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -491,10 +500,10 @@ impl Store {
         if reason == "stopped" && matches!(stopped_by.as_deref(), Some(OWNER | "admin")) {
             marks.push_str(" [stopped by the owner]");
         }
-        let decided: Option<String> = self
+        let decided: Option<i64> = self
             .conn
             .query_row(
-                "SELECT text FROM decisions
+                "SELECT n FROM decisions
                  WHERE ticket_id = ?1 AND kind IN ('owner', 'owner_session')
                    AND retracted_at IS NULL AND after_seq >= ?2
                  ORDER BY id DESC LIMIT 1",
@@ -502,12 +511,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(text) = decided {
-            let first = text.trim().lines().next().unwrap_or_default();
-            marks.push_str(&format!(
-                " [owner's decision since: {}]",
+        if let Some(n) = decided {
+            let decision = self.decision_named(&format!("D-{}-{n}", ticket.0))?;
+            let recorder = decision.recorded_by.as_deref().unwrap_or_default();
+            let said = if self.recorder_only(&decision)? && recorder != role {
+                format!("{}, for {recorder} only", decision.name())
+            } else {
+                let first = decision.text.trim().lines().next().unwrap_or_default();
                 one_line(first, LINE_MAX)
-            ));
+            };
+            marks.push_str(&format!(" [owner's decision since: {said}]"));
         }
         Ok(marks)
     }

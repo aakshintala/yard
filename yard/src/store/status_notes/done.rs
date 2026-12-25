@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use super::trim::{Kind, Line, Section, Why};
@@ -76,6 +76,26 @@ impl Store {
             .map_or_else(|_| ruling.to_string(), |decision| decision.text)
     }
 
+    /// The text of the decision `role`'s answer at event `seq` recorded:
+    /// its newest on `id` since the park the answer released. The answer's
+    /// events carry no ruling of their own.
+    fn answer_text(&self, id: i64, role: &str, seq: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT text FROM decisions
+                 WHERE ticket_id = ?1 AND (decided_by = ?2 OR recorded_by = ?2)
+                   AND after_seq < ?3
+                   AND after_seq >= COALESCE((SELECT MAX(seq) FROM events
+                       WHERE ticket_id = ?1 AND seq < ?3
+                         AND name IN ('parked', 'spend.stopped')), 0)
+                 ORDER BY id DESC LIMIT 1",
+                params![id, role, seq],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The unparks, answers, settles, merge holds and closes `role`
     /// recorded on `repo`'s tickets.
     fn role_events(&self, repo: &str, role: &str, since: Since) -> Result<Vec<Line>, StoreError> {
@@ -109,16 +129,17 @@ impl Store {
                 },
             )?
             .collect::<Result<Vec<(i64, String, String, String, i64, i64)>, _>>()?;
-        // An answer is recorded with the unpark it makes: one line says both.
-        let unparked: HashSet<(i64, i64)> = rows
-            .iter()
-            .filter(|row| row.2 == "unparked")
-            .map(|row| (row.0, row.4))
-            .collect();
+        // An answer is recorded just before the unpark it makes: one line
+        // says both.
         let answered: HashSet<(i64, i64)> = rows
             .iter()
             .filter(|row| row.2.ends_with(".answered"))
-            .map(|row| (row.0, row.4))
+            .map(|row| (row.0, row.5))
+            .collect();
+        let unparked: HashSet<(i64, i64)> = rows
+            .iter()
+            .filter(|row| row.2 == "unparked")
+            .map(|row| (row.0, row.5))
             .collect();
         let mut lines = Vec::new();
         for (id, title, name, payload, at, seq) in rows {
@@ -126,24 +147,25 @@ impl Store {
             let field = |name: &str| payload[name].as_str().unwrap_or_default().to_string();
             let (did, said) = match name.as_str() {
                 "unparked" => {
-                    let did = if answered.contains(&(id, at)) {
-                        "answered and unparked"
-                    } else {
-                        "unparked"
-                    };
                     let ruling = field("ruling");
                     let said = if ruling.is_empty() {
                         field("why")
                     } else {
                         self.ruling_text(&ruling)
                     };
-                    (did, said)
+                    if answered.contains(&(id, seq - 1)) {
+                        let answer = self.answer_text(id, role, seq - 1)?;
+                        ("answered and unparked", answer.unwrap_or(said))
+                    } else {
+                        ("unparked", said)
+                    }
                 }
                 "question.answered" | "questions.answered" => {
-                    if unparked.contains(&(id, at)) {
+                    if unparked.contains(&(id, seq + 1)) {
                         continue;
                     }
-                    ("answered", String::new())
+                    let answer = self.answer_text(id, role, seq)?;
+                    ("answered", answer.unwrap_or_default())
                 }
                 "findings.settled" => ("settled findings", field("ruling")),
                 "close.requested" => ("closed", field("reason")),

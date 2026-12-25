@@ -190,6 +190,119 @@ fn each_repeat_carries_the_reasons_of_its_newest_three() {
 }
 
 #[test]
+fn a_failed_check_with_no_test_gives_what_its_log_names() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Does not build", &[]).id;
+    store
+        .claim(id, "run@test", Duration::from_secs(3600))
+        .unwrap();
+    let log = std::env::temp_dir().join(format!("yard-pack-check-{}.log", std::process::id()));
+    std::fs::write(
+        &log,
+        "error[E0425]: cannot find value `x` in this scope\nerror: could not compile `yard`\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        event(
+            &store,
+            id,
+            "check.failed",
+            json!({"job": 1, "commit": "a", "tests": [], "log": log}),
+        );
+    }
+    let (text, _) = pack(&store);
+    std::fs::remove_file(&log).unwrap();
+    let named = "error:cannot find value `x` in this scope";
+    assert!(
+        part(&text, "Running now").ends_with(&format!("  - local check: {named}")),
+        "{text}"
+    );
+    assert!(
+        part(&text, "Stopped or failed").ends_with(&format!("  - {named}\n  - {named}")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_repeated_park_carries_the_owner_marks() {
+    let (store, _) = activating();
+    let stopped = ticket(&store, "Stopped twice", &[]).id;
+    let ruled = ticket(&store, "Ruled on", &[]).id;
+    let parked = |id, reason: &str, by: &str| {
+        event(
+            &store,
+            id,
+            "parked",
+            json!({"step": "build", "reason": reason, "seen": "x", "logs": [], "stopped_by": by}),
+        );
+    };
+    for _ in 0..2 {
+        parked(stopped, "stopped", OWNER);
+        parked(ruled, "ci_failed", "yardd");
+    }
+    // A later park for another reason does not take the stop's mark.
+    parked(stopped, "ci_failed", "yardd");
+    store
+        .record_decision(
+            ruled,
+            DecisionKind::Owner,
+            "Leave it parked.",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let (text, _) = pack(&store);
+    let repeats = part(&text, "Stopped or failed");
+    assert!(
+        repeats.contains(&format!(
+            "- {stopped} Stopped twice: parked `stopped` 2 times [stopped by the owner]\n"
+        )),
+        "{repeats}"
+    );
+    assert!(
+        repeats.contains(&format!(
+            "- {ruled} Ruled on: parked `ci_failed` 2 times [owner's decision since: Leave it parked.]\n"
+        )),
+        "{repeats}"
+    );
+}
+
+#[test]
+fn a_record_for_its_recorder_alone_gives_another_role_no_words() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Rotate a key", &[]).id;
+    event(
+        &store,
+        id,
+        "parked",
+        json!({"step": "build", "reason": "question", "seen": "x", "logs": []}),
+    );
+    let said = crate::store::OwnerSaid {
+        ticket: Some(id),
+        topic: None,
+        text: "Yes, the ZEBRA key.",
+        recorded_by: "surveyor",
+        said_at: Timestamp(10 * DAY_MS),
+    };
+    let decision = store
+        .record_owner_answer(&said, |_| Ok(Vec::new()), |_| Vec::new())
+        .unwrap();
+    execute(
+        &store,
+        "UPDATE decisions SET recorder_only = 1 WHERE ticket_id = ?1",
+        [id.0],
+    );
+    let (text, _) = pack(&store);
+    assert!(!text.contains("ZEBRA"), "{text}");
+    let mark = format!(
+        "[owner's decision since: {}, for surveyor only]",
+        decision.name()
+    );
+    assert!(text.contains(&mark), "{text}");
+}
+
+#[test]
 fn the_pack_lists_what_the_role_did_since_the_last_note() {
     let (store, clock) = activating();
     let id = ticket(&store, "Fix the socket path", &[]).id;
@@ -202,24 +315,33 @@ fn the_pack_lists_what_the_role_did_since_the_last_note() {
     let (_, first) = pack(&store);
     settle(&store, first);
     clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
-    let ruling = store
-        .record_decision(
+    // As `yard answer` records it: the answer's events carry no ruling.
+    let answer = |text: &str, unpark: bool| {
+        event(
+            &store,
             id,
-            DecisionKind::Role,
-            "Quote the path and go on.",
-            None,
-            Some(ROLE),
-            None,
-        )
-        .unwrap()
-        .name();
-    event(
-        &store,
-        id,
-        "unparked",
-        json!({"by": ROLE, "ruling": ruling}),
-    );
-    event(&store, id, "question.answered", json!({"by": ROLE}));
+            "parked",
+            json!({"step": "build", "reason": "question", "seen": "x", "logs": []}),
+        );
+        store
+            .record_answer(
+                id,
+                DecisionKind::Role,
+                ROLE,
+                text,
+                |_| Ok(Vec::new()),
+                |_| {
+                    let by = ("question.answered".to_string(), json!({"by": ROLE}));
+                    let unparked = ("unparked".to_string(), json!({"by": ROLE}));
+                    std::iter::once(by)
+                        .chain(unpark.then_some(unparked))
+                        .collect()
+                },
+            )
+            .unwrap();
+    };
+    answer("Quote the path and go on.", true);
+    answer("Keep the old name.", false);
     // Another's unpark is not the role's.
     event(
         &store,
@@ -239,6 +361,7 @@ fn the_pack_lists_what_the_role_did_since_the_last_note() {
         did,
         format!(
             "- {id} answered and unparked: Quote the path and go on.\n\
+             - {id} answered: Keep the old name.\n\
              - {id} closed: done elsewhere"
         ),
     );
