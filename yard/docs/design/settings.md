@@ -158,6 +158,23 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 
 Rejected: rereading on a signal. The caller gets no error back when the file is wrong. Rejected: watching the file. A half-written edit would be loaded.
 
+## `yard config check --against`
+
+`yard --config <new file> config check --against <live file>` shows what the new file changes, as yard reads it, before it is installed. A file can load and still be wrong: a block added one line early moves a line into the next entry of a list. A reload names the changed keys, but only once they are in force, and for a list only the list.
+
+It needs no `yardd`, token or store. The new file is loaded and checked as without `--against`, and the park-route output and its exit 1 are unchanged. After them come the differences, or `no change`; they never change the exit code. `--json` carries the same facts under `against`.
+
+The live file is only read as TOML, so it need not pass this build's load checks; one that cannot be read or parsed exits 1 and is named. Each side reads the `roles.d` folder beside its own file, so two files in one folder show no difference in role files. A charter is not compared.
+
+There is one block per changed key, the keys being those a reload names (so a table with no keys is not named): the dotted key, then the old and the new value written from the parsed value, never copied from the file's text, with `(not set)` for a file that lacks the key. Unlike a reload, this prints values.
+
+A list is compared entry by entry when every item on each side that has the key is a table. Any other list, such as a model list that mixes names and tables, shows its whole old and new value. By entry:
+
+- Equal entries are matched first, first to first. They are not printed, only counted.
+- Of those left, an old and a new entry are one changed entry when they hold the same naming key with the same value and no other entry left on either side does. The naming key is the first of `name`, `workflow`, `job`, `path`, `paths`, `pattern`, `model` that the entry holds as a string. Its line shows the old and the new inline table.
+- Any other entry left is removed or added. Entries are never paired by position or likeness.
+- One line says the order changed when the entries on both sides, equal or changed, do not follow each other in the same order. An entry added or removed ahead of them is not a change of order.
+
 ## What a check runs with
 
 A check's `PATH` and environment are settings too, and today part of them is nobody's: a check inherits the `PATH` of whatever shell started `yardd`. A restart from a shell without the toolchain's directory has made every check fail with "command not found".
