@@ -193,8 +193,8 @@ A person who wants their chief to have admin rights writes a sudoers file for `y
 
 The starter charter says what the chief may do. Its "May decide" section:
 
-- Alone: reading anything it can reach; `yard deploy start`, `stop` and `rollback`; `yard backup now`; caps and other operator settings; answering alerts; its journal.
-- After a yes from the person, each time: extra spend, permanent deletion, anything that touches a login or a key, loosening a permission.
+- Alone: reading anything it can reach; `yard deploy stop` and `rollback`; `yard backup now`; caps and other operator settings; answering alerts; its journal.
+- After a yes from the person, each time: `yard deploy start`, once it has said what the release changes (release.md section 5); extra spend, permanent deletion, anything that touches a login or a key, loosening a permission.
 - Never: asking for a key in the chat, running a command that prints one, or offering itself admin rights.
 
 Its standing rules on commands for the person:
@@ -585,7 +585,7 @@ Each failure ends with yard running and no admin rights for the chief. After ope
 
 ### Upgrades for a new install
 
-`yard deploy start` takes yard's own repo from `[service] own_repo`, which must be one of the `[repos]`, and the helper downloads with a token for that repo. A person who only uses yard has neither. (Checked: with no repo, `yard deploy pick` refuses with `name the repo with --repo … or set [service] own_repo`.) Ticket 1 lets both take builds from yard's public releases, checked against the release's sums. Then the chief upgrades with one command and no admin rights, as decided. The script needs that ticket too, so no one installs with it before upgrades work.
+`yard deploy start` takes yard's own repo from `[service] own_repo`, which must be one of the `[repos]`, and the helper downloads with a token for that repo. A person who only uses yard has neither. (Checked: with no repo, `yard deploy pick` refuses with `name the repo with --repo … or set [service] own_repo`.) Ticket 1 lets both take builds from yard's public releases, checked against the release's sums. Then the chief upgrades with one command and no admin rights, as decided, after the person's yes. A release that changes a service file or the helper also needs one command pasted by the person (release.md section 5). The script needs that ticket too, so no one installs with it before upgrades work.
 
 ## 7. Testing it unattended
 
@@ -610,7 +610,7 @@ The run, in order:
 6. The three failures of section 6, each caused on purpose, each mended from the chat.
 7. The key search of section 5, over the chief's home and the log of the run.
 
-Steps 1, 2 and 7's prompt part need no model and run on every change to the script. The whole run happens once per release, before it is published; a failure holds the release. Interviews differ from run to run, so a failure in 3 to 6 is run once more, both logs are kept, and two failures count as real.
+Steps 1, 2 and 7's prompt part need no model and run on every change to the script. The whole run happens once per release, before it is published; a failure holds the release. The other checks a release must pass are in release.md section 2. Interviews differ from run to run, so a failure in 3 to 6 is run once more, both logs are kept, and two failures count as real.
 
 On a Mac, a virtual machine shows neither sleep nor FileVault: those are tried by hand on a real one once before 1.0. Which machine hosts the Mac run, and what the test logins may cost a month, is OPEN: it is a spend, and the owner's.
 
@@ -668,4 +668,5 @@ So no repo works, and no App does not. Ticket 2 makes `[github]` optional while 
 - worker.md section 9a: the chief deploys without `sudo`.
 - `AGENTS.md`, the owning docs.
 - When ticket 4 is built: `deploy/INSTALL.md`'s opening, to say the script comes first.
+- release.md: what a release must pass beside section 7's run, the full round before 1.0, and asking before an update.
 - repo-add.md, repo-policy.md: what step 8 and step 9 call, and the defaults for a new repo.
