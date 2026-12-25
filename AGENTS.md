@@ -34,6 +34,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
 - Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
+- Renting a machine, or what yard asks of a service that rents them (not built): `yard/docs/design/machines.md`.
 - Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
 - Picking a job's model: `yard/docs/design/models.md`.
 - Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.
