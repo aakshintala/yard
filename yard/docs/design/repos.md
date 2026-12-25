@@ -44,7 +44,7 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
-The approved staged design for role-owned repo settings, including groups and decision checks, is in settings.md (Repo settings). Those changes are not built yet; the existing operating keys remain available, and chief-set overrides are protected from roles now.
+The approved staged design for role-owned repo settings, including groups and decision checks, is in settings.md (Repo settings). A role sets or clears the Alone group for a repo it owns; the decision-gated keys are not built yet, and chief-set overrides are protected from roles.
 
 `[repos."<owner>/<name>"]` gains the keys below. Each but `role` falls back to the global value, or to the default shown, so a config that sets none keeps the global behaviour.
 

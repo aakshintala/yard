@@ -1049,12 +1049,27 @@ impl Server {
         let changed =
             super::super::reload::reload(&self.config, &store, &self.shared, &caller.actor.name())
                 .map_err(|why| CliError::Service(format!("config reload: {why}")))?;
+        // The reload has applied: a store that cannot be read here is said,
+        // not turned into a refusal.
+        let mut notes = Vec::new();
+        let shadowed = crate::settings::shadowed(&self.config.get(), &store, &changed)
+            .unwrap_or_else(|error| {
+                notes.push(format!("could not read the set values: {error}"));
+                Vec::new()
+            });
+        let mut value = json!({ "changed": changed });
+        if !shadowed.is_empty() {
+            value["shadowed"] = shadowed
+                .iter()
+                .map(|(key, by)| json!({"key": key, "by": by}))
+                .collect();
+        }
         Ok(Output {
-            text: super::super::reload::reloaded_text(&changed),
-            value: json!({ "changed": changed }),
+            text: super::super::reload::reloaded_text(&changed, &shadowed),
+            value,
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes,
         })
     }
 

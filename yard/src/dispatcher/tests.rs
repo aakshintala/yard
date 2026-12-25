@@ -431,6 +431,46 @@ fn an_untriaged_bug_is_posted_to_the_repos_role() {
     assert_eq!(asked.payload["to"], "flywheel");
 }
 
+/// A `failure_group_hours` set with `yard set` is the window from the next
+/// tick's config, in place of the file's.
+#[test]
+fn failures_are_grouped_over_the_set_window() {
+    let (config, _dir) = config("set-window");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let a = ticket(&store, "a", &[]).id;
+    let b = ticket(&store, "b", &[]).id;
+    let seen = |id| {
+        store
+            .append_event(id, "flake.seen", &serde_json::json!({"test": "t::flaky"}))
+            .unwrap();
+    };
+    seen(a);
+    fake.advance(Duration::from_secs(30 * 60 * 60));
+    seen(b);
+    let grouped = || {
+        let events = store.events(b).unwrap();
+        events
+            .iter()
+            .any(|event| event.name == crate::store::FAILURE_GROUPED)
+    };
+    crate::settings::set(
+        &config,
+        &store,
+        "repos.example/widgets.failure_group_hours",
+        Some("48"),
+        "flywheel",
+        "slow CI",
+    )
+    .unwrap();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.take_config().unwrap();
+    dispatcher.group_failures();
+    assert!(grouped());
+}
+
 /// With a cap of one, ticket A finishing and ticket B starting never
 /// shows two lanes in use: the claims and the running set are read
 /// together.

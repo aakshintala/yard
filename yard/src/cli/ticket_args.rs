@@ -679,9 +679,14 @@ pub struct SetArgs {
     /// Put the file's value back.
     #[arg(long)]
     pub clear: bool,
-    /// Why, at most 200 bytes. Required.
+    /// Check the change and print the old and new state, writing nothing.
+    /// For the `repos.<name>.*` keys.
     #[arg(long)]
-    pub why: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Why, at most 200 bytes. Required without `--dry-run`.
+    #[arg(long, required_unless_present = "dry_run")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]

@@ -78,7 +78,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | | | |
-| `set`, `settings` (settings.md; chief-set values are held from roles; approved own-repo groups and decision checks are not built yet) | | yes | yes | | | |
+| `set`, `settings` (settings.md; chief-set values are held from roles; a role sets a `repos.<name>.*` key only for a repo it owns; decision-gated keys are not built yet) | | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
 | `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held | |
