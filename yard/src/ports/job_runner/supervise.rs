@@ -909,6 +909,7 @@ mod tests {
     #[test]
     fn the_end_of_a_check_logs_a_cgroup_it_could_not_remove() {
         const ROOT: &str = "YARD_TEST_END_ALL_ROOT";
+        // hermetic: ROOT is set by this test, for its second copy only.
         if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
             let dir = root.join("job");
             let cgroup = CheckCgroup::fake(&root.join("cg"), dir.as_os_str());
