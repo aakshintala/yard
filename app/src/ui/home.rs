@@ -1108,7 +1108,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(channels(&lists.nav, None, k, true))
+                .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
         }
