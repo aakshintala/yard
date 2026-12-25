@@ -76,27 +76,263 @@ fn blocked_kind(
 fn verify_environment_with_full_slots_waits() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.jobs.script(JobKind::Review, JobState::Succeeded, JobOutput::Review {
-        blocks_main: vec![],
-        findings: vec![("A defect".into(), Cause::Implementation)],
-        notes: vec![],
-    });
-    world.jobs.script(JobKind::Verify, JobState::Succeeded, JobOutput::Verify {
-        quotes: vec![], reading: None, open: vec![FindingId(1)], blocks_main: vec![],
-        new: vec![], surveyor: vec![], preexisting: vec![],
-        causes: vec![(FindingId(1), Cause::Environment)], elsewhere: vec![],
-        titles: Default::default(), failed: vec![(FindingId(1), "`cargo test`: no build slot".into())],
-    });
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: vec![],
+            findings: vec![("A defect".into(), Cause::Implementation)],
+            notes: vec![],
+        },
+    );
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        JobOutput::Verify {
+            quotes: vec![],
+            reading: None,
+            open: vec![FindingId(1)],
+            blocks_main: vec![],
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![],
+            causes: vec![(FindingId(1), Cause::Environment)],
+            elsewhere: vec![],
+            titles: Default::default(),
+            failed: vec![(FindingId(1), "`cargo test`: no build slot".into())],
+        },
+    );
     let started = |kind| {
         if kind == JobKind::Verify {
             let job = world.store.jobs(ticket).unwrap().pop().unwrap();
-            world.store.record_slot_wait(ticket, &job.key, "full").unwrap();
+            world
+                .store
+                .record_slot_wait(ticket, &job.key, "full")
+                .unwrap();
         }
         Ok(())
     };
-    let jobs = Hooked { inner: &world.jobs, started: &started, wait: &|| Ok(()) };
-    let report = Conductor { jobs: &jobs, ..world.conductor("lane-a") }.run(ticket).unwrap();
-    assert!(matches!(report.outcome, Outcome::Wait { on: Wait::BuildSlot(_), .. }), "{:?}", report.outcome);
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let report = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    }
+    .run(ticket)
+    .unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+}
+
+fn verify_slot_case(world: &World, ticket: TicketId, timeout: bool, mixed: bool) -> Report {
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    let mut findings = vec![("A defect".into(), Cause::Implementation)];
+    if mixed {
+        findings.push(("Another defect".into(), Cause::Implementation));
+    }
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: vec![],
+            findings,
+            notes: vec![],
+        },
+    );
+    let mut open = vec![FindingId(1)];
+    if mixed {
+        open.push(FindingId(2));
+    }
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        JobOutput::Verify {
+            quotes: if mixed {
+                vec![(
+                    FindingId(2),
+                    yard::ports::job_runner::Quote {
+                        file: "src/example.rs".into(),
+                        line: "defect".into(),
+                        why: "not fixed".into(),
+                    },
+                )]
+            } else {
+                vec![]
+            },
+            reading: None,
+            open,
+            blocks_main: vec![],
+            new: vec![],
+            surveyor: vec![],
+            preexisting: vec![],
+            causes: vec![(FindingId(1), Cause::Environment)],
+            elsewhere: vec![],
+            titles: Default::default(),
+            failed: vec![(FindingId(1), "`cargo test`: no build slot".into())],
+        },
+    );
+    let started = |kind| {
+        if kind == JobKind::Verify && timeout {
+            let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+            world
+                .store
+                .record_slot_wait(ticket, &job.key, "full")
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    }
+    .run(ticket)
+    .unwrap()
+}
+
+#[test]
+fn verify_full_slot_wait_retries_on_the_same_head() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    assert!(matches!(
+        verify_slot_case(&world, ticket, true, false).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    let first = world
+        .jobs
+        .started()
+        .into_iter()
+        .find(|s| s.kind == JobKind::Verify)
+        .unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    world.run(ticket);
+    let verifies: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|s| s.kind == JobKind::Verify)
+        .collect();
+    assert_eq!(verifies.len(), 2);
+    assert_eq!(verifies[1].head, first.head);
+    assert_eq!(
+        world
+            .job_kinds()
+            .iter()
+            .filter(|k| **k == JobKind::Fix)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn verify_environment_without_matching_timeout_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert!(
+        matches!(verify_slot_case(&world, ticket, false, false).outcome, Outcome::Park(p) if p.reason == ParkReason::Environment)
+    );
+}
+
+#[test]
+fn verify_with_mixed_findings_does_not_wait_for_slot() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert!(
+        matches!(verify_slot_case(&world, ticket, true, true).outcome, Outcome::Park(p) if p.reason == ParkReason::Environment)
+    );
+}
+
+#[test]
+fn third_verify_full_slot_timeout_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert!(matches!(
+        verify_slot_case(&world, ticket, true, false).outcome,
+        Outcome::Wait { .. }
+    ));
+    for count in 2..=3 {
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            JobOutput::Verify {
+                quotes: vec![],
+                reading: None,
+                open: vec![FindingId(1)],
+                blocks_main: vec![],
+                new: vec![],
+                surveyor: vec![],
+                preexisting: vec![],
+                causes: vec![(FindingId(1), Cause::Environment)],
+                elsewhere: vec![],
+                titles: Default::default(),
+                failed: vec![(FindingId(1), "`cargo test`: no build slot".into())],
+            },
+        );
+        let started = |kind| {
+            if kind == JobKind::Verify {
+                let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+                world
+                    .store
+                    .record_slot_wait(ticket, &job.key, "full")
+                    .unwrap();
+            }
+            Ok(())
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &started,
+            wait: &|| Ok(()),
+        };
+        let outcome = Conductor {
+            jobs: &jobs,
+            ..world.conductor("lane-a")
+        }
+        .run(ticket)
+        .unwrap()
+        .outcome;
+        if count == 2 {
+            assert!(matches!(outcome, Outcome::Wait { .. }));
+        } else {
+            assert!(matches!(outcome, Outcome::Park(p) if p.reason == ParkReason::Environment));
+        }
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
+    }
 }
 
 #[test]
