@@ -3,7 +3,11 @@
 use super::*;
 
 impl Dispatcher {
-    pub(super) fn launch(&mut self) -> Result<Vec<TicketId>, StoreError> {
+    pub(super) fn launch(
+        &mut self,
+        progress: &TickRunning<'_>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        progress.step("loading the tickets");
         for host in self.config.hosts.keys() {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
@@ -256,6 +260,7 @@ impl Dispatcher {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,
                         };
+                        progress.step("fitting tickets to hosts");
                         let placed = placement(
                             &self.store,
                             &self.config,
@@ -448,6 +453,7 @@ impl Dispatcher {
                 eprintln!("yardd: recording why {id} waits: {error}");
             }
         }
+        progress.step("launching passes");
         for id in starting {
             if self.start(id) {
                 launched.push(id);

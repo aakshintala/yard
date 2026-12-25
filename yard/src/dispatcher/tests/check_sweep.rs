@@ -83,7 +83,9 @@ fn ended_slot_helpers_are_swept_without_activating_roles() {
     let lanes = Arc::new(Removals::default());
     let mut dispatcher =
         Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
-    dispatcher.activate();
+    let shared = dispatcher.shared.clone();
+    let tick = shared.tick.begin(dispatcher.clock.clone());
+    dispatcher.activate(&tick);
     assert_eq!(
         *lanes.1.lock().unwrap(),
         [(
