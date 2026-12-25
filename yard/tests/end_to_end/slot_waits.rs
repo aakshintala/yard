@@ -137,6 +137,17 @@ fn verify_environment_with_full_slots_waits() {
 }
 
 fn verify_slot_case(world: &World, ticket: TicketId, timeout: bool, mixed: bool) -> Report {
+    verify_slot_case_after(world, ticket, timeout, mixed, false, &|| {})
+}
+
+fn verify_slot_case_after(
+    world: &World,
+    ticket: TicketId,
+    timeout: bool,
+    mixed: bool,
+    stored_cause: bool,
+    during_verify: &dyn Fn(),
+) -> Report {
     world
         .store
         .set_caps(
@@ -186,14 +197,31 @@ fn verify_slot_case(world: &World, ticket: TicketId, timeout: bool, mixed: bool)
             new: vec![],
             surveyor: vec![],
             preexisting: vec![],
-            causes: vec![(FindingId(1), Cause::Environment)],
+            causes: if stored_cause {
+                vec![]
+            } else {
+                vec![(FindingId(1), Cause::Environment)]
+            },
             elsewhere: vec![],
             titles: Default::default(),
             failed: vec![(FindingId(1), "`cargo test`: no build slot".into())],
         },
     );
+    let cause_set = std::cell::Cell::new(false);
     let started = |kind| {
+        if kind == JobKind::Fix && stored_cause && !cause_set.replace(true) {
+            world
+                .store
+                .set_finding_causes(
+                    &[FindingId(1)],
+                    Cause::Environment,
+                    yard::store::CauseReason::Text("the check needs a build slot"),
+                    "role",
+                )
+                .unwrap();
+        }
         if kind == JobKind::Verify && timeout {
+            during_verify();
             let job = world.store.jobs(ticket).unwrap().pop().unwrap();
             world
                 .store
@@ -213,6 +241,69 @@ fn verify_slot_case(world: &World, ticket: TicketId, timeout: bool, mixed: bool)
     }
     .run(ticket)
     .unwrap()
+}
+
+#[test]
+fn settlement_during_slot_timed_out_verify_does_not_wait_or_count() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = verify_slot_case_after(&world, ticket, true, false, false, &|| {
+        let settled = Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "role".into(),
+            cause: Some(Cause::Disputed),
+            ruling: None,
+        };
+        let (name, payload) = settled.to_row().unwrap();
+        world
+            .store
+            .settle_findings(ticket, &[FindingId(1)], &name, &payload)
+            .unwrap();
+    });
+    assert_eq!(report.outcome, Outcome::Done);
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let wait = world.store.slot_wait(ticket).unwrap().unwrap();
+    assert_eq!(wait.count, 0);
+}
+
+#[test]
+fn cause_changed_during_slot_timed_out_verify_does_not_wait_or_count() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = verify_slot_case_after(&world, ticket, true, false, true, &|| {
+        world
+            .store
+            .set_finding_causes(
+                &[FindingId(1)],
+                Cause::Implementation,
+                yard::store::CauseReason::Text("the defect is in the implementation"),
+                "role",
+            )
+            .unwrap();
+        world.jobs.script(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::Blocked(Blocked {
+                kind: BlockedKind::Environment,
+                text: "stop after the verify".into(),
+                command: None,
+                cwd: None,
+                refused: None,
+                reading: None,
+            }),
+        );
+    });
+    assert!(!matches!(
+        report.outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    let findings = world.store.open_findings(ticket).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].cause, Cause::Implementation);
+    assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 0);
 }
 
 #[test]
