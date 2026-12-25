@@ -1222,7 +1222,7 @@ A role with no `wake_models` runs every activation on `model`. With one, the fir
 | A park | `park.<reason>` |
 | Any other `post` or `topic` wake | `post` |
 
-Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a batch holding one.
+Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a status note's preparation run (`status` is the note's own run), a stand-up, a marked reminder, and a batch holding one.
 
 Three rules say when a session moves up and which owner posts count (D-1795-1):
 

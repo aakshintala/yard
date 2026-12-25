@@ -72,6 +72,8 @@ CREATE TABLE activations (
     call1_cache_read INTEGER,
     for_kept INTEGER NOT NULL DEFAULT 0 CHECK (for_kept IN (0, 1)),
     prompt_cache TEXT CHECK (prompt_cache IS NULL OR prompt_cache IN ('5m', '1h')),
+    owner_caused INTEGER NOT NULL DEFAULT 0 CHECK (owner_caused IN (0, 1)),
+    owner_again INTEGER NOT NULL DEFAULT 0 CHECK (owner_again IN (0, 1)),
     CHECK ((state = 'ended') = (end_reason IS NOT NULL))
 ) STRICT;
 INSERT INTO activations SELECT * FROM activations_aside;
