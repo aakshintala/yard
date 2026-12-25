@@ -118,6 +118,16 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.logged("chown", "systemctl", "launchctl", "helper"), [])
 
+    def test_install_guide_names_the_arm_platform_for_both_linux_hosts(self):
+        guide = (HERE / "INSTALL.md").read_text()
+        start = guide.index("### The update helper")
+        end = guide.index("## Back up now", start)
+        examples = guide[start:end]
+        self.assertIn('on 64-bit ARM Linux the script writes `"platform": "linux-arm64"`', examples)
+        self.assertIn("for both yardd's host and a lane host", examples)
+        self.assertIn("yardd's x86-64 Linux host", examples)
+        self.assertIn("An x86-64 Linux lane host", examples)
+
     def test_arm_hosts_use_systemd_and_keep_their_config(self):
         for kind in ("yardd", "lane"):
             with self.subTest(kind=kind):
