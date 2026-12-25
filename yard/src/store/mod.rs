@@ -256,8 +256,8 @@ pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOP
 pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
-    earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
+    SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
 pub use host_workers::HostWorker;
@@ -986,10 +986,14 @@ pub(crate) mod testing {
         }
     }
 
-    /// [`team`] with its one repo, `example/widgets`, as flywheel's: a park
+    /// [`team`] with its set-up roles, so a card to the owner names them,
+    /// and with its one repo, `example/widgets`, as flywheel's: a park
     /// on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
+            set_up: ["flywheel", "surveyor", "switchyard"]
+                .map(String::from)
+                .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
             ..team()
         }

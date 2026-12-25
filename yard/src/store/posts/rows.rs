@@ -150,6 +150,23 @@ impl Store {
         self.caller = name.map(str::to_string);
     }
 
+    /// Run `redact` on text of a post by `sender`. The alerts and cards
+    /// `yardd` writes name their hosts, so configured host names are kept in
+    /// its posts and masked in everyone else's (console-api.md, Secrets).
+    /// Text sent to GitHub is redacted again at the port.
+    pub(in crate::store) fn keeping_hosts_of<T>(
+        &self,
+        sender: &str,
+        redact: impl FnOnce() -> T,
+    ) -> T {
+        let was = self.keep_hosts.get();
+        self.keep_hosts
+            .set(was || sender == crate::store::commitments::YARDD);
+        let redacted = redact();
+        self.keep_hosts.set(was);
+        redacted
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
@@ -244,12 +261,17 @@ impl Store {
     /// [`Store::insert_post`]; a post of a kind that opens a thread opens
     /// one only when `roots`.
     fn insert_row(&self, post: Post, roots: bool) -> Result<Post, StoreError> {
-        let post = Post {
-            body: self.redacted_body(post.kind, &post.body),
-            detail: post.detail.as_deref().map(|detail| self.redacted(detail)),
+        let (body, detail) = self.keeping_hosts_of(&post.sender, || {
+            (
+                self.redacted_body(post.kind, &post.body),
+                post.detail.as_deref().map(|detail| self.redacted(detail)),
+            )
+        });
+        let post = fitted(Post {
+            body,
+            detail,
             ..post
-        };
-        let post = fitted(post);
+        });
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,

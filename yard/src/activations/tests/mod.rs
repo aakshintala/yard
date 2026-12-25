@@ -164,6 +164,15 @@ pub(super) fn harness(role: &str) -> Harness {
     build(&format!("{budget}{role}"))
 }
 
+/// Make `roles` the set-up roles the store's cards may name, without a table
+/// each: a table would have `yardd` start activations of them.
+pub(super) fn set_up(h: &mut Harness, roles: &[&str]) {
+    let mut routing = h.config.park_routing();
+    routing.set_up = roles.iter().map(|role| role.to_string()).collect();
+    let (spare, _) = crate::store::testing::store();
+    h.store = std::mem::replace(&mut h.store, spare).with_routing(routing);
+}
+
 /// [`harness`] with the role's table as written: no budget unless it
 /// sets one.
 pub(super) fn build(role: &str) -> Harness {

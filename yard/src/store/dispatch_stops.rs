@@ -11,7 +11,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::conditions::ResetFlag;
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
 use crate::types::{JobId, Timestamp};
@@ -216,10 +215,6 @@ impl Store {
                  placed on another host. Other steps and hosts run on. Fix the cause, then \
                  `yard host resume {host} {node}:{model}`."
             );
-            // The alert's subject is the configured host, which the resume
-            // names: the post redactor's host mask would hide it.
-            self.keep_hosts.set(true);
-            let _reset = ResetFlag(&self.keep_hosts);
             let post = self.new_post(&NewPost {
                 sender: "yardd".to_string(),
                 addressee: Some(roles.first().to_string()),

@@ -3,6 +3,7 @@
 //! reason="ci_failed"}` (ci-throughput.md, section 3).
 
 use super::*;
+use crate::conductor::position::CiFixVerify;
 
 fn waiting_for_ci() -> Vec<Event> {
     // The default order reviews before it publishes: both reviews are in
@@ -186,4 +187,156 @@ fn an_owed_flake_rerun_at_the_round_limit_is_run_not_parked_or_alerted() {
         reason(derived(&events, &failed).position),
         Some(ParkReason::CiFailed)
     );
+}
+
+fn checked(commit: &str) -> Event {
+    shipped(commit).remove(0)
+}
+
+fn verified(commit: &str) -> Event {
+    let mut round = round_open(1, &[], &[]);
+    let mut verified = round.pop().unwrap();
+    if let Event::Verified { commit: at, .. } = &mut verified {
+        *at = sha(commit);
+    }
+    verified
+}
+
+/// The reviews approved `c1`, CI failed on it and `fix_ci` made `commit`.
+fn ci_fixed(commit: &str) -> Vec<Event> {
+    let mut events = waiting_for_ci();
+    events.push(rerun("c1", 1));
+    events.push(ci_failed("c1", false));
+    events.push(fixed_ci(4, commit, 1));
+    events
+}
+
+/// The base of the verify owed, and the CI fixes it reads.
+fn owed(events: &[Event]) -> Option<(CommitSha, CiFixVerify)> {
+    let facts = Facts::fold(events);
+    facts
+        .fix_unverified
+        .then(|| (facts.fix_base.unwrap(), facts.ci_fix_verify.unwrap()))
+}
+
+fn ci_verify(from: &str, alone: bool, jobs: &[i64]) -> CiFixVerify {
+    let checks = |job: &i64| (JobId(*job), vec!["check-1".to_string()]);
+    CiFixVerify {
+        from: sha(from),
+        alone,
+        fixes: jobs.iter().map(checks).collect(),
+    }
+}
+
+#[test]
+fn a_ci_fix_that_changes_a_reviewed_head_is_verified_before_the_push() {
+    let mut events = ci_fixed("f1");
+    assert_eq!(
+        owed(&events),
+        Some((sha("c1"), ci_verify("c1", true, &[4])))
+    );
+    events.push(checked("f1"));
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    events.push(verified("f1"));
+    assert_eq!(owed(&events), None);
+    assert_eq!(at(&events, None), Position::Run(Step::Push));
+    // No review round of its own.
+    assert_eq!(Facts::fold(&events).fixes, 0);
+}
+
+#[test]
+fn a_ci_fix_that_leaves_the_head_gets_no_verify() {
+    assert_eq!(owed(&ci_fixed("c1")), None);
+}
+
+#[test]
+fn a_ci_fix_before_any_review_is_left_to_the_reviews() {
+    let events = vec![
+        claimed(),
+        asked(&[]),
+        built("c1"),
+        ci_failed("c1", false),
+        fixed_ci(4, "f1", 1),
+    ];
+    assert_eq!(owed(&events), None);
+}
+
+#[test]
+fn a_second_ci_fix_after_the_first_ones_verify_is_read_alone() {
+    let mut events = ci_fixed("f1");
+    events.extend([checked("f1"), verified("f1"), ci_failed("f1", false)]);
+    events.push(fixed_ci(5, "f2", 2));
+    assert_eq!(
+        owed(&events),
+        Some((sha("f1"), ci_verify("f1", true, &[5])))
+    );
+}
+
+/// A repair of the CI fix is in the same verify's diff, and so is a second
+/// CI fix that comes before it.
+#[test]
+fn a_waiting_ci_fix_keeps_its_base_over_a_repair_and_another_ci_fix() {
+    let mut events = ci_fixed("f1");
+    events.push(failed_check("f1"));
+    events.push(Event::CheckRepaired {
+        job: JobId(5),
+        commit: sha("r1"),
+        node: None,
+    });
+    events.push(checked("r1"));
+    assert_eq!(
+        owed(&events),
+        Some((sha("c1"), ci_verify("c1", true, &[4])))
+    );
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    events.extend([ci_failed("r1", false), fixed_ci(6, "f2", 2)]);
+    assert_eq!(
+        owed(&events),
+        Some((sha("c1"), ci_verify("c1", true, &[4, 6])))
+    );
+}
+
+fn failed_check(commit: &str) -> Event {
+    Event::CheckFailed {
+        job: JobId(2),
+        commit: sha(commit),
+        tests: vec!["widgets::a".to_string()],
+        log: String::new(),
+        running: None,
+        named: true,
+    }
+}
+
+#[test]
+fn a_ci_fix_on_a_review_fix_still_waiting_is_judged_from_that_fixs_base() {
+    let mut events = up_to_review(&[1]);
+    events.push(round(1).remove(0));
+    events.extend([ci_failed("f1", false), fixed_ci(6, "f2", 1)]);
+    assert_eq!(
+        owed(&events),
+        Some((sha("c1"), ci_verify("f1", false, &[6])))
+    );
+    assert_eq!(Facts::fold(&events).fixes, 1);
+}
+
+/// A review or placed fix on top of a waiting CI fix keeps the CI fix in
+/// the verify's diff.
+#[test]
+fn a_fix_on_a_ci_fix_still_waiting_keeps_the_ci_fixs_base() {
+    let mut events = ci_fixed("f1");
+    events.push(round(2).remove(0));
+    assert_eq!(
+        owed(&events),
+        Some((sha("c1"), ci_verify("c1", false, &[4])))
+    );
+}
+
+/// A record written before CI fixes were verified, pushed again after the
+/// fix and not merged: the verify runs, with no park (t-1774).
+#[test]
+fn a_ci_fix_recorded_and_pushed_before_it_was_verified_is_verified() {
+    let mut events = ci_fixed("f1");
+    events.extend(shipped("f1"));
+    let green = pr_read("f1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Verify));
 }

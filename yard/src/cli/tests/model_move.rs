@@ -234,6 +234,8 @@ fn a_pinned_step_whose_provider_is_out_waits_and_runs_on_no_other_entry() {
         resets_at: None,
         at: world.store.now(),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     };
     world.store.set_quota_reading(&reading).unwrap();
     let started = world.jobs.started().len();
@@ -464,6 +466,8 @@ fn a_fix_may_take_another_family_when_the_builds_family_is_out() {
         resets_at: None,
         at: world.store.now(),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     };
     world.store.set_quota_reading(&reading).unwrap();
     move_to(&world, "model-c").unwrap();
@@ -520,6 +524,8 @@ fn a_keyed_entry_is_barred_by_its_own_quota_reading() {
         resets_at: None,
         at: world.store.now(),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     };
     // Another quota of the provider is out: this entry still runs, so the
     // build's family is usable and the other family is refused.

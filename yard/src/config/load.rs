@@ -272,6 +272,12 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            set_up: self
+                .roles
+                .iter()
+                .flatten()
+                .map(|(name, _)| name.clone())
+                .collect(),
             unbudgeted: self.unbudgeted_roles(),
             budgeted: self
                 .roles

@@ -783,6 +783,9 @@ impl LiveJobRunner {
                 if !left.is_empty() {
                     eprintln!("yard: {key}: still running in the check's cgroup: {left:?}");
                 }
+                if let Some(kept) = cgroup.kept_note() {
+                    let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {kept}\n"));
+                }
             }
             match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
                 Ok(left) => {
@@ -795,9 +798,16 @@ impl LiveJobRunner {
                 }
             }
         }
-        // A model job's harness ran in the supervisor's session: nothing
-        // else to stop. A token file or temp dir it left, killed before
-        // it removed it, goes with it.
+        // So does a model job's, unless Fiber ran it (t-1757). Its supervisor
+        // ends these itself; this is for one that died first.
+        if model
+            && !session_stopped
+            && let Some(note) = end_started(&dir, false, None, None)
+        {
+            let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
+        }
+        // A token file or temp dir a model job left, killed before it
+        // removed it, goes with it.
         if model {
             self.remove_left(key).map_err(EndError::Kept)?;
         } else {
@@ -1396,6 +1406,7 @@ impl LiveJobRunner {
             split: config.check_split.clone(),
             phase: None,
             failed_first: Vec::new(),
+            compare_base: false,
         }
     }
 }

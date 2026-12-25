@@ -37,6 +37,8 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
     assert_eq!(config.role("surveyor").max_parallel, 3);
     assert_eq!(config.role_order, ["surveyor"]);
     assert_eq!(config.park_routing().standup.chair, "surveyor");
+    // A card may name only a role with a table, not any built-in name.
+    assert_eq!(config.park_routing().set_up, ["surveyor"]);
     // Unset with one role: it chairs, 30 minutes.
     let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
     assert_eq!(config.standup.chair, "surveyor");

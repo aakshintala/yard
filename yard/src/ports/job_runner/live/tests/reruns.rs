@@ -333,6 +333,49 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
     assert!(!worktrees.contains("checkout"), "{worktrees}");
 }
 
+/// A group's check runs on the base though the branch lacks main's head, and
+/// merges nothing: its failure may go to a fix with findings (D-1736-1).
+#[test]
+fn a_groups_failed_check_on_a_branch_behind_main_runs_on_the_base() {
+    let setup = Setup::new("check-base-group");
+    let lane = setup.repo();
+    setup.advance_main();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo 'test widgets::a ... FAILED'\n\
+         [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ] || echo 'test widgets::b ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane.clone(),
+        compare_base: true,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check {
+        failed,
+        failed_on_base,
+        ..
+    } = runner.result(&job).unwrap().output
+    else {
+        panic!("a check's output");
+    };
+    assert_eq!(failed, ["widgets::a", "widgets::b"]);
+    assert_eq!(failed_on_base, ["widgets::a"]);
+    assert_eq!(run_git(&lane, &["rev-parse", "HEAD"]), head);
+}
+
 #[test]
 fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let setup = Setup::new("check-build-error");
