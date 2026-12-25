@@ -224,6 +224,24 @@ service that already runs, so after a helper was killed, run it again soon.
 
 ## Release producer and tests
 
+From a checkout with the named commit and an authenticated `gh`, make and review
+a draft, then publish it (or discard it). Supply the token from `yard gh-token`
+through `GH_TOKEN` in the environment, not on a command line:
+
+```sh
+export GH_TOKEN="$(yard gh-token --repo owner/name)"
+sh yard/deploy/release.sh <commit> <tag>
+sh yard/deploy/release.sh --publish <tag>
+# Or, instead of publishing:
+sh yard/deploy/release.sh --discard <tag>
+```
+
+The producer checks the green push run and its artifact digests before making a
+draft. Publish checks its complete asset set against `SHA256SUMS`; discard never
+removes a published release. These public releases are separate from the CI
+files described below. Until the setup installer is built, no `install.sh` is
+included; ARM is omitted if that commit has no ARM build.
+
 The `yard` workflow publishes `yard-release-linux`, `yard-release-linux-arm64` and `yard-release-macos` only
 on pushes to main, with 30-day retention. Linux builds x86-64 and ARM64 glibc on Ubuntu 22.04
 and CI fails either if a binary needs a glibc symbol version above 2.35. macOS targets arm64. All build the

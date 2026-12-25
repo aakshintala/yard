@@ -39,6 +39,12 @@ The script is an asset of a public release. It names its own release's commit an
 
 Today there is no such release: builds are CI artifacts kept 30 days, and downloading one takes a GitHub login. Ticket 1 publishes releases.
 
+### How a release is made
+
+A person makes a release from a commit on main with a successful main push run whose build files have not expired. The producer refuses an existing tag or release, a commit off main, a red run, missing files, a digest mismatch or a runnable program reporting a different commit. It takes programs and briefs from that run and the units, plists, helper, starter and setup files from that commit, not the checkout. Each available system has an archive. The release has a checksum file naming every other asset; when the installer exists it is filled with the commit and checksums. Missing ARM builds and the installer are reported.
+
+All checks happen before a draft is created. The checksum file is uploaded last, so an interrupted upload cannot be published unnoticed. Publishing lists releases to find exactly one matching draft, verifies the exact set of files and their checksums, and refuses an existing git tag. Discard also finds exactly one matching draft and never deletes a published release. A draft is not the latest public release.
+
 ### Which machines
 
 This is checked first, before a question, a download to keep, or `sudo`:
@@ -620,7 +626,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | Publish a release: programs, briefs, units, helper, `install.sh`, sums. `yard deploy` and the helper take builds from it when `own_repo` is not set | `.github/workflows/yard.yml`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | t-1807 for ARM |
+| 1 | t-1912: make a public release of programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | t-1807 for ARM |
 | 2 | `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
 | 3 | One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
 | 4 | The script and `yard-setup base`, `status`, `login`: accounts, config, services, tokens, spare file | `deploy/setup/install.sh`, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. For a Mac, t-1804's tickets |
