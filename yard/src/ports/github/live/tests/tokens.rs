@@ -284,6 +284,14 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
             r#"{"number": 7, "state": "open"}"#,
         )
     };
+    // Values no shape matches: only the held list can remove them.
+    let token = |n| {
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            &format!(r#"{{"token": "later-shape-{n}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+        )
+    };
     let stub = Stub::start(vec![
         installation(),
         token(1),
@@ -298,22 +306,29 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
     let cache = TokenCache::default();
     let github = h.github.with_cache(cache.clone());
     let minutes = |n: u64| Duration::from_secs(n * 60);
-    let held = || {
-        let mut held = cache.held(h.clock.now());
-        held.sort();
-        held
+    let redactor = crate::ports::github::redact::Redactor::new(
+        Vec::new(),
+        Box::new(|_| false),
+        None,
+        Vec::new(),
+    );
+    let cleaned = || {
+        redactor.redact_with(
+            "later-shape-1 later-shape-2 later-shape-3",
+            &cache.held(h.clock.now()),
+        )
     };
 
     github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
     h.clock.advance(minutes(50));
     github.set_pr_body(REPO, PrNumber(7), "renewed").unwrap();
-    assert_eq!(held(), ["tok-1", "tok-2"]);
+    assert_eq!(cleaned(), "[redacted] [redacted] later-shape-3");
     github.set_pr_body(REPO, PrNumber(7), "dropped").unwrap();
-    assert_eq!(held(), ["tok-1", "tok-2", "tok-3"]);
+    assert_eq!(cleaned(), "[redacted] [redacted] [redacted]");
 
-    // tok-1 was made 70 minutes ago, tok-2 20.
+    // The first was made 70 minutes ago, the second 20.
     h.clock.advance(minutes(20));
-    assert_eq!(held(), ["tok-2", "tok-3"]);
+    assert_eq!(cleaned(), "later-shape-1 [redacted] [redacted]");
     h.clock.advance(minutes(50));
-    assert_eq!(held(), ["tok-3"]);
+    assert_eq!(cleaned(), "later-shape-1 later-shape-2 [redacted]");
 }

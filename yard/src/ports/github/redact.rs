@@ -72,13 +72,11 @@ impl<'a> Redactor<'a> {
 
 impl Known {
     pub fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
-        let mut secrets: Vec<String> = secrets
+        let secrets = secrets
             .into_iter()
             .map(|secret| secret.trim().to_string())
             .filter(|secret| secret.len() >= 8)
             .collect();
-        // The longest first, so a key's whole text goes before its lines.
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         let hosts = hosts
             .into_iter()
             .map(|host| host.to_ascii_lowercase())
@@ -147,13 +145,8 @@ impl Known {
         issued: &dyn Fn(&str) -> bool,
         mask: bool,
     ) -> String {
-        let mut text = text.to_string();
-        let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
-        held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        for secret in held.into_iter().chain(&self.secrets) {
-            text = text.replace(secret.as_str(), "[redacted]");
-        }
-        let text = GITHUB_TOKEN.replace_all(&text, "[redacted]");
+        let held = held.iter().filter(|secret| secret.len() >= 8);
+        let text = secrets_removed(text, held.chain(&self.secrets));
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
@@ -177,6 +170,39 @@ impl Known {
                 .then(|| format!("[host]{}", &word[name.len()..]))
         })
     }
+}
+
+/// `text` with every value in `values` and every GitHub token replaced. All
+/// are looked for in `text` as it came, and matches that overlap are removed
+/// as one, so a value inside a token cannot leave the rest of it behind.
+fn secrets_removed<'v>(text: &str, values: impl Iterator<Item = &'v String>) -> String {
+    let mut found: Vec<(usize, usize)> = GITHUB_TOKEN
+        .find_iter(text)
+        .map(|token| (token.start(), token.end()))
+        .collect();
+    for value in values {
+        found.extend(
+            text.match_indices(value.as_str())
+                .map(|(at, value)| (at, at + value.len())),
+        );
+    }
+    found.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in found {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in merged {
+        out.push_str(&text[at..start]);
+        out.push_str("[redacted]");
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `word` with each yard token `issued` accepts replaced: a token may sit
@@ -870,6 +896,17 @@ mod tests {
             }
         }
         assert_eq!(redactor.redact("ghs_x stays"), "ghs_x stays");
+    }
+
+    #[test]
+    fn a_github_token_is_removed_whole_when_a_value_matches_part_of_it() {
+        let token = format!("ghs_{}", "a1B2".repeat(9));
+        let loaded = token[12..24].to_string();
+        let redactor = Redactor::new(vec![loaded], Box::new(|_| false), None, Vec::new());
+        let text = format!("saw {token}.");
+        assert_eq!(redactor.redact(&text), "saw [redacted].");
+        let held = [token[..12].to_string(), token[8..20].to_string()];
+        assert_eq!(redactor.redact_with(&text, &held), "saw [redacted].");
     }
 
     #[test]
