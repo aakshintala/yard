@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn the_history_prints_the_last_day_oldest_first() {
         let dir = TempDir::new("status", "history");
-        let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+        let config = Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
         let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(2 * 86_400_000)));
         assert_eq!(status_history(&config, &clock).unwrap().1, "no sample yet");
         let store = Store::open(&config.database, clock.clone()).unwrap();

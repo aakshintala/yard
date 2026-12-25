@@ -360,7 +360,7 @@ impl Store {
         Ok(helper)
     }
 
-    /// The tokens `role`'s helper jobs that ended this UTC day reported,
+    /// The tokens `role`'s helper jobs that ended today reported,
     /// those of its activations and those it ran as a caller with none. A
     /// helper that reported none adds 0, as an activation's own unreported
     /// usage does (roles.md section 3).

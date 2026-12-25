@@ -154,21 +154,41 @@ unsafe extern "C" {
     fn tzset();
 }
 
-/// Set the time zone of this process, which is the zone the times on cards
-/// are written in: `[console] time_zone`, an IANA name such as
-/// `Europe/Berlin`, or none for the zone of the host `yardd` runs on. It
-/// refuses a name the system's zone database does not hold. Call it before
-/// any thread starts: it changes the process's environment.
+/// Set the time zone of this process, which is the zone times are shown and
+/// typed in: `[console] time_zone`, an IANA name such as `Europe/Berlin`, or
+/// none for the zone of the host, whatever `TZ` the process was started
+/// with. `yardd` and a command that prints its own times (`--direct`,
+/// `--backup`) call it. It refuses a name the system's zone database does not
+/// hold. Call it before any thread starts: it changes the process's
+/// environment.
 pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
     check_zone(name)?;
-    let Some(name) = name else {
-        return Ok(());
-    };
     // SAFETY: called from `main` before a thread starts, so nothing else
     // reads or writes the environment while it changes.
     unsafe {
-        std::env::set_var("TZ", name);
+        match name {
+            Some(name) => std::env::set_var("TZ", name),
+            None => std::env::remove_var("TZ"),
+        }
         tzset();
+    }
+    Ok(())
+}
+
+/// Set the zone of a command that opens the store itself (`--direct`,
+/// `--backup`), before it names a day: the config's `[console] time_zone`,
+/// else the host's zone, never the one the shell's `TZ` names. Call it before
+/// any thread starts, as [`set_process_zone`].
+pub fn set_command_zone(name: Option<&str>) -> Result<(), String> {
+    if name.is_some() {
+        return set_process_zone(name);
+    }
+    if std::env::var_os("TZ").is_some() {
+        // SAFETY: as in `set_process_zone`.
+        unsafe {
+            std::env::remove_var("TZ");
+            tzset();
+        }
     }
     Ok(())
 }
@@ -1024,7 +1044,7 @@ pub fn token_cap_card(
     }
 }
 
-/// The line that closes a token-cap card when the UTC day turns.
+/// The line that closes a token-cap card when the day turns.
 pub fn tokens_back(role: &str, labels: &Labels) -> String {
     format!("A new day began: {} may work again", labels.start(role))
 }

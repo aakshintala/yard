@@ -1,0 +1,34 @@
+thread "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+thread-bar "" 0 0 390 48 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#000000 ink=#e0e0e0
+thread-place "Coordinator" 124 14 73 20 bg=#000000 ink=#e0e0e0 label="Coordinator"
+thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
+thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
+thread-top "" 16 92 358 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 151 120 88 12 bg=#000000 ink=#e0e0e0
+- "Reply" 39 366 29 12 bg=#000000 ink=#000000
+mark-owner "" 16 148 28 28 bg=#000000 ink=#e0e0e0
+- "Y" 26 156 8 12 bg=#000000 ink=#e0e0e0
+- "You" 54 148 24 20 bg=#000000 ink=#e0e0e0
+- "12:20" 84 152 28 12 bg=#000000 ink=#c0c0c0
+- "How long until the Touch ID prompt is gone?" 54 170 320 22 bg=#000000 ink=#e0e0e0
+- "+1 1" 66 584 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 39 645 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 54 618 74 20 bg=#000000 ink=#e0e0e0
+- "12:23" 134 622 28 12 bg=#000000 ink=#c0c0c0
+- "About two hours." 54 640 320 22 bg=#000000 ink=#e0e0e0
+- "🎉 1" 66 672 17 20 bg=#000000 ink=#e0e0e0
+phone-shell "" 16 719 358 51 bg=#000000 ink=#e0e0e0
+attach-plus "" 20 723 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
+reply "" 68 728 302 34 bg=#000000 ink=#c0c0c0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

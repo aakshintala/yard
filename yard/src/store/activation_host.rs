@@ -203,7 +203,7 @@ mod tests {
     fn activation_resume_command_clears_the_streak_and_hold() {
         let store = store();
         let config = crate::config::Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new(""),
         )
         .unwrap();

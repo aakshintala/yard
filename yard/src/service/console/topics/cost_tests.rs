@@ -118,7 +118,7 @@ fn between_cost_ignores_closed_history() {
             previous = now;
         }
         let config = crate::config::Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new("."),
         )
         .unwrap();

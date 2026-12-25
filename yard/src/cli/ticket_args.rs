@@ -637,7 +637,7 @@ pub struct MarkArgs {
 pub struct HoldArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
-    /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
+    /// Until 00:00 of this day in the owner's time zone, YYYY-MM-DD; replaces any date hold.
     /// With --clear, no day. With --merge-only, a one-shot trigger
     /// (`ticket:<id>:merged`, `main:<owner>/<name>:green:<sha>` and the rest)
     /// that clears the merge hold when it fires, with no run.

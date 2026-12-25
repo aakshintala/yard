@@ -306,7 +306,7 @@ fn a_reaction_to_the_owners_post_dates_the_unread_mark() {
 
 /// A store whose surveyor takes activations, waking on `wake_on`.
 fn waking(store: Store, wake_on: &[&str]) -> Store {
-    let mut routing = crate::store::ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     routing.activating.insert(
         "surveyor".to_string(),
         crate::store::Activating {
@@ -393,7 +393,7 @@ fn an_author_removed_in_the_window_gets_none_and_blocks_no_one() {
     store
         .record_role_removed("surveyor", OWNER, &[], &[])
         .unwrap();
-    let mut routing = crate::store::ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     routing.roles.retain(|role| role != "surveyor");
     let store = store.with_routing(routing);
     later(&clock, WINDOW_MS as u64);

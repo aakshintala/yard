@@ -105,7 +105,9 @@ fn no_issue_is_polled_while_launching_is_paused() {
         Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
     dispatcher.tick().unwrap();
     dispatcher.settle();
-    fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+    fake.advance(Duration::from_secs(
+        config.github.as_ref().unwrap().issue_poll_secs + 1,
+    ));
     dispatcher.tick().unwrap();
     dispatcher.settle();
     assert_eq!(lanes.polls(), [false, false]);
@@ -240,7 +242,9 @@ fn a_long_sync_of_one_repo_holds_no_tick() {
     let mut both = [(); 2].map(|()| begins.recv_timeout(limit).expect("a sync never began"));
     both.sort();
     assert_eq!(both, [slow.clone(), "zzz/later".to_string()]);
-    fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+    fake.advance(Duration::from_secs(
+        config.github.as_ref().unwrap().issue_poll_secs + 1,
+    ));
     tick.send(()).unwrap();
     ticked.recv_timeout(limit).expect("a tick waited on a sync");
     // Only now does the held sync end.
@@ -522,7 +526,7 @@ fn a_failed_check_outside_main_checks_is_not_red_and_alerts_once_a_day() {
     assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
     // The headline is cut to the template's 70 characters; the detail
     // opens with it whole.
-    let head = "The check `nightly` failed on main of example/widgets on 1970-01-01 (UTC), \
+    let head = "The check `nightly` failed on main of example/widgets on 1970-01-01, \
                 but it does not make main red";
     assert_eq!(
         alerts[0].lines().next(),
@@ -889,7 +893,9 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
     let repo = config.repos.keys().next().unwrap().clone();
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     let mut new = crate::store::testing::new_ticket("t", &[]);
     new.repo = repo.clone();
     let id = store.new_ticket(&new).unwrap().id;

@@ -140,7 +140,7 @@ mod tests {
 
     fn config() -> crate::config::Config {
         crate::config::Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new("."),
         )
         .unwrap()
@@ -361,7 +361,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
         let config =
-            crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+            crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
         // A directory where the database should be: opening it fails.
         std::fs::create_dir(&config.database).unwrap();
         let host = "box";

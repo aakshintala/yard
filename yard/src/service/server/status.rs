@@ -80,6 +80,10 @@ pub(super) fn issue_gh_token(
     tokens: &TokenCache,
 ) -> Result<GhToken, (&'static str, CliError)> {
     let name = actor.name();
+    if config.github.is_none() {
+        let error = CliError::Service(crate::ports::github::NOT_CONNECTED.to_string());
+        return Err(("unconfigured", error));
+    }
     let Some(served) = config.repos.get(repo) else {
         let error = CliError::Service(format!("{repo} is not a repo yard serves"));
         return Err(("unconfigured", error));
@@ -548,7 +552,7 @@ pub fn status(
                     }),
                     format!(
                         "release: red since {}, run {}, {held} merges held",
-                        crate::store::format_at(run.since),
+                        crate::store::shown_at(run.since),
                         run.run
                     ),
                 ),
@@ -802,6 +806,7 @@ pub fn status(
             age(minutes)
         );
         if let Some(trigger) = unparks {
+            let trigger = crate::store::shown_trigger(trigger);
             text += &format!("\tunparks when {trigger}");
         }
     }

@@ -32,7 +32,7 @@ parked = "needs-triage"
 "#;
 
 fn config_with(settings: &str) -> Config {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nonly_label = \"yard\"\n",
         1,
