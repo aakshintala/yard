@@ -19,6 +19,68 @@ if [ "$(id -u)" != 0 ]; then
   exit 1
 fi
 
+# The home setup validates its entire plan before the existing lane setup can
+# mutate anything. The argument-free path deliberately keeps its old order.
+home_mode=false
+roles=''
+if [ "$#" -gt 0 ]; then
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --home) home_mode=true; shift ;;
+      --role)
+        if [ "$#" -lt 2 ]; then echo 'install-users.sh: --role needs a name' >&2; exit 1; fi
+        role=$2
+        case $role in
+          ''|*[!a-z0-9_-]*|owner|admin|all|yardd)
+            echo "install-users.sh: invalid role name: $role" >&2; exit 1 ;;
+        esac
+        if [ "${#role}" -gt 64 ]; then echo "install-users.sh: invalid role name: $role" >&2; exit 1; fi
+        case " $roles " in *" $role "*) ;; *) roles="$roles $role" ;; esac
+        shift 2 ;;
+      *) echo "install-users.sh: unknown argument: $1" >&2; exit 1 ;;
+    esac
+  done
+  if [ "$home_mode" != true ]; then echo 'install-users.sh: --role needs --home' >&2; exit 1; fi
+fi
+
+if [ "$home_mode" = true ]; then
+  users='yard-worker yard-lane yard yard-review yard-review-run'
+  for role in $roles; do users="$users yard-role-$role"; done
+  groups="$users yard-clients"
+  needed=0
+  for user in $users; do
+    if dscl . -read "/Users/$user" >/dev/null 2>&1; then
+      hidden=$(dscl . -read "/Users/$user" IsHidden 2>/dev/null || :)
+      if [ "$hidden" != 'IsHidden: 1' ]; then
+        echo "install-users.sh: $user is not hidden; fix: sudo dscl . -create /Users/$user IsHidden 1" >&2
+        exit 1
+      fi
+      for group in staff admin; do
+        if dseditgroup -o checkmember -m "$user" "$group" >/dev/null 2>&1; then
+          echo "install-users.sh: $user is in $group; fix: sudo dseditgroup -o edit -d $user -t user $group" >&2
+          exit 1
+        fi
+      done
+    else
+      needed=$((needed + 1))
+    fi
+  done
+  for group in $groups; do
+    if ! dscl . -read "/Groups/$group" >/dev/null 2>&1; then needed=$((needed + 1)); fi
+  done
+  used=$( { dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; } | awk '{print $2}')
+  available=0
+  candidate=450
+  while [ "$candidate" -lt 500 ]; do
+    if ! printf '%s\n' "$used" | grep -qx "$candidate"; then available=$((available + 1)); fi
+    candidate=$((candidate + 1))
+  done
+  if [ "$available" -lt "$needed" ]; then
+    echo "install-users.sh: not enough free ids under 500 (need $needed, have $available)" >&2
+    exit 1
+  fi
+fi
+
 # The first id from 450 that no user or group has: macOS keeps ids under 500
 # for system accounts and uses some of 300 to 449 itself.
 free_id() {
@@ -83,5 +145,50 @@ done
 # The runner's socket directory: /var/run is emptied at boot and launchd makes
 # no runtime directory, so it lives in the lane user's home.
 install -d -o yard-lane -g yard-worker -m 0750 /var/lib/yard-lane/run
+
+if [ "$home_mode" = true ]; then
+  make_user yard /usr/bin/false /var/lib/yard
+  make_user yard-review /usr/bin/false /var/lib/yard-review
+  make_user yard-review-run /bin/zsh /var/lib/yard-review-run
+  for role in $roles; do make_user "yard-role-$role" /bin/zsh "/var/lib/yard-role-$role"; done
+  if ! dscl . -read /Groups/yard-clients >/dev/null 2>&1; then
+    gid=$(free_id)
+    dscl . -create /Groups/yard-clients
+    dscl . -create /Groups/yard-clients PrimaryGroupID "$gid"
+    dscl . -create /Groups/yard-clients Password '*'
+    dscl . -create /Groups/yard-clients RealName yard-clients
+  fi
+  for user in yard yard-worker yard-lane yard-review; do
+    if ! dseditgroup -o checkmember -m "$user" yard-clients >/dev/null 2>&1; then
+      dseditgroup -o edit -a "$user" -t user yard-clients
+    fi
+  done
+  for role in $roles; do
+    if ! dseditgroup -o checkmember -m "yard-role-$role" yard-clients >/dev/null 2>&1; then
+      dseditgroup -o edit -a "yard-role-$role" -t user yard-clients
+    fi
+    if ! dseditgroup -o checkmember -m yard "yard-role-$role" >/dev/null 2>&1; then
+      dseditgroup -o edit -a yard -t user "yard-role-$role"
+    fi
+  done
+  if ! dseditgroup -o checkmember -m yard yard-worker >/dev/null 2>&1; then
+    dseditgroup -o edit -a yard -t user yard-worker
+  fi
+  if ! dseditgroup -o checkmember -m yard-review yard-review-run >/dev/null 2>&1; then
+    dseditgroup -o edit -a yard-review -t user yard-review-run
+  fi
+  install -d -o yard -g yard -m 0700 /var/lib/yard
+  install -d -o yard -g yard-clients -m 0711 /var/lib/yard-run
+  install -d -o yard-review -g yard-review -m 0750 /var/lib/yard-review
+  install -d -o yard-review-run -g yard-review-run -m 0700 /var/lib/yard-review-run
+  for dir in clones worktrees jobs tmp; do
+    install -d -o yard-review-run -g yard-review-run -m 0700 "/var/lib/yard-review-run/$dir"
+  done
+  if [ -n "$roles" ]; then install -d -o root -g wheel -m 0755 /var/lib/yard-role-run; fi
+  for role in $roles; do
+    install -d -o "yard-role-$role" -g "yard-role-$role" -m 0700 "/var/lib/yard-role-$role"
+    install -d -o "yard-role-$role" -g "yard-role-$role" -m 0750 "/var/lib/yard-role-run/$role"
+  done
+fi
 
 echo "install-users.sh: yard-worker $(id -u yard-worker), yard-lane $(id -u yard-lane): done"
