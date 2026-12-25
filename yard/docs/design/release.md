@@ -18,7 +18,7 @@ Open tickets build most of this. The right column is what this page adds.
 | Subject | Open tickets | Left out by them |
 |---|---|---|
 | Making a release | t-1912, t-1807 (ARM) | Its number, its notes, and proof of what it passed (section 2) |
-| Updating from a release, and undoing it | t-1913 | Telling the person, asking them, service files and the helper itself, and what an undo loses (section 5) |
+| Updating from a release, and undoing it | t-1913 | Telling the person, asking them, service files and the helper itself (t-1934 too), and what an undo loses (section 5) |
 | Install and interview on clean Ubuntu | t-1919, t-1920 | Any tool but Claude Code, and ARM (section 4) |
 | Install and interview on a clean Mac | t-1938, t-1939, t-1941 | Any tool but Claude Code (section 4) |
 | One tool's role session | t-1820, t-1821 | All seven together, a lane's job, and what the result does to a release (section 3) |
@@ -217,9 +217,9 @@ This changes D-1353-1, point 1, which accepts such commands and so accepted a sm
 
 ### Service files and the helper
 
-The helper replaces the programs and the briefs. It never replaces itself, its config, the service files or `yard-setup`, and `yard deploy start` refuses when one of them changed (UPDATE.md). On the team's install a person copies them by hand. On anyone else's, that would leave them stuck at the first release that changes one.
+The helper replaces the programs and the briefs. Today it never replaces itself, its config, the service files or `yard-setup`, and `yard deploy start` refuses when one of them changed (UPDATE.md). On the team's install a person copies them by hand. On anyone else's, that would leave them stuck at the first release that changes one.
 
-So each release carries these files, and `yard deploy start` compares them with the installed ones. When they differ, the chief gives the person one command to paste, `sudo yard-setup update <number>`. It fetches that release, checks its sums, keeps the old files, installs the new ones, and hands over to the helper for the rest. An undo puts both back. The chief still gets no admin rights.
+No open ticket changes this: t-1913 changes only where a build comes from, and t-1934 keeps a changed plist, helper or helper config a step by hand. So each release carries these files, and `yard deploy start` compares them with the installed ones. When they differ, the chief gives the person one command to paste, `sudo yard-setup update <number>`. It fetches that release, checks its sums, keeps the old files, installs the new ones, and hands over to the helper for the rest. An undo puts both back. The chief still gets no admin rights. Row 4 changes worker.md section 9a and UPDATE.md when it is built.
 
 ### Old data steps
 
@@ -236,15 +236,24 @@ More than 50 steps already follow the baseline, so the last squash is due anyway
 
 **What stops a later change from dropping one.** Three things, each catching what the others can't:
 
-1. **A list.** `src/store/migrations/released.txt` has one line per step in each release: the release, the file's name and its SHA-256, the baseline included. The pull request that sets a release's number adds the lines, by a script. `repo-checks.sh` fails when a listed file is missing or its sum differs. It also compares the list with the one at the newest final tag, and fails if a line is gone. So deleting a step and its line together fails too. In CI, not being able to read the tags is a failure. In a local check with no tags it says that part was skipped.
-2. **Stores made by each release** (below). They catch a dropped or changed Rust part, which the list's sums don't cover.
+1. **A list.** `src/store/migrations/released.txt` has one line per step in each release: the release, the file's name and its SHA-256, the baseline included. The test stores of item 2 and their rows are listed the same way. The pull request that sets a release's number adds the lines, by a script. `repo-checks.sh` fails when a listed file is missing, or when its sum differs from the newest line for its name. A sum that differs from the line before it for that name fails too, unless its line says which sum it replaces. It also compares the list with the one at the newest final tag, and fails if a line is gone or edited. So deleting a step and its line together fails too. In CI, not being able to read the tags is a failure. In a local check with no tags it says that part was skipped.
+2. **A store from just before each step with a Rust part** (below). The list's sums don't cover the Rust part, and a store made by a release has already run that release's steps, so neither would see it go.
 3. **The release itself.** `release.sh` refuses a commit whose list lacks a line of the last final release, or whose folder holds a step not on its list.
 
-One exception, for a step that can't run at all on some person's store. That store rolled the step back and never recorded it, so a new step after it would never be reached. The step may then be mended in place: the old line stays, a second line gives the new sum and the reason, and a new step does the same for stores that had already passed it. Stores from every release must open to the same form both ways.
+One exception, for a step that can't run at all on some person's store. That store rolled the step back and never recorded it, so a new step after it would never be reached. The step may then be mended in place. The repair adds a line to `released.txt` with the file's name, its new sum, the sum it replaces and the reason. The file on disk must match the newest line for its name, and every older line stays, unedited. A new step does the same work for stores that had already passed the mended one. Stores from every release must open to the same form both ways.
+
+### The test for a step's Rust part
+
+A store made by a release never runs that release's steps again. So each released step with a Rust part (`data_step` in `src/store/migrate.rs`) also has, in `src/store/testdata/releases/steps/`:
+
+- a small store from just before that step, holding rows the step acts on;
+- a text file with the exact rows expected after it.
+
+The pull request that sets the release's number adds both, and their lines in `released.txt`. The test, in the ordinary suite, opens a copy of each store with the current build, and compares the rows when that step has run, before any later one. It fails when a released step named in `data_step` has no store. So removing the step, its Rust part or its test store fails a check.
 
 ### The test that starts from a 1.0 store
 
-`src/store/testdata/releases/` holds one store per kept release, made by that release's own published program and never by today's code:
+`src/store/testdata/releases/` also holds one store per kept release, made by that release's own published program and never by today's code:
 
 - A script unpacks the release's archive, starts its `yardd` on an empty folder with a config of made-up names (`eval/second_yardd.py` already does this), and runs a fixed list of `yard` commands: tickets with checklists, posts, replies and files, decisions, findings, parks, journals, commitments. Rows no command can make without a model or GitHub are then added straight to the store, so that every table has at least two.
 - Beside each store is a text file with every row, and the `yard.toml` it ran with.
@@ -321,8 +330,8 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. "Waits for"
 | 1 | A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
 | 2 | Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
 | 3 | An undone update loses no record: every write is refused until the deploy is kept; `yard job end`, the app and the console send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `console/`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
-| 4 | An update brings new service files, helper and `yard-setup` by one pasted command, and undoes them | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md` | t-1911, t-1913, t-1917; t-1931 to t-1936 for a Mac |
-| 5 | Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
+| 4 | An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
+| 5 | Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/` | 1 to 5, t-1920; t-1941 for a Mac |
 | 7 | The short check of the seven tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
 | 8 | The interview's test takes any of the seven tools, and runs on ARM | `deploy/setup/test/` | t-1920, t-1921 to t-1926, t-1807; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |
@@ -343,7 +352,8 @@ Checked against the open tickets as t-1995 lists them. The nearest ones, and why
 | Row | Nearest | Difference |
 |---|---|---|
 | 1 | t-1912 | It leaves out numbers and notes by its own words |
-| 2, 4 | t-1913 | It leaves out asking and telling. That it also leaves out service files is read from its summary, so whoever files row 4 checks its body |
+| 2 | t-1913 | It leaves out asking and telling |
+| 4 | t-1913, t-1912, t-1730, t-1934 | t-1913 changes where a build comes from and installs no service file or helper. t-1912 only puts those files in the archive. t-1730 adds role runners to `services`. Under t-1934 a changed plist, helper or helper config stays a step by hand |
 | 6 | t-1920 | It breaks an upgrade in the interview's machine. It doesn't start from an older release's data |
 | 7 | t-1820, t-1821 | They check a role on one tool. Row 7 calls that, adds a lane's job, and decides about a release |
 | 8 | t-1920, t-1921 to t-1926 | The first runs Claude Code only. The rest make a tool work as host, and don't add it to the test |
