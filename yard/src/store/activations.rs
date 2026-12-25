@@ -515,8 +515,18 @@ impl Store {
         let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            // A queued commitment retry may have been settled since its bad
+            // end. A closed ticket alone does not settle that commitment.
+            let settled_retry = if row.state == ActivationState::Queued && row.retry_of.is_some() {
+                let subject = row.subject()?;
+                subject.kind == SubjectKind::Due
+                    && subject.wake.is_none()
+                    && self.subject_settled(&row, subject)?
+            } else {
+                false
+            };
             if row.state == ActivationState::Queued
-                && !self.alert_current(Subject::parse(&row.subject)?)?
+                && (settled_retry || !self.alert_current(Subject::parse(&row.subject)?)?)
             {
                 self.conn.execute(
                     "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
