@@ -1192,6 +1192,7 @@ fn yardd_status(config: &Config) -> Result<serde_json::Value, String> {
             waiting: Vec::new(),
             note: None,
             by: None,
+            history: false,
         }),
         stdin: String::new(),
         token: None,

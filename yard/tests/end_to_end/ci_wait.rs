@@ -1485,3 +1485,28 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     assert_eq!(lines.len(), 2, "{}", report.seen);
     assert!(lines[1].starts_with("2 "), "{}", report.seen);
 }
+
+/// t-1767: a head whose check is running records no ticket event, and 50
+/// minutes into that run the ticket is not stalled: a pass has just read the
+/// check running, and the wait is inside `[waits] ci_minutes`.
+#[test]
+fn a_ticket_whose_ci_is_still_running_is_not_stalled_at_50_minutes() {
+    use super::ci_stall::Waiting;
+
+    let mut waiting = Waiting::new();
+    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    running.checks[0].queued = false;
+    waiting.world.github.set_pr(PrNumber(1), running).unwrap();
+    // The check starts at once: what that records is at minute 0.
+    waiting.pass();
+    let record = waiting.world.record(waiting.ticket);
+
+    waiting.at(50);
+    waiting.pass();
+    assert_eq!(
+        waiting.world.record(waiting.ticket),
+        record,
+        "a running check records nothing"
+    );
+    assert_eq!(waiting.watch(), Vec::<String>::new());
+}

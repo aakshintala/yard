@@ -23,6 +23,7 @@ pub mod briefs;
 pub mod cli;
 pub mod conductor;
 pub mod config;
+pub mod cpu_time;
 pub mod dispatcher;
 pub mod export;
 pub mod gauges;

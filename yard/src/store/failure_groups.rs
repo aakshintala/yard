@@ -31,6 +31,12 @@ pub const FAILURE_GROUPED: &str = "ci.failure_grouped";
 /// no test.
 pub const CI_TESTS_FAILED: &str = "ci.tests_failed";
 
+/// The events the failure groups read, as the partial index
+/// `events_failures` names them: a read that says this uses it, and costs
+/// what those events are, not every event of the window (t-1748).
+const FAILURE_EVENTS: &str = "e.name IN ('flake.seen', 'wait_ci.failed', 'ci.tests_failed', \
+                              'ci.failure_grouped')";
+
 /// The fewest tickets a test must fail on to group.
 const GROUP_TICKETS: usize = 2;
 
@@ -68,15 +74,19 @@ impl Store {
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
         let mut posts = Vec::new();
+        // Read once, so a test already told of costs neither a read nor the
+        // write lock on each tick.
+        let told = self.grouped_tests(repo, since)?;
         for (test, tickets) in self.failed_tests(repo, since)? {
             let Some(&newest) = tickets.iter().next_back() else {
                 continue;
             };
-            if tickets.len() < GROUP_TICKETS {
+            if tickets.len() < GROUP_TICKETS || told.contains(&test) {
                 continue;
             }
             let post = self.atomically(|| {
-                if self.grouped_since(repo, &test, since)? {
+                // Again under the write lock: another may have told meanwhile.
+                if self.grouped_tests(repo, since)?.contains(&test) {
                     return Ok(None);
                 }
                 self.alert_group(repo, &test, &tickets, newest, window_ms)
@@ -94,24 +104,26 @@ impl Store {
         repo: &str,
         since: Timestamp,
     ) -> Result<BTreeMap<String, BTreeSet<TicketId>>, StoreError> {
-        let mut statement = self.conn.prepare(
+        let from = "FROM events e INDEXED BY events_failures
+                    CROSS JOIN tickets t ON t.id = e.ticket_id";
+        let mut statement = self.conn.prepare(&format!(
             "SELECT json_extract(e.payload, '$.test'), e.ticket_id
-             FROM events e JOIN tickets t ON t.id = e.ticket_id
-             WHERE e.name = 'flake.seen' AND e.at >= ?1 AND t.repo = ?2
+             {from}
+             WHERE {FAILURE_EVENTS} AND e.name = 'flake.seen'
+               AND e.at >= ?1 AND t.repo = ?2
              UNION ALL
              SELECT n.value, e.ticket_id
-             FROM events e JOIN tickets t ON t.id = e.ticket_id,
-                  json_each(e.payload, '$.new') n
-             WHERE e.name = 'wait_ci.failed' AND e.at >= ?1 AND t.repo = ?2
+             {from} CROSS JOIN json_each(e.payload, '$.new') n
+             WHERE {FAILURE_EVENTS} AND e.name = 'wait_ci.failed'
+               AND e.at >= ?1 AND t.repo = ?2
                AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))
              UNION ALL
              SELECT n.value, e.ticket_id
-             FROM events e JOIN tickets t ON t.id = e.ticket_id,
-                  json_each(e.payload, '$.tests') n
-             WHERE e.name IN ('wait_ci.failed', 'ci.tests_failed')
+             {from} CROSS JOIN json_each(e.payload, '$.tests') n
+             WHERE {FAILURE_EVENTS} AND e.name IN ('wait_ci.failed', 'ci.tests_failed')
                AND e.at >= ?1 AND t.repo = ?2
-               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))",
-        )?;
+               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))"
+        ))?;
         let rows = statement
             .query_map(params![since.0, repo], |row| {
                 Ok((row.get::<_, Option<String>>(0)?, TicketId(row.get(1)?)))
@@ -135,20 +147,22 @@ impl Store {
         Ok(tests)
     }
 
-    /// Whether `test` of `repo` had its group's alert since `since`.
-    fn grouped_since(&self, repo: &str, test: &str, since: Timestamp) -> Result<bool, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
-                 WHERE e.name = ?1 AND e.at >= ?2 AND t.repo = ?3
-                   AND json_extract(e.payload, '$.test') = ?4
-                 LIMIT 1",
-                params![FAILURE_GROUPED, since.0, repo, test],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+    /// The tests of `repo` whose group had its alert since `since`.
+    fn grouped_tests(&self, repo: &str, since: Timestamp) -> Result<BTreeSet<String>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT json_extract(e.payload, '$.test')
+             FROM events e INDEXED BY events_failures
+             CROSS JOIN tickets t ON t.id = e.ticket_id
+             WHERE {FAILURE_EVENTS} AND e.name = ?1 AND e.at >= ?2 AND t.repo = ?3"
+        ))?;
+        let rows = statement.query_map(params![FAILURE_GROUPED, since.0, repo], |row| {
+            row.get::<_, Option<String>>(0)
+        })?;
+        Ok(rows
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect())
     }
 
     /// Inside the caller's transaction: post the group's alert to `repo`'s
@@ -684,5 +698,44 @@ mod tests {
         sighted(&store, c, "t::flaky", None);
         let body = covered(&store);
         assert!(body.ends_with("No open ticket covers it."), "{body}");
+    }
+
+    /// The dispatcher groups on every tick, so what a repo's repeat
+    /// failures cost must not be one read of the window's events each
+    /// (t-1748).
+    #[test]
+    fn grouping_reads_the_window_no_more_often_for_more_failing_tests() {
+        let (mut store, clock) = store();
+        let work = crate::store::testing::count_work(&mut store);
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        // The window's other events, older than the failures.
+        store
+            .atomically(|| {
+                for n in 0..2_000 {
+                    store.append_event(a, "other", &json!({ "n": n }))?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        // The SQL steps, in thousands, of a tick with nothing new to say.
+        let quiet_tick = |tests: std::ops::Range<usize>| {
+            for n in tests {
+                seen(&store, a, &format!("t::flaky_{n}"));
+                seen(&store, b, &format!("t::flaky_{n}"));
+            }
+            store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+            let before = work.taken().1;
+            assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
+            work.taken().1 - before
+        };
+        let one = quiet_tick(0..1);
+        let twenty = quiet_tick(1..20);
+        assert!(
+            // The unit is a thousand steps, and one test's tick costs less.
+            twenty < 3 * one.max(1),
+            "{one}k steps with one failing test, {twenty}k with twenty"
+        );
     }
 }

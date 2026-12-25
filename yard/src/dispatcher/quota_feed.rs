@@ -94,7 +94,7 @@ impl Reader {
         self.last_start = Some(now);
         let (send, receive) = mpsc::channel();
         let fetch = self.fetch.clone();
-        std::thread::spawn(move || {
+        crate::service::named_thread("quota-feed", move || {
             let _ = send.send(fetch(&url));
         });
         self.pending = Some(receive);

@@ -17,9 +17,10 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
-//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
+//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
+//! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
 //!
 //! The watch's three hold no ticket: `dispatcher::watch` opens and closes
@@ -126,6 +127,14 @@ fn names_out(why: &str, provider: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(" until "))
 }
 
+/// The figure a `yardd:<what>` condition watches, as a sentence writes it.
+fn yardd_figure(what: &str) -> &str {
+    match what {
+        "cpu" => "CPU",
+        _ => what,
+    }
+}
+
 /// The alert for condition `name`, open `minutes` with `tickets` waiting,
 /// in the one template (console-api.md, "One template for every post
 /// `yardd` writes"): `Wait <name>: <what is wrong>`, then the sentence that
@@ -148,6 +157,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "stall" => "no event for 45 minutes".to_string(),
         "churn" => "goes round without moving on".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
+        "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
     };
     let head = match kind {
@@ -193,6 +203,11 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              its job may have died on a host."
         ),
         "churn" => format!("{what} goes round without moving on:"),
+        "yardd" => format!(
+            "yardd's own {} use has been over its limit for 6 samples in a row, 5 minutes \
+             apart. `yard status --history` prints them.",
+            yardd_figure(what)
+        ),
         "idle" => format!(
             "{what} has lanes free while tickets placeable on it have waited 10 minutes or more:"
         ),
@@ -250,6 +265,10 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "fit" => format!("A host fits the {what} step again: the wait"),
         "stall" => format!("{what} has an event again, or is stopped or closed: the stall"),
         "churn" => format!("{what} moved on: the churn"),
+        "yardd" => format!(
+            "yardd's {} use is within its limit again: the breach",
+            yardd_figure(what)
+        ),
         "idle" => format!("{what} has no free lane a waiting ticket could take: the idle capacity"),
         _ => name.to_string(),
     };

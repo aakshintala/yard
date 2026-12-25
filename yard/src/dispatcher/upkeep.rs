@@ -400,7 +400,7 @@ impl Dispatcher {
                 self.last_poll.insert(repo.clone(), now);
             }
             let (lanes, shared, name) = (self.lanes.clone(), self.shared.clone(), repo.clone());
-            let sync = std::thread::spawn(move || {
+            let sync = crate::service::named_thread("issue-sync", move || {
                 if let Err(error) = lanes.sync_issues(&name, poll, &shared) {
                     eprintln!("yardd: syncing the issues of {name}: {error}");
                 }
