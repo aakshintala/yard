@@ -502,7 +502,7 @@ impl Store {
             }
             _ => detail,
         };
-        let detail = self.redacted(&detail);
+        let detail = self.keeping_hosts_of(&post.sender, || self.redacted(&detail));
         self.conn.execute(
             "UPDATE posts SET detail = ?2 WHERE id = ?1",
             params![post.id, detail],
@@ -858,7 +858,7 @@ pub fn host_card(
     since: Timestamp,
     now: Timestamp,
     waiting: usize,
-    forgetter: &str,
+    forgetter: Option<&str>,
     labels: &Labels,
 ) -> Card {
     let when = clock_words(since, now);
@@ -883,16 +883,20 @@ pub fn host_card(
             words(when),
         ]),
         means: format!("{} on it.", tickets_wait(waiting)),
-        act: vec![format!(
-            "Nothing is needed while it may return. If it is gone, {} forgets it.",
-            labels.label(forgetter)
-        )],
-        controls: vec![
-            ask(forgetter),
-            "Forgetting a host stops its tickets and hands them to roles; work on it that was \
-             not pushed is lost."
-                .to_string(),
-        ],
+        act: vec![match forgetter {
+            Some(role) => format!(
+                "Nothing is needed while it may return. If it is gone, {} forgets it.",
+                labels.label(role)
+            ),
+            None => "Nothing is needed while it may return.".to_string(),
+        }],
+        controls: (forgetter.map(ask).into_iter())
+            .chain([
+                "Forgetting a host stops its tickets and hands them to roles; work on it that \
+                 was not pushed is lost."
+                    .to_string(),
+            ])
+            .collect(),
         evidence: vec![format!("Down since {}", when_words(since, now))],
         detail: Some(format!("yard host forget {host}")),
         key: None,
@@ -1060,7 +1064,7 @@ pub fn failed_twice_card(
     role: &str,
     doing: Vec<Part>,
     reason: &str,
-    looker: &str,
+    looker: Option<&str>,
     labels: &Labels,
 ) -> Card {
     let mut parts = vec![fill(labels.start(role)), words(" failed twice on ")];
@@ -1069,8 +1073,11 @@ pub fn failed_twice_card(
     Card {
         first: first_line(&parts),
         means: format!("It ended {} both times.", ended_words(reason)),
-        act: vec![format!("{} looks at why.", labels.start(looker))],
-        controls: vec![ask(looker)],
+        act: vec![match looker {
+            Some(role) => format!("{} looks at why.", labels.start(role)),
+            None => "Yard will not start it again by itself.".to_string(),
+        }],
+        controls: looker.map(ask).into_iter().collect(),
         evidence: Vec::new(),
         detail: None,
         key: None,
@@ -1310,7 +1317,7 @@ pub(crate) mod tests {
                     Timestamp(NOW.0 - 2 * HOUR),
                     NOW,
                     3,
-                    "switchyard",
+                    Some("switchyard"),
                     &Default::default(),
                 ),
             ),
@@ -1322,7 +1329,7 @@ pub(crate) mod tests {
                     Timestamp(NOW.0 - 2 * HOUR),
                     NOW,
                     0,
-                    "switchyard",
+                    Some("switchyard"),
                     &Default::default(),
                 ),
             ),
@@ -1348,7 +1355,7 @@ pub(crate) mod tests {
                     "builder",
                     failed,
                     "unsettled",
-                    "flywheel",
+                    Some("flywheel"),
                     &Default::default(),
                 ),
             ),
@@ -1358,7 +1365,7 @@ pub(crate) mod tests {
                     "builder",
                     vec![words("t-5")],
                     "timeout",
-                    "flywheel",
+                    Some("flywheel"),
                     &Default::default(),
                 ),
             ),
@@ -1446,7 +1453,7 @@ pub(crate) mod tests {
                 since,
                 NOW,
                 3,
-                "switchyard",
+                Some("switchyard"),
                 &Default::default(),
             ),
             why,
@@ -1469,7 +1476,7 @@ pub(crate) mod tests {
             since,
             NOW,
             3,
-            "switchyard",
+            Some("switchyard"),
             &Default::default(),
         );
         assert_eq!(
@@ -1492,7 +1499,7 @@ pub(crate) mod tests {
             since,
             NOW,
             0,
-            "switchyard",
+            Some("switchyard"),
             &Default::default(),
         );
         assert_eq!(
@@ -1564,7 +1571,7 @@ pub(crate) mod tests {
             "coordinator",
             vec![words("t-924")],
             "unsettled",
-            "flywheel",
+            Some("flywheel"),
             &Default::default(),
         );
         assert_eq!(
@@ -1653,7 +1660,7 @@ pub(crate) mod tests {
             "coordinator",
             vec![words("t-924")],
             "unsettled",
-            "coordinator",
+            Some("coordinator"),
             &Default::default(),
         );
         card.means = format!(
@@ -1708,7 +1715,7 @@ pub(crate) mod tests {
                 &Default::default(),
             ),
             host_refused(
-                host_card(&long, false, at, NOW, 300, &long, &Default::default()),
+                host_card(&long, false, at, NOW, 300, Some(&long), &Default::default()),
                 &long,
             ),
             host_card(
@@ -1717,7 +1724,7 @@ pub(crate) mod tests {
                 at,
                 NOW,
                 0,
-                "switchyard",
+                Some("switchyard"),
                 &Default::default(),
             ),
             github_card(&long, 300 * HOUR, 300, Some(&long)),
@@ -1727,14 +1734,14 @@ pub(crate) mod tests {
                 &long,
                 vec![words("t-123456")],
                 "compacted",
-                &long,
+                Some(&long),
                 &Default::default(),
             ),
             failed_twice_card(
                 "builder",
                 vec![words("the thread "), fill(&long)],
                 "x",
-                "flywheel",
+                Some("flywheel"),
                 &Default::default(),
             ),
         ];

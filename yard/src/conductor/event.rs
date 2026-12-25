@@ -249,6 +249,42 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         named: bool,
     },
+    /// What the failed check of a `group` node's member (`check.failed`, on
+    /// `commit`, just before it and written with it) says beside its failed
+    /// tests, for the step that judges it once every member has ended
+    /// (`docs/design/pipeline.md`, "Groups"): `failures`, all it names (a
+    /// test, `format:<file>`, `lint:<lint>`, `scan:<name>`), `exit`, how it
+    /// ended, `failed_on_base`, the tests main's head as last fetched fails
+    /// too, and `base_timed_out`, that main's run was killed at its timeout.
+    /// `mains`: main has every one of the failures, so none goes to a fix.
+    #[serde(rename = "check.compared")]
+    CheckCompared {
+        job: JobId,
+        commit: CommitSha,
+        failures: Vec<String>,
+        exit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_on_base: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        base_timed_out: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mains: bool,
+    },
+    /// The fix job `job`, sent a group's failed check and no finding (a
+    /// check-only fix), ended with `commit` as the head. It is no round: it
+    /// moves no round count. The second in a row whose check fails parks the
+    /// ticket `job_failed`. A `commit` that is the head it started from means
+    /// it changed nothing: the check runs once more, and a failure parks
+    /// (parks.md section 3a).
+    #[serde(rename = "check.fixed")]
+    CheckFixed {
+        job: JobId,
+        commit: CommitSha,
+        report: Option<String>,
+        /// The `job` node this was the result of, as `fix.done` names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// The `command` node `node` passed on `commit`, the head when it started:
     /// its command (run as the check is, through the build slot with
     /// `check_env`, under its own `timeout_secs` when it sets one) exited 0 and
@@ -1230,6 +1266,12 @@ pub enum Event {
         /// entry (models.md, section 3); absent for a pick over the list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen_by: Option<String>,
+        /// Under `[models] review_family = "prefer_different"`, a review,
+        /// behaviour, verify or plan verify job, a second review included,
+        /// picked on a family that wrote what it reads (the planner's, for a
+        /// plan verify). Left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        author_family: bool,
     },
     /// `yard job stop --why` (or `job cancel`) stopped the job `job`, which had
     /// not ended. `head` and `uncommitted` are the worktree's head and the
@@ -1519,7 +1561,7 @@ impl Event {
             Event::Diagnosed { .. } => Some("diagnose"),
             Event::Built { .. } => Some("build"),
             Event::CheckRepaired { .. } => Some("repair"),
-            Event::Fixed { .. } => Some("fix"),
+            Event::Fixed { .. } | Event::CheckFixed { .. } => Some("fix"),
             Event::Planned { .. } => Some("plan"),
             Event::PlanVerified { .. } => Some("plan_verify"),
             _ => None,
@@ -1543,6 +1585,7 @@ impl Event {
             | Event::Built { node, .. }
             | Event::CheckRepaired { node, .. }
             | Event::Fixed { node, .. }
+            | Event::CheckFixed { node, .. }
             | Event::Planned { node, .. } => mark(
                 node.as_deref()
                     .unwrap_or_else(|| self.default_job_node().unwrap_or_default()),
@@ -1674,6 +1717,7 @@ impl Event {
                 | Event::Built { node, .. }
                 | Event::CheckRepaired { node, .. }
                 | Event::Fixed { node, .. }
+                | Event::CheckFixed { node, .. }
                 | Event::Planned { node, .. }
                 | Event::PlanVerified { node, .. } = &mut event
                     && node.as_deref() == default

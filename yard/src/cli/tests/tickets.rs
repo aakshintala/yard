@@ -1903,6 +1903,60 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
     assert!(refused.contains("no review node"), "{refused}");
 }
 
+/// A ticket whose last result is its check's, its review's or a repair's
+/// keeps it when those nodes move into a group (pipeline.md section 1,
+/// "Groups"): `--against-open` names no park.
+#[test]
+fn pipeline_check_against_open_keeps_a_result_whose_node_moved_into_a_group() {
+    use crate::types::{CommitSha, JobId, ReviewId};
+    let commit = || CommitSha("c1".to_string());
+    let results = [
+        Event::Checked {
+            job: JobId(1),
+            commit: commit(),
+            receipt: None,
+        },
+        Event::CheckRepaired {
+            job: JobId(1),
+            commit: commit(),
+            node: None,
+        },
+        Event::Reviewed {
+            node: Some("review".to_string()),
+            job: JobId(1),
+            review: ReviewId(1),
+            commit: commit(),
+            findings: Vec::new(),
+            kind: crate::store::ReviewKind::Code,
+            causes: Vec::new(),
+        },
+    ];
+    let repair = ONE_REVIEW.find("[pipeline.default.repair]").unwrap();
+    let review = ONE_REVIEW.find("[pipeline.default.review]").unwrap();
+    let grouped = format!("{}{}", &ONE_REVIEW[..repair], &ONE_REVIEW[review..])
+        .replace("pass = \"review\"\nfail = \"repair\"\n", "")
+        .replace("approved = \"publish\"\nfindings = \"fix\"\n", "")
+        .replace("done = \"check\"", "done = \"verdicts\"")
+        + "\n[pipeline.default.verdicts]\ntype = \"group\"\n\
+           members = [\"check\", \"review\"]\npass = \"publish\"\nfail = \"fix\"\n";
+    for (n, event) in results.iter().enumerate() {
+        let world = World::new(&format!("pipeline-check-group-{n}"));
+        world.new_ticket("Work", &[]);
+        append_to_t1(&world, event);
+        let file = world.dir.join("pipeline.toml");
+        std::fs::write(&file, &grouped).unwrap();
+        let open = world
+            .yard(&[
+                "pipeline",
+                "check",
+                file.to_str().unwrap(),
+                "--against-open",
+            ])
+            .unwrap();
+        assert_eq!(open.value["parks"], serde_json::json!([]), "{}", open.text);
+    }
+}
+
 /// t-530: a file that renames the build node, its brief kept, would park
 /// a ticket whose last result is the build's: `--against-open` names it.
 #[test]

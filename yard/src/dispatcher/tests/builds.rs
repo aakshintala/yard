@@ -852,6 +852,52 @@ fn a_host_clearing_at_the_same_time_waits_for_the_credit_on_a_shared_disk() {
     assert_eq!(*rig.lanes.cleared.lock().unwrap(), vec![a]);
 }
 
+/// Every tick looks for idle worktrees, so a closed ticket whose worktree is
+/// gone costs none of its record, and one made again is found (t-1748).
+#[test]
+fn looking_for_idle_worktrees_reads_no_record_of_a_removed_one() {
+    let mut rig = rig("builds-record", 0);
+    let work = crate::store::testing::count_work(&mut rig.store);
+    let kept = rig.worktree("kept");
+    let idle = |rig: &Rig| {
+        let before = work.taken().1;
+        let found: Vec<TicketId> = crate::dispatcher::builds::idle_worktrees(
+            &rig.store,
+            &rig.dispatcher.config,
+            &Default::default(),
+        )
+        .unwrap()
+        .iter()
+        .map(|worktree| worktree.ticket)
+        .collect();
+        (found, work.taken().1 - before)
+    };
+    let (_, alone) = idle(&rig);
+    let gone: Vec<TicketId> = (0..20)
+        .map(|n| rig.worktree(&format!("gone {n}")))
+        .collect();
+    rig.store
+        .atomically(|| {
+            for id in &gone {
+                for n in 0..200 {
+                    rig.store.append_event(*id, "other", &json!({ "n": n }))?;
+                }
+                rig.store
+                    .append_event(*id, "after_merge.worktree_removed", &json!({}))?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+    let (found, steps) = idle(&rig);
+    assert_eq!(found, vec![kept]);
+    assert!(
+        steps <= alone + 3,
+        "{alone}k steps alone, {steps}k beside 20 removed worktrees"
+    );
+    rig.event(gone[0], "worktree.rerooted", json!({}));
+    assert_eq!(idle(&rig).0, vec![kept, gone[0]]);
+}
+
 /// A `claim.done` payload that parses.
 fn claimed() -> serde_json::Value {
     json!({

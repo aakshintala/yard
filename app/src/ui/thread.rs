@@ -582,6 +582,10 @@ fn landed(
         }
         other => other,
     };
+    #[cfg(test)]
+    {
+        st.thread_answers += 1;
+    }
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
@@ -767,6 +771,18 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
+/// The thread on top was kept for a place gone back to, or carried to one: it reads at once,
+/// with a read out or not, and its schedule starts from now (console-api.md, Refresh).
+pub(super) fn reread(st: &mut State) {
+    let Screen::Thread(t) = st.top_mut() else {
+        return;
+    };
+    t.covered = false;
+    let id = t.id;
+    refresh(st, id);
+    st.thread_due = None;
+}
+
 /// Runs each frame: marks each thread under another screen as covered, and reads a covered
 /// thread at once when it is on top again, since it read nothing while covered. Returns whether
 /// a read started.
@@ -853,6 +869,12 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn away(st: &mut State, id: u64, far: bool) {
+    let Some(uid) = find(st, id).map(|t| t.uid) else {
+        return;
+    };
+    if super::places::restoring(st, uid) {
+        return;
+    }
     let Some(t) = find(st, id) else {
         return;
     };
@@ -1536,7 +1558,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         main = main.child(head);
     }
     let (mut said, ticked) = match (&t.read, &p.question) {
-        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k), false),
+        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
         _ => body(t, p, k),
     };
     if p.edited {

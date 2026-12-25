@@ -701,6 +701,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -713,6 +714,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();

@@ -152,6 +152,46 @@ fn a_review_is_refused_an_entry_of_the_builds_family() {
     );
 }
 
+/// Under `prefer_different` a role may pin a review to an entry of the
+/// build's family, though another family's is usable, and it runs there.
+#[test]
+fn under_prefer_different_a_review_may_be_pinned_to_the_builds_family() {
+    let mut world = World::new("model-family-preferred");
+    world.config.models.review_family = crate::config::ReviewFamily::PreferDifferent;
+    world.jobs.use_model(JobKind::Build, "model-a", "family-a");
+    let like = world.config.models.review.get(Tier::Normal)[0].clone();
+    world.config.models.review = step(&[like.clone(), entry(&like, "model-a", "family-a")]);
+    let runner = |entry: &crate::config::Model| live::Model {
+        harness: None,
+        model: entry.model.clone(),
+        effort: None,
+        family: entry.family.clone(),
+        provider: entry.provider(),
+        quota_key: entry.quota_key.clone(),
+    };
+    let list: Vec<live::Model> = world
+        .config
+        .models
+        .review
+        .get(Tier::Normal)
+        .iter()
+        .map(runner)
+        .collect();
+    for tier in Tier::ALL {
+        world.jobs.use_list(JobKind::Review, tier, list.clone());
+    }
+    world.new_ticket("Work", &[]);
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Failed, JobOutput::None);
+    let park = drive(&world);
+    assert_eq!(park.value["report"]["reason"], "job_failed");
+    move_to(&world, "model-a").unwrap();
+    drive(&world);
+    let pinned = ("model-a".to_string(), Some("surveyor".to_string()));
+    assert!(picks(&world).contains(&pinned), "{:?}", picks(&world));
+}
+
 #[test]
 fn after_a_move_the_next_two_fix_jobs_run_on_the_chosen_entry() {
     let world = parked_on_fix("model-pin-fix");
@@ -194,6 +234,8 @@ fn a_pinned_step_whose_provider_is_out_waits_and_runs_on_no_other_entry() {
         resets_at: None,
         at: world.store.now(),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     };
     world.store.set_quota_reading(&reading).unwrap();
     let started = world.jobs.started().len();
@@ -424,6 +466,8 @@ fn a_fix_may_take_another_family_when_the_builds_family_is_out() {
         resets_at: None,
         at: world.store.now(),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     };
     world.store.set_quota_reading(&reading).unwrap();
     move_to(&world, "model-c").unwrap();
@@ -480,6 +524,8 @@ fn a_keyed_entry_is_barred_by_its_own_quota_reading() {
         resets_at: None,
         at: world.store.now(),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     };
     // Another quota of the provider is out: this entry still runs, so the
     // build's family is usable and the other family is refused.

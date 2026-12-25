@@ -133,6 +133,7 @@ fn a_job_stop_ends_the_wait_of_a_check_queued_for_a_build_slot() {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: crate::types::Tier::Normal,
             repair: None,
@@ -145,6 +146,7 @@ fn a_job_stop_ends_the_wait_of_a_check_queued_for_a_build_slot() {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let started = gate.start(&key, &spec);
         ended.send(format!("{started:?}")).unwrap();

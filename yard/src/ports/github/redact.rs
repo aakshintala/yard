@@ -133,7 +133,8 @@ impl Known {
     }
 
     /// [`Known::redact`], and with `mask` false a configured host name
-    /// stays: for a post whose subject is the hosts (models.md M6's alert).
+    /// stays, a `.ts.net` one too: for `yardd`'s own posts, which name
+    /// their hosts (console-api.md, Secrets).
     pub fn redact_hosts(
         &self,
         text: &str,
@@ -165,8 +166,8 @@ impl Known {
         let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
         self.words(&text, host_char, |word| {
             let name = word.trim_end_matches('.');
-            name.to_ascii_lowercase()
-                .ends_with(".ts.net")
+            let lower = name.to_ascii_lowercase();
+            (lower.ends_with(".ts.net") && (mask || !self.hosts.contains(&lower)))
                 .then(|| format!("[host]{}", &word[name.len()..]))
         })
     }

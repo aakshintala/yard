@@ -333,6 +333,18 @@ impl Fake {
         *self.reads_held.0.lock().unwrap() = vec![path.to_owned()];
     }
 
+    /// Waits while the reads of `path` are held.
+    fn wait_held(&self, path: &str) {
+        let mut held = self.reads_held.0.lock().unwrap();
+        if held.iter().any(|p| p == path) {
+            *self.blocked.lock().unwrap() += 1;
+            while held.iter().any(|p| p == path) {
+                held = self.reads_held.1.wait(held).unwrap();
+            }
+            *self.blocked.lock().unwrap() -= 1;
+        }
+    }
+
     /// Holds the reads of `path` as well as those already held.
     pub fn hold_reads_also(&self, path: &str) {
         self.reads_held.0.lock().unwrap().push(path.to_owned());
@@ -504,15 +516,7 @@ impl Fake {
             drop(held);
             return Ok(Answer { status: 200, body });
         }
-        let mut held = self.reads_held.0.lock().unwrap();
-        if held.contains(&path) {
-            *self.blocked.lock().unwrap() += 1;
-            while held.contains(&path) {
-                held = self.reads_held.1.wait(held).unwrap();
-            }
-            *self.blocked.lock().unwrap() -= 1;
-        }
-        drop(held);
+        self.wait_held(&path);
         let stall = match &*self.timing_out.lock().unwrap() {
             Some((prefix, stall)) if path.starts_with(prefix.as_str()) => Some(*stall),
             _ => None,
@@ -587,6 +591,7 @@ impl Fetch for Fake {
         if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
             return Err(NoAnswer);
         }
+        self.wait_held(&path(url));
         Ok(match self.pictures.lock().unwrap().get(&path(url)) {
             Some(body) => Bytes {
                 status: 200,

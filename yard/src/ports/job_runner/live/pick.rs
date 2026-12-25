@@ -6,7 +6,9 @@ use super::*;
 /// section 3 allow. The family rules: a review, behaviour or verify job never
 /// runs on a family recorded on the ticket's build and fix jobs; a
 /// plan-verify job never runs on a family recorded on its plan jobs (the
-/// spec's `authors`) unless the list reaches its last entry, its fallback; a fix job
+/// spec's `authors`) unless the list reaches its last entry, its fallback. Under
+/// `prefer_different` (the spec's `family_preference`) those families bar
+/// nothing: their entries are tried last. A fix job
 /// takes the build's family when the list has an entry of it. An entry whose
 /// `harness` the ticket is marked `not-harness:` for is passed over
 /// (move.md section 9). The quota rules: an entry whose provider is out is
@@ -29,8 +31,16 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
     // fallback (`docs/design/models.md`, section 3).
     let family_barred = |entry: &Model| {
         reviews
+            && spec.family_preference.is_none()
             && spec.authors.contains(&entry.family)
             && !(spec.kind == JobKind::PlanVerify && fallback == Some(entry.name().as_str()))
+    };
+    // Under `prefer_different`, how late a review tries an entry: a family
+    // no job used, then a second review's first reviewers', then an author's.
+    let rank = |entry: &Model| match &spec.family_preference {
+        Some(_) if reviews && spec.authors.contains(&entry.family) => 2,
+        Some(reviewed) if reviews && reviewed.contains(&entry.family) => 1,
+        _ => 0,
     };
     let quota = &spec.quota;
     // Quota's own reason an entry may not run: its provider is out, or this
@@ -112,16 +122,22 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
         })
     });
     let chosen = same.or(session).or_else(|| {
-        (0..list.len())
-            .filter(may)
-            .find(known)
-            .or_else(|| (0..list.len()).find(may))
+        (0..=2).find_map(|at| {
+            let ranked = |i: &usize| may(i) && rank(&list[*i]) == at;
+            (0..list.len())
+                .filter(ranked)
+                .find(known)
+                .or_else(|| (0..list.len()).find(ranked))
+        })
     });
     let skipped = list
         .iter()
         .zip(&barred)
         .take(chosen.unwrap_or(list.len()))
         .map(|(entry, why)| {
+            // An entry that may run, passed over for one of a family the
+            // preference puts first.
+            let later = chosen.is_some_and(|i| rank(entry) > rank(&list[i]));
             let why = match (&quota.same, same, why) {
                 (Some(name), Some(_), _) => format!("the retry stays on {name}"),
                 (_, _, Some(why)) => why.clone(),
@@ -129,6 +145,8 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
                     "the lane's session runs on {}",
                     continues.unwrap_or_default()
                 ),
+                (..) if later && rank(entry) == 2 => family_why(&entry.family),
+                (..) if later => format!("family {} ran a first review", entry.family),
                 (..) => format!(
                     "no reading of {}: tried after an entry known to have room",
                     entry.provider

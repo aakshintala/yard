@@ -255,7 +255,7 @@ impl Dispatcher {
         let clock = self.clock.clone();
         let service = self.config.service.clone();
         let push_busy = self.push_busy.clone();
-        let handle = std::thread::spawn(move || {
+        let handle = crate::service::named_thread("backup", move || {
             let written = Store::open_configured(&file, clock.clone())
                 .map_err(DispatchError::from)
                 .and_then(|store| {
@@ -442,7 +442,7 @@ impl Dispatcher {
         let service = self.config.service.clone();
         let busy = self.push_busy.clone();
         busy.store(true, Ordering::SeqCst);
-        self.push = Some(std::thread::spawn(move || {
+        self.push = Some(crate::service::named_thread("backup-push", move || {
             let _run = run;
             let _clear = ClearOnDrop(busy);
             match Store::open_configured(&file, clock) {

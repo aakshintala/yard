@@ -183,7 +183,8 @@ fn a_question_to_the_owner_answers_with_the_option_picked_and_the_cards_note() {
     let fake = Arc::new(Fake::console());
     let rt = opened(&fake, PHONE, 10);
     assert!(has(&rt, "question-18") && has(&rt, "pick-18-A") && has(&rt, "option-18-B"));
-    assert!(shows(&rt, "Asks you") && shows(&rt, "Design recommends this."));
+    assert!(shows(&rt, "Design asks you") && shows(&rt, "Recommended"));
+    assert!(!shows(&rt, "recommends this."));
     let mut rt = opened(&fake, TALL, 10);
     click(&mut rt, "pick-18-B");
     assert_eq!(
@@ -453,10 +454,14 @@ fn an_answered_question_folds_to_one_row_and_show_unfolds_it() {
     compare(&mut rt, "card-question-folded");
     click(&mut rt, "unfold-34");
     assert!(has(&rt, "option-34-A") && has(&rt, "answered-34"));
-    assert!(shows(
-        &rt,
-        "Switchyard's answer: A, Move now with 2 workers"
-    ));
+    // The chosen option says who chose it, and is named nowhere else on the card.
+    assert!(shows(&rt, "Switchyard's answer"));
+    let named = |t: &&String| t.contains("Move now with 2 workers");
+    assert_eq!(
+        texts(&rt).iter().filter(named).count(),
+        1,
+        "the name is drawn once"
+    );
     assert!(!has(&rt, "pick-34-A"));
     click(&mut rt, "unfold-34");
     assert!(!has(&rt, "option-34-A"));
@@ -555,7 +560,7 @@ fn a_withdrawn_question_shows_its_resolution_with_no_answer_controls() {
     );
     assert!(!has(&rt, "not-answered-18") && !has(&rt, "pick-18-A"));
     assert!(shows(&rt, "Withdrawn: t-9 closed: buttons removed"));
-    assert!(!shows(&rt, "Asks you"));
+    assert!(!shows(&rt, "asks you"));
 }
 
 #[test]
@@ -1234,6 +1239,7 @@ fn a_date_that_is_not_on_the_calendar_or_outside_its_bounds_is_not_sent() {
 }
 
 mod close;
+mod layout;
 mod words;
 
 #[test]

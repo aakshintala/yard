@@ -103,6 +103,8 @@
   "quota": [
     {
       "name": "Claude",
+      "service": "Claude",
+      "limit": "Weekly",
       "left": 58,
       "reset": "resets Mon 09:00",
       "resets_at": 1796608800000,
@@ -112,6 +114,8 @@
     },
     {
       "name": "Codex",
+      "service": "Codex",
+      "limit": "Weekly",
       "left": 12,
       "reset": "resets Fri 00:00",
       "resets_at": 1796392800000,
@@ -121,12 +125,47 @@
     },
     {
       "name": "Muse",
+      "service": "Muse",
+      "limit": "Monthly",
       "left": 17,
       "reset": "resets Dec 14",
       "resets_at": 1797256800000,
       "rate_per_day": 4.0,
       "at_reset": -31,
       "runs_out_at": 1796587200000
+    },
+    {
+      "name": "opencode-go session",
+      "service": "OpenCode Go",
+      "limit": "Session",
+      "left": 74,
+      "reset": "resets in 3 h",
+      "resets_at": 1796230800000,
+      "rate_per_day": 20.0,
+      "at_reset": 72,
+      "runs_out_at": null
+    },
+    {
+      "name": "opencode-go weekly",
+      "service": "OpenCode Go",
+      "limit": "Weekly",
+      "left": 61,
+      "reset": "resets Mon 09:00",
+      "resets_at": 1796608800000,
+      "rate_per_day": 5.0,
+      "at_reset": 38,
+      "runs_out_at": null
+    },
+    {
+      "name": "opencode-go time:Monthly",
+      "service": "OpenCode Go",
+      "limit": "Monthly",
+      "left": 83,
+      "reset": "resets Dec 14",
+      "resets_at": 1797256800000,
+      "rate_per_day": 2.0,
+      "at_reset": 59,
+      "runs_out_at": null
     }
   ],
   "models": {

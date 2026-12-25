@@ -84,6 +84,7 @@ mod launch;
 mod main_fix;
 mod main_read;
 mod moves;
+mod own_samples;
 mod passes;
 mod progress;
 pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
@@ -246,6 +247,8 @@ pub struct Dispatcher {
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
+    /// What the last sample of this process read (`own_samples`).
+    own: own_samples::Sampler,
 }
 
 /// How many check worktrees a tick's sweep removes at most: each may take
@@ -310,6 +313,7 @@ impl Dispatcher {
             check_sweep_failed: BTreeSet::new(),
             update: crate::service::deploy::Watch::new(crate::service::deploy::result_file()),
             started_at,
+            own: own_samples::Sampler::default(),
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
         dispatcher.start_releases();
@@ -556,6 +560,8 @@ impl Dispatcher {
                 dir.display()
             );
         }
+        progress.step("sampling yardd's own memory and CPU");
+        self.sample_own();
         progress.step("starting the hourly backup");
         let now = self.clock.now();
         let backup = self.backup(now);

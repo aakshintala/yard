@@ -67,6 +67,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -79,6 +80,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();

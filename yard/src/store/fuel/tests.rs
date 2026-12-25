@@ -9,6 +9,8 @@ fn reading(provider: &str, left: i64, at: i64, resets_at: Option<i64>) -> QuotaR
         resets_at: resets_at.map(Timestamp),
         at: Timestamp(at),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     }
 }
 
@@ -112,7 +114,7 @@ fn the_projection_says_when_it_runs_out_before_its_reset() {
 
 /// The read's fuel: a subscription with too few readings has no rate and
 /// no projection; one with readings has both; one with no reset has a rate
-/// alone. Least left at reset comes first, those not projected last.
+/// alone.
 #[test]
 fn fuel_gives_each_subscription_its_rate_and_projection() {
     let (store, clock) = store();
@@ -149,12 +151,14 @@ fn fuel_gives_each_subscription_its_rate_and_projection() {
         .unwrap();
     let fuel = store.fuel().unwrap();
     let names: Vec<_> = fuel.iter().map(|f| f.provider.as_str()).collect();
-    assert_eq!(names, ["codex", "claude", "muse", "fresh"]);
+    assert_eq!(names, ["claude", "codex", "fresh", "muse"]);
     assert_eq!(
-        fuel[0],
+        fuel[1],
         Fuel {
             provider: "codex".to_string(),
             quota_key: "daily".to_string(),
+            service: "Codex".to_string(),
+            limit: "Daily".to_string(),
             left: 30,
             resets_at: Some(Timestamp(reset)),
             rate_per_day: Some(20.0),
@@ -163,18 +167,66 @@ fn fuel_gives_each_subscription_its_rate_and_projection() {
         }
     );
     assert_eq!(
-        (fuel[1].at_reset, fuel[1].runs_out_at),
+        (fuel[0].at_reset, fuel[0].runs_out_at),
         (Some(-20), Some(Timestamp(now + 4 * DAY_MS)))
     );
     // No reset: a rate, nothing projected.
     assert_eq!(
-        (fuel[2].rate_per_day, fuel[2].at_reset, fuel[2].runs_out_at),
+        (fuel[3].rate_per_day, fuel[3].at_reset, fuel[3].runs_out_at),
         (Some(20.0), None, None)
     );
     // One reading: nothing.
     assert_eq!(
-        (fuel[3].rate_per_day, fuel[3].at_reset, fuel[3].runs_out_at),
+        (fuel[2].rate_per_day, fuel[2].at_reset, fuel[2].runs_out_at),
         (None, None, None)
+    );
+}
+
+/// Services are ordered by name, ignoring case, and each one's limits by
+/// length (session, daily, weekly, monthly, read after the key's last ":" in
+/// any case), then the others by name. A reading with no name of the feed's
+/// takes one made from its id or key.
+#[test]
+fn fuel_is_ordered_by_service_and_then_by_the_limits_length() {
+    let (store, _clock) = store();
+    let named = |key: &str, service: Option<&str>, label: Option<&str>| QuotaReading {
+        service: service.map(str::to_string),
+        label: label.map(str::to_string),
+        ..reading(key, 50, 0, None)
+    };
+    let go = Some("opencode Go");
+    store
+        .set_feed_readings(&[
+            named("z#model:fable", Some("Zed"), Some("Fable")),
+            named("z#time:Monthly", Some("Zed"), None),
+            named("z#extra_usage", Some("Zed"), None),
+            named("z#WEEKLY", Some("Zed"), Some("Week")),
+            named("z#plan:daily", Some("Zed"), Some("Day")),
+            named("z#session", Some("Zed"), None),
+            named("a#weekly", go, Some("Weekly")),
+            named("my-own_ai tool#weekly", None, None),
+            named("team:beta-box#weekly", None, None),
+        ])
+        .unwrap();
+    let names: Vec<String> = store
+        .fuel()
+        .unwrap()
+        .into_iter()
+        .map(|fuel| format!("{} / {}", fuel.service, fuel.limit))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Beta Box / Weekly",
+            "My Own Ai Tool / Weekly",
+            "opencode Go / Weekly",
+            "Zed / Session",
+            "Zed / Day",
+            "Zed / Week",
+            "Zed / Monthly",
+            "Zed / Extra Usage",
+            "Zed / Fable",
+        ]
     );
 }
 
@@ -194,4 +246,37 @@ fn the_reset_reads_in_words() {
         "resets Tue 10:00"
     );
     assert_eq!(reset_words(now, at(10 * DAY_MS), 0), "resets Dec 23");
+}
+
+/// Services whose names differ only in case keep their limits together.
+#[test]
+fn services_whose_names_differ_only_in_case_are_not_interleaved() {
+    let (store, _clock) = store();
+    let named = |key: &str, service: &str| QuotaReading {
+        service: Some(service.to_string()),
+        ..reading(key, 50, 0, None)
+    };
+    store
+        .set_feed_readings(&[
+            named("a#session", "claude"),
+            named("a#weekly", "claude"),
+            named("b#session", "Claude"),
+            named("b#weekly", "Claude"),
+        ])
+        .unwrap();
+    let names: Vec<String> = store
+        .fuel()
+        .unwrap()
+        .into_iter()
+        .map(|fuel| format!("{} / {}", fuel.service, fuel.limit))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Claude / Session",
+            "Claude / Weekly",
+            "claude / Session",
+            "claude / Weekly",
+        ]
+    );
 }

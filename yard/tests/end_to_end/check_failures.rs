@@ -1351,6 +1351,7 @@ pub(super) fn with_check_left_running(world: &World, ticket: TicketId) -> yard::
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -1365,6 +1366,7 @@ pub(super) fn with_check_left_running(world: &World, ticket: TicketId) -> yard::
         token_limit: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();

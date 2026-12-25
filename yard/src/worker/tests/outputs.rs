@@ -42,6 +42,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
         revision: 0,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -69,6 +70,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let key = "t-0-helper-1000-1";
     let job = lane.jobs.start(key, &spec).unwrap();
