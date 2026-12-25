@@ -39,6 +39,9 @@ fn waiting_heavy_reads_leave_connections_for_the_rest_of_the_console() {
     let over = owner_get(&world, "/api/inbox");
     assert_eq!(status(&over), "503", "{over}");
     assert!(body(&over).contains("\"busy\""), "{over}");
+    assert_eq!(header(&over, "retry-after"), Some("1"), "{over}");
+    let logged = "yardd: dropped 127.0.0.1: 16 large reads are open: answered 503";
+    assert!(shared.drops.lines().iter().any(|l| l == logged));
 
     drop(turns);
     for read in waiting {
