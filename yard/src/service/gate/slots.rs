@@ -451,8 +451,10 @@ impl BuildSlots {
     /// start does ([`super::reserve_unfinished`]): a guard killed outright
     /// never frees its slot. A worker host's live holds are judged by its
     /// guard listings ([`crate::service::dead_holds`]) and, each sweep, by the
-    /// guards it names now ([`HoldLedger::check_on_worker`]). Reads the kept holds
-    /// at most every [`ENDS_EVERY`]; whether a slot was given back.
+    /// guards it names now ([`HoldLedger::check_on_worker`]). A slot of any
+    /// kind held for a job the store has as ended goes too
+    /// ([`BuildSlots::reap_ended_jobs`]). Reads the kept holds at most every
+    /// [`ENDS_EVERY`]; whether a slot was given back.
     fn reap_ended(&self, taken: &mut Taken) -> bool {
         let Some((host, ledger)) = self.ledger.get() else {
             return false;
@@ -463,8 +465,9 @@ impl BuildSlots {
         taken.ends_read = Some(Instant::now());
         let now_ms = crate::ports::job_runner::remote::now_ms();
         let here = ledger.runs_here(host);
-        let mut gave = false;
-        for hold in ledger.holds(host) {
+        let holds = ledger.holds(host);
+        let mut gave = self.reap_ended_jobs(taken, ledger.as_ref(), &holds);
+        for hold in holds {
             let ended = ledger.passed(&hold, now_ms);
             let claimed = hold.claim_by_ms.is_none() && !taken.unclaimed.contains_key(&hold.key);
             let run = hold.key.contains(crate::service::slot::MARK);
@@ -488,6 +491,39 @@ impl BuildSlots {
         }
         if gave {
             self.changed.notify_all();
+        }
+        gave
+    }
+
+    /// Give back every build, test and job slot held for a job the store has
+    /// as ended, and drop its hold from `holds`, the host's kept ones: the net
+    /// under the paths that end a job (t-1969). A `yard slot run`'s hold is
+    /// left to its own end. Whether a slot was given back.
+    fn reap_ended_jobs(
+        &self,
+        taken: &mut Taken,
+        ledger: &dyn HoldLedger,
+        holds: &[crate::store::SlotHold],
+    ) -> bool {
+        let keys: BTreeSet<String> = taken
+            .keys
+            .keys()
+            .chain(taken.jobs.keys())
+            .chain(taken.tests.keys())
+            .chain(holds.iter().map(|hold| &hold.key))
+            .filter(|key| !key.contains(crate::service::slot::MARK))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        let mut gave = false;
+        for key in ledger.ended(&Vec::from_iter(keys)) {
+            let kept = holds.iter().any(|hold| hold.key == key);
+            if kept && !taken.keys.contains_key(&key) {
+                ledger.dropped(&key);
+            }
+            gave |= self.give_back_all(taken, &key);
         }
         gave
     }
@@ -1284,7 +1320,27 @@ impl BuildSlots {
 
     /// Free the build and job slots `key` holds, and any handle tied to it.
     pub fn free_key(&self, key: &str) {
-        let mut taken = self.lock();
+        if self.give_back_key(&mut self.lock(), key) {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Free every slot `key` holds, its test slot too: its job has ended.
+    pub fn free_ended(&self, key: &str) {
+        if self.give_back_all(&mut self.lock(), key) {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Give back the build, job and test slots `key` holds; whether it held
+    /// any.
+    fn give_back_all(&self, taken: &mut Taken, key: &str) -> bool {
+        let test = taken.tests.free(key);
+        self.give_back_key(taken, key) || test
+    }
+
+    /// Give back the build and job slots `key` holds; whether it held either.
+    fn give_back_key(&self, taken: &mut Taken, key: &str) -> bool {
         taken.handles.retain(|_, held| held != key);
         taken.ambiguous.remove(key);
         let now = taken.monotonic();
@@ -1296,9 +1352,7 @@ impl BuildSlots {
         if build {
             self.forget(key);
         }
-        if build || job {
-            self.changed.notify_all();
-        }
+        build || job
     }
 
     pub(super) fn free_handle(&self, handle: &JobHandle) {

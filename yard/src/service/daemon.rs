@@ -406,6 +406,25 @@ impl gate::HoldLedger for StoreHolds {
         });
     }
 
+    fn ended(&self, keys: &[String]) -> Vec<String> {
+        let Some(shared) = self.shared.upgrade() else {
+            return Vec::new();
+        };
+        match Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.ended_jobs(keys))
+        {
+            Ok(ended) => ended
+                .into_iter()
+                .filter(|(_, ticket)| ticket.is_none_or(|ticket| !shared.starts.under_way(ticket)))
+                .map(|(key, _)| key)
+                .collect(),
+            Err(error) => {
+                eprintln!("yardd: reading which jobs that hold a slot have ended: {error}");
+                Vec::new()
+            }
+        }
+    }
+
     /// A configured host with no worker: yardd's own processes. The review
     /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {

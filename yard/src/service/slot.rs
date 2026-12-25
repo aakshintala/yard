@@ -772,6 +772,8 @@ mod tests {
         std::sync::atomic::AtomicBool,
         // The holds a sweep asked their worker about.
         Mutex<Vec<String>>,
+        // The keys of the jobs the store has as ended.
+        Mutex<Vec<String>>,
     );
 
     impl Kept {
@@ -850,6 +852,13 @@ mod tests {
         fn check_on_worker(&self, hold: &SlotHold) {
             self.6.lock().unwrap().push(hold.key.clone());
         }
+        fn ended(&self, keys: &[String]) -> Vec<String> {
+            let ended = self.7.lock().unwrap();
+            keys.iter()
+                .filter(|key| ended.contains(key))
+                .cloned()
+                .collect()
+        }
     }
 
     #[test]
@@ -868,14 +877,29 @@ mod tests {
         assert_eq!(slots.take(&job.key, Duration::ZERO, &need), Ok(1));
         assert_eq!(ledger.0.lock().unwrap().len(), 1);
         crate::cli::stop_jobs(
-            &store, id, &Some("owner".into()), "stop the check",
-            crate::cli::UntilArg::default(), None,
+            &store,
+            id,
+            &Some("owner".into()),
+            "stop the check",
+            crate::cli::UntilArg::default(),
+            None,
             &|_| Ok(crate::cli::JobStop::Gone("host has no such job".into())),
-        ).unwrap();
+        )
+        .unwrap();
         assert!(store.unfinished_jobs(id).unwrap().is_empty());
+        // The ledger answers what the store does, as yardd's own reads it.
+        let ended = store.ended_jobs(std::slice::from_ref(&job.key)).unwrap();
+        *ledger.7.lock().unwrap() = ended.into_iter().map(|(key, _)| key).collect();
         slots.sweep_holds_now();
         assert_eq!(slots.take("next-check", Duration::ZERO, &need), Ok(1));
-        assert!(ledger.0.lock().unwrap().iter().all(|hold| hold.key != job.key));
+        assert!(
+            ledger
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|hold| hold.key != job.key)
+        );
     }
 
     /// A reviewer job's token takes, claims and frees a slot for the job it

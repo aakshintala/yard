@@ -684,3 +684,72 @@ fn a_check_that_fails_its_wait_while_yardd_is_away_still_ends_after_reconnect() 
     assert_eq!(ended_in_yardd(&rig), JobState::Failed);
     let _ = fs::remove_dir_all(&rig.dir);
 }
+
+/// t-1969: `yard job stop` through yardd's own handler on a check its worker
+/// does not have frees the host's only build slot, which no pass waits on.
+#[test]
+fn a_job_stop_that_ends_a_check_lost_frees_its_slot_on_a_worker_host() {
+    use crate::service::gate::{HeldBack, Need};
+    use crate::service::server::{Request, Response, Server};
+    use crate::service::{LiveLanes, tokens::LaneTokens};
+    let dir = temp_dir("stop-slot");
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let shared = crate::service::started(&config, &store, Vec::new()).unwrap();
+    let (config, addr) = listen(&dir, shared.clone());
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let (ticket, run) = placed_ticket(&store);
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let slots = shared.slots("lane-host");
+    slots.set_cap(1);
+    let need = Need::default();
+    // Without this machine's own readings, whose guards could hold it.
+    wait_until("the check takes the slot", || {
+        slots.set_gauges(None);
+        slots.take(&job.key, Duration::ZERO, &need).is_ok()
+    });
+    assert_eq!(store.slot_holds("lane-host").unwrap().len(), 1);
+
+    let server = Server {
+        config: config.clone().into(),
+        clock: Arc::new(SystemClock),
+        lanes: Arc::new(LiveLanes {
+            config: config.clone().into(),
+            yard: yard_binary(),
+            workers: shared.workers.clone(),
+            tokens: Default::default(),
+            lane_tokens: LaneTokens::default(),
+        }),
+        shared: shared.clone(),
+        request_timeout: Duration::from_secs(10),
+        response_timeout: Duration::from_secs(10),
+    };
+    let args = ["yard", "--config", "c", "job", "stop"];
+    let id = ticket.to_string();
+    let args = args.into_iter().chain([id.as_str(), "--why", "stuck"]);
+    let command = <crate::cli::Cli as clap::Parser>::parse_from(args).command;
+    let said = match server.answer(&Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    }) {
+        Response::Ok(output) => output.text,
+        Response::Error(error) => panic!("{error}"),
+    };
+    assert!(said.contains("ended in the store as lost"), "{said}");
+    assert_eq!(slots.number(&job.key), None);
+    assert!(store.slot_holds("lane-host").unwrap().is_empty());
+    // The next build finds the slot free. This machine's own readings may
+    // still hold it, and those are asked only once a slot is free.
+    let next = slots.take("next", Duration::ZERO, &need);
+    assert_ne!(next, Err(HeldBack::Full));
+}
