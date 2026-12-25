@@ -75,13 +75,11 @@ impl Store {
         let mut due = Vec::new();
         for (id, role, away) in alerts {
             if !self.reachable(&role, away.as_deref())? && !self.backup_alert_over(id)? {
-                due.push((
-                    id,
-                    format!(
-                        "{} would have had this and is not running.",
-                        self.labels()?.start(&role)
-                    ),
-                ));
+                let opening = format!(
+                    "{} would have had this and is not running.",
+                    self.labels()?.start(&role)
+                );
+                due.push((id, self.opening_about(&role, opening)));
             }
         }
         self.conn

@@ -4,6 +4,12 @@ You are diagnosing a bug in this worktree. Do not commit. Edit no file, with one
 
 Find the cause of the bug below. Report the cause and the evidence for it: the code path, a failing command or test and its output. Leave the fix to the build job. If the cause is already fixed on this branch, say so and show the evidence.
 
+Get a failing signal first. Before you form a theory, find one command that fails because of this bug and shows the ticket's symptom, not a failure nearby. Try, in order: an existing test or a new one at the boundary that reaches the bug, a driver or fake the repo ships, the program run on a fixture, a recorded input replayed, the old version against the new. Make it fast and make it give the same answer each run. When the bug is intermittent, repeat it inside a build slot until it fails often enough to measure. Then cut the case down until everything left in it is needed. Scratch files go under `$TMPDIR`, not in the worktree.
+
+Next, write three to five possible causes, each with what you would see if it were true. Test the likeliest first, changing one thing at a time. The cause is where the wrong value is made, not where it shows.
+
+With no failing test or command, the verdict is `not_found`: say what you tried in `ruled_out`, and do not report a theory as `confirmed`.
+
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
 

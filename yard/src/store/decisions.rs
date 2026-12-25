@@ -441,7 +441,9 @@ impl Store {
     /// `decision`, after `check` reads the record, in one transaction. When
     /// the open park is a `pipeline_changed` one, or a `plan_review` one a
     /// replan answers (t-1260), the placement is its remedy, and it is released in the same transaction, as a bare
-    /// unpark by `by` releases it.
+    /// unpark by `by` releases it. Refused, writing nothing, while the merge
+    /// call is under way and once the ticket has merged: the walk would pass
+    /// the placement by (t-1773). [`Store::begin_merge`] orders the two.
     pub fn place_ticket(
         &self,
         ticket: TicketId,
@@ -451,7 +453,25 @@ impl Store {
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
     ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.join()?;
+        let refused = |reason: &str| StoreError::Refused {
+            ticket,
+            reason: reason.to_string(),
+        };
+        if self.merge_under_way(ticket)? {
+            return Err(refused(
+                "the merge call is under way; place the ticket when it ends, if it did not merge",
+            ));
+        }
         let rows = self.events(ticket)?;
+        let last = rows
+            .iter()
+            .rev()
+            .find(|row| matches!(row.name.as_str(), "merge.done" | "ticket.reopened"));
+        if last.is_some_and(|row| row.name == "merge.done") {
+            return Err(refused(
+                "the ticket has merged, so no node of its pipeline runs",
+            ));
+        }
         check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, decision)?;
         let placed = Event::TicketPlaced {

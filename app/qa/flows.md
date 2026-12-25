@@ -52,7 +52,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 1. `store ask Which day?`, `store card Pick a window`, `frames 620`.
 2. `size iphone`, `tap bar-inbox`; open each card's thread from its Needs you row, `tap owed-<thread>` (shot each).
    - Expected: the question card (console-api.md, The question card) and its form card (app.md, How the app draws cards). Drawing: `card-question-picked.txt`, `card-form.txt`.
-3. Answer the question with its `pick-<id>-A` or `option-<id>-A` (shot).
+3. Answer the question: `tap pick-<id>-A`, its option's mark and name, then `tap send-answer-<id>` (shot).
    - Expected: it folds to one row: a tick, the question, the option and Show (app.md, How the app draws cards). Drawing: `card-question-folded.txt`.
 
 ## 6. Settings and its children

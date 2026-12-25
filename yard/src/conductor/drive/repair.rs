@@ -142,6 +142,7 @@ impl Conductor<'_> {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         if left_running {
             self.wait_out_earlier_repair(run, &spec)?;
@@ -372,6 +373,7 @@ impl Conductor<'_> {
                     slot: None,
                     build_only: false,
                     failed_first: Vec::new(),
+                    compare_base: false,
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);

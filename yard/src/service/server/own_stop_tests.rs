@@ -146,6 +146,7 @@ fn a_job_stop_ends_the_wait_of_a_check_queued_for_a_build_slot() {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let started = gate.start(&key, &spec);
         ended.send(format!("{started:?}")).unwrap();

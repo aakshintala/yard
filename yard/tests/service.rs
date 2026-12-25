@@ -550,6 +550,9 @@ use job_cap::job_world;
 mod release_hold;
 use release_hold::{to_flywheel, waits_with};
 
+#[path = "service/workflow_alerts.rs"]
+mod workflow_alerts;
+
 #[path = "service/run_mark.rs"]
 mod run_mark;
 

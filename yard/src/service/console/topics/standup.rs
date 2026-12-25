@@ -1,6 +1,6 @@
 //! A stand-up's thread as the owner reads it (console-api.md, Stand-ups):
-//! which posts are for the owner, which fold, and the line its list entry
-//! shows.
+//! which posts are for the owner, which fold, and the line and text its list
+//! entry shows.
 //! Edit it for: What a stand-up's thread and entry show and count as unread.
 
 use serde_json::{Value, json};
@@ -42,8 +42,21 @@ pub fn line(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
     (shown, text)
 }
 
+/// The post a stand-up's entry takes its text from, and that text's first
+/// line or the fixed line: the summary, whatever follows it, and until there
+/// is one what [`line`] gives.
+pub fn text(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
+    let summary = std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .find(|post| state.summary == Some(post.id));
+    match summary {
+        Some(post) => (Some(post), post.headline()),
+        None => line(state, topic),
+    }
+}
+
 /// A thread's `standup`, null off a stand-up: its summary, its list line,
-/// how many posts fold and whether it closed without a summary.
+/// the post its entry's text is from, how many posts fold and whether it closed without a summary.
 pub(super) fn json(thread: &Thread) -> Value {
     let Some(state) = thread.standup else {
         return Value::Null;
@@ -63,7 +76,8 @@ pub(super) fn json(thread: &Thread) -> Value {
                 "unread": post.sender != OWNER && post.id > read,
             })
         });
-    let (shown, line) = line(state, topic);
+    let (_, line) = line(state, topic);
+    let (shown, _) = text(state, topic);
     let count = posts()
         .filter(|post| !post.turn && post.kind != PostKind::Event)
         .filter(|post| folded(state, topic, post))
@@ -72,6 +86,8 @@ pub(super) fn json(thread: &Thread) -> Value {
         "summary": summary,
         "line": line,
         "post": shown.map(|post| post.id),
+        "post_sender": shown.map(|post| &post.sender),
+        "post_at": shown.map(|post| post.at.0),
         "folded": count,
         "ended_without_summary": state.closed && state.summary.is_none(),
     })

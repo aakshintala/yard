@@ -1558,7 +1558,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         main = main.child(head);
     }
     let (mut said, ticked) = match (&t.read, &p.question) {
-        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k), false),
+        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
         _ => body(t, p, k),
     };
     if p.edited {

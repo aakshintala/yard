@@ -354,6 +354,44 @@ pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
     Some((c.reach.get()?, c.next_before.is_some() || c.older))
 }
 
+/// Where the list of a channel was scrolled when an image or a text file covered it.
+pub(super) struct Covered {
+    key: String,
+    y: f32,
+    /// The cover has closed: the list is scrolled to `y` once it is laid out again.
+    closed: bool,
+}
+
+/// The open channel's list, when scrolled up from its foot.
+pub(super) fn covered(st: &mut State) -> Option<Covered> {
+    let c = find(st)?;
+    let [y, max] = c.reach.get()?;
+    (y < max - 0.5).then(|| Covered {
+        key: c.place.key(),
+        y,
+        closed: false,
+    })
+}
+
+/// Scrolls the list back once it is uncovered. Returns what is still to do and whether anything
+/// changed.
+pub(super) fn uncovered(st: &mut State, list: Covered, tx: &mut Tx) -> (Option<Covered>, bool) {
+    let Some(c) = find(st).filter(|c| c.place.key() == list.key) else {
+        return (None, false);
+    };
+    if !list.closed {
+        // Forgotten, so the next place reported is of the list laid out again.
+        c.reach.set(None);
+        let closed = true;
+        return (Some(Covered { closed, ..list }), true);
+    }
+    if c.reach.get().is_none() {
+        return (Some(list), false);
+    }
+    tx.scroll_to_instant("channel-list", 0.0, list.y);
+    (None, true)
+}
+
 /// Opens `place` from Home, and reads its threads.
 pub fn open(st: &mut State, place: Place) {
     open_as(st, place, false);
@@ -804,7 +842,8 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 }
                 rows = rows.child(match item {
                     direct::Item::Thread(r) => {
-                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone)
+                        let thumbs = matches!(c.place, Place::Channel(..));
+                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone, thumbs)
                     }
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
