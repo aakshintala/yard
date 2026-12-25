@@ -39,7 +39,12 @@ pub(super) fn choose<'a>(
     };
     let session_key = session_key(store, sessions)?;
     let session_key = session_key.as_deref();
-    if role.wake_models.entries().is_empty() || session_key == Some(NORMAL) {
+    // A run that takes over from a cheaper one is the normal model's.
+    let handed = store
+        .hand_over(row.id)
+        .map_err(|error| error.to_string())?
+        .handed_from;
+    if role.wake_models.entries().is_empty() || session_key == Some(NORMAL) || handed.is_some() {
         return Ok(on_normal());
     }
     // A wake with no entry, or one naming the normal model, needs it.
@@ -134,7 +139,7 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
     };
     let key = |key: &str| Some(key.to_string());
     Ok(match (subject.kind, subject.id) {
-        (SubjectKind::Improve, _) | (_, None) => None,
+        (SubjectKind::Improve | SubjectKind::StatusPrep, _) | (_, None) => None,
         (SubjectKind::Alerts, _) => key("alert"),
         (SubjectKind::Status, _) => key("status"),
         (SubjectKind::Post | SubjectKind::Topic, Some(id)) => match asks_more(id)? {

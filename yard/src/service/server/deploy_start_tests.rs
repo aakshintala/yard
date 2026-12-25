@@ -159,6 +159,14 @@ impl World {
         self.server.config = config.into();
     }
 
+    /// Take `[github]` and every repo out, as a new install has it.
+    fn disconnect(&mut self) {
+        let mut config = (*self.server.config.get()).clone();
+        config.github = None;
+        config.repos.clear();
+        self.server.config = config.into();
+    }
+
     fn connect(&mut self, host: &str) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -357,6 +365,16 @@ fn start_refuses_a_host_it_cannot_leave_out_or_reach() {
     let started = down.deploy(&["start", "--without", "lane-b"]).unwrap();
     assert_eq!(started.value["without"], serde_json::json!(["lane-b"]));
     assert_eq!(down.store.deploy().unwrap().unwrap().without, ["lane-b"]);
+}
+
+#[test]
+fn start_says_github_is_not_connected() {
+    let mut world = world("no-github");
+    world.disconnect();
+    let said = ["deploy start: GitHub is not connected"];
+    world.refuses(&["start"], &said);
+    world.refuses(&["start", GREEN], &said);
+    world.refuses(&["start", "--units-by-hand"], &said);
 }
 
 #[test]

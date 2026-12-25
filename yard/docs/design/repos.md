@@ -71,7 +71,11 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 | `file_flake_tickets` | `true` | Whether a test's second sighting files a `Flaky test: <test>` ticket (and a sighting opens a closed one again). With `false`, sightings are still recorded and listed by `yard flake list`, and no ticket is filed. Independent of `flake` (D-657-1). The key changes with `yard config reload` |
 | `failure_group_hours` | `24` | The window, in hours, within which one test failing on two or more of the repo's tickets alerts the repo's role once (pipeline.md, "One failure on many tickets"). A failure known only by its job's name does not count. A day covers a day's runs, overnight included, and one alert per test per day is not noise. The key changes with `yard config reload` |
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
-| `no_ci` (not built) | `false` | `true` says this repo has no CI, so an empty check list passes the CI wait and the merge step. Refused at config load with a non-empty `required_checks` or with `ci_verdict` (code-hosts.md section 4, "A repo with no CI") |
+| `no_ci` (not built) | `false` | `true` says this repo has no CI, so an empty check list passes the CI wait and the merge step. Refused at config load with a non-empty `required_checks`, with `ci_verdict`, or on the repo `[service] own_repo` names (code-hosts.md section 4, "A repo with no CI") |
+| `added_checks` (not built) | `[]` | Checks a role added to `required_checks`, each `{ name, decision }`. A pushed head must have both lists' (repo-policy.md section 3). Refused with `no_ci` |
+| `review` (not built) | none: `[models] review_family` | `"different"`, `"prefer_different"` or `"off"`: whether a change is reviewed, and by another model family (repo-policy.md section 1) |
+| `merge_approval` (not built) | `"none"` | `"owner"`: each merge waits for the owner's press on a card (repo-policy.md section 4) |
+| `on` (not built) | `true` | `false`: a repo still being added; no ticket of it starts (repo-add.md section 3) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4). When both lists are empty, any failed check makes main red |
 | `ci_verdict` | unset | yardd decides the PR's CI and posts it as `yard/ci` (ci-throughput.md section 1): `"known_failing"` forgives a failed test main fails now, `"strict"` forgives none. Unset, the checks decide as before. Changes with `yard config reload` |
 | `ci_test_jobs` | empty | For `ci_verdict`: each test job's name and the artifact it uploads, `{ job = "test (linux)", artifact = "yard-junit-linux" }` (ci-throughput.md section 1, Prerequisites). Required with `ci_verdict`, as is a `second_review` section: the load fails without them |
@@ -118,6 +122,9 @@ A job kind's brief puts its static text first and its variable parts last, so tw
 | `fix-again.md` | A fix job sent a finding that survived a fix: an earlier fix of the ticket was sent it and a verify that ran after that fix left it open, with or without a quoted `why`. It comes once, at the start of the findings, after all the static text, and a resumed session is sent it too. It tells the job to write what the earlier fix assumed and check that before changing code. A first fix, a finding a verify added on its first fix, a CI fix, a repair, a merge repair and a fix sent no finding go without it (t-1816). Read from `[jobs] briefs` alone, so a repo's own `fix.md` cannot drop it; a file missing or unreadable fails the job, naming it | none |
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `cards.md` | Nothing: three worked cards a role reads by path. `activation.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
+| `cheaper-run.md` | The end of the brief of a role's run on another model than the role's `model` (roles.md section 10, "The model of a session"). Read from `[jobs] briefs` alone, as the next two rows are | none |
+| `hand-over-message.md` | After a message sent into such a run that needs `model` (roles.md section 10, "Boundaries"). | none |
+| `handed-up.md`, `handed-up-why.md`, `handed-up-messages.md`, `handed-up-owner.md` | The run on `model` that such a run left its subject to: after the earlier final text, the heading, the hand-up's line, and the messages sent into it | `{{why}}` (`handed-up-why.md`), `{{posts}}` (`handed-up-owner.md`) |
 | `role_names.md` | The sentence before the list of roles that have a display name, filled at `{{role_names}}` in `activation.md` with each as `- <id>: <name>` (roles.md section 6, part 1a). Nothing is added when no role has a name | `{{roles}}` |
 | `merge-generated.md` | A merge repair's brief (`merge.md`, where it says `{{generated}}`) when generated files conflicted too: the files yard took from main and the command that writes them again (t-838). The rules before the heading `## The generated files` go before the ticket, ahead of `{{docs}}`; the list from that heading on goes at `{{generated}}` (t-1079) | `{{regenerate}}` |
 | `status.md` | The first part of a `status` activation's brief, its fixed part, ahead of the authority file, the charter and the repo's facts pack: what a status note is, its template, ending with no post when nothing merged, needs the owner or is worth knowing, and the one post command (roles.md section 3, The status note) | `{{role}}`, `{{repo}}`, `{{slug}}` |
@@ -130,6 +137,8 @@ The diagnosis's method (a failing signal before any theory, then ranked causes) 
 `yard ticket new` refuses a repo the config does not name, naming the configured repos. The dispatcher logs once, and lists in `yard status`, each open ticket whose repo is not configured.
 
 These settings live in yard's config, not in a file checked in to the repo, so a lane cannot change its own check or its own required checks in the diff it is asking to merge.
+
+Who may change a repo's tests, review and merge approval, the file each repo gets beside the config, and what a change does to tickets under way: [repo-policy.md](repo-policy.md). How a repo is added: [repo-add.md](repo-add.md). Neither is built.
 
 ## 3. Build directories belong to slots, not lanes
 
@@ -357,6 +366,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | worker.md section 2, `heartbeat` | Adds `gauges`: `disks[]` (`path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), `memory` (`total_mb`, `avail_mb`), `mem_pressure`, `cpu_pressure`, and the floors `min_avail_mem_pct` and `max_mem_pressure` |
 | worker.md section 2, `heartbeat` (t-772) | Adds `guards`, as in `register` |
 | spec.md 4.4 | "Builds and checks take a slot ..." gains: a build's directory belongs to its slot, and the conductor's check runs in the slot's own checkout |
+| repo-policy.md, repo-add.md (t-1994) | `no_ci`, `added_checks`, `review`, `merge_approval`, `on`: who changes them and what they do |
 
 ## Old amendment numbers
 

@@ -316,6 +316,21 @@ fn a_session_whose_key_is_gone_runs_on_the_normal_model() {
     assert_on(&h, next, NORMAL);
 }
 
+/// t-1772: the preparation run acts on parks, so `status`, the note's key,
+/// does not pick its model.
+#[test]
+fn a_status_notes_preparation_run_starts_on_the_normal_model() {
+    let mut h = harness(&every_key());
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park(t);
+    for _ in 0..4 {
+        h.tick();
+    }
+    h.config.status.every_hours = 4;
+    h.tick();
+    assert_on(&h, started_on(&h, "status_prep:"), NORMAL);
+}
+
 /// An older owner post a session was given does not count by itself; one
 /// no session was given does.
 #[test]

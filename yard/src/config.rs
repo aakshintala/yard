@@ -85,7 +85,9 @@ pub struct Config {
     /// placement go to the earlier.
     #[serde(skip)]
     pub host_order: Vec<String>,
-    pub github: GitHub,
+    /// `[github]`: absent until GitHub is connected, which it may be only
+    /// while `[repos]` is empty (`docs/design/setup.md`, section 8).
+    pub github: Option<GitHub>,
     pub jobs: Jobs,
     pub models: Models,
     /// The programs model jobs run in, by harness name
@@ -356,6 +358,24 @@ pub(crate) mod testing {
             &format!("database = \"{database}\""),
             1,
         )
+    }
+
+    /// `text` as a new install has it: no repo and no `[github]`.
+    pub(crate) fn unconnected(text: &str) -> String {
+        let mut kept = String::new();
+        let mut drop = false;
+        for line in text.lines() {
+            if line.starts_with('[') {
+                let name = line.trim_start_matches('[');
+                drop = name.starts_with("repos.") || name.starts_with("github");
+            }
+            if !drop {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+        kept.push_str("[repos]\n");
+        kept
     }
 
     /// [`full`] with no role, for a test that names all of its own. It loads

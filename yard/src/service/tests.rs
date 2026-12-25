@@ -26,8 +26,74 @@ fn yardd_will_not_start_without_a_key_credential_systemd_loaded() {
     assert!(unset.contains("$CREDENTIALS_DIRECTORY is unset"), "{unset}");
     let missing = load_keys_in(&config, Some(&dir)).unwrap_err();
     assert!(missing.contains("[github.agents] key "), "{missing}");
-    std::fs::write(dir.join("agents.pem"), "key").unwrap();
+    // There, and no key to sign with: not PEM, cut short, or not an RSA key.
+    let key = crate::ports::github::live::tests::key_file("start");
+    let pem = std::fs::read_to_string(&*key).unwrap();
+    // The first line and whole lines of base64, so it decodes.
+    let cut: Vec<&str> = pem.lines().take(10).collect();
+    for (text, why) in [
+        ("garbage", "not a PEM file"),
+        (&cut.join("\n"), "not an RSA private key"),
+        (
+            "-----BEGIN PRIVATE KEY-----\nZ2FyYmFnZQ==\n-----END PRIVATE KEY-----\n",
+            "not an RSA private key",
+        ),
+    ] {
+        std::fs::write(dir.join("agents.pem"), text).unwrap();
+        let malformed = load_keys_in(&config, Some(&dir)).unwrap_err();
+        assert!(malformed.contains("[github.agents] key "), "{malformed}");
+        assert!(malformed.contains(why), "{malformed}");
+    }
+    std::fs::write(dir.join("agents.pem"), &pem).unwrap();
     assert_eq!(load_keys_in(&config, Some(&dir)).unwrap(), ["agents"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// setup.md section 8, the table's cases, at the key load.
+#[test]
+fn yardd_needs_a_key_only_where_one_is_configured() {
+    use crate::config::testing::{full, unconnected};
+    let dir = temp_dir("unconnected");
+    let load = |text: &str, credentials: &Path| {
+        let config = Config::parse(text, &dir).unwrap();
+        load_keys_in(&config, Some(credentials))
+    };
+    let github = full("yard.db");
+    let start = github.find("[repos.").unwrap();
+    let end = github.find("[hosts.").unwrap();
+    let no_repo = format!("{}[repos]\n{}", &github[..start], &github[end..]);
+    // No repo, and `key_path` names files that do not exist: not read.
+    assert_eq!(load(&no_repo, &dir).unwrap(), Vec::<String>::new());
+    // No `[github]`: there is no key to read.
+    assert_eq!(
+        load(&unconnected(&github), &dir).unwrap(),
+        Vec::<String>::new()
+    );
+    // A credential with no file.
+    let credentials = no_repo
+        .replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"agents.pem\"",
+            1,
+        )
+        .replacen(
+            "key_path = \"keys/reviewer.pem\"",
+            "key_credential = \"reviewer.pem\"",
+            1,
+        );
+    let missing = load(&credentials, &dir).unwrap_err();
+    assert!(missing.contains("[github.agents] key "), "{missing}");
+    // What `yardd.service` gives where the file is not there.
+    let key = crate::ports::github::live::tests::key_file("unconnected");
+    std::fs::copy(&*key, dir.join("agents.pem")).unwrap();
+    std::fs::write(dir.join("reviewer.pem"), "not-connected\n").unwrap();
+    let missing = load(&credentials, &dir).unwrap_err();
+    for said in [
+        "[github.reviewer] the key file is missing",
+        "put reviewer.pem in /etc/yard/credentials",
+    ] {
+        assert!(missing.contains(said), "{missing}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

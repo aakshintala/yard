@@ -21,6 +21,7 @@ mod lessons;
 mod owner;
 mod prompts;
 mod reminders;
+mod status_prep;
 mod unstarted;
 
 use decisions::decisions;
@@ -697,9 +698,11 @@ fn restore_subject(
         _ => None,
     };
     let mut root = None;
-    // A reminder batch's list is in no other part, so it is put back whole.
+    // A reminder batch's list, and a preparation run's, is in no other part,
+    // so it is put back whole.
     let header_max = match subject.wake {
         Some(Wake::Reminders) => role.subject_max_bytes,
+        _ if subject.kind == SubjectKind::StatusPrep => role.subject_max_bytes,
         _ => SUBJECT_HEADER_MAX,
     };
     let header = match (about.ticket, about.topic) {
@@ -892,6 +895,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
         SubjectKind::Due => (store.subject_ticket(subject)?, None, None),
         SubjectKind::Alerts => (None, None, None),
+        SubjectKind::StatusPrep => (None, None, Some(store.status_prep(id)?.repo)),
         SubjectKind::Improve | SubjectKind::Status => return Err(BriefError::Improve),
     };
     let repo = match ticket {
@@ -1284,6 +1288,11 @@ fn subject_part(
             }
             (lead, Vec::new(), String::new())
         }
+        SubjectKind::StatusPrep => (
+            status_prep::lead(store, id)?,
+            store.status_prep_items(id)?,
+            status_prep::LEFT_OUT.to_string(),
+        ),
         SubjectKind::Improve | SubjectKind::Status => return Err(BriefError::Improve),
     };
     // The block and the lead first, then the first entry and the newest
@@ -1866,6 +1875,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
              `yard commitment drop C-{id} --why <reason>` when it no longer applies."
         ),
         SubjectKind::Alerts => alerts::ASK.to_string(),
+        SubjectKind::StatusPrep => status_prep::ASK.to_string(),
         SubjectKind::Improve | SubjectKind::Status => String::new(),
     };
     let body = match kept {
