@@ -492,7 +492,7 @@ Every role and admin may run it (identities.md, section 1).
 
 ### The chief deploys
 
-Decided 2026-12-22. `start`, `status` and `stop` are built (t-1429), and so is `rollback` (t-1430). The chief deploys yard itself, with one command and without sudo. The chief runs as an activation on yardd's host, so it has no root, and the deploy ends the yardd it is talking to. So the chief only asks: yardd runs the deploy, and a small root helper on each host changes the files.
+Decided 2026-12-22. `start`, `status` and `stop` are built (t-1429), and so is `rollback` (t-1430). The chief deploys yard itself, with one command and without sudo. The chief's session has no root (setup.md section 2), and the deploy ends the yardd it is talking to. So the chief only asks: yardd runs the deploy, and a small root helper on each host changes the files.
 
 | Command | What it does |
 |---|---|
