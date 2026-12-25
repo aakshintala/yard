@@ -412,10 +412,10 @@ One page file is served at two addresses, and the address decides what it shows:
 
 The known weakness of approving in a browser is a person approving a request someone else started: in the device flow (RFC 8628, section 5.4) whoever started the request collects the session, and the standard offers only warnings against it. So the session here needs two things that meet only on the computer that asked: a secret the app keeps, and a code sent to that computer's own loopback address by the browser that approved. A request started on another computer gets nothing, even when the owner approves it.
 
-1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the verifier's SHA-256) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. `yardd` is told nothing yet.
-2. The app opens the browser at `<origin>/approve#challenge=<challenge>&port=<port>&state=<state>&app=<name>`, with a name such as "Yard on <computer>". It shows a check code of six characters, made from the SHA-256 of the challenge.
+1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the verifier's SHA-256) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A request already waiting is not started again, so its time cannot be put back.
+2. The app opens the browser at `<origin>/approve#challenge=<challenge>&port=<port>&state=<state>&app=<name>`. It shows a check code of six characters, made from the SHA-256 of the challenge.
 3. The page makes the same check code and shows: "<name> asks to sign in to Yard", the check code, and "Approve only if you just pressed Sign in in the Yard app on this computer and it shows this code." The name is the app's own claim, and the page says so. The buttons are "Approve" and "Refuse".
-4. "Approve" asks for the passkey. The assertion is over a challenge issued for this approval alone (its action is `approve`, the app's challenge and the name), so an assertion made for a sign-in or a write cannot approve, and an approval's cannot sign in or write. Only `[console] origin` is accepted in it.
+4. "Approve" asks for the passkey. The assertion is over a challenge issued for this approval alone (its action is `approve`, the app's challenge and the name), so an assertion made for a sign-in or a write cannot approve, and an approval's cannot sign in or write. Only `[console] origin` is accepted in it. `yardd` gives that challenge, and takes the approval, only while the request it was told of in step 1 is waiting, with that name; an approval ends the request, so a link approves once.
 5. `yardd` answers the page with a one-time code bound to the app's challenge. The page goes to `http://127.0.0.1:<port>/answer?code=<code>&state=<state>`. It builds that address from the port alone (a whole number, 1024 to 65535), so a link cannot name another host.
 6. The app ignores an answer whose `state` is not its own and goes on waiting. For its own, it posts the code and the verifier to `yardd` and gets a session token, once. It then answers the browser with a small page of its own and closes the port.
 
@@ -428,16 +428,17 @@ The known weakness of approving in a browser is a person approving a request som
 
 | What runs out | After |
 |---|---|
-| The app's wait, and the page's offer to approve | 5 minutes |
+| The request, from step 1, in `yardd`: the app's wait, the approval and the collection | 5 minutes, the one-time code included |
 | The passkey prompt's challenge | 2 minutes, as every challenge |
-| The one-time code | 60 seconds, or one use, right or wrong |
+| The one-time code | 60 seconds or the request's end, whichever is first, or one use, right or wrong |
 
 | What happened | The page shows | The app shows |
 |---|---|---|
 | Approved | The app's own page: "Yard is signed in. You can close this tab." | It is signed in, and the refused write is sent once, as after any sign-in |
 | "Refuse" pressed | The app's own page: "Refused. Nothing was signed in." (the page goes to `/answer?error=refused&state=<state>`) | "Sign-in was refused in the browser." with "Sign in" |
 | The passkey prompt cancelled | "Not approved. Try again, or refuse." | Still waiting |
-| Five minutes passed | "This request has run out. Press Sign in in the Yard app again." and no buttons | "Sign-in ran out. Press Sign in to try again." |
+| Five minutes passed, or the request was already approved | On the press of "Approve", with no passkey prompt: "This request has run out. Press Sign in in the Yard app again." and no buttons | "Sign-in ran out. Press Sign in to try again." |
+| `yardd` did not take the request at step 1 | No page is opened | "Sign-in could not start. Press Sign in to try again." |
 | The code was too old or already used | The app's own page: "Not signed in. Go back to the Yard app." | "Sign-in did not finish. Press Sign in to try again." |
 | The address is missing a part, or a part is malformed | "This link is not complete. Press Sign in in the Yard app again." | Still waiting |
 | No passkey is registered | "No passkey is registered for Yard yet. Run yard owner enroll on the yard host." | Still waiting |
@@ -448,7 +449,7 @@ While it waits, the app's sheet says "Approve this in your browser", with the ch
 UNVERIFIED: that Chrome and Firefox follow a move from the console's `https` page to `http://127.0.0.1` without a warning, and that `xdg-open` keeps what follows the `#`. If either fails, this part of the design comes back before the app is built.
 
 Rejected:
-- A request kept in `yardd`, with the app asking until it is approved (the device flow). Whoever starts the request collects the session, so one careless approval gives a stranger the owner's session.
+- The device flow: the app asks `yardd` until the request is approved, and is given the session. The request `yardd` keeps here only times it out; it yields nothing without the loopback code. Whoever starts the request collects the session, so one careless approval gives a stranger the owner's session.
 - The owner copying a code from the page into the app. It needs no loopback, but a person can be talked into reading a code out.
 - Typing the check code into the page. Whoever sends a false link sends its code with it.
 - A link with a scheme of the app's own (`yard://`). Any program can register the same scheme, and loopback needs nothing installed.
@@ -489,6 +490,7 @@ Rejected: a token kept in the browser's storage, as the installed app keeps one 
 #### Stored
 
 One new migration:
+- `app_requests`: `challenge` (the app's), `name`, `expires_at`. A row is deleted by the approval, in the transaction that stores its code; one that has run out is dead, and the next start removes it.
 - `app_approvals`: `code_hash`, `challenge` (the app's), `credential_id`, `name`, `expires_at`. A row is deleted by the attempt that collects it, in the transaction that makes the session.
 - `owner_enrolments.issued_by` and `owner_credentials.added_by`: a passkey's id, or NULL.
 
@@ -725,7 +727,7 @@ Answers recorded in session before lives (section 4a, A record has a life) read 
 - A link sent to the owner by someone else, asking them to approve an app (section 4, not built): approving gives the sender nothing. The code goes only to a loopback port on the computer whose browser approved, and collecting needs the verifier as well. `/approve` refuses to open from a link on a web page, and shows a check code the owner's own app does not. What stays: a program already running on the owner's own computer, under any user, can start a request, listen for the answer and get the link opened. If the owner approves it, it has a session for up to `session_days`, which only revoking the approving passkey ends.
 - A photographed QR code (section 4, not built): the code works once, for 10 minutes, and only from the tailnet, and once the owner's phone has used it the photograph is worth nothing. What stays: someone on the tailnet who scans it first adds their own device. The owner's own scan is then refused and the alert names the new device; removing it ends its sessions.
 - A second app on the owner's computer (section 4, not built): one that catches the answer on loopback has a code without the verifier, and trying it uses the code up. What stays: a program running as the owner's own user can read the app's memory or its kept token, or show a false sign-in of its own; nothing here stops it.
-- A replayed answer (section 4, not built): the approval's code works once, for 60 seconds, for one verifier, and is deleted in the transaction that makes the session, so of two submissions one runs. The passkey's assertion is over a challenge that is used once and names this approval.
+- A replayed answer (section 4, not built): the approval's code works once, for at most 60 seconds, for one verifier, and is deleted in the transaction that makes the session, so of two submissions one runs. The passkey's assertion is over a challenge that is used once and names this approval.
 - A stolen session used to add a device (section 4, not built): refused. A code is issued only with a fresh passkey assertion over that request, whatever `signed_writes` says.
 - Cross-site request to the console: `SameSite=Strict` cookie, the `Origin` and `Host` checks, JSON-only writes, and, with `signed_writes` on, a fresh assertion on every signed write.
 - A script injected into the console page, or a phone taken while signed in: it can make session writes (a reply, a note, an ordinary answer) under the owner's name for up to `session_days`; with `signed_writes` on it cannot make a signed write, so no keep-list approval and no button; with it off it can make any owner write, which is accepted while the store itself is not walled off from the roles (section 4). `yard owner revoke` ends the sessions.
