@@ -193,6 +193,7 @@ mod wal;
 mod work_edit;
 mod workflow_edits;
 mod workflow_question;
+mod yardd_samples;
 pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};
 mod works;
 
@@ -344,6 +345,7 @@ pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work};
+pub use yardd_samples::{YARDD_SAMPLE_DAYS, YarddSample};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which

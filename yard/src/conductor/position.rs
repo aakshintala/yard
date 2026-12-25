@@ -251,10 +251,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::Questions if facts.questions_asked && !facts.rerunning("questions") => park(
                 Step::Questions,
                 ParkReason::Questions,
-                format!(
-                    "questions no doc answers, for surveyor: {}",
-                    facts.questions.join(" | ")
-                ),
+                format!("questions no doc answers: {}", facts.questions.join(" | ")),
             ),
             // A bug builds only on a confirmed cause: a role gives one, runs
             // the diagnosis again, or closes the ticket.

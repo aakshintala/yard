@@ -29,11 +29,13 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 
 | Page | What it does |
 |---|---|
-| `/enrol` | Trades a one-time code from `yard owner enroll` for a passkey on this device, as today |
+| `/enrol` | Trades a one-time code for a passkey on this device. Designed and not built: it takes the code from a scanned QR code and then signs this browser in (Passkey, Enrol by QR code) |
 | `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser for the files it does not draw itself |
 
 `/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. The viewer has no index page, so the address is printed and not linked (D-1128-3). It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, a font, an icon or a script from another page, so nothing the old page served is kept for them.
+
+`/approve`, where the owner lets an app in from their browser, is no break-glass page: it will be the same page file as `/enrol` at a second address (Passkey, Approve an app; not built).
 
 The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 
@@ -715,7 +717,7 @@ With no subscription read from the quota source, `quota` is `[]` and the app sho
 
 System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts) or a role is tagged in it (a reply from the triage role alone does not clear it, and a duplicate, which is not placed, stays); it opens no thread and does not repeat. `system.state` does not change for either.
 
-System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey.
+System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. An enrolment code comes from `yard owner enroll` on the host or, once built, from a signed-in device (Passkey, A code for another device): there it is issued only after a fresh passkey assertion for that request, even with `signed_writes` off, and never to a session alone, so a stolen session cookie cannot become a passkey.
 
 ### GET /api/rounds
 
@@ -862,11 +864,45 @@ The console is served under the full `ts.net` name of the machine that runs yard
 
 A code that is unknown, used or expired gets 401. A credential that does not verify gets 400 and leaves the code good.
 
-The app enrols the same way, from its "Enrol with a code" sheet (`app.md`, Sign-in): the owner types the code, the app posts the same two requests with `Origin` set to `[console] origin`, and the device makes the passkey. The device writes `https://<rp_id>` with no port into the credential's client data, so while `[console] app_ids` is set `yardd` also takes that origin in an enrolment's client data, as it does for a sign-in that asks for a token (D-790-1). Both requests' `Origin` header stays the console's own, as the app sends it; `POST /auth/enrol/options` carries no client data. The one-time code still gates it, and only `yard owner enroll` on the host makes one. While `app_ids` is empty, an enrolment from `https://<rp_id>` is refused (400) and the code stays good.
+The app enrols the same way, from its "Enrol with a code" sheet (`app.md`, Sign-in): the owner types the code, the app posts the same two requests with `Origin` set to `[console] origin`, and the device makes the passkey. The device writes `https://<rp_id>` with no port into the credential's client data, so while `[console] app_ids` is set `yardd` also takes that origin in an enrolment's client data, as it does for a sign-in that asks for a token (D-790-1). Both requests' `Origin` header stays the console's own, as the app sends it; `POST /auth/enrol/options` carries no client data. The one-time code still gates it; where one comes from is in "A code for another device", below. While `app_ids` is empty, an enrolment from `https://<rp_id>` is refused (400) and the code stays good.
+
+### Enrol by QR code
+
+Not built; the design is `identities.md` section 4, "Scanning to enrol". The QR code holds `<[console] origin>/enrol#<code>`. The page reads the code from after the `#`, takes it out of the address, and sends the two requests above, with one field more in the second.
+
+| Where | Rule |
+|---|---|
+| `POST /auth/enrol/options` | `{"code"}`, as above |
+| `POST /auth/enrol` | `{"code", "credential", "sign_in": true}`. `sign_in` is optional and only the page sends it. With it, one transaction uses the code, stores the passkey, writes the alert and makes a session. The answer adds `"signed_in": true` and sets the session cookie, as `POST /auth/login` does. Without it, the answer is as today and no session is made |
+| Refusals | 401: the code is unknown, used or expired. 400: the credential does not verify, or `sign_in` is true and the credential's client data names an origin other than `[console] origin` (`https://<rp_id>` included, where the two differ); 400 when `sign_in` is not a boolean. After a 400 the code stays good and nothing is stored |
+
+### Approve an app
+
+Not built; the design, its times and the words shown are in `identities.md` section 4, "Approving an app from the browser". None of these needs a session. The four `POST` routes are held to the `Host` and `Origin` rules, as the sign-in routes are; the app sends `Origin` set to `[console] origin`.
+
+| Route | Sent by | Input | Answer | Refusals |
+|---|---|---|---|---|
+| `GET /approve` | the browser | What follows the `#` stays in the browser: `challenge`, `port`, `state`, `app` | The page | 403, a page saying "Open this from the Yard app.", when `Sec-Fetch-Site` is present and not `none` |
+| `POST /auth/approve/start` | the app, before it opens the browser | `{"challenge", "name"}`: the app's challenge, base64url of 32 bytes with no padding (43 characters), and its name, 1 to 64 bytes | `{"ok": true, "expires_at"}`: `yardd` keeps the request until then (Unix ms), 5 minutes on | 400 `challenge` or `name` malformed; 404 no `[console] rp_id`; 409 a request with this `challenge` is already waiting (its end does not move); 503 64 requests already wait |
+| `POST /auth/approve/options` | the page | `{"challenge", "name"}`, as sent to start | WebAuthn request options, user verification required, over a new challenge kept 2 minutes and bound to `approve`, this `challenge` and this `name` | 400 `challenge` or `name` malformed; 404 no `[console] rp_id`; 409 no passkey registered; 410 no request with this `challenge` and `name` is waiting (never started, run out or already approved); 503 64 challenges already wait |
+| `POST /auth/approve` | the page | `{"challenge", "name", "credential"}` | `{"ok": true, "code", "expires_at"}`: the one-time code for the app, good for 60 seconds or until the request's end, whichever is first, and its end (Unix ms). The request is deleted in the transaction that stores the code. No cookie | 400 malformed; 401 the assertion does not verify, its origin is not `[console] origin`, its passkey is revoked, or its challenge is unknown, used, expired or was issued for anything else; 410 the request has run out or was already approved |
+| `POST /auth/collect` | the app | `{"code", "verifier"}`: the code from the loopback answer, and the verifier, base64url of 32 bytes with no padding | `{"ok": true, "token", "expires_at"}`, as `POST /auth/login` with `"token": true` gives. No cookie | 400 malformed; 401, in the same words for each, when the code is unknown, used or expired, the verifier's SHA-256 is not the approved challenge, or the approving passkey has been revoked. A wrong verifier uses the code up |
+
+Every refusal is `{"ok": false, "error": "<why>"}`, the page's 403 apart. `POST /auth/login` refuses a challenge issued to `/auth/approve/options`, and the reverse. The page's script is served beside it, open like `/enrol.js`.
+
+### A code for another device
+
+Not built; the design is `identities.md` section 4, "Showing the QR code from a signed-in computer".
+
+| Where | Rule |
+|---|---|
+| `POST /api/passkeys/codes` | `{"label"}`, the new device's name, 1 to 64 bytes. Always signed: it needs a live session and, in `X-Yard-Assertion`, a fresh assertion over this request, whether `signed_writes` is on or off. The answer is `{"ok": true, "code", "url", "expires_at"}`: `url` is `<[console] origin>/enrol#<code>`, which the app draws as a QR code, and `expires_at` (Unix ms) is 10 minutes on. The code is in no other answer, no post and no log. An unused code the same passkey issued before stops working |
+| Refusals | 401 `sign_in` with no live session; 401 `assertion_required` with no valid assertion, a challenge id in `X-Yard-Challenge` included; 400 `label` |
+| `POST /auth/challenge` for this path | Answers with WebAuthn request options even with `signed_writes` off. Refused as for any signed write: 401 `sign_in`, 409 with no passkey, 503 with 64 waiting |
 
 ### Sign in
 
-Every read needs a reader too: the app shows the sign-in sheet when a read or a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). With `signed_writes` off, every write then goes out with no prompt. With it on, a post and an answer to a question without `keep_list` do. `POST /auth/logout` ends the session.
+Every read needs a reader too: the app shows the sign-in sheet when a read or a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). With `signed_writes` off, every write then goes out with no prompt. With it on, a post and an answer to a question without `keep_list` do. `POST /auth/logout` ends the session. The web version signs in the same way and keeps the cookie, never a token (`identities.md` section 4, The web version's session; not built).
 
 ### Every read wants a reader
 
@@ -880,14 +916,14 @@ Every `GET` and `HEAD` under `/api/` needs a reader, checked before the route is
 
 - No credential, a session that has expired or was ended, or a bearer token that is no live session or token: 401 `sign_in`. The app and the page offer Sign in.
 - A live token whose scope does not reach the read (a job's token on any read but the session log's): 403 `{"ok": false, "error": "forbidden", "detail": "<why>"}`. The app shows no sign-in sheet for it: signing in would not change the answer.
-- Left open, behind the same `Host` check as everything else (421 otherwise): `GET /auth/origin`; the sign-in and enrol routes under `/auth/`; the pages and static files they need, `/`, `/enrol`, `/enrol.js`, `/origin.js`, `/viewer.js`, `/pause` and `/pause.js` (which sign in first), the viewer's `/files/` page and `/.well-known/apple-app-site-association`.
+- Left open, behind the same `Host` check as everything else (421 otherwise): `GET /auth/origin`; the sign-in and enrol routes under `/auth/`; the pages and static files they need, `/`, `/enrol`, `/enrol.js`, `/origin.js`, `/viewer.js`, `/pause` and `/pause.js` (which sign in first), the viewer's `/files/` page and `/.well-known/apple-app-site-association`. Once built, also `/approve` and its script, and the approve and collect routes, which are under `/auth/`.
 - Without `[console] rp_id` no session can be made, so only a role's token reads.
 
 Rejected: letting a job's token read what its ticket shows (Option B of D-1187-1); a job reaches what it needs through the CLI and its brief.
 
 ### Each signed write
 
-An answer to a question whose `keep_list` is set, and each action button. With `[console] signed_writes` off, step 1 answers `{"id", "assertion": false}`, step 2 is skipped, step 3 sends the id in `X-Yard-Challenge`, and step 4 checks everything but the assertion. With it on:
+An answer to a question whose `keep_list` is set, and each action button. `POST /api/passkeys/codes` (not built) takes the steps below as they are with `signed_writes` on, whatever the setting. For the rest, with `[console] signed_writes` off, step 1 answers `{"id", "assertion": false}`, step 2 is skipped, step 3 sends the id in `X-Yard-Challenge`, and step 4 checks everything but the assertion. With it on:
 
 1. The app posts `{"method": "POST", "path": "/api/...", "body": "<the body as text>"}` to `POST /auth/challenge`. `yardd` stores a challenge with the SHA-256 of `method`, `path` (the request target, query included) and `body`, for 2 minutes, and answers with WebAuthn request options. At most 64 challenges wait at once; over that the answer is 503. With no passkey registered it is 409.
 2. The app calls `navigator.credentials.get` with those options: the device asks for the owner's face, finger or PIN.
@@ -1171,7 +1207,7 @@ Editing and names (t-1507, D-1507-1). `POST /api/works/{slug}` and `yard work ed
 
 ### Alerts to the owner
 
-An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run) are roots from `yardd`; a failing check on a ticket is no alert of `yardd`'s ("One rule for every card to the owner", the row "A role asks to merge past a failing check"). Alerts to the owner written before migration `202612031900_topic_members` are not roots. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's red-main thread (first line `Main of <owner/name> is red: merges into it are held`), and the alert is resolved; a red main still open at startup is resolved on the first green read. An alert root is listed as a topic and left out of `alerts[]`.
+An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run) are roots from `yardd`; a failing check on a ticket is no alert of `yardd`'s ("One rule for every card to the owner", the row "A role asks to merge past a failing check"). Alerts to the owner written before migration `202612031900_topic_members` are not roots. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's red-main thread (first line `Main of <owner/name> is red: merges into it are held`), and the alert is resolved; a red main still open at startup is resolved on the first green read. Each passkey added will write one too, "New device added: <label>" (`identities.md` section 4; not built). An alert root is listed as a topic and left out of `alerts[]`.
 
 ### Direct
 
@@ -1338,6 +1374,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `quota:<step>` | `quota = "<chief of staff>"` |
 | `ci:<repo>` | `ci`, unset: the repo's role (`[repos.<name>] role`) |
 | `fit:<step>` | `fit`, unset: the role `host` names |
+| `yardd:memory`, `yardd:cpu` | `yardd`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
 | `stall:<ticket>`, `churn:<ticket>` (pipeline.md section 8, the watch) | `stall`, `churn`, each unset: the role of the ticket's repo (`[repos.<name>] role`) |
 | `idle:<host>` (the watch) | `idle = "<chief of staff>"`; unset, the `coordinator` role when the config configures one |
@@ -2244,7 +2281,7 @@ Each row opens a screen of its own.
 
 | Group | Rows |
 |---|---|
-| This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow in the app: it opens the "Enrol with a code" sheet (`app.md`, Sign-in), and the list is read again once the passkey is added. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
+| This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow in the app: it opens the "Enrol with a code" sheet (`app.md`, Sign-in), and the list is read again once the passkey is added. Designed and not built: it asks for the passkey and shows a QR code for the new device instead (`app.md`, Add a device). A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
 | What you see | In the app, "Theme": "System", "Light" or "Dark", chosen on the row (app.md, Theme). "Text size": its percentage, opening the steps (app.md, Text size). "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. |
 | The record | "Answers recorded for you": the list, with "Not what I said". A keep-list answer only its recorder acts on holds at once and is here, never on a confirm card. "Backups": the last one, the nightly one, and where they go. The nightly line reads "Nightly push <time>" when the latest push worked, "Nightly push failed, last worked <time>" when it failed (`<time>` is `nightly_at`), "Nightly push failed, none has worked" when it failed and `nightly_at` is null, and "No nightly push yet" when `nightly_ok` is null; a failed push is drawn as bad. The Backups row on the list reads "Last <time>" of the newest copy ("None yet" with none), and "Last <time> · nightly push failed", drawn as bad, while the latest push failed. A stale or missing copy is not marked here: home raises it as trouble |
@@ -2263,6 +2300,7 @@ Each row opens a screen of its own.
 | `GET /api/settings` | `operating[]`: `{key, value, default, bound, input, set_by, why, at, ignored}`, where `input` is how the value is edited: `{"kind": "int", "min", "max", "unit"}` with `unit` one of `count`, `seconds`, `minutes`, `days` or `percent` and `max` null when unbounded, and `"off": true` when 0 is also allowed, to turn the setting off; `{"kind": "bytes", "min", "max"}`, where for `console.file_max_bytes` `max` is the lower of 100 MiB and `files_max_total_bytes` in force, and for `console.files_max_total_bytes` `min` is the larger of 1 KiB and `file_max_bytes` in force; `{"kind": "models", "choices": [{name, display, family}], "family"}`, the file's pool, with `family` for `models.build`, `.fix`, `.review`, `.behaviour` and `.verify`, left out under `[models] review_family = "prefer_different"` (models.md section 1): `{"as": "author", "authors": [family], "reviews": [[family]]}` for a build or fix list, the families of the author lists the key leaves as they are and of each review, behaviour and verify list, each of which needs a family outside the authors' once the edit is in; `{"as": "reviewer", "authors": [family]}` for a review, behaviour or verify list, the families of every author list, of which it needs one outside; `{"kind": "model", "choices": [{name, display, family}]}`, one model from the pool or none, for `roles.<name>.model`; `{"kind": "role", "choices": [name]}`, the configured roles, for `console.yardd_replies_to`, and for `alerts.*` with `"many": true`, where the value may be a list of roles; `{"kind": "kinds", "choices": [kind]}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. With no `[console]` table, `operating[]` still lists `console.file_max_bytes`, `console.files_max_total_bytes` and `console.file_kinds` with their built-in defaults as both `value` and `default`, the ones the upload check uses (D-583-1); `yard set` refuses them until the table is there. No secret is in it |
 | `POST /api/settings` | A session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | A session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
+| `POST /api/passkeys/codes` | Not built. Issues a one-time code for a new device; always with a fresh passkey assertion (Passkey, A code for another device) |
 
 ### A role's sheet
 

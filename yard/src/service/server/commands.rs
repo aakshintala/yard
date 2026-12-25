@@ -1435,6 +1435,17 @@ impl Server {
         })
     }
 
+    pub(super) fn status_history(&self) -> Result<Output, CliError> {
+        let (value, text) = super::status_history::status_history(&self.config.get(), &self.clock)?;
+        Ok(Output {
+            value,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
     pub(super) fn settings(&self) -> Result<Output, CliError> {
         let (value, text) = settings(&self.config.get(), &self.shared);
         Ok(Output {
