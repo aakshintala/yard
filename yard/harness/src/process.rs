@@ -37,6 +37,7 @@ pub(crate) fn attempt(
         Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
         Driver::Muse => return crate::muse::attempt(spec, handle, clock, on),
         Driver::Cursor => return crate::cursor::attempt(spec, handle, clock, on),
+        Driver::Pi => return crate::pi::attempt(spec, handle, clock, on),
         Driver::Claude => {}
     }
     let fresh;
@@ -200,7 +201,15 @@ pub(crate) fn watch(
     let out_tx = tx.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
+            // Forward an unreadable line to the parser instead of silently
+            // accepting an earlier result as the end of the stream.
+            let line = match line {
+                Ok(line) => line,
+                Err(_) => {
+                    let _ = out_tx.send(Pipe::Line("\u{fffd}".into()));
+                    break;
+                }
+            };
             if out_tx.send(Pipe::Line(line)).is_err() {
                 break;
             }

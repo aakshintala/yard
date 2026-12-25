@@ -10,7 +10,8 @@
 //! recording either, for the same reason: it is `cursor-plain-answer` with
 //! its thinking and answer lines dropped and its result line edited to an
 //! error with a usage limit's text and no usage. The other `cursor-*`
-//! streams are described in `cursor.rs`.
+//! streams are described in `cursor.rs`. `pi-limit` is made by hand: no
+//! recorded limit was available. Other Pi streams are delegate recordings.
 
 #[path = "../../src/testing/hermetic.rs"]
 mod hermetic;
@@ -170,6 +171,12 @@ fn replay_as(
             events.extend(parser.flush());
             (parser.finish(clean_exit, stderr, launched), events)
         }
+        Driver::Pi => {
+            let mut parser = harness::pi::Parser::new();
+            let mut events: Vec<Event> = stdout.lines().flat_map(|l| parser.line(l)).collect();
+            events.extend(parser.flush());
+            (parser.finish(clean_exit, stderr, launched), events)
+        }
         Driver::Fiber | Driver::Muse => unreachable!("not in the shared suite"),
     }
 }
@@ -186,7 +193,7 @@ struct Recordings {
     cut_short: &'static str,
 }
 
-const DRIVERS: [Recordings; 2] = [
+const DRIVERS: [Recordings; 3] = [
     Recordings {
         driver: Driver::Claude,
         clean_end: "clean-end",
@@ -202,6 +209,14 @@ const DRIVERS: [Recordings; 2] = [
         harness_error: "cursor-error-bad-model",
         limit: "cursor-limit",
         cut_short: "cursor-cancel-mid-tool",
+    },
+    Recordings {
+        driver: Driver::Pi,
+        clean_end: "pi-plain-answer",
+        resumed: "pi-resume-answer",
+        harness_error: "pi-error-bad-model",
+        limit: "pi-limit",
+        cut_short: "pi-cancelled",
     },
 ];
 

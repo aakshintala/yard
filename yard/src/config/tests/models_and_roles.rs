@@ -214,6 +214,22 @@ fn the_example_serves_every_model_it_lists() {
     assert_eq!(muse.program, "muse");
 }
 
+/// A Pi model loads only when its driver is explicitly configured.
+#[test]
+fn a_pi_model_needs_the_pi_harness() {
+    let text = testing::full("yard.db").replacen(
+        "model = \"model-b\"",
+        "model = \"openai/gpt-6-luna\"",
+        1,
+    );
+    let missing = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+    assert!(missing.contains("served by no harness"), "{missing}");
+    let text = format!("{text}\n[harness.pi]\nprogram = \"pi\"\nmodels = [\"openai/\"]\n");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.harness_for("openai/gpt-6-luna").unwrap().0, "pi");
+    assert!(harness::Driver::NAMES.contains(&"pi"));
+}
+
 /// A Muse model loads with `[harness.muse]` and fails without it.
 #[test]
 fn a_muse_model_needs_the_muse_harness() {

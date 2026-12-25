@@ -140,6 +140,9 @@ pub fn price(model: &str) -> Option<Price> {
     let model = model.split(':').next().unwrap_or(model);
     let model = model.strip_prefix("fiber/").unwrap_or(model);
     let model = model.strip_prefix("codex/").unwrap_or(model);
+    // Pi uses provider/model identifiers; these are the same OpenAI API rates
+    // cited above, not prices for other providers' similarly named models.
+    let model = model.strip_prefix("openai/").unwrap_or(model);
     PRICES.iter().find(|(m, _)| *m == model).map(|(_, p)| *p)
 }
 

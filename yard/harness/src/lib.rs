@@ -19,6 +19,7 @@ pub mod cursor;
 pub mod fiber;
 mod inbox;
 pub mod muse;
+pub mod pi;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -185,6 +186,8 @@ pub enum Driver {
     /// Cursor's CLI, `cursor-agent`: it bills the Cursor plan. Its runs
     /// take no message mid-run, so a send is `held`.
     Cursor,
+    /// Pi's JSON command-line mode; sends are held until the next turn.
+    Pi,
 }
 
 impl Driver {
@@ -195,11 +198,12 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
             "cursor" => Some(Driver::Cursor),
+            "pi" => Some(Driver::Pi),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "cursor"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "cursor", "pi"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -208,7 +212,7 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Cursor => None,
+            Driver::Fiber | Driver::Muse | Driver::Cursor | Driver::Pi => None,
         }
     }
 
@@ -221,6 +225,7 @@ impl Driver {
         match self {
             Driver::Claude => 60 * 60,
             Driver::Fiber | Driver::Muse | Driver::Cursor => 30 * 60,
+            Driver::Pi => 5 * 60,
         }
     }
 
@@ -236,7 +241,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Cursor => None,
+            Driver::Fiber | Driver::Muse | Driver::Cursor | Driver::Pi => None,
         }
     }
 
