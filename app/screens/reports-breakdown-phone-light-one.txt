@@ -77,7 +77,7 @@ chart-flow-box "This week: 211 merged, 403 filed" 0 2 390 12 cut by the top
 - "Tue" 274 138 49 12 cut by the top
 - "Wed" 325 138 49 12 cut by the top
 chart-parks "" 0 150 390 240 bg=#e0e0e0 ink=#202020
-- "Parks, by cause" 0 150 390 32 bg=#e0e0e0 ink=#808080
+- "Parks, by cause" 0 150 390 32 cut by the top ink=#606369cc
 - "Builder questions" 31 188 90 12 bg=#e0e0e0 ink=#606060
 - "Failed jobs" 148 188 56 12 bg=#e0e0e0 ink=#606060
 - "Conflicts with main" 231 188 99 12 bg=#e0e0e0 ink=#606060

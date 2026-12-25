@@ -127,7 +127,7 @@ chart-parks "" 300 104 760 204 bg=#000000 ink=#e0e0e0
 chart-parks-box "This week: 496 parks: builder questions 159, failed jobs 124, conflicts with main 89, stuck findings 87, other 37" 300 160 760 12 cut by the top
 - "5" 316 275 101 12 bg=#000000 ink=#e0e0e0
 - "44" 420 254 101 12 bg=#000000 ink=#e0e0e0
-- "173" 525 182 101 12 bg=#000000 ink=#000000
+- "173" 525 182 101 12 cut by the top ink=#d4d4d4ff
 - "50" 629 250 101 12 bg=#000000 ink=#e0e0e0
 - "100" 734 223 101 12 bg=#000000 ink=#e0e0e0
 - "70" 838 239 101 12 bg=#000000 ink=#e0e0e0
