@@ -247,6 +247,9 @@ pub struct Facts {
     /// by that retry and by a fix.
     pub unquoted: Vec<FindingId>,
     pub fixes: u32,
+    /// The check-only fixes in a row (`check.fixed`) of a group's failed
+    /// check, since a check passed, a fix that is a round, or an unpark.
+    pub check_fixes: u32,
     /// The reason of the last park when it was one that ends a count (a
     /// merge refusal or a stuck finding), until an unpark releases it.
     pub held_park: Option<ParkReason>,
@@ -382,8 +385,8 @@ pub struct Facts {
     /// no check has ended since: the check runs again, and a failure goes to
     /// the repair, as a first failure does (parks.md section 3a).
     pub recheck: bool,
-    /// The repair job sent back to repair the failed check left the head
-    /// where it was (`check.unchanged`), and no check has ended since: the
+    /// The repair job sent back to repair the failed check, or the fix job a
+    /// group's failed check was sent to, left the head where it was (`check.unchanged`), and no check has ended since: the
     /// check runs again, and a failure parks `job_failed` saying the repair
     /// changed nothing, with no second repair.
     pub repair_unchanged: Option<JobKind>,
@@ -572,6 +575,7 @@ impl Facts {
             tests: Vec::new(),
             running: None,
             log: report.logs.first().cloned().unwrap_or_default(),
+            compared: None,
         })
     }
 
@@ -606,6 +610,7 @@ impl Facts {
                     tests: Vec::new(),
                     running: None,
                     log: report.logs.first()?.clone(),
+                    compared: None,
                 })
             }
             _ => None,
@@ -637,6 +642,39 @@ pub struct CheckFailed {
     /// For a check killed at its timeout, the tests still running then.
     pub running: Option<Vec<String>>,
     pub log: String,
+    /// For a group's check, what its record says of main (`check.compared`).
+    pub compared: Option<Compared>,
+}
+
+impl CheckFailed {
+    /// The failure as a ruling sends it to a fix: nothing is left to judge.
+    pub(super) fn ruled(mut self) -> Self {
+        if let Some(compared) = &mut self.compared {
+            compared.ruled = true;
+        }
+        self
+    }
+}
+
+impl Compared {
+    /// Whether the failure goes to a fix: main does not have all of it, or a
+    /// ruling sends it.
+    pub fn to_fix(&self) -> bool {
+        !self.mains || self.ruled
+    }
+}
+
+/// A group's failed check beside main (`check.compared`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compared {
+    pub failures: Vec<String>,
+    pub exit: String,
+    pub failed_on_base: Vec<String>,
+    pub base_timed_out: bool,
+    /// Main has every one of the failures.
+    pub mains: bool,
+    /// A ruling sends this failure to a fix, whatever main fails.
+    pub ruled: bool,
 }
 
 /// How many lost checks on one head are run again before the next loss

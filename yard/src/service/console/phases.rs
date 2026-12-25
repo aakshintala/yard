@@ -240,7 +240,7 @@ fn entered(event: &Event, last: &str, fixes: u32, merged: bool) -> Option<String
         Event::Claimed { .. } if last == "Filed" || last == "Closed" => "Build".to_string(),
         Event::Reviewed { kind, .. } if *kind != ReviewKind::Merge => review(fixes),
         Event::Verified { .. } => review(fixes),
-        Event::Fixed { .. } => return Some("Fix".to_string()),
+        Event::Fixed { .. } | Event::CheckFixed { .. } => return Some("Fix".to_string()),
         Event::Merged { .. } => "Merged".to_string(),
         Event::CloseRequested { .. } if !merged => "Closed".to_string(),
         _ => return None,

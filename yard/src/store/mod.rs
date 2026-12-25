@@ -25,6 +25,7 @@ pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 mod brief_facts;
 mod builds;
 pub mod cards;
+mod check_sightings;
 mod claims;
 mod close_note;
 mod close_now;
@@ -226,6 +227,7 @@ pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
+pub use check_sightings::CheckSighting;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
