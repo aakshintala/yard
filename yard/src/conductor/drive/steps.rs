@@ -898,7 +898,9 @@ impl Conductor<'_> {
         // A review left behind by a pass that died is the review of
         // the commit it started on: on another head it is discarded,
         // so a head adopted since is never merged on an old review.
-        let (job, result) = match &facts.resolution[..] {
+        // Only an order that carries every placement may start a job: one
+        // made since `facts` was read sends the step back to the record.
+        let ran = match &facts.resolution[..] {
             resolutions if !resolutions.is_empty() && kind == ReviewKind::Merge => {
                 // Every merge of main still unread goes in: a second
                 // merge never hides the resolution of the first.
@@ -952,9 +954,15 @@ impl Conductor<'_> {
                     build_only: false,
                     failed_first: Vec::new(),
                 };
-                self.job(step, run, &spec, Some(&commit))?
+                self.job_read(step, run, &spec, Some(&commit), Some(facts.placements))?
             }
-            _ => self.step_job(at, job_kind, worktree, brief, Vec::new(), Some(&commit))?,
+            _ => {
+                let spec = self.step_spec(at, job_kind, worktree, brief, Vec::new())?;
+                self.job_read(step, run, &spec, Some(&commit), Some(facts.placements))?
+            }
+        };
+        let Some((job, result)) = ran else {
+            return Ok(());
         };
         let JobOutput::Review {
             findings,
@@ -1166,10 +1174,12 @@ impl Conductor<'_> {
             .step_spec(third, JobKind::Review, worktree, brief, Vec::new())
             .and_then(|mut spec| {
                 spec.family_preference = prefers.then(|| Box::new(firsts.clone()));
-                self.job(at.step, at.run, &spec, Some(&commit))
+                let read = Some(facts.placements);
+                self.job_read(at.step, at.run, &spec, Some(&commit), read)
             });
         let (job, result) = match ran {
-            Ok(done) => done,
+            Ok(Some(done)) => done,
+            Ok(None) => return Ok(()),
             Err(Halt::Wait(step, Wait::NoModel(_))) if !prefers => return Err(none_left(step)),
             Err(Halt::Wait(step, Wait::Quota(_, out)))
                 if !prefers

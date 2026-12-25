@@ -336,3 +336,99 @@ fn a_review_that_started_before_the_placement_does_not_answer_it() {
     assert!(reviews[1].brief.contains(WHY));
     assert_eq!(count(&world, JobKind::Behaviour), 1);
 }
+
+/// A review run again because of a placement, finding nothing on the same
+/// head, closes no finding that was open: the finding still goes to a fix and
+/// its verify before the merge.
+#[test]
+fn a_finding_open_at_a_placement_is_not_closed_by_the_new_review() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    let outcome = drive(&world, ticket);
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let open = world.store.open_findings(ticket).unwrap();
+    assert_eq!(open.len(), 1);
+    let started = world.jobs.started().len();
+    place_at(&world, ticket, "code_review", WHY);
+    world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let kinds = kinds(&jobs_from(&world, started));
+    assert_eq!(kinds[0], JobKind::Review, "{kinds:?}");
+    assert!(kinds.contains(&JobKind::Fix), "{kinds:?}");
+    assert!(kinds.contains(&JobKind::Verify), "{kinds:?}");
+    let record = since_placed(&world, ticket);
+    let at = |name: &str| record.iter().position(|event| event == name).unwrap();
+    assert!(at("fix.done") < at("merge.done"), "{record:?}");
+    assert!(at("verify.done") < at("merge.done"), "{record:?}");
+}
+
+/// Runs `hook` when the conductor asks whether it can run a job of a kind:
+/// after it wrote the job's order and before it reserves the job.
+struct BeforeReserve<'a> {
+    inner: &'a FakeJobRunner,
+    hook: &'a dyn Fn(JobKind),
+}
+
+impl JobRunner for BeforeReserve<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        self.inner.pick(spec)
+    }
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.inner.check_command()
+    }
+    fn reads_result(&self, kind: JobKind) -> bool {
+        (self.hook)(kind);
+        self.inner.reads_result(kind)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.inner.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.inner.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.inner.wait(job)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.inner.result(job)
+    }
+}
+
+/// The placement lands after the review's order was written and before its job
+/// exists: that order is not sent, and the one that is carries the decision.
+#[test]
+fn a_placement_before_the_review_job_is_reserved_is_carried_by_its_order() {
+    for (node, at_kind) in [
+        ("code_review", JobKind::Review),
+        ("behaviour_review", JobKind::Behaviour),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let placed = Cell::new(false);
+        let hook = |kind| {
+            if kind == at_kind && !placed.replace(true) {
+                place_at(&world, ticket, node, WHY);
+            }
+        };
+        let jobs = BeforeReserve {
+            inner: &world.jobs,
+            hook: &hook,
+        };
+
+        let outcome = drive_with(&world, &world.conductor_over("lane-a", &jobs), ticket);
+
+        assert_eq!(outcome, Outcome::Done, "{node}");
+        let reviews = jobs_of(&world, at_kind);
+        assert_eq!(reviews.len(), 1, "{node}: {:?}", world.record(ticket));
+        assert!(reviews[0].brief.contains(WHY), "{}", reviews[0].brief);
+    }
+}

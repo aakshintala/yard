@@ -155,12 +155,7 @@ impl Store {
             if let Some(hold) = self.merge_hold(held.ticket)? {
                 return Ok(Some(MergeStop::Held(hold)));
             }
-            let placed: u32 = self.conn.query_row(
-                "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND name = 'ticket.placed'",
-                [held.ticket.0],
-                |row| row.get(0),
-            )?;
-            if placed > placements {
+            if self.placed_since(held.ticket, placements)? {
                 return Ok(Some(MergeStop::Placed));
             }
             self.conn.execute(
@@ -176,6 +171,16 @@ impl Store {
         self.conn
             .execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
         Ok(())
+    }
+
+    /// Whether the ticket holds more `ticket.placed` than `read`.
+    pub(super) fn placed_since(&self, id: TicketId, read: u32) -> Result<bool, StoreError> {
+        let placed: u32 = self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND name = 'ticket.placed'",
+            [id.0],
+            |row| row.get(0),
+        )?;
+        Ok(placed > read)
     }
 
     /// Whether a merge call began and has not ended.

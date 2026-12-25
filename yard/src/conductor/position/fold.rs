@@ -533,6 +533,9 @@ impl Facts {
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
                     facts.placements += 1;
+                    // Findings open at a placement stay open: the review it
+                    // runs again supersedes none of them.
+                    facts.last_reviews.clear();
                     facts.placed_reviews.push(PlacedReview {
                         node: node.clone(),
                         decision: decision.clone(),

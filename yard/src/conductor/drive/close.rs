@@ -451,10 +451,31 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
+        match self.job_read(step, run, spec, on, None)? {
+            Some(done) => Ok(done),
+            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+        }
+    }
+
+    /// [`Self::job`] for a review, as [`Self::run_job_read`] is: `None` when
+    /// the ticket was placed since the pass read the `read` placements its
+    /// order carries, so the next step reads the record again (t-1773).
+    pub(super) fn job_read(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+        read: Option<u32>,
+    ) -> Result<Option<(JobId, JobResult)>, Halt> {
         loop {
-            let (job, state, result, retried) = self.run_job(step, run, spec, on, true)?;
+            let Some((job, state, result, retried)) =
+                self.run_job_read(step, run, spec, on, true, read)?
+            else {
+                return Ok(None);
+            };
             if state == JobState::Succeeded {
-                return Ok((job, result));
+                return Ok(Some((job, result)));
             }
             if retried {
                 continue;

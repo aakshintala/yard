@@ -355,9 +355,37 @@ impl Store {
         run: RunId,
         kind: JobKind,
     ) -> Result<(Job, bool), StoreError> {
-        self.while_held(held, || match self.unfinished_job(held.ticket, kind)? {
+        self.while_held(held, || self.unfinished_or_new(held.ticket, run, kind))
+    }
+
+    fn unfinished_or_new(
+        &self,
+        ticket: TicketId,
+        run: RunId,
+        kind: JobKind,
+    ) -> Result<(Job, bool), StoreError> {
+        match self.unfinished_job(ticket, kind)? {
             Some(job) => Ok((job, true)),
-            None => Ok((self.new_job(run, held.ticket, kind)?, false)),
+            None => Ok((self.new_job(run, ticket, kind)?, false)),
+        }
+    }
+
+    /// [`Store::reserve_job`] for a review whose order was built from a record
+    /// holding `placements` `ticket.placed`: `None`, with nothing reserved,
+    /// when the ticket has been placed since. So a job newer than a placement
+    /// always carries it (t-1773).
+    pub fn reserve_review_job(
+        &self,
+        held: Held<'_>,
+        run: RunId,
+        kind: JobKind,
+        placements: u32,
+    ) -> Result<Option<(Job, bool)>, StoreError> {
+        self.while_held(held, || {
+            if self.placed_since(held.ticket, placements)? {
+                return Ok(None);
+            }
+            self.unfinished_or_new(held.ticket, run, kind).map(Some)
         })
     }
 
