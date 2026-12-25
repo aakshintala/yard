@@ -549,7 +549,7 @@ A running job's `subject` (D-1424-1) is what the job has, from these. A thread, 
 | a post | the post's headline line | null, the post |
 | a promise come due, a repeating one's fire included | the promise's first line | null, null |
 | a sweep of alerts | "Checking " and what its alerts cover, each once, comma separated: "stopped tickets", "failed jobs", "open findings", "hosts", "GitHub and CI", "token caps". When no alert's cover is known, the first one's headline | when the sweep holds one alert, its ticket and the alert post; else null, null |
-| an improvement run or a status note | "Its improvement work", "Its status note" | null, null |
+| an improvement run, a status note or the run before one | "Its improvement work", "Its status note", "Its work before a status note" | null, null |
 | none of these, or blank words | "Its work" | as the row that applied |
 
 Posts are today's posts sent by the role, of kinds `decision` and `alert`. The sheet's threads with the owner, and their `total`, come from `GET /api/topics?state=any&role=<name>`.
