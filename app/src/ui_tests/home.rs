@@ -25,7 +25,28 @@ fn ipad_new_channel_is_visible_without_hover() {
         assert!(
             (button.opacity * button.layer_opacity - 1.0).abs() < 0.001,
             "iPad at width {}: new channel opacity {} (layer {})",
-            size.0, button.opacity, button.layer_opacity
+            size.0,
+            button.opacity,
+            button.layer_opacity
+        );
+    }
+}
+
+#[test]
+fn mac_new_channel_is_hidden_until_hover_at_every_wide_width() {
+    // The Mac is not a phone: its "+" shows on hover or focus only, so at rest it is transparent
+    // at 900 and at 1100 points (the pointer is nowhere over Home in the headless runtime).
+    for size in [(900.0, 720.0), (1100.0, 720.0)] {
+        let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
+        rt.update(|st, _| ui::home::refresh(st));
+        until(&mut rt, home_and_beside_settled(size.0));
+        let button = element(&rt, "channels-new").expect("new channel button exists");
+        assert!(
+            (button.opacity * button.layer_opacity).abs() < 0.001,
+            "Mac at width {}: new channel opacity {} (layer {}) at rest",
+            size.0,
+            button.opacity,
+            button.layer_opacity
         );
     }
 }
