@@ -480,18 +480,19 @@ fn a_dead_supervisors_model_job_ends_a_detached_child_by_its_mark() {
     assert!(!reap(&pid), "the job was recorded ended, its child runs");
 }
 
-/// t-1757: Fiber's shared hub, started by the job itself, outlives it, while
-/// a child from before it is ended and one from after it, which could be a
-/// command of another job's session in the hub, is left and named.
+/// t-1757: Fiber's shared hub, started by the job itself in a `FIBER_HOME`
+/// only the job knows, outlives it, while the job's children from before and
+/// after it are ended. One from after it that works outside the worktree,
+/// which could be a command of another job's session, is left and named.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_model_jobs_end_spares_a_hub_it_started() {
-    use std::os::unix::fs::PermissionsExt;
     let setup = Setup::new("mj-hub");
     setup.record("DONE", "built");
     let home = setup.root.join("f");
     fs::create_dir_all(home.join("run")).unwrap();
-    let [before, hub, after] = ["before", "hub", "after"].map(|name| setup.root.join(name));
+    let [before, hub, after, away] =
+        ["before", "hub", "after", "away"].map(|name| setup.root.join(name));
     let script = setup.root.join("hub.py");
     fs::write(
         &script,
@@ -507,38 +508,48 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
     .unwrap();
     // The hub begins at least two clock ticks after the first child.
     let pre = format!(
-        "{first}; sleep 0.1; \
-         python3 '{script}' '{home}/run/hub' '{hub}' >/dev/null 2>&1 & \
-         while [ ! -e '{hub}' ]; do sleep 0.05; done; {last}",
+        "{first}; sleep 0.1; export FIBER_HOME='{home}'; \
+         python3 '{script}' \"$FIBER_HOME/run/hub\" '{hub}' >/dev/null 2>&1 & \
+         while [ ! -e '{hub}' ]; do sleep 0.05; done; {last}; (cd / && {away})",
         first = escaped_sleeper(&before, true),
         last = escaped_sleeper(&after, true),
+        away = escaped_sleeper(&away, true),
         script = script.display(),
         home = home.display(),
         hub = hub.display(),
     );
     fs::write(setup.bin("claude.pre"), pre).unwrap();
-    let mut config = setup.harnessed(&[]);
-    // The supervisor finds the hub by its own `FIBER_HOME`.
-    let yard = setup.bin("yard-hub");
-    let wrapper = format!(
-        "#!/bin/sh\nFIBER_HOME='{}' exec '{}' \"$@\"\n",
-        home.display(),
-        config.yard.display()
-    );
-    fs::write(&yard, wrapper).unwrap();
-    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
-    config.yard = yard;
-    let runner = LiveJobRunner::new(config);
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let named = fs::read_to_string(&after).unwrap();
-    let (before, hub, after) = (reap(&before), reap(&hub), reap(&after));
+    let named = fs::read_to_string(&away).unwrap();
+    let (before, hub, after, away) = (reap(&before), reap(&hub), reap(&after), reap(&away));
     let log = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
     assert!(hub, "the job's end killed the shared hub: {log}");
     assert!(!before, "a child from before the hub still runs: {log}");
-    assert!(after, "a child that may be another job's was killed: {log}");
+    assert!(!after, "a child in the job's worktree still runs: {log}");
+    assert!(away, "a child that may be another job's was killed: {log}");
     assert!(log.contains(named.trim()), "{named} is not named: {log}");
+}
+
+/// t-1757: what a format command that succeeds leaves running is ended too.
+#[test]
+fn a_model_job_ends_what_a_successful_format_left_running() {
+    let setup = Setup::new("model-job-format-child");
+    setup.record("DONE", "built");
+    let lane = setup.repo();
+    let pid = setup.root.join("formatter");
+    let mut config = setup.harnessed(&[]);
+    config.format = Some(escaped_sleeper(&pid, false));
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert!(!reap(&pid), "the job ended but its formatter's child runs");
 }
 
 /// t-1757: an orphan a model job leaves that ends while the job runs is

@@ -387,7 +387,7 @@ pub fn run(
     // Before the format step, so nothing the job left still writes to its
     // worktree.
     let mut left = match ends_all {
-        true => end_started(dir, true, Some(began.elapsed())),
+        true => end_started(dir, true, Some(began.elapsed()), Some(&order.worktree)),
         false => None,
     };
     let turn = &finished.last.last_turn;
@@ -437,21 +437,22 @@ pub fn run(
     // commits it; a failed run leaves one line in the job's log (t-1226).
     if let (Some(command), Ended::Exited | Ended::Idle | Ended::ToolIdle) =
         (&order.format, finished.last.ended)
-        && let Some(line) = super::format::run(
+    {
+        if let Some(line) = super::format::run(
             command,
             &order.worktree,
             started.as_deref(),
             super::format::FORMAT_TIMEOUT,
-        )
-    {
-        errors.push_str(&format!("\n{line}\n"));
-        if let Err(error) = super::format::keep_note(dir, &line) {
-            unwritten.get_or_insert(error);
+        ) {
+            errors.push_str(&format!("\n{line}\n"));
+            if let Err(error) = super::format::keep_note(dir, &line) {
+                unwritten.get_or_insert(error);
+            }
         }
-        // What the formatter left goes too; the second look also names what
-        // the first did, if it still runs.
+        // What the formatter left goes too, whether or not it failed; the
+        // second look also names what the first did, if it still runs.
         if ends_all {
-            left = end_started(dir, true, Some(began.elapsed()));
+            left = end_started(dir, true, Some(began.elapsed()), Some(&order.worktree));
         }
     }
     if let Some(left) = &left {

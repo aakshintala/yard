@@ -799,7 +799,7 @@ impl LiveJobRunner {
         // ends these itself; this is for one that died first.
         if model
             && !session_stopped
-            && let Some(note) = end_started(&dir, false, None)
+            && let Some(note) = end_started(&dir, false, None, None)
         {
             let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
         }

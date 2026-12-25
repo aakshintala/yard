@@ -7,7 +7,7 @@
 //! started Fiber's hub, which runs other jobs' sessions, so here every
 //! process is told from the hub's before it is killed.
 //!
-//! Holds: finding the hub's process, sorting what a job started, the kills,
+//! Holds: finding hub processes, sorting what a job started, the kills,
 //! and the reaper that runs while the harness does.
 //!
 //! Edit it for: what the end of a model job kills, spares or names.
@@ -16,9 +16,6 @@ use super::*;
 
 /// How long the end of a model job keeps killing.
 const JOB_END_WAIT: Duration = Duration::from_secs(2);
-
-/// How long the hub's socket has to take a connection.
-const HUB_WAIT: Duration = Duration::from_secs(2);
 
 /// How often an adopted orphan that ended is reaped while the harness runs.
 const REAP_EVERY: Duration = Duration::from_secs(1);
@@ -65,21 +62,17 @@ impl Reaper {
 
 /// Kill what the model job in `dir` started: every process marked with its
 /// [`CHECK_ID`] and, when the job's own supervisor asks (`own`), every
-/// process below this one and in its session. The hub and what is below it
+/// process below this one and in its session. A hub and what is below it
 /// are spared. `ran` is how long the job ran, to name the orphans whose
-/// environment the host hides. Returns the line for the job's log that names
+/// environment the host hides. `worktree` is the job's, for [`sort`]. Returns the line for the job's log that names
 /// what was not ended, if anything.
 pub(in crate::ports::job_runner) fn end_started(
     dir: &Path,
     own: bool,
     ran: Option<Duration>,
+    worktree: Option<&Path>,
 ) -> Option<String> {
-    let hub = || match harness::fiber::default_socket() {
-        Ok(path) => hub_at(&path),
-        // No hub can listen where Fiber itself finds no path for one.
-        Err(_) => Ok(None),
-    };
-    end_with(dir, own, ran, hub).unwrap_or_else(|error| {
+    end_with(dir, own, ran, worktree, hubs_among).unwrap_or_else(|error| {
         Some(format!(
             "could not look for processes the job started: {error}"
         ))
@@ -90,15 +83,19 @@ fn end_with(
     dir: &Path,
     own: bool,
     ran: Option<Duration>,
-    find_hub: impl Fn() -> Result<Option<i32>, String>,
+    worktree: Option<&Path>,
+    find_hubs: impl Fn(&[i32]) -> Result<Vec<i32>, String>,
 ) -> Result<Option<String>, PortError> {
     use std::os::unix::ffi::OsStrExt;
     let mut mark = format!("{CHECK_ID}=").into_bytes();
     mark.extend_from_slice(dir.as_os_str().as_bytes());
     let me = std::process::id() as i32;
     let deadline = Instant::now() + JOB_END_WAIT;
-    // Looked for once, and only when the job left something.
-    let mut hub = None;
+    let worktree = worktree.and_then(|dir| fs::canonicalize(dir).ok());
+    let inside = |pid: i32| {
+        let cwd = fs::read_link(format!("/proc/{pid}/cwd"));
+        cwd.is_ok_and(|cwd| worktree.as_ref().is_some_and(|dir| cwd.starts_with(dir)))
+    };
     loop {
         let (marked, unread) = marked(&mark, ran)?;
         let table = table()?;
@@ -116,8 +113,9 @@ fn end_with(
         if found.none_but(me) {
             return Ok(note(&[], &[], &unread));
         }
-        let hub = match hub.get_or_insert_with(&find_hub) {
-            Ok(hub) => *hub,
+        // Looked for on each pass: a hub can begin to listen between two.
+        let hubs = match find_hubs(&found.all(me)) {
+            Ok(hubs) => hubs,
             Err(error) => {
                 return Ok(Some(format!(
                     "processes {:?} the job started were left running: \
@@ -126,7 +124,8 @@ fn end_with(
                 )));
             }
         };
-        let sorted = sort(&table, me, &found, hub, |pid| began_before(pid, hub));
+        let older = |pid| hubs.iter().all(|&hub| began_before(pid, hub));
+        let sorted = sort(&table, me, &found, &hubs, older, inside);
         if sorted.kill.is_empty() || Instant::now() >= deadline {
             let unread: Vec<i32> = unread
                 .into_iter()
@@ -169,40 +168,49 @@ struct Sorted {
     kill: Vec<i32>,
     /// Neither killed nor known to be the hub's: see [`sort`].
     unsure: Vec<i32>,
-    /// The hub and what is below it.
+    /// The hubs and what is below them.
     spared: Vec<i32>,
 }
 
 /// Sort what a job started into what its end kills and what it leaves.
 ///
-/// The hub and everything below it are spared, but never this process `me`
+/// Every hub and everything below it are spared, but never this process `me`
 /// or what is below it: a supervisor can itself run below a hub.
 ///
-/// When the job itself started the hub, a command that detached from one of
+/// When the job itself started a hub, a command that detached from one of
 /// the hub's sessions, maybe another job's, is handed to this supervisor as
 /// the job's own orphans are. A process is then the job's for certain when it
-/// is in the supervisor's session and the hub is not, when it began before
-/// the hub (`older`), or when it is below one that is. The rest are left and
+/// is in the supervisor's session and no hub is, when it began before every
+/// hub (`older`), when it works in the job's worktree (`inside`) and nothing
+/// below a hub does, or when it is below one that is. The rest are left and
 /// named.
 fn sort(
     table: &[Row],
     me: i32,
     found: &Found,
-    hub: Option<i32>,
+    hubs: &[i32],
     older: impl Fn(i32) -> bool,
+    inside: impl Fn(i32) -> bool,
 ) -> Sorted {
     let mut all = found.all(me);
-    let Some(hub) = hub.filter(|hub| *hub != me) else {
+    let hubs: Vec<i32> = hubs.iter().copied().filter(|hub| *hub != me).collect();
+    if hubs.is_empty() {
         return Sorted {
             kill: all,
             ..Sorted::default()
         };
-    };
+    }
     // The walk stops at this process: its row is left out.
     let without_me: Vec<Row> = table.iter().filter(|row| row.0 != me).copied().collect();
-    let mut spared = descendants(&without_me, hub);
-    spared.push(hub);
-    let started_hub = all.contains(&hub);
+    let below: Vec<i32> = hubs
+        .iter()
+        .flat_map(|&hub| descendants(&without_me, hub))
+        .collect();
+    // A session in the hub that works in this worktree may have left
+    // commands there too.
+    let worktree_tells = !below.iter().any(|&pid| inside(pid));
+    let spared = [&below[..], &hubs[..]].concat();
+    let started_hub = hubs.iter().any(|hub| all.contains(hub));
     all.retain(|pid| !spared.contains(pid));
     if !started_hub {
         return Sorted {
@@ -211,12 +219,15 @@ fn sort(
             spared,
         };
     }
-    let in_session = |pid: &i32| !found.session.contains(&hub) && found.session.contains(pid);
+    let session_tells = !hubs.iter().any(|hub| found.session.contains(hub));
     let mut certain: Vec<i32> = Vec::new();
-    for pid in &all {
-        if in_session(pid) || older(*pid) {
-            certain.push(*pid);
-            certain.extend(descendants(&without_me, *pid));
+    for &pid in &all {
+        if (session_tells && found.session.contains(&pid))
+            || older(pid)
+            || (worktree_tells && inside(pid))
+        {
+            certain.push(pid);
+            certain.extend(descendants(&without_me, pid));
         }
     }
     let (kill, unsure) = all.into_iter().partition(|pid| certain.contains(pid));
@@ -248,81 +259,60 @@ fn note(running: &[i32], unsure: &[i32], unread: &[i32]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-/// The process that listens on the hub's socket at `path`: `None` when no
-/// hub runs, an error when one may and its process cannot be told.
-fn hub_at(path: &Path) -> Result<Option<i32>, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let to = path.to_path_buf();
-    // A connection to a socket whose queue is full blocks without a limit.
-    thread::spawn(move || {
-        let _ = tx.send(std::os::unix::net::UnixStream::connect(to).map(|hub| peer_pid(&hub)));
-    });
-    match rx.recv_timeout(HUB_WAIT) {
-        Ok(Ok(Some(pid))) if pid_exists(pid as u32) => Ok(Some(pid)),
-        Ok(Ok(_)) => Err("its socket does not name a running process".to_string()),
-        Ok(Err(error))
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            Ok(None)
-        }
-        Ok(Err(error)) => Err(format!("its socket: {error}")),
-        Err(_) => Err("its socket took no connection".to_string()),
-    }
-}
-
-/// The process at the other end of `stream`: for a connection to a socket,
-/// the one that listens on it.
+/// Those of `pids` that listen on a socket named as Fiber names its hub's,
+/// `<FIBER_HOME>/run/hub`, whatever `FIBER_HOME` they were started with.
 #[cfg(target_os = "linux")]
-fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
+fn hubs_among(pids: &[i32]) -> Result<Vec<i32>, String> {
+    let sockets =
+        fs::read_to_string("/proc/net/unix").map_err(|e| format!("/proc/net/unix: {e}"))?;
+    // The fourth field marks a listening socket, the seventh is its inode.
+    let listening: Vec<std::ffi::OsString> = sockets
+        .lines()
+        .filter(|line| line.ends_with("/run/hub"))
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.nth(3)? == "00010000").then_some(())?;
+            Some(format!("socket:[{}]", fields.nth(2)?).into())
+        })
+        .collect();
+    let holds = |pid: &i32| {
+        let fds = fs::read_dir(format!("/proc/{pid}/fd"));
+        fds.into_iter().flatten().flatten().any(|fd| {
+            fs::read_link(fd.path())
+                .is_ok_and(|to| listening.iter().any(|name| name == to.as_os_str()))
+        })
     };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` are valid for the call and `len` is its size.
-    let got = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    (got == 0 && cred.pid > 0).then_some(cred.pid)
+    Ok(pids.iter().copied().filter(holds).collect())
 }
 
-#[cfg(target_os = "macos")]
-fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: `pid` and `len` are valid for the call and `len` is its size.
-    let got = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &mut len,
-        )
-    };
-    (got == 0 && pid > 0).then_some(pid)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn peer_pid(_stream: &std::os::unix::net::UnixStream) -> Option<i32> {
-    None
+/// From `lsof`, where there is no `/proc`.
+#[cfg(not(target_os = "linux"))]
+fn hubs_among(pids: &[i32]) -> Result<Vec<i32>, String> {
+    let list: Vec<String> = pids.iter().map(i32::to_string).collect();
+    // It exits 1 when a process has gone or holds no such socket, so only
+    // its output is read.
+    let out = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-w", "-a", "-U", "-Fpn", "-p", &list.join(",")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("lsof: {error}"))?;
+    let mut hubs = Vec::new();
+    let mut pid = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(number) = line.strip_prefix('p') {
+            pid = number.parse::<i32>().ok();
+        } else if line.starts_with('n') && line.ends_with("/run/hub") {
+            hubs.extend(pid);
+        }
+    }
+    hubs.dedup();
+    Ok(hubs)
 }
 
 /// Whether `pid` certainly began before `hub`. Never known off Linux.
 #[cfg(target_os = "linux")]
-fn began_before(pid: i32, hub: Option<i32>) -> bool {
+fn began_before(pid: i32, hub: i32) -> bool {
     // Field 22 of `/proc/<pid>/stat`, clock ticks since boot; the fields
     // after the command's closing parenthesis begin with the third.
     let ticks = |pid: i32| -> Option<u64> {
@@ -331,12 +321,12 @@ fn began_before(pid: i32, hub: Option<i32>) -> bool {
         rest.split_whitespace().nth(19)?.parse().ok()
     };
     ticks(pid)
-        .zip(hub.and_then(ticks))
+        .zip(ticks(hub))
         .is_some_and(|(pid, hub)| pid < hub)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn began_before(_pid: i32, _hub: Option<i32>) -> bool {
+fn began_before(_pid: i32, _hub: i32) -> bool {
     false
 }
 
@@ -386,7 +376,14 @@ mod tests {
     #[test]
     fn with_no_hub_all_but_the_supervisor_is_killed() {
         let table = [(ME, 1, false), (21, ME, false), (22, 21, false)];
-        let sorted = sort(&table, ME, &found(&[ME, 21], &[21, 22]), None, |_| false);
+        let sorted = sort(
+            &table,
+            ME,
+            &found(&[ME, 21], &[21, 22]),
+            &[],
+            |_| false,
+            |_| false,
+        );
         assert_eq!(sorted.kill, [21, 22]);
         assert!(sorted.unsure.is_empty());
     }
@@ -407,7 +404,7 @@ mod tests {
             (32, 31, false), // a command below
         ];
         let found = found(&[ME, 21], &[21, 22, 23, 24, 30, 32]);
-        let sorted = sort(&table, ME, &found, Some(30), |pid| pid == 22);
+        let sorted = sort(&table, ME, &found, &[30], |pid| pid == 22, |_| false);
         assert_eq!(sorted.kill, [21, 22, 23]);
         assert_eq!(sorted.unsure, [24]);
         let mut spared = sorted.spared;
@@ -421,9 +418,35 @@ mod tests {
     fn a_hub_in_the_supervisors_session_is_spared() {
         let table = [(ME, 1, false), (21, ME, false), (30, ME, false)];
         let found = found(&[ME, 21, 30], &[21, 30]);
-        let sorted = sort(&table, ME, &found, Some(30), |_| false);
+        let sorted = sort(&table, ME, &found, &[30], |_| false, |_| false);
         assert!(sorted.kill.is_empty());
         assert_eq!(sorted.unsure, [21]);
+    }
+
+    /// An orphan working in the job's worktree is the job's, unless a
+    /// session in the hub works there too.
+    #[test]
+    fn an_orphan_in_the_jobs_worktree_is_the_jobs_unless_the_hub_works_there() {
+        let table = [
+            (ME, 1, false),
+            (24, ME, false),
+            (25, ME, false),
+            (30, ME, false),
+            (32, 30, false),
+        ];
+        let found = found(&[ME], &[24, 25, 30, 32]);
+        let sorted = sort(&table, ME, &found, &[30], |_| false, |pid| pid != 25);
+        assert!(sorted.kill.is_empty());
+        let sorted = sort(
+            &table,
+            ME,
+            &found,
+            &[30],
+            |_| false,
+            |pid| pid == 24 || pid == 30,
+        );
+        assert_eq!(sorted.kill, [24]);
+        assert_eq!(sorted.unsure, [25]);
     }
 
     /// A supervisor that itself runs below a hub still ends what it started.
@@ -435,21 +458,23 @@ mod tests {
             (21, ME, false),
             (33, 30, false),
         ];
-        let sorted = sort(&table, ME, &found(&[], &[21]), Some(30), |_| false);
+        let sorted = sort(&table, ME, &found(&[], &[21]), &[30], |_| false, |_| false);
         assert_eq!(sorted.kill, [21]);
         assert!(sorted.unsure.is_empty());
         assert!(!sorted.spared.contains(&ME) && !sorted.spared.contains(&21));
     }
 
     #[test]
-    fn the_hub_is_the_process_that_listens_and_a_dead_socket_is_no_hub() {
+    fn a_hub_is_the_process_that_listens_on_a_run_hub_socket() {
         let dir = crate::testing::TempDir::new("job-end", "hub");
-        let path = dir.path().join("hub");
-        assert_eq!(hub_at(&path), Ok(None));
+        fs::create_dir(dir.path().join("run")).unwrap();
+        let path = dir.path().join("run/hub");
+        let me = [std::process::id() as i32];
+        let other = std::os::unix::net::UnixListener::bind(dir.path().join("other")).unwrap();
+        assert_eq!(hubs_among(&me), Ok(Vec::new()));
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        assert_eq!(hub_at(&path), Ok(Some(std::process::id() as i32)));
-        drop(listener);
-        assert_eq!(hub_at(&path), Ok(None));
+        assert_eq!(hubs_among(&me), Ok(me.to_vec()));
+        drop((listener, other));
     }
 
     /// When the hub cannot be told, nothing is killed and the log says what
@@ -473,7 +498,8 @@ mod tests {
         {
             thread::sleep(Duration::from_millis(10));
         }
-        let left = end_with(dir.path(), false, None, || Err("no answer".into())).unwrap();
+        let no_answer = |_: &[i32]| Err("no answer".into());
+        let left = end_with(dir.path(), false, None, None, no_answer).unwrap();
         let ran = child.try_wait().unwrap().is_none();
         let _ = child.kill();
         let _ = child.wait();
