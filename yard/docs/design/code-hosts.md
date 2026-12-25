@@ -29,18 +29,18 @@ One rule decides most of what follows: **the host reports facts, and yard judges
 
 ### The merge
 
-Yard's guarantee is that nothing merges past a lost claim or a moved head. It can be stated without GitHub's words, as two things the host must do and three things yard does.
+Yard's guarantee has two halves, and neither needs GitHub's words: **only the head yard judged can merge, and yard sends no merge once it has lost its claim.** It does not promise that a merge sent while the claim held also finishes while it holds ("An answer that never comes", below). It takes two things the host must do and three things yard does.
 
 The host must:
 
-1. **Merge only the named head.** The merge request carries the commit yard judged. In that same request the host compares it with the PR's head and refuses when they differ. A read followed by a merge is not enough: a push can land between them.
-2. **Merge now or not at all.** The request answers after the merge is done or refused. A host that accepts a merge and does it later, from a queue or once checks pass, breaks the guarantee: the claim can be lost in between. An adapter never sends such a request, and a repo set up so that every merge is queued is refused, as auto-merge is today (`merges_itself`, section 2).
+1. **Merge only the named head.** The merge request carries the commit yard judged. The host compares it with the PR's head as part of the merge itself, and refuses when they differ. A read followed by a merge is not enough: a push can land between them.
+2. **Never put a merge off.** The host answers once it has merged or refused. A host that accepts a merge and does it later, from a queue or once checks pass, leaves it standing long after the claim is lost and the rules it was judged under have changed. An adapter never sends such a request, and a repo set up so that every merge is queued is refused, as auto-merge is today (section 4, "Merges that are not yard's").
 
 Yard:
 
-1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge. The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not. That limit is a fixed number of seconds the adapter enforces, so no request can outlive the claim.
+1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge. The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not. That limit is a fixed number of seconds the adapter enforces, so yard has stopped waiting before the lease ends. It bounds yard's wait and not the host's work.
 2. Reads the PR, its checks and main again just before the call, and applies the review, red-main and hold rules. None of these involves the host.
-3. Reads the PR back when the answer is lost: open means it did not merge, merged gives the commit, closed is a person's act. The read takes a time bound. An outcome still unknown after 10 minutes parks the ticket, as today.
+3. Reads the PR back when the answer is lost: merged gives the commit, closed is a person's act, and open means it has not merged when read. The read takes a time bound. An outcome still unknown after 10 minutes parks the ticket, as today.
 
 A refused merge answers one of these, in place of today's status codes and matched text:
 
@@ -52,7 +52,15 @@ A refused merge answers one of these, in place of today's status codes and match
 | `ClaimLost` | The watch refused; nothing was sent | Stops, as today |
 | `Unknown` | The request was sent and no answer came | Reads back |
 
-GitLab and Forgejo both take the expected head with the merge and refuse a different one (section 6), so the guarantee holds on all three.
+GitLab and Forgejo both take the expected head with the merge and refuse a different one (section 6), so yard can ask the same of all three.
+
+#### An answer that never comes
+
+A host that has received a merge request may still carry it out after yard stopped waiting, and after the claim ran out. No time limit on yard's side can stop that, and the merge operations of the three hosts (section 6) take no deadline and nothing that cancels a sent request. Reading the PR as open does not prove the request is dead. Yard is safe against a late merge, and does not claim to prevent one:
+
+- It can only merge the head yard judged, under rules that passed while the claim was held. A push to the branch since then makes the host refuse it, so no later work is merged or left behind by it.
+- Every pass reads the PR before any step, so whoever holds the ticket next finds the merge and records it. A second merge request for a merged PR is refused.
+- A hold, a blocker or a red main that appears after the request was sent does not stop it. This is so for any request already on its way.
 
 The base is not compared by any of the three hosts. Yard reads it before the call, and main's own CI catches what slips through, as today.
 
@@ -63,7 +71,15 @@ One flat "check run" does not cover what yard reads. Two levels do:
 - **Checks**, per commit: a name, a state, and the run it came from when there is one. The CI wait, the merge step and `required_checks` read only these. An outside service that posts a status has a check and no run.
 - **Runs with their jobs**: an id, an attempt, what triggered it, its outcome and times; and each job's name, outcome and seconds. The rerun step, the flake handling, `ci_verdict`, the release hold and the cancelling of runs for a red main's fix read these.
 
-The flake handling needs one thing a flat check cannot give: the same job's result **before and after** a rerun. So a run carries an attempt with this contract: *the attempt goes up whenever any job of the run runs again, and the jobs and logs of an earlier attempt read the same afterwards.* GitHub gives this directly. Forgejo numbers attempts per job, and the adapter takes the highest as the run's. GitLab numbers nothing, and its adapter counts the jobs a retry replaced (section 6).
+The flake handling needs one thing a flat check cannot give: the same job **before and after** a rerun. So a run carries an attempt, a number for the state its jobs are in, with this contract:
+
+- A run of which nothing has run again is at attempt 1.
+- The attempt goes up whenever any job of the run runs again, by one or by more. A run's id and attempt therefore name one state of its jobs.
+- Yard reads two states only: the newest, and each job's first try. No host owes the states in between.
+- An adapter never answers jobs under an attempt they did not come from. When the run has moved on and the host cannot read the attempt asked for, the read fails, and yard reads the runs again.
+- A first try's log reads the same after a rerun. Its result may be unknown (section 4).
+
+GitHub gives the attempt directly. Forgejo numbers tries per job, so its adapter answers one plus every job's tries after its first: with jobs A and B, rerunning A gives attempt 2 and then rerunning B gives 3. The highest of the jobs' numbers would stay at 2. GitLab numbers nothing, and its adapter answers one plus the jobs a retry replaced (section 6).
 
 ## 2. The operations
 
@@ -98,7 +114,7 @@ The new trait is `CodeHost`, in `yard/src/ports/code_host/mod.rs`. Four rules sh
 |---|---|
 | `base_head(repo)` | The base's newest commit |
 | `commits_on_base(repo, range)` | The newest `n`, or those after a commit; `None` when that commit is not on base |
-| `merges_itself(repo)` | Whether a PR can merge with yard's merge step not involved, and through what |
+| `merges_itself(repo)` | Whether the host can merge later without yard: `No`, `OnItsOwn { through }` or `ArmedByAPerson { who }` (section 4) |
 
 **Checks and runs**
 
@@ -107,10 +123,10 @@ The new trait is `CodeHost`, in `yard/src/ports/code_host/mod.rs`. Four rules sh
 | `checks(repo, reference)` | Every check on a commit or branch. An empty list is an ordinary answer |
 | `post_verdict(repo, commit, verdict, state, description)` | Posts yard's own check: `yard/review` or `yard/ci` |
 | `runs(repo, filter)` | The runs of a commit; of a named pipeline on a branch; unfinished; or finished on base since a time |
-| `jobs(repo, run)` | A run's jobs, at one attempt |
-| `rerun(repo, run, what)` | *Optional.* Runs the failed jobs, or the whole run, again. Answers the run that will carry it, or `NotYet` or `Refused { why }` |
+| `jobs(repo, run, which)` | A run's jobs: the newest try of each at the attempt named, or the first try of each |
+| `rerun(repo, run, what)` | *Optional.* Runs the failed jobs, or the whole run, again. Answers the run that will carry it, or `NotYet` or `Refused { why }`. The attempt it answers is above the one asked of, and no higher than the run shows once the host has taken the rerun |
 | `cancel(repo, run)` | *Optional.* Stops a run. Answers `Cancelled` with the attempt it stopped, or `Unconfirmed` |
-| `job_log(repo, run, job)` | *Optional.* One job's log at one attempt, as text; `None` once the host has dropped it |
+| `job_log(repo, run, job)` | *Optional.* The log of the try `jobs` answered, as text; `None` once the host has dropped it |
 | `job_artifact(repo, run, job, name)` | *Optional.* The files a job uploaded under a name; `None` when there are none |
 
 **Comments and issues**
@@ -160,7 +176,7 @@ Three more come from code that stands beside the trait today:
 | `close_issue` | Merge | `edit_issue`, state closed with its reason |
 | `close_pr` | Keep | `close_pr` |
 | `rerun_failed` | Merge | Yard's rule over `runs`, `jobs` and `job_log`, then `rerun` |
-| `past_reruns` | Merge | Yard's rule over `runs` and `job_log` |
+| `past_reruns` | Merge | Yard's rule over `runs`, `jobs` and `job_log` |
 | `failed_runs` | Merge | Yard's rule over `runs` |
 | `rerun_failed_jobs` | Merge | `rerun`, failed jobs |
 | `failed_logs` | Optional | `job_log`; yard's rule picks the failed jobs to read |
@@ -184,7 +200,7 @@ Three more come from code that stands beside the trait today:
 | `base_failed` | Merge | Yard's rule, as `base_ci` |
 | `merged_pr` | Keep | `merged_pr` |
 | `base_head` | Keep | `base_head` |
-| `allows_auto_merge` | Keep | `merges_itself`, which asks the wider question |
+| `allows_auto_merge` | Keep | `merges_itself`, which answers for any host |
 | `pending_runs` | Keep | `checks`; yard keeps the pending ones |
 | `workflow_runs` | Merge | `runs`, a named pipeline on a branch |
 | `active_runs` | Merge | `runs`, unfinished; yard works out each pipeline's median time |
@@ -214,7 +230,7 @@ Reading main keeps its rule: main is red only once every push run on that commit
 | `WorkflowRun` | `Run` | The release hold sorts by `created_at` and id, matches `branch` and what triggered it, asks whether it finished and how, and links to `url` |
 | `CommitRun` | `Run` | `ci_verdict` matches the pipeline's name, takes only push runs, and asks whether each finished and how |
 | `ActiveRun` | `Run`, and yard's own median | Cancelling reads the run, its `branch`, when it started, and its pipeline's median time |
-| `RunJob` | `Job { id, name, outcome, seconds }` | The name, matched whole or by prefix; the outcome; the seconds, for runner time |
+| `RunJob` | `Job { id, name, try_no, outcome, seconds }` | The name, matched whole or by prefix; the outcome; the seconds, for runner time. `try_no` is the host's number for this try: yard passes it back to `job_log` and reads nothing from it |
 | `Check` | Unchanged but for `outcome` | Name, state, the run it came from, whether it is still queued, its platform |
 | `FailedLog` | Unchanged; built by yard | Run, pipeline, job and text |
 
@@ -235,6 +251,7 @@ pub struct Run {
 
 pub enum Outcome {
     Passed, Failed, TimedOut, DidNotStart, Cancelled, Skipped,
+    Unknown,                             // a first try whose result the host does not keep
     Other(String),                       // the host's own word
 }
 ```
@@ -245,6 +262,8 @@ pub enum Outcome {
 |---|---|---|
 | The release hold | `Failed`, `TimedOut`, `DidNotStart` | `Cancelled`, `Skipped`, `Other` |
 | `ci_verdict` | All but `Passed` and `Skipped` | `Cancelled`: undecided |
+
+Both readers take newest tries only, so neither meets `Unknown`.
 
 `trigger_word` is there because `release_hold.events` holds the host's own words in a repo's settings. Those settings keep working unchanged.
 
@@ -267,12 +286,23 @@ Reading test names out of a log (`failed_tests`, `TestPatterns` and the rest) ha
 | Issues | The issue sync does not run for the repo, `yard import` and `yard export` refuse it, and a ticket has no issue link. Tickets live in yard's store, so nothing else changes. A PR's comments are not issues: they are required |
 | A merge block: a rule on the host that stops others from merging without `yard/review` | Yard's own merges are as safe as before, since its guard is its merge step. What is lost is the fence against a person or another tool merging by hand. `yard doctor` warns, and that host's install guide says so |
 | A rerun of only the failed jobs | Yard reruns the whole run. It costs more runner time and decides the same way |
+| The result of a job's earlier try | For a job that ran again, yard reads its first try's log and takes only the tests the log names. It does not name the job itself (`job:<workflow>/<job>`), since that try may have passed, so a log that names none sights no flake. A rerun yard asks of a run of which nothing has run again loses nothing: yard reads the failed jobs before it asks, while their first try is the newest |
 | Any rerun | Yard goes straight to its CI fix round, as with `rerun_failed_checks = false`. A flaky test is then found only by the local check |
 | Cancelling a run | A red main's fix waits for a runner like any other. `fix_cancel_after_secs` has no effect |
 | Log download | The failure is known by its job's name only. The CI fix round's brief names the failed jobs and links to them, and no flake is recorded from CI |
 | Files a job uploads | `ci_verdict` needs them, so a repo that sets it is refused at config load |
 | Short-lived tokens for one repo | The adapter takes configured tokens, one of them read-only. Without a read-only one the config is refused: a review lane must not hold a token that can push |
 | CI | That is a fact about a repo and not the host: below |
+
+### Merges that are not yard's
+
+Two things keep a merge yard did not make off base, and they are answered apart. The merge block above stops another account from merging at all, and lacking one only warns. `merges_itself` asks about merges put off until later:
+
+| Answer | When | Yard then |
+|---|---|---|
+| `OnItsOwn { through }` | A setting of the repo lets the host merge or queue a merge later: GitHub's auto-merge is allowed, or GitLab's merge trains are on | Refuses: `yard doctor` fails and `yard review trust-on` is refused, as for auto-merge today. The repo can turn the setting off and keep people's merges |
+| `ArmedByAPerson { who }` | No such setting is on, but an account besides yard's may merge into base, and the host always lets such an account set its merge to run once checks pass (GitLab, Forgejo) | `yard doctor` warns, and nothing is refused. It is a person's merge, as a merge by hand is (identities.md, "The fence around `trust-on`"). Letting only yard's account merge into base ends the warning |
+| `No` | Neither. GitHub with auto-merge off answers this, whoever may merge by hand | Nothing |
 
 ### A repo with no CI
 
@@ -370,12 +400,12 @@ Each kept operation against the public API documentation of GitLab and Forgejo. 
 | `merged_pr` | [merge requests of a commit](https://docs.gitlab.com/api/commits/#list-merge-requests-associated-with-a-commit) | [pull request of a commit](https://codeberg.org/api/swagger#/repository/repoGetCommitPullRequest) |
 | `base_head` | [branch](https://docs.gitlab.com/api/branches/#retrieve-a-repository-branch) | [branch](https://codeberg.org/api/swagger#/repository/repoGetBranch) |
 | `commits_on_base` | [list](https://docs.gitlab.com/api/commits/#list-repository-commits); after a commit, [compare](https://docs.gitlab.com/api/repositories/#compare-branches-tags-or-commits) | [list](https://codeberg.org/api/swagger#/repository/repoGetAllCommits); after a commit, [compare](https://codeberg.org/api/swagger#/repository/repoCompareDiff) |
-| `merges_itself` | No equivalent to one switch. Read from [protected branches](https://docs.gitlab.com/api/protected_branches/#list-protected-branches) (who may merge) and [the project](https://docs.gitlab.com/api/projects/#retrieve-a-project) (`merge_trains_enabled`) | No equivalent to one switch. Read from [branch protection](https://codeberg.org/api/swagger#/repository/repoListBranchProtection) (who may merge) |
+| `merges_itself` | `OnItsOwn` from [the project](https://docs.gitlab.com/api/projects/#retrieve-a-project) (`merge_trains_enabled`). A switch against a person's auto-merge: no equivalent, so `ArmedByAPerson` from [protected branches](https://docs.gitlab.com/api/protected_branches/#list-protected-branches) (who may merge) | A switch against a person's scheduled merge: no equivalent, so `ArmedByAPerson` from [branch protection](https://codeberg.org/api/swagger#/repository/repoListBranchProtection) (who may merge), and never `OnItsOwn` |
 | `checks` | [statuses of a commit](https://docs.gitlab.com/api/commits/#list-commit-statuses) | [combined status](https://codeberg.org/api/swagger#/repository/repoGetCombinedStatusByRef); runs waiting to start by [list runs](https://codeberg.org/api/swagger#/repository/ListActionRuns) |
 | `post_verdict` | [set a status](https://docs.gitlab.com/api/commits/#set-commit-pipeline-status) | [create a status](https://codeberg.org/api/swagger#/repository/repoCreateStatus) |
 | `runs` | [list pipelines](https://docs.gitlab.com/api/pipelines/#list-project-pipelines) by commit, ref, name, status or time | [list runs](https://codeberg.org/api/swagger#/repository/ListActionRuns) by commit, ref, workflow or status; by time, yard's adapter filters |
-| `jobs` | [jobs of a pipeline](https://docs.gitlab.com/api/jobs/#list-all-jobs-by-pipeline); `include_retried` gives the earlier attempts. The attempt number: no equivalent, counted from the replaced jobs | [jobs of a run](https://codeberg.org/api/swagger#/repository/ListActionRunJobs), each with its attempt |
-| `rerun` | [retry failed jobs](https://docs.gitlab.com/api/pipelines/#retry-jobs-in-a-pipeline); the whole of a finished run is [a new pipeline](https://docs.gitlab.com/api/pipelines/#create-a-new-pipeline) | [whole run](https://codeberg.org/api/swagger#/repository/RerunActionRun). Failed jobs in one call: no equivalent; [one job](https://codeberg.org/api/swagger#/repository/repoRerunActionJob) each |
+| `jobs` | [jobs of a pipeline](https://docs.gitlab.com/api/jobs/#list-all-jobs-by-pipeline); `include_retried` gives the earlier tries and their results. The attempt number: no equivalent, counted from the replaced jobs | [jobs of a run](https://codeberg.org/api/swagger#/repository/ListActionRunJobs), each with its own try number. A run's attempt number: no equivalent, counted from those. The result of an earlier try: no equivalent |
+| `rerun` | [retry failed jobs](https://docs.gitlab.com/api/pipelines/#retry-jobs-in-a-pipeline); the whole of a finished run is [a new pipeline](https://docs.gitlab.com/api/pipelines/#create-a-new-pipeline) | [whole run](https://codeberg.org/api/swagger#/repository/RerunActionRun). Failed jobs in one call: no equivalent, so the whole run is rerun. A call [for each job](https://codeberg.org/api/swagger#/repository/repoRerunActionJob) could stop half way, leaving a run past its recorded attempt with failed jobs never rerun |
 | `cancel` | [cancel](https://docs.gitlab.com/api/pipelines/#cancel-all-jobs-for-a-pipeline), which answers yes whatever the state | [cancel](https://codeberg.org/api/swagger#/repository/CancelActionRun), which answers yes whatever the state |
 | `job_log` | [log](https://docs.gitlab.com/api/jobs/#retrieve-a-log-file-for-a-job) | [logs](https://codeberg.org/api/swagger#/repository/repoGetActionJobLogs), by attempt |
 | `job_artifact` | [files of a job](https://docs.gitlab.com/api/job_artifacts/#download-job-artifacts-by-job-id). By name: no equivalent | [list by name](https://codeberg.org/api/swagger#/repository/ListActionRunArtifacts), then [download](https://codeberg.org/api/swagger#/repository/DownloadActionArtifact) |
@@ -398,9 +428,9 @@ The merge block that section 4 calls optional: GitLab has [protected branches](h
 | Row | Only fitted GitHub | Now |
 |---|---|---|
 | `merge_pr` | A host merges at once | Stated as a requirement. With merge trains on, GitLab puts the merge in a queue, so such a repo is refused through `merges_itself` |
-| `merges_itself` | One switch on the repo | "Can a PR merge without yard's merge step?" GitLab and Forgejo have no such switch: there the answer is yes unless only yard's account may merge into base |
-| `jobs`, `job_log` | A run has an attempt number | A contract on the attempt (section 1), which the adapter may work out |
-| `rerun` | One call reruns the failed jobs of a run, in place | It answers the run that will carry the rerun. GitLab reruns a whole finished pipeline as a new one; Forgejo reruns failed jobs one call each |
+| `merges_itself` | One switch on the repo forbids merging later | Three answers (section 4). GitLab and Forgejo cannot forbid a person's scheduled merge, so that warns and only a setting that can be turned off is refused |
+| `jobs`, `job_log` | A run has an attempt number, and every earlier attempt reads back whole | A contract on the attempt (section 1), which the adapter may work out. Only the first and newest tries are read, and a first try's result may be unknown |
+| `rerun` | One call reruns the failed jobs of a run, in place | It answers the run that will carry the rerun. GitLab reruns a whole finished pipeline as a new one; Forgejo has no one call for the failed jobs, so it reruns the whole run |
 | `cancel` | An answer means it stopped | `Unconfirmed` is an answer. Both hosts say yes whatever the run's state |
 | `job_artifact` | An artifact belongs to a run | It names the job as well: GitLab keeps files by job. `ci_test_jobs` already gives both names |
 | `comments`, `write_comment` | A PR and an issue share one number | A thread says which it is. On GitLab, PR 7 and issue 7 are different things |
@@ -599,7 +629,9 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 - OPEN: whether a repo with `no_ci` may be the `[tools]` repo that yard deploys itself from. Picking a commit to deploy needs a finished pipeline on it. Until that is decided, the two together should be refused.
 - OPEN: how a bug in a `no_ci` repo proves its fix. Today a diagnosis names the CI job that would have caught it. The per-repo test policy decides this.
 - UNVERIFIED: that a GitLab status posted by yard (`post_verdict`) shows as a pipeline of its own. If it does, that adapter must leave such pipelines out of `runs`, or yard would wait on itself.
+- UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request. A late merge is harmless only if so (section 1).
 - UNVERIFIED: that GitLab's count of replaced jobs gives a steady attempt number when two retries overlap.
+- UNVERIFIED: that Forgejo raises a job's try number as soon as it takes a rerun, not only when a runner picks the job up, and that a rerun adds and removes no jobs. Its adapter's attempt number needs both.
 
 ## Where this shows elsewhere
 
