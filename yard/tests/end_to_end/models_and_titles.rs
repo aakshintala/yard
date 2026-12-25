@@ -1018,13 +1018,16 @@ fn a_deep_path_in_a_diagnosis_does_not_raise_the_build() {
     };
     conductor.repo_mut().deep_paths = vec!["yard/src/store".to_string()];
     drive_with(&world, &conductor, ticket);
+    let jobs = world.store.jobs(ticket).unwrap();
+    let build = jobs.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let raised = events.iter().position(|e| e.name == "tier.raised");
+    let picked = events
+        .iter()
+        .position(|e| e.name == "job.model_picked" && e.payload["job"] == build.id.0);
     assert!(
-        world
-            .store
-            .events(ticket)
-            .unwrap()
-            .iter()
-            .any(|e| e.name == "tier.raised")
+        raised.unwrap() < picked.unwrap(),
+        "raised at {raised:?}, build picked at {picked:?}"
     );
     assert_eq!(
         model_of(&world, ticket, JobKind::Build).as_deref(),
