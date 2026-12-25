@@ -145,8 +145,8 @@ fn instances_sharing_a_cache_make_one_token() {
     let second = harness(&stub, "cache-2");
     let cache = TokenCache::default();
     let (one, two) = (
-        first.github.with_cache(cache.clone()),
-        second.github.with_cache(cache),
+        first.code_host.with_cache(cache.clone()),
+        second.code_host.with_cache(cache),
     );
 
     one.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -262,7 +262,7 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
         Vec::new(),
     );
     let github = crate::ports::github::redact::Redacting {
-        code_host: &h.github,
+        code_host: &h.code_host,
         redactor: &redactor,
     };
     // The first call makes the token; the second carries it in its text.
