@@ -81,6 +81,19 @@ impl Store {
         why: &str,
         check: impl FnOnce(&[SettingRow]) -> Result<(), String>,
     ) -> Result<SettingEvent, StoreError> {
+        self.set_setting_with_chief(key, value, by, why, None, check)
+    }
+
+    /// As `set_setting`, also protecting values set by the configured chief.
+    pub fn set_setting_with_chief(
+        &self,
+        key: &str,
+        value: Option<&str>,
+        by: &str,
+        why: &str,
+        chief: Option<&str>,
+        check: impl FnOnce(&[SettingRow]) -> Result<(), String>,
+    ) -> Result<SettingEvent, StoreError> {
         self.joined(|| {
             let mut rows = self.settings()?;
             let before = rows.iter().position(|row| row.key == key);
@@ -100,7 +113,9 @@ impl Store {
                         .is_some_and(|rest| rest.starts_with('.'))
             };
             if !holds(by)
-                && let Some(locked) = rows.iter().find(|row| holds(&row.by) && overlaps(&row.key))
+                && let Some(locked) = rows.iter().find(|row| {
+                    (holds(&row.by) || chief == Some(row.by.as_str())) && overlaps(&row.key)
+                })
             {
                 let when = super::cards::when_words(locked.at, self.now());
                 return Err(StoreError::SettingRefused(match locked.key == key {
