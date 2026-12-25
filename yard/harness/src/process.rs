@@ -12,6 +12,7 @@ use crate::{Clock, Driver, Ended, Event, Handle, Outcome, Spec};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -187,6 +188,7 @@ pub(crate) fn watch(
     on: &mut dyn FnMut(&Event),
 ) -> Watched {
     let pid = child.id() as libc::pid_t;
+    handle.harness.store(child.id(), Ordering::SeqCst);
     let close_stdin = || {
         if let Some(stdin) = stdin {
             stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -325,6 +327,7 @@ pub(crate) fn watch(
         on(&ev);
     }
     let status = child.wait().ok();
+    handle.harness.store(0, Ordering::SeqCst);
     let clean = status.is_some_and(|s| s.success());
     let code = status.and_then(|s| s.code());
     let stderr = {
