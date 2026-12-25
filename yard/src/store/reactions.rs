@@ -7,8 +7,11 @@
 //! [`WINDOW_MS`] on that post; yardd's tick ([`Store::send_reactions`])
 //! sends the author one item for it once the window has passed, if any of
 //! the reactions made in it is still there. The item is a `report` from
-//! `yardd` to the author that replies to the post, outside every topic, and
-//! wakes the author as a post addressed to it would. A reaction to the
+//! `yardd` to the author that replies to the post, outside every topic. It
+//! wakes the author only when the post still waits for an answer as the item
+//! is sent: an open question, or a decision to be ratified or confirmed.
+//! Otherwise it starts nothing, and the author's next brief lists it
+//! (roles.md section 3, "For your information"; t-1794). A reaction to the
 //! owner's post sends nothing: it marks the thread unread instead (see the
 //! console's thread reads).
 //!
@@ -25,7 +28,9 @@ use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::commitments::YARDD;
-use super::{OWNER, Post, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
+use super::{
+    DecisionStanding, OWNER, Post, PostKind, Store, StoreError, Subject, SubjectKind, Wake,
+};
 
 /// How long after the first reaction to a post its author's item is sent.
 pub const WINDOW_MS: i64 = 5_000;
@@ -233,7 +238,10 @@ impl Store {
     /// Close the window of `post_id`, opened at `opened_at`, and send its
     /// item: the reactions made from the opening up to, not including, the
     /// deadline, by anyone but the author, that are still there. A post
-    /// whose author is no longer a configured role gets none.
+    /// whose author is no longer a configured role gets none. The item wakes
+    /// the author only when [`Store::awaits_answer`] holds for the post now;
+    /// any other is left to its next brief, and is not offered to its
+    /// `wake_on` or its commitments (D-1794-1).
     fn deliver_window(&self, post_id: i64, opened_at: i64) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         self.conn
@@ -284,23 +292,27 @@ impl Store {
                     revision: 1,
                     edited: false,
                 })?;
-                self.fire_on_post(&sent)?;
-                // A role with no daily budget is started only by the owner
-                // (roles.md section 3): here, by the owner's reaction.
-                let owner_reacted = reactors.iter().any(|(name, _)| name == OWNER);
-                let startable = self.routing.activating.contains_key(&post.sender)
-                    && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
-                if startable {
-                    // The wake a `wake_on` match of this report queues, so
-                    // a role with `post:post` has one activation, not two;
-                    // it settles on a clean exit with no reply, as nothing
-                    // replies to a reaction.
-                    let wake = Subject {
-                        kind: SubjectKind::Due,
-                        id: Some(sent.id),
-                        wake: Some(Wake::Post),
-                    };
-                    self.queue_activation(&post.sender, wake, sent.ticket, false, YARDD)?;
+                if self.awaits_answer(&post)? {
+                    self.fire_on_post(&sent)?;
+                    // A role with no daily budget is started only by the owner
+                    // (roles.md section 3): here, by the owner's reaction.
+                    let owner_reacted = reactors.iter().any(|(name, _)| name == OWNER);
+                    let startable = self.routing.activating.contains_key(&post.sender)
+                        && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
+                    if startable {
+                        // The wake a `wake_on` match of this report queues, so
+                        // a role with `post:post` has one activation, not two;
+                        // it settles on a clean exit with no reply, as nothing
+                        // replies to a reaction.
+                        let wake = Subject {
+                            kind: SubjectKind::Due,
+                            id: Some(sent.id),
+                            wake: Some(Wake::Post),
+                        };
+                        self.queue_activation(&post.sender, wake, sent.ticket, false, YARDD)?;
+                    }
+                } else {
+                    self.record_fyi_unstarted(sent.id, &post.sender)?;
                 }
                 item = Some(sent);
             }
@@ -309,6 +321,22 @@ impl Store {
             tx.commit()?;
         }
         Ok(item)
+    }
+
+    /// Whether `post` still waits for an answer, so a reaction to it is one
+    /// its author acts on: a question with no answer in an open thread, a
+    /// major decision not yet ratified, objected to or replaced, or the post
+    /// that opened the topic of an owner answer the owner has still to
+    /// confirm (D-1794-1). A plain post asks nothing, whatever it says.
+    fn awaits_answer(&self, post: &Post) -> Result<bool, StoreError> {
+        Ok(match post.kind {
+            PostKind::Question => self.topic(post.id)?.awaits_answer(post),
+            PostKind::Decision => {
+                matches!(self.decision_standing(post)?, DecisionStanding::Awaiting(_))
+            }
+            PostKind::Post => self.opens_pending_answer(post)?,
+            _ => false,
+        })
     }
 }
 

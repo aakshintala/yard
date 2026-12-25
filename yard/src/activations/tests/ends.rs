@@ -20,7 +20,7 @@ fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
 
 impl Harness {
     /// The role's alert to surveyor on `ticket`: a post in no thread.
-    fn alert_on(&self, ticket: TicketId) -> i64 {
+    pub(super) fn alert_on(&self, ticket: TicketId) -> i64 {
         let alert = NewPost {
             sender: ROLE.to_string(),
             addressee: Some("surveyor".to_string()),

@@ -980,6 +980,8 @@ impl Store {
     /// it carries the activation's ticket, or no ticket. A post to `all`
     /// counts only when it carries the activation's ticket and another name
     /// was a recipient when it was written (t-1156): it was put to that name.
+    /// The item for a reaction that starts nothing is no arrival: it is left
+    /// to the role's next brief (D-1794-1).
     fn awaits_its_writes(&self, row: &Activation) -> Result<bool, StoreError> {
         let ticket = row.ticket.map(|ticket| ticket.0);
         let (last, last_post): (Option<i64>, Option<i64>) = self.conn.query_row(
@@ -1005,6 +1007,9 @@ impl Store {
         let arrived: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts p
                             WHERE (p.at > ?2 OR (p.at = ?2 AND p.kind <> 'park' AND p.id > ?3)) AND p.sender <> ?1 AND p.kind <> 'closed'
+                              AND NOT (p.sender = 'yardd'
+                                       AND EXISTS (SELECT 1 FROM fyi_unstarted u
+                                                   WHERE u.post = p.id AND u.role = ?1))
                               AND (p.addressee = ?1
                                    OR EXISTS (SELECT 1 FROM post_recipients r
                                               WHERE r.post = p.id AND r.name = ?1)))",

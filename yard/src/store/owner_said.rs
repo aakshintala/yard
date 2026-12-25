@@ -72,6 +72,11 @@ fn for_another(terms: &super::Terms<'_>, recorder: &str) -> bool {
     terms.for_roles.iter().any(|role| role != recorder)
 }
 
+/// The owner's words as the post that opens a record's topic holds them.
+fn quoted(text: &str) -> String {
+    format!("The owner said: \"{text}\"")
+}
+
 /// What the board says of a recorder-only record: not the owner's words,
 /// which every role would read there.
 fn wordless(recorder: &str) -> String {
@@ -339,7 +344,7 @@ impl Store {
                     terms.keep_list.is_some() && !for_another(terms, said.recorded_by);
                 let body = match recorder_only {
                     true => wordless(said.recorded_by),
-                    false => format!("The owner said: \"{}\"", said.text),
+                    false => quoted(said.text),
                 };
                 let root = self.new_post_headed(
                     &NewPost {
@@ -898,6 +903,21 @@ impl Store {
             }
         }
         Ok(pending)
+    }
+
+    /// Whether `post` opened the topic of an owner answer that is
+    /// `pending`: its recorder wrote it to hold the owner's words. Any other
+    /// post of the topic, or of one an answer was recorded on later, is not.
+    pub(in crate::store) fn opens_pending_answer(&self, post: &Post) -> Result<bool, StoreError> {
+        if post.topic.is_some() || post.sender != post.addressee {
+            return Ok(false);
+        }
+        Ok(self.pending_answers()?.iter().any(|answer| {
+            let decision = &answer.decision;
+            decision.topic == Some(post.id)
+                && decision.recorded_by.as_ref() == Some(&post.sender)
+                && post.body.ends_with(&self.redacted(&quoted(&decision.text)))
+        }))
     }
 
     /// The console's "Answers recorded for you": every owner answer

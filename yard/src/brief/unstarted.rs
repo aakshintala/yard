@@ -41,17 +41,24 @@ pub(super) fn part(
     let entries: Vec<String> = posts
         .iter()
         .map(|post| {
+            // A reaction's item is in no thread: name the one of the post
+            // it is about.
+            let thread = match (post.topic, post.reply_to) {
+                (Some(root), _) => root,
+                (None, Some(about)) => store.post(about)?.topic.unwrap_or(about),
+                (None, None) => post.id,
+            };
             let body = post.brief_body();
             let headline = body.trim().lines().next().unwrap_or("");
-            format!(
+            Ok(format!(
                 "- P-{} in thread P-{} from {}: {}\n",
                 post.id,
-                post.topic.unwrap_or(post.id),
+                thread,
                 post.sender,
                 crate::cli::escape(&first_bytes(headline, LINE_TEXT_MAX))
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, BriefError>>()?;
     let room = UNSTARTED_MAX.min(role.headlines_max_bytes * 2 / 3);
     let left_out = |n: usize| {
         // Newest first: the ones left out are the oldest, at the end.

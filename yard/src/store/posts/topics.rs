@@ -1064,10 +1064,9 @@ fn not_dismissable(id: i64) -> StoreError {
 /// question that is a reply inside another thread (an older shape) never
 /// makes that thread withdrawable.
 fn question_waiting(topic: &Topic) -> bool {
-    topic.open
-        && topic.root.kind == PostKind::Question
+    topic.root.kind == PostKind::Question
         && topic.root.addressee == OWNER
-        && !topic.is_answered(&topic.root)
+        && topic.awaits_answer(&topic.root)
 }
 
 /// `by` as a thread's event names it: "The owner", or the role's name

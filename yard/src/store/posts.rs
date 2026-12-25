@@ -368,6 +368,12 @@ impl Topic {
         })
     }
 
+    /// Whether `question`, the root or one inside the topic, still waits
+    /// for its answer: it has none, and the thread is open.
+    pub fn awaits_answer(&self, question: &Post) -> bool {
+        self.open && !self.is_answered(question)
+    }
+
     /// Whether `name` is subscribed to the thread.
     pub fn is_subscribed(&self, name: &str) -> bool {
         self.subscribers.iter().any(|subscriber| subscriber == name)
@@ -436,7 +442,7 @@ impl Topic {
         self.said().find(|post| {
             post.addressee == name
                 && match post.kind {
-                    PostKind::Question => !self.is_answered(post),
+                    PostKind::Question => self.awaits_answer(post),
                     PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
                     _ => false,
                 }

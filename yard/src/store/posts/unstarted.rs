@@ -1,9 +1,9 @@
 //! `--fyi` and the posts that reached a role without starting it
 //! (roles.md section 3, t-1464, t-1465): the names it takes, and each post
 //! that `--fyi` or the rule for a role's thread post kept from starting a
-//! role, recorded as the post is written and listed until a run of the role
-//! has been shown it. What was shown is the sessions' own `shown_seq`
-//! (section 10).
+//! role, and each reaction's item that starts nothing (t-1794), recorded as
+//! the post is written and listed until a run of the role has been shown it.
+//! What was shown is the sessions' own `shown_seq` (section 10).
 //!
 //! Edit it for: who `--fyi` may name, what counts as a post that reached a role without starting
 //! it, which of those a brief still has to list, and when a role's reply that names nobody
@@ -84,9 +84,9 @@ impl Store {
         )))
     }
 
-    /// `post` did not start `role`: its `--fyi` names it, or the post does not
-    /// concern it. For the
-    /// caller's transaction.
+    /// `post` did not start `role`: its `--fyi` names it, the post does not
+    /// concern it, or it is the item for a reaction to a post of the role
+    /// that waits for no answer. For the caller's transaction.
     pub(in crate::store) fn record_fyi_unstarted(
         &self,
         post: i64,

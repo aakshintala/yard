@@ -30,6 +30,32 @@ fn thread(store: &Store) -> Post {
     store.new_post_headed(&new, &[], "Merge is safe").unwrap()
 }
 
+/// An open question of surveyor's to the owner.
+fn question(store: &Store) -> Post {
+    let new = NewPost {
+        kind: PostKind::Question,
+        ..note("surveyor", OWNER, "Merge it now?")
+    };
+    store.new_post_headed(&new, &[], "Merge it now").unwrap()
+}
+
+/// A decision of surveyor's to flywheel, `major` or not.
+fn decision(store: &Store, major: bool) -> Post {
+    let subject = crate::store::testing::ticket(store, "subject", &[]).id;
+    let new = NewPost {
+        kind: PostKind::Decision,
+        ticket: Some(subject),
+        ..note("surveyor", "flywheel", "Rule.")
+    };
+    let reach = crate::store::NewReach {
+        major,
+        ..Default::default()
+    };
+    store
+        .new_post_with(&new, &[], (None, None), Some(&reach))
+        .unwrap()
+}
+
 fn chips(store: &Store, post: i64) -> Vec<(String, Vec<String>)> {
     store
         .reactions_on(&[post])
@@ -325,7 +351,7 @@ fn waking(store: Store, wake_on: &[&str]) -> Store {
 fn the_item_wakes_an_activating_author() {
     let (store, clock) = store();
     let store = waking(store, &[]);
-    let root = thread(&store);
+    let root = question(&store);
     let before = store.activations(Some("surveyor"), None).unwrap().len();
     store.react(root.id, "flywheel", "+1").unwrap();
     later(&clock, WINDOW_MS as u64);
@@ -341,7 +367,7 @@ fn the_item_wakes_an_activating_author() {
 fn a_woken_author_that_exits_cleanly_without_a_reply_is_settled() {
     let (store, clock) = store();
     let store = waking(store, &[]);
-    let root = thread(&store);
+    let root = question(&store);
     store.react(root.id, "flywheel", "+1").unwrap();
     later(&clock, WINDOW_MS as u64);
     store.send_reactions().unwrap();
@@ -370,7 +396,7 @@ fn a_woken_author_that_exits_cleanly_without_a_reply_is_settled() {
 fn a_wake_on_report_and_the_reaction_wake_are_one_activation() {
     let (store, clock) = store();
     let store = waking(store, &["post:post"]);
-    let root = thread(&store);
+    let root = question(&store);
     let before = store.activations(Some("surveyor"), None).unwrap().len();
     store.react(root.id, "flywheel", "+1").unwrap();
     later(&clock, WINDOW_MS as u64);
@@ -550,4 +576,158 @@ fn a_reaction_to_a_post_that_asked_nothing_starts_no_activation() {
     assert_eq!(store.send_reactions().unwrap().len(), 1);
     let woken = store.activations(Some("surveyor"), None).unwrap();
     assert_eq!(woken.len(), before, "{woken:?}");
+}
+
+/// Whether a reaction of `by` to `post` starts surveyor, and, when it does
+/// not, that nothing else is left to: no run marked to go again, and the
+/// item kept for the next brief.
+fn wakes(store: &Store, clock: &crate::ports::clock::fake::FakeClock, post: i64, by: &str) -> bool {
+    store.react(post, by, "👍").unwrap();
+    later(clock, WINDOW_MS as u64);
+    sent_wakes(store)
+}
+
+/// [`wakes`], for the one window that has run out.
+fn sent_wakes(store: &Store) -> bool {
+    let rows = || store.activations(Some("surveyor"), None).unwrap();
+    let before = rows();
+    let item = store.send_reactions().unwrap().remove(0);
+    let after = rows();
+    let kept = store
+        .unshown_fyi("surveyor", i64::MAX)
+        .unwrap()
+        .iter()
+        .any(|post| post.id == item.id);
+    let woken = after.len() > before.len();
+    assert_eq!(kept, !woken, "started or kept for the brief, never both");
+    if !woken {
+        assert_eq!(after, before);
+    }
+    woken
+}
+
+#[test]
+fn a_question_wakes_its_author_only_while_it_waits_for_its_answer() {
+    let (store, clock) = store();
+    let store = waking(store, &["post:post"]);
+    for by in [OWNER, "flywheel"] {
+        assert!(wakes(&store, &clock, question(&store).id, by), "{by}");
+    }
+    let answered = question(&store);
+    let answer = NewPost {
+        kind: PostKind::Answer,
+        ..reply(OWNER, answered.id, "yes")
+    };
+    store.new_post(&answer).unwrap();
+    assert!(!wakes(&store, &clock, answered.id, "flywheel"));
+
+    let closed = question(&store);
+    store
+        .resolve_topic(closed.id, YARDD, Some("no longer matters"))
+        .unwrap();
+    assert!(!wakes(&store, &clock, closed.id, "flywheel"));
+
+    let dismissed = question(&store);
+    assert_eq!(store.dismiss_waiting(&[dismissed.id]).unwrap(), 1);
+    assert!(!wakes(&store, &clock, dismissed.id, "flywheel"));
+
+    let withdrawn = question(&store);
+    store
+        .withdraw_question(withdrawn.id, "surveyor", "settled elsewhere")
+        .unwrap();
+    assert!(!wakes(&store, &clock, withdrawn.id, "flywheel"));
+}
+
+/// D-1794-1: the state counts as the item is sent.
+#[test]
+fn a_question_answered_inside_the_window_wakes_no_one() {
+    let (store, clock) = store();
+    let store = waking(store, &[]);
+    let root = question(&store);
+    store.react(root.id, OWNER, "👍").unwrap();
+    let answer = NewPost {
+        kind: PostKind::Answer,
+        ..reply(OWNER, root.id, "yes")
+    };
+    store.new_post(&answer).unwrap();
+    later(&clock, WINDOW_MS as u64);
+    assert!(!sent_wakes(&store));
+}
+
+#[test]
+fn a_decision_wakes_its_author_only_while_it_waits_to_be_ratified() {
+    let (store, clock) = store();
+    let store = waking(store, &[]);
+    for by in [OWNER, "flywheel"] {
+        assert!(wakes(&store, &clock, decision(&store, true).id, by), "{by}");
+    }
+    assert!(!wakes(&store, &clock, decision(&store, false).id, OWNER));
+    for verdict in ["RATIFIED", "OBJECTION"] {
+        let judged = decision(&store, true);
+        let words = format!("{verdict} {}\nwhy", judged.id);
+        store
+            .new_post(&reply("flywheel", judged.id, &words))
+            .unwrap();
+        assert!(!wakes(&store, &clock, judged.id, OWNER), "{verdict}");
+    }
+}
+
+/// The post that opens the topic of an owner answer still to be confirmed
+/// is the record that waits; a reply there asks nothing.
+#[test]
+fn an_owner_answer_wakes_its_recorder_only_while_it_waits_to_be_confirmed() {
+    let (store, clock) = store();
+    let store = waking(store, &[]);
+    let record = || {
+        let said = crate::store::OwnerSaid {
+            ticket: None,
+            topic: None,
+            text: "delete the old backups",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            title: Some("Old backups"),
+            keep_list: Some(crate::store::KeepItem::Deletion),
+            for_roles: vec!["flywheel".to_string()],
+            ..Default::default()
+        };
+        store.record_owner_said_with(&said, &terms).unwrap()
+    };
+    let pending = record();
+    let root = pending.topic.unwrap();
+    assert!(wakes(&store, &clock, root, OWNER));
+    let plain = store
+        .new_post_with(
+            &reply("surveyor", root, "noted"),
+            &[OWNER.to_string()],
+            (None, None),
+            None,
+        )
+        .unwrap();
+    assert!(!wakes(&store, &clock, plain.id, OWNER));
+    store.confirm_decision(&pending.name(), OWNER).unwrap();
+    assert!(!wakes(&store, &clock, root, "flywheel"));
+    let retracted = record();
+    store.retract_decision(&retracted.name(), OWNER).unwrap();
+    assert!(!wakes(&store, &clock, retracted.topic.unwrap(), OWNER));
+}
+
+/// The author's own `wake_on` and `post:` commitments are not offered the
+/// item of a post that asked nothing; the commitment stays open.
+#[test]
+fn a_plain_posts_item_matches_no_wake_on_and_no_commitment() {
+    let (store, clock) = store();
+    let store = waking(store, &["post:post"]);
+    store
+        .add_commitment("surveyor", "post:post", "read posts", 30)
+        .unwrap();
+    let root = thread(&store);
+    for by in ["flywheel", OWNER] {
+        assert!(!wakes(&store, &clock, root.id, by), "{by}");
+    }
+    let open = store
+        .commitments(Some("surveyor"), &[crate::store::CommitmentState::Open])
+        .unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
 }

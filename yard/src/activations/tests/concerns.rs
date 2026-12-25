@@ -314,9 +314,9 @@ fn owner_and_yardd_posts_and_a_root_to_all_still_start_a_subscriber() {
 }
 
 #[test]
-fn a_reaction_still_starts_the_posts_writer() {
+fn a_reaction_still_starts_the_writer_of_an_open_question() {
     let h = three("");
-    let post = write(&h, ROLE, PostKind::Post, None, &["owner"]);
+    let post = write(&h, ROLE, PostKind::Question, None, &["owner"]);
     drain(&h);
     h.store.react(post, "owner", "+1").unwrap();
     h.clock.advance(DAY);

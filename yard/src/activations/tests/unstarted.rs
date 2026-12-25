@@ -407,3 +407,131 @@ fn a_resumed_prompt_keeps_to_its_ticket_and_still_lists_an_unstarted_post() {
     assert!(!factory.contains("t-2"), "{prompt}");
     assert!(factory.contains("1 parked,"), "{prompt}");
 }
+
+/// The item yardd sends the role for the owner's reaction to `post`.
+fn reacted(h: &Harness, post: i64) -> i64 {
+    h.store.react(post, "owner", "+1").unwrap();
+    h.clock.advance(Duration::from_secs(5));
+    let [item] = h.store.send_reactions().unwrap().try_into().unwrap();
+    item.id
+}
+
+/// A question of the role's to the owner, or a major decision of its to
+/// surveyor.
+fn asked(h: &Harness, kind: PostKind) -> i64 {
+    let major = kind == PostKind::Decision;
+    let to = if major { "surveyor" } else { "owner" };
+    let new = NewPost {
+        sender: ROLE.to_string(),
+        addressee: Some(to.to_string()),
+        kind,
+        ticket: Some(ticket(&h.store, "subject", &[]).id),
+        reply_to: None,
+        body: "Shall it merge?".to_string(),
+    };
+    let reach = crate::store::NewReach {
+        major,
+        ..Default::default()
+    };
+    let reach = major.then_some(&reach);
+    h.store
+        .new_post_with(&new, &[], (None, None), reach)
+        .unwrap()
+        .id
+}
+
+fn answered(h: &Harness, from: &str, kind: PostKind, to: i64, body: &str) {
+    let new = NewPost {
+        sender: from.to_string(),
+        addressee: None,
+        kind,
+        ticket: None,
+        reply_to: Some(to),
+        body: body.to_string(),
+    };
+    h.store.new_post(&new).unwrap();
+}
+
+/// t-1794: a reaction to a post that waits for no answer starts nothing,
+/// on this tick or a later one, and the next brief lists its item once,
+/// under the thread of the post it is about.
+#[test]
+fn a_reaction_to_a_post_that_waits_for_nothing_is_listed_once_in_the_next_brief() {
+    for case in ["plain", "plain reply", "answered", "ratified"] {
+        let h = harness("wake_on = [\"post:post\"]");
+        let root = match case {
+            "plain" | "plain reply" => h.post(ROLE, "surveyor", PostKind::Post, None),
+            "answered" => {
+                let root = asked(&h, PostKind::Question);
+                answered(&h, "owner", PostKind::Answer, root, "yes");
+                root
+            }
+            _ => {
+                let root = asked(&h, PostKind::Decision);
+                answered(
+                    &h,
+                    "surveyor",
+                    PostKind::Post,
+                    root,
+                    &format!("RATIFIED {root}"),
+                );
+                root
+            }
+        };
+        let post = match case {
+            "plain reply" => h.post(ROLE, "", PostKind::Post, Some(root)),
+            _ => root,
+        };
+        while !h.tick().is_empty() {}
+        let rows = h.rows().len();
+        let item = reacted(&h, post);
+        assert!(h.tick().is_empty(), "{case}");
+        h.clock.advance(Duration::from_secs(600));
+        assert!(h.tick().is_empty(), "{case}");
+        assert_eq!(h.rows().len(), rows, "{case}");
+
+        let brief = next_brief(&h, "one");
+        let line = format!("- P-{item} in thread P-{root} from yardd: owner reacted +1 to ");
+        let listed = section(&brief, UNSTARTED_PART);
+        assert_eq!(listed.matches(&line).count(), 1, "{case}: {brief}");
+        let after = next_brief(&h, "two");
+        assert_eq!(section(&after, UNSTARTED_PART), "", "{case}: {after}");
+    }
+}
+
+#[test]
+fn a_reaction_to_a_post_that_waits_for_an_answer_starts_its_author() {
+    for kind in [PostKind::Question, PostKind::Decision] {
+        let h = harness("");
+        let post = asked(&h, kind);
+        while !h.tick().is_empty() {}
+        let rows = h.rows().len();
+        let item = reacted(&h, post);
+        assert_eq!(h.tick().len(), 1, "{kind:?}");
+        let brief = h.jobs.started().last().unwrap().brief.clone();
+        assert!(brief.contains("owner reacted +1 to"), "{kind:?}: {brief}");
+        assert_eq!(section(&brief, UNSTARTED_PART), "", "{kind:?}");
+        assert_eq!(h.rows()[rows].subject, format!("due:P-{item}"));
+    }
+}
+
+/// The item is no arrival either: a run waiting on what it wrote ends
+/// `waiting`, not `unsettled` and restarted.
+#[test]
+fn a_reaction_that_starts_nothing_does_not_unsettle_a_waiting_run() {
+    let mut h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let update = h.post(ROLE, "surveyor", PostKind::Post, None);
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.alert_on(t1);
+    h.writing(None);
+    h.clock.advance(Duration::from_secs(60));
+    reacted(&h, update);
+    assert!(!h.row(id).again);
+    h.jobs.hold(false);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(crate::store::EndReason::Waiting));
+}
