@@ -382,7 +382,11 @@ impl Dispatcher {
     /// long one holds no launch; a repo still syncing is left to it.
     pub(super) fn sync_issues(&mut self) {
         self.syncs.retain(|_, sync| !sync.is_finished());
-        let every = Duration::from_secs(self.config.github.issue_poll_secs);
+        // No `[github]`, so no repo to read either.
+        let Some(github) = &self.config.github else {
+            return;
+        };
+        let every = Duration::from_secs(github.issue_poll_secs);
         let now = self.clock.monotonic();
         // A repo paused on its own is not polled either; others are
         // (settings.md, "A pause for one repo").
