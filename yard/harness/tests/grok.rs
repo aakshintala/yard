@@ -403,6 +403,38 @@ fn a_cancelled_grok_job_stops_its_group_and_keeps_its_session() {
 }
 
 #[test]
+fn a_grok_run_stopped_before_its_first_record_keeps_its_session() {
+    let _serial = serial();
+    let dir = stand_in("grok-plain-answer.stdout");
+    // Prints nothing: stopped while grok is still starting.
+    std::fs::write(
+        dir.join("grok"),
+        r#"#!/bin/sh
+d="$(dirname "$0")"
+if [ "$2" = "--version" ]; then echo "grok 0.0.0-stub"; exit 0; fi
+printf '%s\n' "$@" > "$d/argv"
+cat > "$d/stdin"
+echo up > "$d/up"
+exec sleep 600
+"#,
+    )
+    .unwrap();
+    let handle = Handle::default();
+    let (s, h) = (spec(&dir), handle.clone());
+    let run = std::thread::spawn(move || harness::run(&s, &h, &mut |_| {}));
+    wait_for(&dir.join("up"));
+    handle.stop();
+    let done = run.join().unwrap();
+    let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
+    assert_eq!(done.last.ended, harness::Ended::Stopped);
+    assert_eq!(
+        done.last.session_id.as_deref(),
+        Some(after(&argv, "--session-id"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_silent_grok_tool_call_ends_on_the_tool_idle_window() {
     let _serial = serial();
     let dir = stuck_in_a_tool();

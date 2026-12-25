@@ -8,7 +8,9 @@
 //! job) and `--no-auto-update`, and gets no `XAI_API_KEY`, which would bill
 //! the API instead of the plan. A fresh run is given its session id with
 //! `--session-id`, so a run stopped before its `end` record still has one to
-//! resume.
+//! resume. A run stopped in its first seconds reports the id too, though
+//! grok may not have saved the session yet: resuming it then fails with
+//! `No session found`.
 //!
 //! The records: `text` and `thought` carry pieces of a message, not whole
 //! ones; `tool_call` starts a call and `tool_call_update` ends it with the
@@ -29,7 +31,7 @@
 
 use crate::claude::{NO_RESULT, is_limit};
 use crate::process;
-use crate::{Clock, Event, Handle, Outcome, Spec, Usage};
+use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -208,8 +210,9 @@ impl Parser {
         events
     }
 
-    /// The run's result. `launched` is the session the run was started to
-    /// continue, kept when the stream never showed one.
+    /// The run's result. `launched` is the session kept when the stream
+    /// never showed one: the one the run was to continue, or the id of a run
+    /// this layer ended.
     pub fn finish(mut self, clean_exit: bool, stderr: String, launched: Option<&str>) -> Outcome {
         self.close_message();
         let mut out = Outcome {
@@ -337,7 +340,14 @@ pub(crate) fn attempt(
     }
     // No inbox channel: a send is answered `held`.
     let watched = process::watch(child, &mut parser, None, spec, handle, clock, on);
-    let mut out = parser.finish(watched.clean, watched.stderr, launched);
+    // A run this layer ended may have saved its session and printed nothing
+    // yet: it keeps the id it was started with. A run that failed to start
+    // ends on its own, and reports none.
+    let kept = match watched.ended {
+        Ended::Exited => launched,
+        _ => Some(id),
+    };
+    let mut out = parser.finish(watched.clean, watched.stderr, kept);
     out.ended = watched.ended;
     out.exit_code = watched.code;
     out.version = crate::version(spec.driver, &spec.program)

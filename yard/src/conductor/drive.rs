@@ -1129,8 +1129,10 @@ const SESSION_REFUSED: &str = "session_refused";
 fn session_refused(text: &str) -> bool {
     // Claude's wording; Fiber's hub refusing to subscribe to a session it
     // does not hold, or refusing the `model` switch a resumed session is
-    // sent before its prompt (t-1165).
+    // sent before its prompt (t-1165); Grok Build's, which a run stopped
+    // before grok saved its session meets too.
     text.contains("No conversation found")
+        || text.contains("No session found with ID")
         || text.contains("hub rejected subscribe")
         || text.contains("hub rejected model")
 }
