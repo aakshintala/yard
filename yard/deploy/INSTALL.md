@@ -845,6 +845,54 @@ sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host
 
 It adds both services to the helper's `services` and puts the gate on them, so a deploy moves the review worker to the new build. Until then no deploy restarts them, so one that waits for `worker:review` is undone on every host.
 
+## A role's own runner
+
+**Every step here needs the owner's yes:** it makes an account and a group, adds `yard` to the group and installs a unit that keeps running. Nothing sends a role's sessions to this runner yet (`docs/design/identities.md`, section 3, A Unix user per role).
+
+Once per role, on yardd's host, with `<name>` the role's name. The account and its group:
+
+```sh
+sudo useradd --system --user-group --create-home --home-dir /var/lib/yard-role-<name> \
+  --shell /usr/sbin/nologin yard-role-<name>
+sudo chmod 700 /var/lib/yard-role-<name>
+sudo usermod -aG yard-clients yard-role-<name>
+sudo usermod -aG yard-role-<name> yard    # yardd's user, the group's only other member
+```
+
+The account never joins `yard` or `yard-worker` and has no sudo. `yardd` picks the new group up at its next restart.
+
+Config. `/etc/yard/role-<name>.toml`, owner root, group `yard-role-<name>`, mode 0640. No worker reads it, so `yardd` and `host` are required and unused. `token_file` names the lane worker's token file, which the runner must not be able to read:
+
+```toml
+yardd = "127.0.0.1:1"
+host = "role:<name>"
+token_file = "/var/lib/yard-worker/worker.token"
+yard = "/usr/local/bin/yard"
+state = "/var/lib/yard-role-<name>/jobs"
+check_tmp = "/var/lib/yard-role-<name>/tmp"
+clones = "/var/lib/yard-role-<name>/clones"
+worktrees = "/var/lib/yard-role-<name>/worktrees"
+path = "/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+runner = "/run/yard-role-<name>/runner.sock"
+
+[role]
+user = "yard"    # yardd's user: the only one it takes a connection or a send from
+store = "/var/lib/yard/yard.db"
+app_keys = ["/etc/yard/credentials/agents.pem", "/etc/yard/credentials/reviewer.pem"]
+worker_tokens = ["/var/lib/yard-worker/worker.token", "/etc/yard/yardd-worker.token", "/etc/yard/review.token"]
+```
+
+The unit, from the `yard/` directory of a checkout:
+
+```sh
+sudo install -m 644 'deploy/systemd/yard-role-runner@.service' /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yard-role-runner@<name>
+sudo -u yard ls -l /run/yard-role-<name>/runner.sock    # srw-rw---- yard-role-<name> yard-role-<name>
+```
+
+It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), add `yard-role-runner@<name>.service` to `services` in `/etc/yard-update.json` and run its installer again, so a deploy moves this runner to the new build and gates it.
+
 ## 13. Moving a repo's tickets onto yard
 
 A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.

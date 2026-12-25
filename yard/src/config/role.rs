@@ -137,6 +137,46 @@ pub struct Role {
     /// refuses it when no model of the role runs on Claude Code.
     #[serde(default)]
     pub prompt_cache: Option<String>,
+    /// The model of a run by what woke it (roles.md, "The model of a
+    /// session").
+    #[serde(default)]
+    pub wake_models: WakeModels,
+}
+
+/// `[roles.<name>.wake_models]`: each entry has the form of `model`. A wake
+/// with no entry runs on `model`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WakeModels {
+    pub reminder: Option<Step>,
+    pub alert: Option<Step>,
+    pub status: Option<Step>,
+    pub post: Option<Step>,
+    pub wake_on: Option<Step>,
+    /// By park reason.
+    pub park: BTreeMap<String, Step>,
+}
+
+impl WakeModels {
+    /// Each entry set, by its key as written: `reminder`,
+    /// `park.job_failed`.
+    pub fn entries(&self) -> Vec<(String, &Step)> {
+        [
+            ("reminder", &self.reminder),
+            ("alert", &self.alert),
+            ("status", &self.status),
+            ("post", &self.post),
+            ("wake_on", &self.wake_on),
+        ]
+        .into_iter()
+        .filter_map(|(key, step)| Some((key.to_string(), step.as_ref()?)))
+        .chain(
+            self.park
+                .iter()
+                .map(|(reason, step)| (format!("park.{reason}"), step)),
+        )
+        .collect()
+    }
 }
 
 /// The values `prompt_cache` takes (roles.md section 1).
@@ -218,6 +258,7 @@ impl Default for Role {
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
             prompt_cache: None,
+            wake_models: WakeModels::default(),
         }
     }
 }
@@ -307,6 +348,21 @@ impl Role {
         }
     }
 
+    /// Every model list the role's table holds: `model`, then each
+    /// `wake_models` entry, by its key.
+    pub fn model_steps(&self) -> Vec<(String, &Step)> {
+        self.model
+            .iter()
+            .map(|step| ("model".to_string(), step))
+            .chain(
+                self.wake_models
+                    .entries()
+                    .into_iter()
+                    .map(|(key, step)| (format!("wake_models.{key}"), step)),
+            )
+            .collect()
+    }
+
     /// Each part budget of a brief, by name, in brief order.
     pub fn part_budgets(&self) -> [(&'static str, usize); 13] {
         [
@@ -393,6 +449,19 @@ impl Role {
         for written in &self.wake_on {
             crate::store::WakeOn::parse(written)
                 .map_err(|error| format!("[roles.{name}] {error}"))?;
+        }
+        let reasons = crate::store::park_reasons();
+        if let Some(unknown) = self
+            .wake_models
+            .park
+            .keys()
+            .find(|reason| !reasons.contains(reason))
+        {
+            return Err(format!(
+                "[roles.{name}] wake_models.park.{unknown}: {unknown:?} is no park reason \
+                 (the reasons are {})",
+                reasons.join(", ")
+            ));
         }
         if self.max_parallel == 0 {
             return Err(format!(

@@ -188,6 +188,8 @@ pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod typed_answer;
 mod verdicts;
+mod wake_models;
+pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
@@ -269,7 +271,7 @@ pub(crate) use journal::tests as journal_tests;
 pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
-    SubjectKind, Wake, always_part_len, render_always,
+    SubjectKind, Wake, always_part_len, park_reasons, render_always,
 };
 pub use major::{
     DecisionRef, DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line,
@@ -386,6 +388,8 @@ pub struct Store {
     /// The asker, while the post being written is the note that closes its
     /// question ([`Store::close_with_note`]).
     closing_note: std::cell::RefCell<Option<String>>,
+    /// Set while an owner's own post queues activations (`caused_by`).
+    owner_wake: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -643,6 +647,7 @@ impl Store {
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
+            owner_wake: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),

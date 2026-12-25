@@ -40,6 +40,7 @@ mod sweeps;
 mod ticket_wait;
 mod triggers;
 mod unstarted;
+mod wake_models;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -189,8 +189,11 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
         ],
     );
     assert!(!store.status.success(), "{}", text(&store));
+    // Refused at the owner lock beside the database, which every open takes
+    // first.
+    let refused = String::from_utf8_lossy(&store.stderr);
     assert!(
-        String::from_utf8_lossy(&store.stderr).contains("unable to open database file"),
+        refused.contains("owner lock") && refused.contains("Permission denied"),
         "{}",
         text(&store)
     );
@@ -390,7 +393,8 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
         commit: yard::types::CommitSha(head),
         base_branch: "main".to_string(),
         wip_ref: None,
-        published: false,
+        // Pushed, so the runner takes it from the remote by its sha.
+        published: true,
         fetch_token: None,
         nonce: None,
     };

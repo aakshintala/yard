@@ -265,7 +265,8 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 CommitmentCommand::List { .. }
                 | CommitmentCommand::Add { .. }
                 | CommitmentCommand::Done { .. }
-                | CommitmentCommand::Drop { .. },
+                | CommitmentCommand::Drop { .. }
+                | CommitmentCommand::Mark { .. },
         }
         | Command::Activation {
             command:

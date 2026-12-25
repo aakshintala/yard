@@ -415,7 +415,7 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
 
 /// The reason of a stop event: a `parked` event's `reason`, or the name
 /// `spend.stopped`. None for any other event.
-pub(super) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
+pub(crate) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
         crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
