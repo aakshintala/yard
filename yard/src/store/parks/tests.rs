@@ -1605,7 +1605,7 @@ fn opening_the_store_routes_a_backfilled_park_once() {
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(dir.join("backups")).unwrap();
     let file =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
         crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
     );
