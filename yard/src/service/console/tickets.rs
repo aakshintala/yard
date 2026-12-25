@@ -300,7 +300,7 @@ impl ReadyList {
                     .collect(),
             );
         }
-        Ok(self.0.as_deref().unwrap())
+        Ok(self.0.get_or_insert_default())
     }
 }
 
