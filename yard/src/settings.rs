@@ -89,14 +89,20 @@ const CONSOLE: [(&str, Bound); 7] = [
 ];
 
 /// The keys of a `[repos.<name>]` table an operating setting may set.
-const REPO_KEYS: [&str; 2] = ["ci_start_minutes", "fix_cancel_after_secs"];
+const REPO_KEYS: [(&str, Bound); 4] = [
+    ("ci_start_minutes", Bound::AtLeast(1)),
+    ("fix_cancel_after_secs", Bound::AtLeast(1)),
+    ("share_milestones", Bound::Names),
+    ("share_percent", Bound::Range(0, 90)),
+];
 
 /// The list of keys a refusal names.
 pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, alerts.host, alerts.github_repo, \
+     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
+     repos.<name>.share_milestones, repos.<name>.share_percent, alerts.host, alerts.github_repo, \
      alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.yardd, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
@@ -123,6 +129,8 @@ enum Bound {
     OneRole,
     /// A non-empty list of the kinds of file the console knows.
     Kinds,
+    /// A list of names, each once; it may be empty.
+    Names,
 }
 
 impl Bound {
@@ -136,6 +144,7 @@ impl Bound {
             Bound::Role => "a configured role's name, or a list of them".to_string(),
             Bound::OneRole => "a configured role's name".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
+            Bound::Names => "a list of names, or []".to_string(),
         }
     }
 }
@@ -218,7 +227,7 @@ impl Key {
             }
             return Ok(key(vec!["roles", role, "model"], Bound::Models, None));
         }
-        for field in REPO_KEYS {
+        for (field, bound) in REPO_KEYS {
             let Some(repo) = name
                 .strip_prefix("repos.")
                 .and_then(|rest| rest.strip_suffix(&format!(".{field}")))
@@ -228,7 +237,7 @@ impl Key {
             if !file.repos.contains_key(repo) {
                 return Err(format!("{name}: repo {repo} is not in the file's [repos]"));
             }
-            return Ok(key(vec!["repos", repo, field], Bound::AtLeast(1), None));
+            return Ok(key(vec!["repos", repo, field], bound, None));
         }
         Err(not_one())
     }
@@ -260,7 +269,7 @@ impl Key {
         let repos = file
             .repos
             .keys()
-            .flat_map(|repo| REPO_KEYS.map(|field| format!("repos.{repo}.{field}")));
+            .flat_map(|repo| REPO_KEYS.map(|(field, _)| format!("repos.{repo}.{field}")));
         let fixed = FIXED
             .iter()
             .chain(&CONSOLE)
@@ -352,6 +361,26 @@ impl Key {
                     )),
                 }
             }
+            Bound::Names => {
+                let names = value
+                    .as_array()
+                    .and_then(|list| {
+                        list.iter()
+                            .map(toml::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{name} is a list of names, such as [\"one\", \"two\"], or []; \
+                             {text} is not"
+                        )
+                    })?;
+                let mut seen = BTreeSet::new();
+                match names.iter().find(|name| !seen.insert(**name)) {
+                    Some(twice) => Err(format!("{name} names {twice:?} twice")),
+                    None => Ok(value),
+                }
+            }
             Bound::Kinds => {
                 let words = value
                     .as_array()
@@ -419,6 +448,9 @@ impl Key {
             // alert, the rest get copies.
             Bound::Role => return json!({"kind": "role", "choices": roles(), "many": true}),
             Bound::OneRole => return json!({"kind": "role", "choices": roles()}),
+            // No control of the app's edits a list of names, and an app
+            // shows a row without one as it is.
+            Bound::Names => return Value::Null,
             Bound::Kinds => {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});
@@ -447,6 +479,7 @@ impl Key {
             ("_minutes", "minutes"),
             ("_days", "days"),
             ("_pct", "percent"),
+            ("_percent", "percent"),
         ]
         .iter()
         .find(|(end, _)| self.name.ends_with(end))
@@ -1078,6 +1111,11 @@ fn shown(config: &Config, key: &Key) -> String {
             .get(repo)
             .map(|repo| match field {
                 "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
+                "share_percent" => repo.share_percent.to_string(),
+                "share_milestones" => {
+                    let names = repo.share_milestones.iter().cloned().map(Into::into);
+                    written(&toml::Value::Array(names.collect())).unwrap_or_default()
+                }
                 _ => repo.ci_start_minutes.to_string(),
             })
             .unwrap_or_default(),
@@ -1456,6 +1494,16 @@ mod tests {
                 "repos.example/widgets.fix_cancel_after_secs",
                 &["1", "60"],
                 &["0"],
+            ),
+            (
+                "repos.example/widgets.share_percent",
+                &["0", "25", "90"],
+                &["-1", "91", "2.5"],
+            ),
+            (
+                "repos.example/widgets.share_milestones",
+                &["[]", "[\"app\", \"upkeep\"]"],
+                &["\"app\"", "[1]", "[\"app\", \"app\"]"],
             ),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
@@ -2471,7 +2519,10 @@ mod tests {
                                 .map(|(role, _)| format!("roles.{role}.model")),
                         );
                     }
-                    "repos.<name>.ci_start_minutes" | "repos.<name>.fix_cancel_after_secs" => {
+                    "repos.<name>.ci_start_minutes"
+                    | "repos.<name>.fix_cancel_after_secs"
+                    | "repos.<name>.share_milestones"
+                    | "repos.<name>.share_percent" => {
                         let field = key.rsplit('.').next().unwrap();
                         keys.extend(
                             file.repos
@@ -2565,6 +2616,23 @@ mod tests {
         for name in &fixes {
             want.push((name, int(1, None, "seconds")));
         }
+        let shares: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.share_percent"))
+            .collect();
+        for name in &shares {
+            want.push((name, int(0, Some(90), "percent")));
+        }
+        // A list of milestone names has no control: `yard set` changes it.
+        let names: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.share_milestones"))
+            .collect();
+        for name in &names {
+            want.push((name, Value::Null));
+        }
         let kinds = "console.file_kinds";
 
         for file in [&with, &without] {
@@ -2578,7 +2646,7 @@ mod tests {
             };
             // The table's keys, each with its input.
             let table = table_keys(file);
-            for name in &table {
+            for name in table.iter().filter(|name| !names.contains(name)) {
                 assert!(input(name)["kind"].is_string(), "{name}");
             }
             for (name, expected) in &want {
@@ -2609,7 +2677,9 @@ mod tests {
                     table.contains(name) || name.starts_with("models."),
                     "{name} is read but not in settings.md's table"
                 );
-                assert!(row["input"]["kind"].is_string(), "{name}");
+                let has_input =
+                    row["input"]["kind"].is_string() || name.ends_with(".share_milestones");
+                assert!(has_input || names.iter().any(|n| n == name), "{name}");
             }
         }
         let file = &with;
@@ -2639,9 +2709,15 @@ mod tests {
         assert_eq!(model["kind"], "model");
         assert_eq!(model["choices"], choices["choices"]);
         // Every key the read lists has one.
+        // A list of milestone names has no control: `yard set` changes it.
         for key in Key::all(file) {
             let input = key.input(file, file);
-            assert!(input["kind"].is_string(), "{}: {input}", key.name);
+            let has_input = input["kind"].is_string() || key.name.ends_with(".share_milestones");
+            assert!(
+                has_input || names.contains(&key.name.as_str()),
+                "{}: {input}",
+                key.name
+            );
         }
     }
 
@@ -2666,7 +2742,8 @@ mod tests {
             .find(|row| row["key"] == "console.files_max_total_bytes")
             .unwrap();
         assert_eq!(total["input"]["min"], 50_000_000);
-        assert!(rows.iter().all(|row| row["input"]["kind"].is_string()));
+        assert!(rows.iter().all(|row| row["input"]["kind"].is_string()
+            || row["key"].as_str().unwrap().ends_with(".share_milestones")));
     }
 
     /// The nine keys settings.md lists that `yard set` did not take: each

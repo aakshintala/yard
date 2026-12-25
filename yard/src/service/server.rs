@@ -1253,6 +1253,8 @@ mod post_edit_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]
+mod share_tests;
+#[cfg(test)]
 mod slot_host_tests;
 #[cfg(test)]
 mod stop_slot_tests;

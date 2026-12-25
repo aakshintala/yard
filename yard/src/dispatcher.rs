@@ -93,6 +93,8 @@ pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
 mod serving;
+mod share;
+pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
 mod watch;
 pub use admits::{
