@@ -1910,7 +1910,17 @@ pub fn execute_store_on(
             ..
         }) => {
             let id = store.note_status(repo, named(by)?)?;
-            Output::new(json!({ "activation": id, "repo": repo }), format!("A-{id}"))
+            let preparation = store.is_status_prep(id)?;
+            let text = match preparation {
+                true => format!(
+                    "A-{id}, the preparation run: {repo}'s status note follows when it ends"
+                ),
+                false => format!("A-{id}"),
+            };
+            Output::new(
+                json!({ "activation": id, "repo": repo, "preparation": preparation }),
+                text,
+            )
         }
         Command::Status(StatusArgs {
             role: Some(role),

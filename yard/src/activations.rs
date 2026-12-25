@@ -50,7 +50,9 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
-    // Each repo's status note, when one is due (section 3).
+    // A note whose preparation run ended without it, then each repo's status
+    // note, or the run before it, when one is due (section 3).
+    store.queue_missed_status_notes()?;
     store.queue_due_status(config.status.every_hours)?;
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;

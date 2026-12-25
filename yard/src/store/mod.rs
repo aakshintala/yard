@@ -169,7 +169,7 @@ mod split;
 pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
 mod status_notes;
-pub use status_notes::{StatusNote, status_slug};
+pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
 mod standing_reports;
 mod standup;
