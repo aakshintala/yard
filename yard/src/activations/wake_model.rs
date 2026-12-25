@@ -90,7 +90,7 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
     };
     let key = |key: &str| Some(key.to_string());
     Ok(match (subject.kind, subject.id) {
-        (SubjectKind::Improve, _) | (_, None) => None,
+        (SubjectKind::Improve | SubjectKind::StatusPrep, _) | (_, None) => None,
         (SubjectKind::Alerts, _) => key("alert"),
         (SubjectKind::Status, _) => key("status"),
         (SubjectKind::Post | SubjectKind::Topic, Some(id)) => match asks_more(id)? {

@@ -1256,7 +1256,7 @@ mod worktree_build;
 
 pub(in crate::ports::job_runner) use self::cgroup::CheckCgroup;
 pub(in crate::ports::job_runner) use self::job_end::{
-    Reaper, end_started, leads_session, mark_started,
+    FIBER_MARK, Reaper, end_fiber, end_started, leads_session, mark_started, record_fiber_mark,
 };
 pub use self::pick::*;
 pub use self::process::*;

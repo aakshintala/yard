@@ -458,6 +458,11 @@ check_deploy() {
 [Service];;line;;User=yard
 [Service];;prefix;;LoadCredential=agents.pem:
 [Service];;prefix;;LoadCredential=reviewer.pem:
+# A missing key file does not stop the unit: yardd starts with no GitHub
+# connection, and refuses a configured key that reads not-connected
+# (docs/design/setup.md, section 8).
+[Service];;line;;SetCredential=agents.pem:not-connected
+[Service];;line;;SetCredential=reviewer.pem:not-connected
 # The socket's dir keeps today's mode, and the unit names no group that may
 # not exist; the drop-in below adds both where `socket_group` is set
 # (identities.md ticket 5, D-62-1 5).

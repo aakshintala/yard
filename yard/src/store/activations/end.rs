@@ -444,9 +444,11 @@ impl Store {
             _ => None,
         };
         // Alert and reminder runs are never restarted: what they leave
-        // returns to a later sweep.
+        // returns to a later sweep. Nor is a preparation run: its status note
+        // follows its first end, whatever that was (t-1772).
         let reminders = self.is_reminder_run(subject)?;
-        if subject.kind == SubjectKind::Alerts || reminders {
+        let prep = subject.kind == SubjectKind::StatusPrep;
+        if subject.kind == SubjectKind::Alerts || reminders || prep {
             if let Some(writes) = &writes {
                 let (card, more) = crate::store::alerts::writes_list::compacted_card(
                     &row.role,
@@ -459,6 +461,8 @@ impl Store {
             }
             if reminders {
                 self.end_reminder_run(subject, reason)?;
+            } else if prep {
+                self.finish_status_prep(subject.id.unwrap_or_default())?;
             } else {
                 self.end_alert_batch(subject.id.unwrap_or_default())?;
             }
@@ -665,10 +669,22 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the work of `row` is over (D-1075-1): its ticket is closed,
-    /// or its subject is closed or answered. A failed end of it raises no
-    /// alert and restarts nothing.
-    fn subject_settled(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+    /// Whether the work of `row` is over (D-1075-1). A commitment's
+    /// own state decides this even when its associated ticket is closed.
+    pub(super) fn subject_settled(
+        &self,
+        row: &Activation,
+        subject: Subject,
+    ) -> Result<bool, StoreError> {
+        if subject.kind == SubjectKind::Due
+            && subject.wake.is_none()
+            && let Some(id) = subject.id
+        {
+            return Ok(matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Done | CommitmentState::Dropped
+            ));
+        }
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
         {
@@ -703,12 +719,11 @@ impl Store {
                 )?,
                 None => false,
             },
-            SubjectKind::Due if subject.wake.is_none() => matches!(
-                self.commitment(id)?.state,
-                CommitmentState::Done | CommitmentState::Dropped
-            ),
             SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
-            SubjectKind::Due | SubjectKind::Improve | SubjectKind::Status => false,
+            SubjectKind::Due
+            | SubjectKind::Improve
+            | SubjectKind::Status
+            | SubjectKind::StatusPrep => false,
         })
     }
 
@@ -757,8 +772,9 @@ impl Store {
         }
         // A status note posts only when the owner has something to read:
         // ending with no post is a settled end, so a clean exit settles it
-        // (section 3, "The status note"; t-1181).
-        if subject.kind == SubjectKind::Status {
+        // (section 3, "The status note"; t-1181). So does the run before it:
+        // it may leave every park it was given.
+        if matches!(subject.kind, SubjectKind::Status | SubjectKind::StatusPrep) {
             return Ok(match succeeded {
                 true => EndReason::Settled,
                 false => EndReason::Failed,
@@ -857,7 +873,7 @@ impl Store {
                 CommitmentState::Done | CommitmentState::Dropped
             ),
             SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
-            SubjectKind::Improve | SubjectKind::Status => true,
+            SubjectKind::Improve | SubjectKind::Status | SubjectKind::StatusPrep => true,
         };
         if !settled
             && (self.awaits_kept(row, subject)?
@@ -907,7 +923,8 @@ impl Store {
     /// one for its kept helper's end: its ticket is open, its park still
     /// parked, its thread open and with no live session attached, its
     /// commitment not closed. An alert sweep, a stand-up, a self-improvement
-    /// run and a status note are over with their activation.
+    /// run, a status note and the run before one are over with their
+    /// activation.
     pub(in crate::store) fn takes_activation(
         &self,
         row: &Activation,
@@ -946,7 +963,10 @@ impl Store {
             ),
             SubjectKind::Due if subject.wake == Some(Wake::Reminders) => false,
             SubjectKind::Due => true,
-            SubjectKind::Alerts | SubjectKind::Improve | SubjectKind::Status => false,
+            SubjectKind::Alerts
+            | SubjectKind::Improve
+            | SubjectKind::Status
+            | SubjectKind::StatusPrep => false,
         })
     }
 

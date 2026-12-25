@@ -266,11 +266,16 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
     let status = yardd_status(config);
     let loaded = || yardd_keys(&status);
-    for (name, app) in [
-        ("agents", &config.github.agents),
-        ("reviewer", &config.github.reviewer),
-    ] {
-        checks.push(key_check(name, app, &loaded));
+    match &config.github {
+        Some(github) => {
+            for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
+                checks.push(key_check(name, app, &loaded));
+            }
+        }
+        None => checks.push(Check {
+            note: Some("not connected yet".to_string()),
+            ..Check::new("GitHub", Ok(()))
+        }),
     }
     let key_set = config
         .console
@@ -449,18 +454,8 @@ fn installation_permissions(
     config: &Config,
     repo: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    use crate::ports::github::live::{AppConfig, LiveConfig, LiveGitHub, TokenSource};
-    let app = |app: &crate::config::App| AppConfig {
-        app_id: app.app_id,
-        key_path: app.key_file(),
-    };
-    let github = LiveGitHub::new(
-        LiveConfig {
-            api: config.github.api.clone(),
-            base_branch: String::new(),
-            agents: TokenSource::Key(app(&config.github.agents)),
-            reviewer: app(&config.github.reviewer),
-        },
+    let github = crate::ports::github::live::LiveGitHub::new(
+        crate::cli::github_config(config, ""),
         std::sync::Arc::new(crate::ports::clock::SystemClock),
         Box::new(|_| Ok(())),
     );

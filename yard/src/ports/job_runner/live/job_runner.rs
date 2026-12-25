@@ -270,6 +270,9 @@ impl JobRunner for LiveJobRunner {
         let order: Order =
             serde_json::from_str(&order).map_err(|e| failed(format!("job {key}: order: {e}")))?;
         let stop = harness::fiber::stop::stop(&order.env, session, within);
+        if let Some(note) = end_fiber(&self.dir(key)) {
+            let _ = supervise::append(&self.dir(key).join("stderr"), &format!("\nyard: {note}\n"));
+        }
         let usage = stop.usage;
         Ok(SessionStop {
             stopped: stop.stopped,

@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use super::PortError;
 use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
+/// What every GitHub call of a `yardd` with no `[github]` answers, and what
+/// a command that needs GitHub says (`docs/design/setup.md`, section 8).
+pub const NOT_CONNECTED: &str = "GitHub is not connected";
+
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPr {
