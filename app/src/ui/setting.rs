@@ -764,6 +764,17 @@ mod tests {
     }
 
     #[test]
+    fn model_handle_has_a_44_point_target() {
+        let fake = Arc::new(Fake::console());
+        let rt = open(&fake, "settings-models", "models.fix");
+        let e = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("setting-models-handle-fiber/codex/gpt-6.1-terra"))
+            .expect("model handle");
+        assert!(e.rect[2] >= 44.0 && e.rect[3] >= 44.0, "handle rect: {:?}", e.rect);
+    }
+
+    #[test]
     fn the_handle_reorders_the_list() {
         let fake = Arc::new(Fake::console());
         let mut rt = open(&fake, "settings-models", "models.fix");
