@@ -130,6 +130,29 @@ fn a_complete_install_passes_every_check() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// setup.md section 8: no repo and no `[github]` is a whole install, and
+/// the doctor says GitHub is not connected yet as a note.
+#[test]
+fn an_install_with_no_github_passes_with_a_note() {
+    let dir = temp_dir("unconnected");
+    let path = install(&dir);
+    let text = testing::unconnected(&fs::read_to_string(&path).unwrap());
+    fs::write(&path, text).unwrap();
+    fs::remove_dir_all(dir.join("keys")).unwrap();
+    let config = Config::load(&path).unwrap();
+    let checks = all_checks(&config);
+    assert_eq!(failures(&checks), None);
+    let github: Vec<&Check> = checks
+        .iter()
+        .filter(|check| check.name.contains("GitHub") || check.name.starts_with("[github"))
+        .collect();
+    assert_eq!(github.len(), 1);
+    assert_eq!(github[0].name, "GitHub");
+    assert_eq!(github[0].note.as_deref(), Some("not connected yet"));
+    assert_eq!(cli(["doctor".into(), "--config".into(), path.into()]), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_doctor_names_each_missing_piece_and_exits_one() {
     let dir = temp_dir("broken");
@@ -1017,7 +1040,7 @@ fn doctor_reports_auto_merge_from_yardds_answer() {
 
     let dir = temp_dir("auto-merge-live");
     let mut config = Config::load(&install(&dir)).unwrap();
-    config.github.agents.key_path = None;
+    config.github.as_mut().unwrap().agents.key_path = None;
     config.service.socket = dir.join("none.sock");
     let lines = auto_merge_live(&config);
     assert!(lines.iter().all(|c| c.name.ends_with("auto-merge off")));
@@ -1263,6 +1286,37 @@ fn a_permission_refusal_to_open_is_told_from_other_errors() {
 }
 
 /// A malformed `worker.toml` at 0644 still has its mode failure printed.
+/// The sleep and restart notes print, and never change the exit code: the
+/// same install exits the same with a note printed as without, and a broken
+/// install still exits 1 with its notes printed.
+#[test]
+fn sleep_notes_print_and_never_change_the_exit_code() {
+    let dir = temp_dir("notes-exit");
+    let path = install(&dir);
+    let args = || -> Vec<std::ffi::OsString> {
+        vec!["doctor".into(), "--config".into(), path.clone().into()]
+    };
+    let note = |_: &Config| vec!["note laptop: stand-in".to_string()];
+    let none = |_: &Config| Vec::<String>::new();
+
+    let mut quiet = Vec::new();
+    let quiet_code = report(args(), &mut quiet, &open_file, &none);
+    let mut noted = Vec::new();
+    let noted_code = report(args(), &mut noted, &open_file, &note);
+    let noted = String::from_utf8(noted).unwrap();
+    assert_eq!(quiet_code, 0, "{quiet:?}");
+    assert_eq!(noted_code, quiet_code, "{noted}");
+    assert!(noted.contains("\nnote laptop: stand-in\n"), "{noted}");
+
+    fs::remove_file(dir.join("bin/claude")).unwrap();
+    let mut broken = Vec::new();
+    let broken_code = report(args(), &mut broken, &open_file, &note);
+    let broken = String::from_utf8(broken).unwrap();
+    assert_eq!(broken_code, 1, "{broken}");
+    assert!(broken.contains("note laptop: stand-in\n"), "{broken}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_malformed_worker_toml_still_reports_its_mode() {
     let dir = temp_dir("worker-toml-bad");

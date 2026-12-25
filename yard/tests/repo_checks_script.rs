@@ -104,6 +104,32 @@ fn update_helper_setup_tests_pass() {
     );
 }
 
+/// `yard-setup`, with fake system commands and a temporary folder for `/`
+/// (t-2047).
+#[test]
+fn yard_setup_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy/setup",
+            "-p",
+            "test_yard_setup.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The macOS release uses the supported arm64 runner image.
 #[test]
 fn release_macos_uses_macos_latest() {
@@ -259,6 +285,21 @@ fn seeds() -> Vec<Seed> {
             "deploy/systemd/yardd.service",
             "LoadCredential=reviewer.pem:",
             "LoadCredential=other.pem:",
+            Some("[Service]"),
+        ),
+        // yardd_starts_with_an_empty_credentials_folder
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "SetCredential=agents.pem:not-connected",
+            "SetCredential=agents.pem:",
+            Some("[Service]"),
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "SetCredential=reviewer.pem:not-connected",
+            "# no reviewer default",
             Some("[Service]"),
         ),
         // the_upgrade_steps_install_the_unit_and_reload_systemd

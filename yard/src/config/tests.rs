@@ -425,10 +425,11 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             test_slot_threads: None,
         }
     );
-    assert_eq!(config.github.api, "https://api.github.com");
-    assert_eq!(config.github.reviewer.app_id, 2);
+    let github = config.github.as_ref().unwrap();
+    assert_eq!(github.api, "https://api.github.com");
+    assert_eq!(github.reviewer.app_id, 2);
     assert_eq!(
-        config.github.agents.key_path,
+        github.agents.key_path,
         Some(PathBuf::from("etc/keys/agents.pem"))
     );
     let jobs = &config.jobs;
@@ -1338,6 +1339,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         park_clean_after: Default::default(),
         fix_cancel_after_secs: 60,
         fix_cancel_max_fraction: crate::config::Fraction(0.5),
+        share_milestones: vec![],
+        share_percent: 0,
         host_for_label: Default::default(),
         mac_checks: Vec::new(),
     };

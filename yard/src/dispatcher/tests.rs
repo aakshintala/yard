@@ -32,6 +32,7 @@ mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod reserve;
+mod share;
 mod stops;
 mod test_slots;
 mod wait_rows;

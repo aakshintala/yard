@@ -6,8 +6,9 @@ use super::super::actor::{self, Caller, Presented};
 use super::super::authz;
 use super::super::holder;
 use crate::cli::{
-    CliError, Command, HostCommand, JobCommand, Output, Pace, RestartCommand, SlotCommand,
-    TicketCommand, execute_store_on, named, outcome, record_lane_stop, stop_why, wait_output,
+    CliError, Command, HostCommand, JobCommand, MilestoneCommand, Output, Pace, RestartCommand,
+    SlotCommand, TicketCommand, execute_store_on, named, outcome, record_lane_stop, stop_why,
+    wait_output,
 };
 use crate::config::Enforce;
 use crate::dispatcher::{self, admit, pass};
@@ -42,6 +43,18 @@ impl Server {
             redactor: &redactor,
         };
         crate::cli::move_out(&request.command, &store, &self.config.get(), &*git, &github)
+    }
+
+    /// `ticket ready` and `milestone list`: a repo's lane share, as `yard
+    /// set` has it in force, counted over the sets this service holds, read
+    /// under one lock with the claims (order.md section 3).
+    fn share_read(&self, command: &Command, store: &Store) -> Result<Output, CliError> {
+        let config = crate::settings::in_force(&self.config.get(), store)?;
+        let shares = {
+            let state = self.shared.lock();
+            dispatcher::Shares::count(store, &config, &state.running, &state.harness_resumed)?
+        };
+        crate::cli::share_read(command, store, &config, shares)
     }
 
     /// A command the store runs, with the caller's grants and the table's
@@ -156,6 +169,12 @@ impl Server {
                         .map_err(|error| error.to_string())
                 })
             }
+            Command::Ticket {
+                command: TicketCommand::Ready,
+            }
+            | Command::Milestone {
+                command: MilestoneCommand::List { .. },
+            } => self.share_read(command, &store),
             _ => execute_store_on(command, &store, &self.config.get(), stdin, &guard, &on_base),
         }
     }

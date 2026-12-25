@@ -236,6 +236,15 @@ fn a_web_link_opens_in_the_browser_and_code_stays_text() {
     assert!(!is_link(&mut rt, "#4469") && !is_link(&mut rt, "PR #2"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_external_link_shows_a_notice() {
+    let fake = with_post("Hello");
+    let mut rt = opened(&fake, PHONE);
+    rt.update(|st, tx| crate::ui::links::press(st, "javascript:bad", tx));
+    assert_eq!(read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(), Some("Couldn't open the link."));
+}
+
 #[test]
 fn copy_link_copies_the_post_number_from_a_right_click_on_the_mac() {
     let fake = with_post("Hello");

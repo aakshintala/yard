@@ -782,7 +782,7 @@ fn show_puts_the_filer_after_the_whole_tier_line() {
     assert!(
         shown
             .text
-            .contains("\ntier: deep (set normal, raised by the conductor)\nfiled by: surveyor"),
+            .contains("\ntier: normal, review deep (raised by the conductor)\nfiled by: surveyor"),
         "{}",
         shown.text
     );
@@ -889,7 +889,7 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
     for line in [
         "\nlabels: area:tui",
         "\ndiagnose first",
-        "\nheld until 2026-12-25 UTC",
+        "\nheld until 2026-12-25",
         "\nheld until the next sighting on its issue",
         "\nheld until issue #41 closes",
     ] {
@@ -3021,6 +3021,41 @@ fn a_too_big_ruling_as_admin_rules_the_ticket_whole() {
     );
 }
 
+#[test]
+fn split_by_hand_carries_parent_merge_hold_to_slices() {
+    let world = parked_too_big("split-merge-hold");
+    let parent = TicketId(1);
+    world
+        .store
+        .set_merge_hold(parent, true, "admin", Some("migration pending"))
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(parent, "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        let hold = world
+            .store
+            .merge_hold(id)
+            .unwrap()
+            .expect("slice inherits merge hold");
+        assert_eq!(
+            (hold.by.as_str(), hold.why.as_str()),
+            ("admin", "migration pending")
+        );
+        let events = world.store.events(id).unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.name == "ticket.merge_hold")
+            .unwrap();
+        assert_eq!(
+            event.payload,
+            json!({"by": "admin", "set": true, "why": "migration pending"})
+        );
+    }
+}
+
 /// t-1049: admin passes the taker's check for a split by hand at a
 /// `too_big` park; another role is still refused.
 #[test]
@@ -3365,4 +3400,36 @@ fn ticket_new_and_edit_warn_about_the_opening_parts() {
         ])
         .unwrap();
     assert!(edit.notes.is_empty(), "{:?}", edit.notes);
+}
+
+#[test]
+fn a_date_hold_ends_at_midnight_in_the_owners_zone_and_an_older_one_shows_its_time() {
+    let world = World::new("hold-zone");
+    world.clock.set_los_angeles();
+    world
+        .clock
+        .step(crate::store::parse_at("2026-12-24T12:00Z").unwrap());
+    let held = |title: &str| {
+        let id = crate::store::testing::ticket(&world.store, title, &[]).id;
+        id.to_string()
+    };
+    let new = held("new");
+    world.value(&["ticket", "hold", &new, "--until", "2026-12-26"]);
+    let shown = world.yard(&["ticket", "show", &new]).unwrap().text;
+    assert!(shown.contains("\nheld until 2026-12-26"), "{shown}");
+    assert!(!shown.contains("2026-12-26 "), "{shown}");
+    let until = crate::store::parse_at("2026-12-26T08:00Z").unwrap().0;
+    let json = world.value(&["ticket", "show", &new, "--json"]);
+    assert_eq!(json["holds"], json!([{"kind": "date", "until": until}]));
+
+    // A hold stored before, ending at 00:00 UTC, keeps its instant.
+    let old = held("old");
+    world.clock.set_utc_offset(0);
+    world.value(&["ticket", "hold", &old, "--until", "2026-12-26"]);
+    world.clock.set_los_angeles();
+    let shown = world.yard(&["ticket", "show", &old]).unwrap().text;
+    assert!(
+        shown.contains("\nheld until 2026-12-25 4:00 pm PST"),
+        "{shown}"
+    );
 }

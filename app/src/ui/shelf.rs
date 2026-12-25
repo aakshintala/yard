@@ -378,7 +378,7 @@ pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
 /// outside, a ticket as the side card from 900 points and as its page under.
 pub(super) fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
     match dest(origin, item) {
-        Some(Dest::Url(url)) => crate::platform::open_url(tx, &url),
+        Some(Dest::Url(url)) => crate::platform::open_url(st, tx, &url),
         Some(Dest::Link(url)) => super::links::press(st, &url, tx),
         Some(Dest::Image(file, open)) => open(st, origin.to_owned(), &file),
         Some(Dest::Text(file)) => super::text_file::open(st, origin.to_owned(), &file),

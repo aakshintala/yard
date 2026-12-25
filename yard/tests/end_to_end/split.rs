@@ -90,6 +90,88 @@ fn an_estimate_of_1200_lines_files_three_slices_in_order_and_closes_the_parent()
 }
 
 #[test]
+fn questions_split_copies_merge_holds_and_handles_triggers() {
+    for case in ["none", "plain", "other", "parent"] {
+        let world = World::new();
+        let parent = world.ticket(TicketKind::Task, &[]);
+        let other = world.ticket(TicketKind::Task, &[]);
+        let trigger = match case {
+            "other" => Some(format!("ticket:{other}:closed")),
+            "parent" => Some(format!("ticket:{parent}:parked")),
+            _ => None,
+        };
+        if let Some(trigger) = &trigger {
+            world
+                .store
+                .set_merge_hold_until(parent, "admin", Some("migration pending"), trigger, &[])
+                .unwrap();
+        } else if case == "plain" {
+            world
+                .store
+                .set_merge_hold(parent, true, "admin", Some("migration pending"))
+                .unwrap();
+        }
+        world.jobs.script(
+            JobKind::Questions,
+            JobState::Succeeded,
+            JobOutput::Questions {
+                questions: Vec::new(),
+                description: yard::ports::job_runner::Description::Ok,
+                warning: None,
+                estimate: Some(1_200),
+                split: vec![slice("first"), slice("second")],
+            },
+        );
+        world.run(parent);
+        let rows = world.store.events(parent).unwrap();
+        let split = rows.iter().find(|row| row.name == "ticket.split").unwrap();
+        let slices: Vec<TicketId> =
+            serde_json::from_value(split.payload["slices"].clone()).unwrap();
+        assert_eq!(slices.len(), 2);
+        world.store.settle_merge_holds(&[]).unwrap();
+        for id in slices {
+            let hold = world.store.merge_hold(id).unwrap();
+            let events = world.store.events(id).unwrap();
+            let events: Vec<_> = events
+                .iter()
+                .filter(|event| event.name == "ticket.merge_hold")
+                .collect();
+            if case == "none" {
+                assert!(hold.is_none());
+                assert!(events.is_empty());
+            } else {
+                let hold = hold.unwrap();
+                assert_eq!(
+                    (hold.by.as_str(), hold.why.as_str()),
+                    ("admin", "migration pending")
+                );
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].payload["by"], "admin");
+                assert_eq!(events[0].payload["why"], "migration pending");
+                assert_eq!(events[0].payload["set"], true);
+                let expected = if case == "other" {
+                    trigger.as_deref()
+                } else {
+                    None
+                };
+                assert_eq!(
+                    world
+                        .store
+                        .merge_hold_until(id)
+                        .unwrap()
+                        .map(|(value, _)| value),
+                    expected.map(str::to_string)
+                );
+                assert_eq!(
+                    events[0].payload.get("until").and_then(|v| v.as_str()),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_2000_line_branch_parks_too_big_and_a_whole_ruling_lets_it_go_on() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

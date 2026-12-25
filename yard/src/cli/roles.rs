@@ -6,6 +6,7 @@
 //! Edit it for: A change to what `yard role` prints or edits.
 
 use super::*;
+use crate::dispatcher::Share;
 
 mod charter;
 
@@ -178,24 +179,75 @@ pub(super) fn no_blank_label(labels: &[String]) -> Result<(), CliError> {
 }
 
 /// `yard milestone list`: each repo under its name, its milestones in
-/// order with their open and done counts.
-pub(super) fn milestone_lines(rows: &[crate::store::MilestoneRow]) -> String {
+/// order with their open and done counts, then its lane share if it has one.
+/// `--json` gives that share on each of the repo's rows.
+pub(super) fn milestones_shared(
+    store: &Store,
+    only: Option<&str>,
+    shares: &Shares,
+) -> Result<Output, CliError> {
+    let rows = store.milestone_list(only)?;
+    let unknown = |repo: &str, share: &Share| -> Vec<String> {
+        share
+            .milestones
+            .iter()
+            .filter(|name| {
+                !rows
+                    .iter()
+                    .any(|row| row.repo == repo && row.name == **name)
+            })
+            .cloned()
+            .collect()
+    };
+    // Every repo with a share is shown, one with no milestone among them.
+    let mut repos: BTreeSet<&str> = rows.iter().map(|row| row.repo.as_str()).collect();
+    repos.extend(
+        shares
+            .repos
+            .keys()
+            .map(String::as_str)
+            .filter(|repo| only.is_none_or(|only| only == *repo)),
+    );
     let mut lines = Vec::new();
-    let mut repo = None;
-    for row in rows {
-        if repo != Some(&row.repo) {
-            lines.push(row.repo.clone());
-            repo = Some(&row.repo);
+    for repo in repos {
+        lines.push(repo.to_string());
+        for row in rows.iter().filter(|row| row.repo == repo) {
+            lines.push(format!(
+                "  {}. {}  {} open, {} done",
+                row.rank, row.name, row.open, row.done
+            ));
         }
-        lines.push(format!(
-            "  {}. {}  {} open, {} done",
-            row.rank, row.name, row.open, row.done
-        ));
+        if let Some(share) = shares.repos.get(repo) {
+            lines.push(format!(
+                "  share: {}% of lanes for {}; it holds {} of the {} lanes held",
+                share.percent,
+                share.milestones.join(", "),
+                share.set,
+                share.all
+            ));
+            for name in unknown(repo, share) {
+                lines.push(format!(
+                    "  share names {name}, which is no milestone of {repo}"
+                ));
+            }
+        }
     }
     if lines.is_empty() {
         lines.push("no milestones".to_string());
     }
-    lines.join("\n")
+    let mut value = serde_json::to_value(&rows).map_err(StoreError::from)?;
+    for (row, listed) in value.as_array_mut().into_iter().flatten().zip(&rows) {
+        if let Some(share) = shares.repos.get(&listed.repo) {
+            row["share"] = serde_json::json!({
+                "milestones": share.milestones,
+                "percent": share.percent,
+                "lanes": share.set,
+                "repo_lanes": share.all,
+                "unknown": unknown(&listed.repo, share),
+            });
+        }
+    }
+    Output::new(value, lines.join("\n"))
 }
 
 /// `yard role mark`: print the set with `list`, print `role`'s mark with

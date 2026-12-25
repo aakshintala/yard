@@ -397,6 +397,14 @@ pub struct Repo {
     /// cancelled for a fix.
     #[serde(default = "default_fix_cancel_max_fraction")]
     pub fix_cancel_max_fraction: Fraction,
+    /// The milestones that get a share of this repo's lanes (order.md
+    /// section 3, "A share of lanes for some milestones"). Empty: no share.
+    #[serde(default)]
+    pub share_milestones: Vec<String>,
+    /// That share, a percent of the lanes the repo's tickets hold, 0 to 90.
+    /// 0: no share.
+    #[serde(default, deserialize_with = "share_percent")]
+    pub share_percent: u32,
 }
 
 /// A share, such as `fix_cancel_max_fraction`.
@@ -429,6 +437,15 @@ impl Repo {
             after_secs: self.fix_cancel_after_secs,
             max_fraction: self.fix_cancel_max_fraction,
         }
+    }
+}
+
+fn share_percent<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
+    use serde::de::Error as _;
+
+    match u32::deserialize(de)? {
+        percent @ 0..=90 => Ok(percent),
+        _ => Err(D::Error::custom("share_percent must be from 0 to 90")),
     }
 }
 

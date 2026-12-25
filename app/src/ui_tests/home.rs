@@ -88,6 +88,7 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     }
     compare(&mut rt, "home-1200");
     crate::ui::icons::assert_glyph(&rt, "side-settings", "Settings");
+    crate::ui::icons::assert_glyph(&rt, "side-glance", "System at a glance");
     assert!(
         !texts(&rt).iter().any(|text| text.contains("Settings")),
         "the left column draws no Settings text: {:?}",
@@ -595,6 +596,15 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn a_sliver_of_a_text_under_the_header_is_told_from_one_mostly_showing() {
+    let text = [4.0, 182.0, 30.0, 12.0];
+    // 2 of its 12 points show, then 8, then none.
+    assert!(sliver_below(text, 192.0));
+    assert!(!sliver_below(text, 186.0));
+    assert!(!sliver_below(text, 194.0));
 }
 
 #[test]

@@ -93,6 +93,8 @@ pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
 mod serving;
+mod share;
+pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
 mod watch;
 pub use admits::{
@@ -121,9 +123,6 @@ use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 use passes::{median, no_model_notice};
 use reserve::held_from;
 pub use reserve::{reserve_use, reserves};
-
-/// A day, in ms.
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];

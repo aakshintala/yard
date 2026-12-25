@@ -468,11 +468,16 @@ fn the_phone_has_no_band() {
         layout.push_str(&layout_of(name, &rt));
         raw.push((name, raw_of(&rt)));
     }
-    // Every text and control of every screen sits where it did before the band existed. The
-    // kept layout is rewritten with UPDATE_SCREENS=1.
+    // Every text and control of every screen sits where it did before the band existed. Linux's
+    // image viewer has a text save button instead of Apple's share glyph, so it keeps its own
+    // layout. Both layouts are rewritten with UPDATE_SCREENS=1 on their respective platforms.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
-        .join("phone-layout.txt");
+        .join(if cfg!(target_os = "linux") {
+            "phone-layout-linux.txt"
+        } else {
+            "phone-layout.txt"
+        });
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::write(&path, &layout).unwrap();
         return;
