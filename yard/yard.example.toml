@@ -17,7 +17,11 @@ clones = "clones"
 # Root of the lane worktrees, made at <worktrees>/owner/name/t-<n>.
 worktrees = "worktrees"
 
-# One table per repo yard serves, by owner/name.
+# One table per repo yard serves, by owner/name. Its existing keys may
+# instead be in repos.d/example--widgets.toml beside this file, headed by
+# `repo = "example/widgets"` and without a table header. Files are read in
+# name order; missing folders and subdirectories are ignored. The two
+# sources join by key, and a key in both is an error.
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"

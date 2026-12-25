@@ -621,6 +621,7 @@ impl Config {
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
         let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
+        let text = repos_d::join(&text, path, &base.join("repos.d"))?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),

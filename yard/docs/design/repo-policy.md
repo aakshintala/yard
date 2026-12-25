@@ -1,6 +1,6 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-25 (t-1994, D-1994-1). Reading existing repo settings from `repos.d` is built; the new policy keys and commands are not. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Yard carries out the rules a repo has and assumes none. This page says where those rules live, who may change them, how the owner approves a merge from a card, and which tickets build it. How a repo is added is its own page: [repo-add.md](repo-add.md).
 
