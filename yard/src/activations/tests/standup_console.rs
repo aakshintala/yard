@@ -380,3 +380,18 @@ fn a_ledger_outcome_to_a_role_is_news_and_stays_visible() {
     assert_eq!(entry(&h, put.id)["last_id"], put.id);
     assert_eq!(found(&h, "walnuts"), 1);
 }
+
+/// t-1863: a stand-up's text in a channel stays the summary's after a later
+/// reply for the owner.
+#[test]
+fn a_later_reply_leaves_the_entrys_text_on_the_summary() {
+    let mut h = chaired();
+    let (_, _, root) = opened(&mut h);
+    let summary = say(&h, CHIEF, &["owner"], root.id, "All is well.").unwrap();
+    assert_eq!(entry(&h, root.id)["standup"]["summary"]["id"], summary);
+    let asked = say(&h, "owner", &[], root.id, "Which disk?").unwrap();
+    say(&h, OTHER, &[], asked, "The box's.").unwrap();
+    let shown = entry(&h, root.id);
+    assert_eq!(shown["last"], "The box's.");
+    assert_eq!(shown["root_text"], "All is well.");
+}
