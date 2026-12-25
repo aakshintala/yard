@@ -1524,6 +1524,19 @@ fn ci_note() -> String {
     ci_verify_note("c1..f1", &[(JobId(7), &checks[..], Some(handoff))])
 }
 
+/// t-1774: the lines of the brief every verify gets allow a P1 on a line a
+/// CI fix deleted, as the CI fix's own section does.
+#[test]
+fn the_verify_brief_takes_a_p1_on_a_line_a_ci_fix_deleted() {
+    let brief = include_str!("../../../briefs/verify.md");
+    for part in [
+        "on a line the fix diff added or changed, or on a line a CI fix in it deleted.",
+        "a new P1 on a line it deleted",
+    ] {
+        assert!(brief.contains(part), "briefs/verify.md lacks: {part}");
+    }
+}
+
 /// The rule a verify of a CI fix is given (t-1774, D-1774-1).
 const CI_RULE: [&str; 8] = [
     "`git diff c1..f1`",

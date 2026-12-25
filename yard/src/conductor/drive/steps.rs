@@ -1452,7 +1452,7 @@ impl Conductor<'_> {
                  only a new P1 on a line this diff added or changed. When no finding \
                  was sent, the section \"No finding was sent\" below says what else \
                  `new` takes. Where a section about a CI fix is below, it says what \
-                 else `new` takes on that fix's lines."
+                 else `new` takes on that fix's lines, deleted ones included."
             ),
         };
         // The fix's claims, from its form.

@@ -1368,6 +1368,7 @@ fn a_ci_fix_on_a_waiting_review_fix_is_judged_by_one_verify() {
         format!("`git diff c1..{}`", head.as_str().unwrap()),
         format!("`git diff {fixed}..{}`", head.as_str().unwrap()),
         "## The CI fix".to_string(),
+        "on that fix's lines, deleted ones included".to_string(),
     ] {
         assert!(brief.contains(&part), "{part}: {brief}");
     }
