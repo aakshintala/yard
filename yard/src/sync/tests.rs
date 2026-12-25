@@ -32,7 +32,7 @@ fn config_with(labels: &str, only_label: Option<&str>, triage: &str) -> Config {
 /// table.
 fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &str) -> Config {
     let only = only_label.map_or(String::new(), |label| format!("only_label = \"{label}\"\n"));
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         &format!(
             "[repos.\"example/widgets\"]\nlabels = {labels}\n{only}\
@@ -50,7 +50,7 @@ fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &
 /// A repo whose role is switchyard, with no `import.triage`, under a
 /// `[console] triage` naming another role.
 fn config_repo_role() -> Config {
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "[repos.\"example/widgets\"]\n",
             "[repos.\"example/widgets\"]\nlabels = [\"bug\"]\nonly_label = \"yard\"\n\
@@ -1640,7 +1640,7 @@ fn a_sighting_does_not_reopen_a_ticket_closed_another_way() {
 
 #[test]
 fn quiet_close_requires_days() {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nquiet_close = { base_runs = 2 }\n",
         1,

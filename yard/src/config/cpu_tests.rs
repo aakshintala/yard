@@ -10,7 +10,7 @@ use super::{Config, Host, testing};
 /// (repos.md, Amendment 2026-12-12).
 #[test]
 fn a_hosts_cpu_ceiling_and_build_threads_load_with_none_by_default() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
     let host = &config.hosts["lane-host"];
     assert_eq!((host.max_cpu_pressure, host.build_threads), (None, None));

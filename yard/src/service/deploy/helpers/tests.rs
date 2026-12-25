@@ -125,7 +125,7 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
     builds.fetched.insert(NEW.to_string());
     let fake = FakeHelper::start(&dir, builds, |_| {});
     let helpers = helpers(&fake, NEW);
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let tokens = TokenCache::default();
     let refusing =
         |last: Option<&Answer>| helpers.refusing(&config, &store, &tokens, "lane-b", last);

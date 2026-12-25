@@ -4,6 +4,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "support/roles_d.rs"]
+mod roles_d;
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -543,9 +545,9 @@ type = "merge"
 fn yardd_refuses_to_start_on_a_pipeline_that_would_park_an_open_ticket() {
     use std::io::BufRead;
     let dir = PathBuf::from("/tmp").join(format!("yardd-pipeline-{}", std::process::id()));
-    let text = settings_config(&dir, ONE_REVIEW);
-    std::fs::write(dir.join("yard.toml"), &text).unwrap();
-    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    let text = roles_d::move_tables(&dir, &settings_config(&dir, ONE_REVIEW));
+    std::fs::write(dir.join("yard.toml"), text).unwrap();
+    let config = yard::config::Config::load(&dir.join("yard.toml")).unwrap();
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
     let ticket = store
         .new_ticket(&NewTicket {

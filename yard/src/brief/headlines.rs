@@ -127,7 +127,7 @@ pub(super) fn headlines(
             .unwrap_or(now);
         format!(
             "{n} writes left out; `yard read --by {name} --since {}`\n",
-            when(since)
+            crate::store::format_at(since)
         )
     };
     Ok(fit(HEADLINES, &entries, budget, "None.\n", left_out).0)
