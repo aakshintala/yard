@@ -1,0 +1,67 @@
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","todo_write","spawn_subagent","search_tool","use_tool","send_feedback","write","exit_plan_mode","ask_user_question","web_search","image_gen","image_edit","image_to_video","reference_to_video","web_fetch","Delete","glob"],"commands":[]}
+{"type":"thought","data":"The"}
+{"type":"thought","data":" user"}
+{"type":"thought","data":" wants"}
+{"type":"thought","data":" me"}
+{"type":"thought","data":" to:\n1. First run the shell command 'ls /nonexistent-yard'\n\nThen read the file /nonexistent-yard/x with the file reading tool.\n\nI will run both commands without retrying. I will report that both failed in one line and end with a STATUS line."}
+{"type":"text","data":"I'll"}
+{"type":"text","data":" run"}
+{"type":"text","data":" the"}
+{"type":"text","data":" two"}
+{"type":"text","data":" operations"}
+{"type":"text","data":" in"}
+{"type":"text","data":" order"}
+{"type":"text","data":","}
+{"type":"text","data":" without"}
+{"type":"text","data":" retry"}
+{"type":"text","data":"ing"}
+{"type":"text","data":" either"}
+{"type":"text","data":"."}
+{"type":"usage","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0}}
+{"type":"tool_call","toolCallId":"call-4c7cae3d-5128-4cc9-8d77-e6fc62f87827-0\nfc_0cb4d72c-c8f2-905d-9456-031773cb52af_0","title":"run_terminal_command","kind":"execute","status":"pending","toolName":"run_terminal_command","rawInput":{"command":"ls /nonexistent-yard","description":"List nonexistent directory"},"content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-4c7cae3d-5128-4cc9-8d77-e6fc62f87827-0\nfc_0cb4d72c-c8f2-905d-9456-031773cb52af_0","status":null,"content":[{"type":"content","content":{"type":"text","text":"List nonexistent directory"}}],"rawOutput":null,"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-4c7cae3d-5128-4cc9-8d77-e6fc62f87827-0\nfc_0cb4d72c-c8f2-905d-9456-031773cb52af_0","status":"in_progress","content":[],"rawOutput":{"type":"Bash","output":[108,115,58,32,99,97,110,110,111,116,32,97,99,99,101,115,115,32,39,47,110,111,110,101,120,105,115,116,101,110,116,45,121,97,114,100,39,58,32,78,111,32,115,117,99,104,32,102,105,108,101,32,111,114,32,100,105,114,101,99,116,111,114,121,10],"output_for_prompt":"ls: cannot access '/nonexistent-yard': No such file or directory\n","exit_code":0,"command":"","truncated":false,"signal":null,"timed_out":false,"description":null,"current_dir":"","output_file":"","total_bytes":0},"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-4c7cae3d-5128-4cc9-8d77-e6fc62f87827-0\nfc_0cb4d72c-c8f2-905d-9456-031773cb52af_0","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ls: cannot access '/nonexistent-yard': No such file or directory\n"}}],"rawOutput":{"type":"Bash","output":[108,115,58,32,99,97,110,110,111,116,32,97,99,99,101,115,115,32,39,47,110,111,110,101,120,105,115,116,101,110,116,45,121,97,114,100,39,58,32,78,111,32,115,117,99,104,32,102,105,108,101,32,111,114,32,100,105,114,101,99,116,111,114,121,10],"output_for_prompt":"ls: cannot access '/nonexistent-yard': No such file or directory\n","exit_code":2,"command":"ls /nonexistent-yard","truncated":false,"signal":null,"timed_out":false,"description":"List nonexistent directory","current_dir":"","output_file":"","total_bytes":65},"locations":[]}
+{"type":"thought","data":"The"}
+{"type":"thought","data":" shell command failed as expected.\n\nNow reading the file."}
+{"type":"usage","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0}}
+{"type":"tool_call","toolCallId":"call-d274d4aa-cfa4-40e3-9890-b426bea88619-1\nfc_57c4afcf-445d-9b0c-a400-3befcffacc24_0","title":"read_file","kind":"read","status":"pending","toolName":"read_file","rawInput":{"target_file":"/nonexistent-yard/x"},"content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-d274d4aa-cfa4-40e3-9890-b426bea88619-1\nfc_57c4afcf-445d-9b0c-a400-3befcffacc24_0","status":null,"content":[],"rawOutput":null,"locations":[{"path":"/nonexistent-yard/x"}]}
+{"type":"tool_call_update","toolCallId":"call-d274d4aa-cfa4-40e3-9890-b426bea88619-1\nfc_57c4afcf-445d-9b0c-a400-3befcffacc24_0","status":"failed","content":[{"type":"content","content":{"type":"text","text":"File not found"}}],"rawOutput":null,"locations":[{"path":"/nonexistent-yard/x"}]}
+{"type":"thought","data":"Both"}
+{"type":"thought","data":" failed"}
+{"type":"thought","data":" as"}
+{"type":"thought","data":" expected"}
+{"type":"thought","data":"."}
+{"type":"thought","data":" I"}
+{"type":"thought","data":" should say in one line that both failed, then end with STATUS."}
+{"type":"text","data":"Both"}
+{"type":"text","data":" the"}
+{"type":"text","data":" shell"}
+{"type":"text","data":" listing"}
+{"type":"text","data":" of"}
+{"type":"text","data":" `/"}
+{"type":"text","data":"non"}
+{"type":"text","data":"existent"}
+{"type":"text","data":"-"}
+{"type":"text","data":"yard"}
+{"type":"text","data":"`"}
+{"type":"text","data":" and"}
+{"type":"text","data":" the"}
+{"type":"text","data":" read"}
+{"type":"text","data":" of"}
+{"type":"text","data":" `/"}
+{"type":"text","data":"non"}
+{"type":"text","data":"existent"}
+{"type":"text","data":"-"}
+{"type":"text","data":"yard"}
+{"type":"text","data":"/"}
+{"type":"text","data":"x"}
+{"type":"text","data":"`"}
+{"type":"text","data":" failed"}
+{"type":"text","data":".\n"}
+{"type":"text","data":"STATUS"}
+{"type":"text","data":":"}
+{"type":"text","data":" DONE"}
+{"type":"usage","usage":{"input_tokens":11682,"output_tokens":278,"cache_read_input_tokens":46336,"cache_creation_input_tokens":0,"reasoning_tokens":202}}
+{"type":"end","stopReason":"end_turn","sessionId":"585d22fb-4cf4-4309-8ff8-b800d7645ee4","requestId":"110cd9ad-52e9-4aff-befe-981542ae9d31","cwd":"/tmp/w","usage":{"input_tokens":11682,"cache_read_input_tokens":46336,"cache_creation_input_tokens":0,"output_tokens":278,"reasoning_tokens":202,"total_tokens":58296},"num_turns":3,"modelUsage":{"grok-4.7":{"inputTokens":11682,"outputTokens":278,"cacheReadInputTokens":46336,"cacheCreationInputTokens":0,"modelCalls":3}}}

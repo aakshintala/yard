@@ -15,8 +15,9 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod claude;
-pub mod cursor;
+pub mod codex;
 pub mod fiber;
+pub mod grok;
 mod inbox;
 pub mod muse;
 pub mod pricing;
@@ -182,9 +183,9 @@ pub enum Driver {
     /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
     /// runs take no message mid-run, so a send is `held`.
     Muse,
-    /// Cursor's CLI, `cursor-agent`: it bills the Cursor plan. Its runs
-    /// take no message mid-run, so a send is `held`.
-    Cursor,
+    /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
+    /// runs take no message mid-run, so a send is `held`.
+    Grok,
 }
 
 impl Driver {
@@ -194,33 +195,33 @@ impl Driver {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
-            "cursor" => Some(Driver::Cursor),
+            "grok" => Some(Driver::Grok),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "cursor"];
+    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "grok"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
     /// harness that takes none: a Fiber session gets no environment, and Muse
-    /// has no such variable, nor has Cursor.
+    /// has no such variable, nor has Grok Build.
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Cursor => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds: Claude Code's `-p` writes an hour's
     /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Cursor one are taken at half an hour, codex's
+    /// Grok Build one are taken at half an hour, codex's
     /// (`docs/design/roles.md`, section 4).
     pub fn cache_ttl_secs(self) -> u64 {
         match self {
             Driver::Claude => 60 * 60,
-            Driver::Fiber | Driver::Muse | Driver::Cursor => 30 * 60,
+            Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
         }
     }
 
@@ -228,7 +229,7 @@ impl Driver {
     /// `cwd` in, on this host, as the user `var` reads the environment of.
     /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
     /// in its hub, Muse's are found by session id (`muse::session_log`), and
-    /// Cursor's stay in Cursor's own store.
+    /// Grok Build's stay in its own store.
     pub fn sessions_dir(
         self,
         cwd: &std::path::Path,
@@ -236,7 +237,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Cursor => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok => None,
         }
     }
 
@@ -425,7 +426,7 @@ impl Handle {
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
     /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
-    /// or a Cursor run takes none mid-run, so its answer is always `held`. A held
+    /// or a Grok Build run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)
@@ -594,9 +595,15 @@ pub fn run_with_clock(
     }
 }
 
-/// The version a harness's program prints for `--version`, first line.
-pub fn version(program: &str) -> Result<String, String> {
+/// The version a harness's program prints for `--version`, first line. Grok
+/// Build is asked without its update check, as on every run.
+pub fn version(driver: Driver, program: &str) -> Result<String, String> {
+    let quiet: &[&str] = match driver {
+        Driver::Grok => &["--no-auto-update"],
+        _ => &[],
+    };
     let out = std::process::Command::new(program)
+        .args(quiet)
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .output()

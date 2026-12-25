@@ -400,11 +400,7 @@ pub(super) fn ticket_command(
                 text,
             )
         }
-        TicketCommand::Ready => ready(
-            store.ready_ordered()?,
-            &store.started()?,
-            &store.milestone_order()?,
-        ),
+        TicketCommand::Ready => ready_direct(store, config),
         TicketCommand::Return(_) => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close(TicketCloseArgs {
             ticket,
@@ -916,9 +912,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             _ => {}
         }
     }
-    text += &format!("\ntier: {effective}");
+    text += &format!("\ntier: {}", ticket.tier);
     if effective != ticket.tier {
-        text += &format!(" (set {}, raised by the conductor)", ticket.tier);
+        text += &format!(", review {effective} (raised by the conductor)");
     }
     text += &format!("\nfiled by: {}", ticket.filed_by);
     text += &format!("\nrevision: {}", ticket.revision);
@@ -1218,6 +1214,29 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
         "blocked_from": blocked.blocked_from.0,
     });
     Output::new(value, text)
+}
+
+/// `ticket ready` with no service: yardd answers it over its live sets, and
+/// here no dispatcher runs, so they are empty (order.md section 3).
+fn ready_direct(store: &Store, config: &Config) -> Result<Output, CliError> {
+    let none = BTreeSet::new();
+    let config = crate::settings::in_force(config, store)?;
+    let shares = Shares::count(store, &config, &none, &none)?;
+    ready_shared(store, &config, shares)
+}
+
+/// `yard ticket ready` with a repo's lanes counted in `shares`: the order
+/// the dispatcher will use.
+pub(super) fn ready_shared(
+    store: &Store,
+    config: &Config,
+    shares: Shares,
+) -> Result<Output, CliError> {
+    ready(
+        shares.ready_list(store, config, store.ready_ordered()?)?,
+        &store.started()?,
+        &store.milestone_order()?,
+    )
 }
 
 /// `yard ticket ready`: each ticket's line and its priority, in start order,

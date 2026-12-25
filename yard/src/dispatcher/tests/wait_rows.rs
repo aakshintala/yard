@@ -69,12 +69,12 @@ impl Lanes for Waits {
     }
 }
 
-struct Rig {
-    dispatcher: Dispatcher,
-    store: Store,
+pub(super) struct Rig {
+    pub(super) dispatcher: Dispatcher,
+    pub(super) store: Store,
     clock: Arc<FakeClock>,
     shared: Arc<Shared>,
-    config: Config,
+    pub(super) config: Config,
     lanes: Arc<Waits>,
     _dir: TempDir,
 }
@@ -85,7 +85,7 @@ fn rig(name: &str, lanes: u32) -> Rig {
     rig_with(name, lanes, |_| {})
 }
 
-fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir) = config(name);
     let mut config = one_build_entry(config, lanes);
     edit(&mut config);
@@ -114,11 +114,11 @@ fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn script(&self, id: TicketId, outcomes: Vec<Outcome>) {
+    pub(super) fn script(&self, id: TicketId, outcomes: Vec<Outcome>) {
         self.lanes.outcomes.lock().unwrap().insert(id, outcomes);
     }
 
-    fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
     }
@@ -128,7 +128,7 @@ impl Rig {
     }
 
     /// A ticket claimed on the service host, holding one of its lanes.
-    fn filler(&self, title: &str) -> TicketId {
+    pub(super) fn filler(&self, title: &str) -> TicketId {
         let id = ticket(&self.store, title, &[]).id;
         self.store
             .claim(
@@ -148,7 +148,7 @@ impl Rig {
         self.store.close_ticket(id).unwrap();
     }
 
-    fn rows(&self, id: TicketId) -> Vec<WaitRow> {
+    pub(super) fn rows(&self, id: TicketId) -> Vec<WaitRow> {
         self.store.wait_rows(id).unwrap()
     }
 
@@ -158,7 +158,7 @@ impl Rig {
 }
 
 /// A job refused for a full job cap, its pass retried in a second.
-fn job_cap() -> Outcome {
+pub(super) fn job_cap() -> Outcome {
     Outcome::Wait {
         step: Step::Build,
         on: Wait::Held(

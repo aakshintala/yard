@@ -10,9 +10,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[cfg(not(target_os = "linux"))]
+use rune::Share;
 use rune::{
-    Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col, el, row,
-    text,
+    Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, TextEdit, Tx, col, el, row, text,
 };
 use rune_kit::{
     Button, ButtonSkin, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, Menu,
@@ -847,12 +848,20 @@ fn share(st: &mut State, at: At, tx: &mut Tx) {
         let shared = share_text(&words, &s.name, &s.place);
         #[cfg(test)]
         st.acts.shared.push(shared.clone());
-        let _ = st;
-        tx.share(
-            Share::new().text(shared),
-            at.key(),
-            |_: &mut State, _, _: &mut Tx| {},
-        );
+        #[cfg(target_os = "linux")]
+        {
+            tx.copy(shared);
+            attach::notice(st, "Copied", tx);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = st;
+            tx.share(
+                Share::new().text(shared),
+                at.key(),
+                |_: &mut State, _, _: &mut Tx| {},
+            );
+        }
     });
 }
 

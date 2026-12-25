@@ -693,7 +693,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    | Harness | Credential on the Mac |
    | --- | --- |
    | `claude` | `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `harness.env`. Make the token with `claude setup-token`, signed in as the owner; it lasts a year |
-   | `cursor` | `CURSOR_API_KEY=<key>` in `harness.env`. UNVERIFIED as `yard-lane` |
+   | `grok` | Unsupported on the Mac until its login is shown to live in a file. On a box, the owner runs `grok login --device-auth` as `yard-lane`; do not set `XAI_API_KEY`, which may bill at API prices |
    | codex, where a harness runs it | Its auth file, `~/.codex/auth.json` under `yard-lane`'s home, with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` there: `sudo -u yard-lane -H codex login --device-auth` |
    | `fiber` | Supported as `yard-lane`: `sudo -u yard-lane -H /var/lib/yard-lane/.local/bin/fiber login codex --device` stores its credential under `~/.fiber/credentials/codex/`, not in the Keychain. Its hub runs as a LaunchDaemon (step 9) |
    | `muse` | Unsupported on the Mac until its login is shown to live in a file: no file credential is known. Runs on the boxes |

@@ -1037,6 +1037,12 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
         "{}",
         output.value
     );
+    // `--against` keeps the report, its facts and the exit 1, and adds after.
+    let against = check_file(&path, Some(&path)).unwrap();
+    assert_eq!(against.code, 1, "{}", against.text);
+    assert_eq!(against.text, format!("{}\nno change", output.text));
+    assert_eq!(against.value["changed"], output.value["changed"]);
+    assert_eq!(against.value["alerts"], output.value["alerts"]);
     assert!(!database.exists(), "the check opened no store");
 }
 
@@ -1120,4 +1126,129 @@ fn pipeline_show_names_a_nodes_label_gate() {
         .find(|node| node["node"] == "diagnose")
         .unwrap();
     assert_eq!(diagnose["when"], json!({ "label": "needs-plan" }));
+}
+
+/// `config check` of `new`, against `live` when given one.
+fn check_file(new: &Path, live: Option<&Path>) -> Result<Output, CliError> {
+    let mut args = vec!["yard", "--config", new.to_str().unwrap(), "config", "check"];
+    if let Some(live) = live {
+        args.extend(["--against", live.to_str().unwrap()]);
+    }
+    crate::cli::run_in(&Cli::try_parse_from(args).unwrap(), &|_| None)
+}
+
+/// A loadable config whose one repo lists `workflows`, written to `name`.
+fn with_workflows(dir: &Path, name: &str, workflows: &[(&str, bool)]) -> std::path::PathBuf {
+    let database = dir.join("yard.db");
+    let mut text = testing::full(database.to_str().unwrap());
+    let config = Config::parse(&text, dir).unwrap();
+    let repo = config.repos.keys().next().unwrap();
+    for (workflow, jobs) in workflows {
+        text.push_str(&format!(
+            "\n[[repos.{repo:?}.alert_workflows]]\nworkflow = \"{workflow}\"\n"
+        ));
+        if *jobs {
+            text.push_str("jobs = [\"mutants\"]\n");
+        }
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// P-13526: a new block one line early takes `jobs` from the entry before it.
+#[test]
+fn config_check_against_shows_the_entry_a_line_moved_into() {
+    let dir = temp_dir("config-check-against");
+    let live = with_workflows(&dir, "live.toml", &[("scheduled.yml", true)]);
+    let new = with_workflows(
+        &dir,
+        "new.toml",
+        &[("scheduled.yml", false), ("mutants-scheduled.yml", true)],
+    );
+    let output = check_file(&new, Some(&live)).unwrap();
+    // The differences leave the exit code as the park routes set it.
+    assert_eq!(output.code, check_file(&new, None).unwrap().code);
+    let diff = "alert_workflows\n  \
+        changed: { jobs = [\"mutants\"], workflow = \"scheduled.yml\" } -> \
+        { workflow = \"scheduled.yml\" }\n  \
+        added: { jobs = [\"mutants\"], workflow = \"mutants-scheduled.yml\" }";
+    assert!(output.text.ends_with(diff), "{}", output.text);
+    assert_eq!(
+        output.value["against"][0]["added"][0],
+        "{ jobs = [\"mutants\"], workflow = \"mutants-scheduled.yml\" }"
+    );
+
+    // Both entries in both files: `jobs` moves from one to the other.
+    let live = with_workflows(&dir, "live.toml", &[("a.yml", true), ("b.yml", false)]);
+    let new = with_workflows(&dir, "new.toml", &[("a.yml", false), ("b.yml", true)]);
+    let text = check_file(&new, Some(&live)).unwrap().text;
+    let diff = "alert_workflows\n  \
+        changed: { jobs = [\"mutants\"], workflow = \"a.yml\" } -> { workflow = \"a.yml\" }\n  \
+        changed: { workflow = \"b.yml\" } -> { jobs = [\"mutants\"], workflow = \"b.yml\" }";
+    assert!(text.ends_with(diff), "{text}");
+}
+
+#[test]
+fn config_check_without_against_is_unchanged_and_names_a_live_file_it_cannot_read() {
+    let dir = temp_dir("config-check-plain");
+    let new = with_workflows(&dir, "new.toml", &[("a.yml", true)]);
+    let config = Config::load(&new).unwrap();
+    let (mut expected, found) = crate::config::route_check::report(&config);
+    let alerts = crate::config::route_check::repo_alerts(&config);
+    for alert in &alerts {
+        expected.push_str(&format!("\n{alert}"));
+    }
+    let plain = check_file(&new, None).unwrap();
+    assert_eq!(plain.text, expected);
+    assert_eq!(plain.value, json!({ "changed": found, "alerts": alerts }));
+    let same = check_file(&new, Some(&new)).unwrap();
+    assert_eq!(same.text, format!("{expected}\nno change"));
+
+    // A live file this build would refuse is still compared.
+    let old = dir.join("old.toml");
+    std::fs::write(&old, "no_such_key = 1\n").unwrap();
+    let text = check_file(&new, Some(&old)).unwrap().text;
+    assert!(
+        text.contains("\nno_such_key\n  old: 1\n  new: (not set)"),
+        "{text}"
+    );
+
+    let missing = dir.join("missing.toml");
+    std::fs::write(&old, "not toml [").unwrap();
+    for live in [&missing, &old] {
+        let error = check_file(&new, Some(live)).unwrap_err();
+        assert_eq!(error.code(), 1);
+        assert!(
+            error.to_string().contains(live.to_str().unwrap()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn config_check_against_reads_each_files_own_role_files() {
+    let dir = temp_dir("config-check-roles");
+    let new = with_workflows(&dir, "new.toml", &[]);
+    let roles = dir.join("roles.d");
+    std::fs::create_dir(&roles).unwrap();
+    std::fs::write(
+        roles.join("extra.toml"),
+        "activations = false\nratifier = \"surveyor\"\n",
+    )
+    .unwrap();
+    // One folder: nothing differs.
+    let beside = dir.join("live.toml");
+    std::fs::copy(&new, &beside).unwrap();
+    let text = check_file(&new, Some(&beside)).unwrap().text;
+    assert!(text.ends_with("\nno change"), "{text}");
+    // Another folder, with no roles.d: the role is only the new side's.
+    std::fs::create_dir(dir.join("other")).unwrap();
+    let apart = dir.join("other/live.toml");
+    std::fs::copy(&new, &apart).unwrap();
+    let text = check_file(&new, Some(&apart)).unwrap().text;
+    assert!(
+        text.contains("roles.extra.ratifier\n  old: (not set)\n  new: \"surveyor\""),
+        "{text}"
+    );
 }

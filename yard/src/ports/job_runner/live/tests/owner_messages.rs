@@ -93,17 +93,17 @@ fn the_result_counts_the_owner_messages_claude_did_not_take() {
 
 #[test]
 fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
-    let setup = Setup::new("owner-messages-cursor");
-    let program = setup.bin("cursor-agent");
-    let stdin = setup.bin("cursor.stdin");
+    let setup = Setup::new("owner-messages-grok");
+    let program = setup.bin("grok");
+    let stdin = setup.bin("grok.stdin");
     fs::write(
         &program,
         format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then echo 2026.12.01-stub; exit 0; fi\n\
+             if [ \"$2\" = \"--version\" ]; then echo grok-stub; exit 0; fi\n\
              cat > '{}'\n\
-             echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"c-1\",\"model\":\"x\"}}'\n\
-             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\\n\\nSTATUS: DONE\",\"session_id\":\"c-1\"}}'\n",
+             echo '{{\"type\":\"text\",\"data\":\"ok\\n\\nSTATUS: DONE\"}}'\n\
+             echo '{{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"c-1\"}}'\n",
             stdin.display()
         ),
     )
@@ -113,7 +113,7 @@ fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let mut config = setup.harnessed(&[]);
     let mut harness = config.harness.table.remove("claude").unwrap();
     harness.program = program.display().to_string();
-    config.harness.table.insert("cursor".to_string(), harness);
+    config.harness.table.insert("grok".to_string(), harness);
     let runner = LiveJobRunner::new(config);
     let spec = activation(&setup, &[ONE, TWO]);
     let job = runner.start("t-0-activation-1-9", &spec).unwrap();

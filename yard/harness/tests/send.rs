@@ -1,7 +1,7 @@
 //! A message to a running session (yard/docs/design/harness.md section 2),
 //! with a stand-in harness that reads its standard input as Claude Code's
 //! stream-json and replays each message it reads, as the real one does
-//! with `--replay-user-messages`, and a stand-in `cursor-agent`, which
+//! with `--replay-user-messages`, and a stand-in `grok`, which
 //! takes no message mid-run. No model is started.
 
 #[path = "../../src/testing/hermetic.rs"]
@@ -550,20 +550,20 @@ fn a_retried_attempt_gives_the_owner_messages_the_session_did_not_take() {
     assert_eq!(told[1..], [again.clone(), again]);
 }
 
-/// A scratch dir with a stand-in `cursor-agent`. `--version` prints a
-/// version. Attempt N writes its argv to `N.argv` and its whole standard
-/// input to `N.stdin` (Cursor reads the prompt to its end), then runs
-/// `N.sh`, which has `tool` (a shell call starts), `answered` (its result),
-/// `result <text>`, `mark <name>` and `wait_for <name>` to hand.
-fn fake_cursor() -> PathBuf {
-    let dir = hermetic::temp_path("harness-send-cursor");
+/// A scratch dir with a stand-in `grok`. `--version` prints a version.
+/// Attempt N writes its argv to `N.argv` and its whole standard input to
+/// `N.stdin` (grok reads the prompt to its end), then runs `N.sh`, which has
+/// `tool` (a shell call starts), `answered` (its result), `result <text>`,
+/// `mark <name>` and `wait_for <name>` to hand.
+fn fake_grok() -> PathBuf {
+    let dir = hermetic::temp_path("harness-send-grok");
     std::fs::create_dir_all(&dir).unwrap();
-    let script = dir.join("cursor-agent");
+    let script = dir.join("grok");
     std::fs::write(
         &script,
         r#"#!/bin/sh
 d="$(dirname "$0")"
-if [ "$1" = "--version" ]; then echo "2026.12.01-stub"; exit 0; fi
+if [ "$2" = "--version" ]; then echo "grok-stub"; exit 0; fi
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$d/count"
 printf '%s\n' "$@" > "$d/$n.argv"
@@ -571,13 +571,13 @@ cat > "$d/$n.stdin"
 say() { printf '%s\n' "$1"; }
 mark() { : > "$d/$1"; }
 wait_for() { while [ ! -f "$d/$1" ]; do sleep 0.02; done; }
-call='"call_id":"t'$n'","session_id":"c-1","tool_call":{"shellToolCall":{"args":{"command":"true"}'
-tool() { say '{"type":"tool_call","subtype":"started",'"$call"'}}}'; }
-answered() { say '{"type":"tool_call","subtype":"completed",'"$call"',"result":{"success":{"interleavedOutput":""}}}}}'; }
+tool() { say '{"type":"tool_call","toolCallId":"t'$n'","toolName":"run_terminal_command","rawInput":{"command":"true"}}'; }
+answered() { say '{"type":"tool_call_update","toolCallId":"t'$n'","status":"completed","content":[]}'; }
 result() {
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"c-1"}\n' "$1"
+  printf '{"type":"text","data":"%s"}\n' "$1"
+  say '{"type":"end","stopReason":"end_turn","sessionId":"c-1"}'
 }
-say '{"type":"system","subtype":"init","session_id":"c-1","model":"Composer 2.5"}'
+say '{"type":"available_commands"}'
 [ -f "$d/$n.sh" ] && . "$d/$n.sh"
 exit 0
 "#,
@@ -588,22 +588,22 @@ exit 0
     dir
 }
 
-fn cursor_spec(dir: &Path) -> Spec {
+fn grok_spec(dir: &Path) -> Spec {
     Spec {
-        driver: Driver::Cursor,
-        program: dir.join("cursor-agent").display().to_string(),
-        model: "composer-2.5".into(),
+        driver: Driver::Grok,
+        program: dir.join("grok").display().to_string(),
+        model: "grok-4.7".into(),
         ..spec(dir)
     }
 }
 
-/// Cursor takes no message mid-run: one sent during a tool call is `held`
+/// Grok Build takes no message mid-run: one sent during a tool call is `held`
 /// at once, and every message held is given, in order, in one more turn of
 /// the same session, whose result is the run's.
 #[test]
-fn a_message_to_a_cursor_run_is_held_and_given_in_one_more_turn() {
+fn a_message_to_a_grok_run_is_held_and_given_in_one_more_turn() {
     let _serial = serial();
-    let dir = fake_cursor();
+    let dir = fake_grok();
     script(
         &dir,
         1,
@@ -614,7 +614,7 @@ fn a_message_to_a_cursor_run_is_held_and_given_in_one_more_turn() {
     let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let run = {
         let (s, h, told) = (
-            cursor_spec(&dir),
+            grok_spec(&dir),
             handle.clone(),
             std::sync::Arc::clone(&told),
         );
@@ -647,14 +647,14 @@ fn a_message_to_a_cursor_run_is_held_and_given_in_one_more_turn() {
     assert_eq!(handle.send("after"), Sent::Ended);
 }
 
-/// A message to a Cursor run that has ended is `ended`, and starts no turn.
+/// A message to a Grok Build run that has ended is `ended`, and starts no turn.
 #[test]
-fn a_message_to_an_ended_cursor_run_answers_ended() {
+fn a_message_to_an_ended_grok_run_answers_ended() {
     let _serial = serial();
-    let dir = fake_cursor();
+    let dir = fake_grok();
     script(&dir, 1, "result 'ok\\n\\nSTATUS: DONE'\n");
     let handle = Handle::default();
-    let done = harness::run(&cursor_spec(&dir), &handle, &mut |_| {});
+    let done = harness::run(&grok_spec(&dir), &handle, &mut |_| {});
     assert_eq!(done.status, "DONE");
     assert_eq!(handle.send("too late"), Sent::Ended);
     assert_eq!(
@@ -663,16 +663,16 @@ fn a_message_to_an_ended_cursor_run_answers_ended() {
     );
 }
 
-/// Cursor takes one message: yard's text, then the owner's messages in
+/// Grok Build takes one message: yard's text, then the owner's messages in
 /// order, theirs last.
 #[test]
-fn a_cursor_run_gets_the_owner_messages_last_in_its_one_message() {
+fn a_grok_run_gets_the_owner_messages_last_in_its_one_message() {
     let _serial = serial();
-    let dir = fake_cursor();
+    let dir = fake_grok();
     script(&dir, 1, "result 'ok\\n\\nSTATUS: DONE'\n");
     let spec = Spec {
         owner_messages: vec!["Yes, go.".into(), "Not on Friday.".into()],
-        ..cursor_spec(&dir)
+        ..grok_spec(&dir)
     };
     let done = harness::run(&spec, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "DONE");
