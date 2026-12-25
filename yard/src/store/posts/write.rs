@@ -270,6 +270,13 @@ impl Store {
             ..new.clone()
         });
         let new = led.as_ref().unwrap_or(new);
+        // One meant for a conversation whose messages are threads now goes
+        // to the thread it answers (roles.md section 10).
+        let moved = self.after_the_move(new, seen)?;
+        let (new, seen) = match &moved {
+            Some((new, seen)) => (new, *seen),
+            None => (new, seen),
+        };
         // A removed role's name is no addressee (roles.md, Amendment
         // 2026-12-09). A reply in a Direct thread is stored to its role
         // whatever `to` it carries, so a wrong `to` there is not checked

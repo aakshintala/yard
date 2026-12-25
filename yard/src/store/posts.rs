@@ -1030,6 +1030,7 @@ pub use between::{BETWEEN_PAGE, BetweenPage};
 mod edits;
 pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
+mod direct_migration;
 mod direct_recent;
 mod dm_threads;
 mod names;
