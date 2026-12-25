@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError};
+use crate::types::TicketId;
 
 /// A host's caps. Builds and checks have their own cap, apart from lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -132,6 +133,27 @@ impl Store {
             params![ticket.0, job, cause],
         )?;
         Ok(())
+    }
+
+    /// Those of `keys` that name a job that has ended, each with its job's
+    /// ticket. A key that names no job is not among them.
+    pub fn ended_jobs(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<(String, Option<TicketId>)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT runs.ticket_id FROM jobs LEFT JOIN runs ON runs.id = jobs.run_id
+             WHERE jobs.key = ?1 AND jobs.state IS NOT NULL",
+        )?;
+        let mut ended = Vec::new();
+        for key in keys {
+            let ticket: Option<Option<i64>> =
+                statement.query_row([key], |row| row.get(0)).optional()?;
+            if let Some(ticket) = ticket {
+                ended.push((key.clone(), ticket.map(TicketId)));
+            }
+        }
+        Ok(ended)
     }
 
     /// Keep a hold, as the slot is taken. A key already kept stays as it was.
