@@ -285,11 +285,39 @@ fn state(read: &Read, held: bool) -> &'static str {
     }
 }
 
+/// A request-local, lazily read ready list shared by ticket cards.
+#[derive(Default)]
+pub(super) struct ReadyList(Option<Vec<TicketId>>);
+
+impl ReadyList {
+    fn get(&mut self, store: &Store) -> Result<&[TicketId], StoreError> {
+        if self.0.is_none() {
+            self.0 = Some(
+                store
+                    .ready_list()?
+                    .into_iter()
+                    .map(|ticket| ticket.id)
+                    .collect(),
+            );
+        }
+        Ok(self.0.as_deref().unwrap())
+    }
+}
+
 /// One ticket's `state`, as `GET /api/tickets` gives it.
-pub(super) fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, StoreError> {
-    let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
+pub(super) fn state_with_ready(
+    store: &Store,
+    ticket: Ticket,
+    ready: &mut ReadyList,
+) -> Result<&'static str, StoreError> {
+    let ready = ready.get(store)?;
     let held = ticket.state != TicketState::Closed && !store.holds(ticket.id)?.is_empty();
-    Ok(state(&read(store, ticket, &ready)?, held))
+    Ok(state(&read(store, ticket, ready)?, held))
+}
+
+#[cfg(test)]
+fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, StoreError> {
+    state_with_ready(store, ticket, &mut ReadyList::default())
 }
 
 /// `merging` on `GET /api/system`: the tickets in flight at the merge step

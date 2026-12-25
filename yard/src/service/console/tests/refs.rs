@@ -65,9 +65,12 @@ fn thread_refs_do_not_multiply_ready_list_work() {
         world.store.ready_list().unwrap();
     }
     let one_ready = started.elapsed() / 3;
+    world.store.count_ready_reads(true);
     let started = std::time::Instant::now();
     let read = json_of(&world, &format!("/api/topics/{topic}"));
     let elapsed = started.elapsed();
+    assert_eq!(world.store.count_ready_reads(false), 1);
+    eprintln!("40-ticket thread read {elapsed:?}; one ready-list read {one_ready:?}");
     assert_eq!(read["refs"].as_array().unwrap().len(), 40);
     assert!(
         elapsed < one_ready * 15,
