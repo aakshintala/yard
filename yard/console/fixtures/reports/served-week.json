@@ -120,5 +120,8 @@
     "p90_hours": 48.0
   },
   "not_tied_usd": 3.75,
-  "range": "week"
+  "range": "week",
+  "repos": [
+    "example/widgets"
+  ]
 }

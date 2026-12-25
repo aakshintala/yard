@@ -548,6 +548,18 @@ impl Shared {
         })
     }
 
+    /// Free every slot, on any host, held for the job under `key`, which has
+    /// ended ([`gate::BuildSlots::free_ended`]).
+    pub fn free_ended(&self, key: &str) {
+        let slots: Vec<_> = {
+            let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            slots.values().cloned().collect()
+        };
+        for slots in slots {
+            slots.free_ended(key);
+        }
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         // Read before the slots' lock is taken, so no order of the two locks
@@ -668,6 +680,15 @@ pub trait Lanes: Send + Sync {
             port: "github",
             message: format!("cannot read whether {repo} allows auto-merge here"),
         }))
+    }
+
+    /// The newest finished push run for outside-main alerts, separately
+    /// from the head-based main-colour read.
+    fn main_finished_run(
+        &self,
+        _repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        Ok(Vec::new())
     }
 
     /// The failed checks on the head of the repo's base branch, named in

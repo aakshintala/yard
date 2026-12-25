@@ -1569,6 +1569,13 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Leave this run's subject to the normal model, from a run on a
+    /// cheaper one.
+    HandUp {
+        /// What is left open, in one line.
+        #[arg(long)]
+        why: String,
+    },
     /// Declare how the caller's activation ends (roles.md section 3): run
     /// from the activation's token. The last declaration stands; with none,
     /// the end rules decide. `--settled` is refused while the subject is a

@@ -123,6 +123,8 @@ Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under th
 
 Main's state is read on the head of the base branch: its checks once every push workflow run on that commit has finished. While one is queued, waiting or running, main is pending and keeps what it had, as with a check still running (repos.md section 4). Under yard's own light-gate trial a push to main waits for the run before it, and its jobs, and so their checks, do not exist until then; the head lists only the other workflows' checks, which may all have passed. So main's state is decided by the push run of the head commit once it has run, and not by checks of a workflow that finished while the run of the suite waited (t-717). A red read holds merges, so the head stays the same until a fix lands, and the run on it decides.
 
+Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Cancelled runs give no result and are skipped; the alert names its commit and run. Failures with no known Actions run are also read on the head once no push run there is unfinished, including a head with no Actions runs; these alerts name the commit without a run. This read does not decide main's colour or hold merges (repos.md section 4).
+
 ### Whether a red main holds merges
 
 `[repos."<owner>/<name>"] red_main_holds_merges` is a bool, default `true`. With `true`, a red main holds every merge of its repo but a `fixes_main` ticket's.
@@ -173,6 +175,8 @@ A ticket started while main is red is cut from main's head, as on any day. Cutti
 The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees. Placement counts this: of the hosts that serve the repo, one with a free lane comes first, then one the fix may start on over its cap, then the rest.
 
 A ticket released from a `workflow_edit` park does not wait for a lane behind the cap either. When the unpark finds the held head on the remote and records `push.done` before `unparked`, and no pass has run since, the ticket may start over the cap a role set on a host under its worker's `capacity`, on the same terms as the fix: its next pass opens the PR, and a role that pushed the head by hand has nothing left to do. Placement ranks such a host as it does one for the fix. An unpark with no `push.done` before it waits for a lane as any unparked ticket does.
+
+Nor will a ticket whose merge the owner has just approved (repo-policy.md section 4; **not built**): it gave its lane up to wait for the yes, and its next pass is the merge. A pass that turns out to need a model job takes a lane like any other.
 
 Two kinds of ticket should not start on a red main, and yard cannot tell either: one whose files overlap the fix's, and a release. A role puts a hold on such a ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
 

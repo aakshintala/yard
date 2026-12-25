@@ -29,6 +29,17 @@ pub(in crate::service::gate) struct TestPool {
 }
 
 impl TestPool {
+    /// The keys of the checks holding a test slot.
+    pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.held.keys()
+    }
+
+    /// Give back the test slot `key` holds; whether it held one.
+    pub(super) fn free(&mut self, key: &str) -> bool {
+        self.split.retain(|_, (held, _)| held != key);
+        self.held.remove(key).is_some()
+    }
+
     /// The memory and disk the checks in test slots were promised.
     pub(super) fn promised(&self) -> (u64, u64) {
         self.held.values().fold((0, 0), |(mem, disk), (_, need)| {
@@ -225,9 +236,7 @@ impl BuildSlots {
 
     /// Free the test slot `key` holds, and forget its split.
     pub(in crate::service::gate) fn free_test(&self, key: &str) {
-        let mut taken = self.lock();
-        taken.tests.split.retain(|_, (held, _)| held != key);
-        if taken.tests.held.remove(key).is_some() {
+        if self.lock().tests.free(key) {
             self.changed.notify_all();
         }
     }

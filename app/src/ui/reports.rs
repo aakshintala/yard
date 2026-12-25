@@ -3,7 +3,7 @@
 //! written, The week alone. A row opens its report where a thread opens. What the tab shows is
 //! read while it is the open tab and dropped when another is.
 
-use rune::{El, col, text};
+use rune::{El, col, row, text};
 use rune_kit::Kit;
 
 use super::report::week::{self, Week};
@@ -164,6 +164,50 @@ fn row_of(l: &Listed, now: i64, k: &Kit) -> El {
 pub(super) fn view(r: &Reports, k: &Kit, device: &Device) -> El {
     let now = (device.now)();
     let mut out = col().key("reports-list").w_full();
+    if r.week.repos.len() > 1 {
+        let repos = &r.week.repos;
+        let mut choices: Vec<_> = repos
+            .iter()
+            .map(|repo| (super::tickets::repo::name(repo, repos), Some(repo.clone())))
+            .collect();
+        choices.sort_by_cached_key(|(name, _)| name.to_lowercase());
+        choices.insert(0, ("All repos".into(), None));
+        let mut bar = row()
+            .key("reports-repos")
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(4.0)
+            .scroll_x()
+            .role("tablist")
+            .label("Repo");
+        for (name, repo) in choices {
+            let on = r.week.repo == repo;
+            let key = format!("reports-repo-{}", repo.as_deref().unwrap_or("all"));
+            let label = repo.clone().unwrap_or_else(|| name.clone());
+            bar = bar.child(
+                row()
+                    .key(key)
+                    .shrink_by(0.0)
+                    .min_h(28.0)
+                    .px(12.0)
+                    .radius(14.0)
+                    .center_y()
+                    .fill(if on { k.c.bg_deep } else { k.c.bg_base })
+                    .role("tab")
+                    .label(label)
+                    .a11y_selected(on)
+                    .focusable(true)
+                    .on_press(move |st: &mut State| week::choose_repo(st, repo.clone()))
+                    .child(
+                        text(name)
+                            .font(if on { k.ty.small_medium } else { k.ty.small })
+                            .color(k.c.text_base),
+                    ),
+            );
+        }
+        out = out.child(bar);
+    }
     let listed = match &r.list {
         List::Loading => false,
         List::Failed => {
@@ -172,11 +216,19 @@ pub(super) fn view(r: &Reports, k: &Kit, device: &Device) -> El {
                 .child(note("Could not read it", k));
             true
         }
-        List::Ready(l) if l.is_empty() => false,
+        List::Ready(l)
+            if !l
+                .iter()
+                .any(|l| r.week.repo.as_deref().is_none_or(|repo| repo == l.repo)) =>
+        {
+            false
+        }
         List::Ready(l) => {
-            out = out
-                .child(heading("Standing", k))
-                .children(l.iter().map(|l| row_of(l, now, k)));
+            out = out.child(heading("Standing", k)).children(
+                l.iter()
+                    .filter(|l| r.week.repo.as_deref().is_none_or(|repo| repo == l.repo))
+                    .map(|l| row_of(l, now, k)),
+            );
             true
         }
     };

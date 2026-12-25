@@ -15,13 +15,15 @@ use crate::config::{Config, Live, live::changed_keys};
 use crate::store::Store;
 
 /// The keys that cannot change while `yardd` runs: what it opened or bound
-/// at start.
-pub const FIXED: [&str; 5] = [
+/// at start. `github` is the `[github]` table being there or not: a change
+/// inside it can be reloaded.
+pub const FIXED: [&str; 6] = [
     "database",
     "service.socket",
     "service.worker_listen",
     "console.listen",
     "console.time_zone",
+    "github",
 ];
 
 /// One reload at a time: two would each compare against the same file.
@@ -143,6 +145,7 @@ fn fixed_changed(old: &Config, new: &Config) -> Vec<&'static str> {
         old.service.worker_listen != new.service.worker_listen,
         listen(old) != listen(new),
         zone(old) != zone(new),
+        old.github.is_some() != new.github.is_some(),
     ]
     .into_iter()
     .zip(FIXED)
@@ -453,6 +456,129 @@ pub(crate) mod tests {
             Response::Error(error) => assert!(error.contains("changes database,"), "{error}"),
             Response::Ok(output) => panic!("reloaded: {}", output.text),
         }
+    }
+
+    /// setup.md section 8: adding or removing the whole `[github]` table
+    /// takes a restart, and says so before it looks for a key.
+    #[test]
+    fn a_reload_that_adds_or_removes_github_is_refused_before_any_key_is_read() {
+        use crate::config::testing::unconnected;
+        let dir = TempDir::new("reload", "github");
+        let path = write(&dir, |text| unconnected(&text));
+        let live = live(&path);
+        let server = server(&live);
+        let before = live.get();
+        // A key with no file: reading it would be another error.
+        let keyed = |text: String| {
+            text.replacen(
+                "key_path = \"keys/agents.pem\"",
+                "key_credential = \"agents.pem\"",
+                1,
+            )
+        };
+        let no_repo = |text: String| {
+            let start = text.find("[repos.").unwrap();
+            let end = text.find("[hosts.").unwrap();
+            keyed(format!("{}[repos]\n{}", &text[..start], &text[end..]))
+        };
+        let refused = |server: &Server, say: &str| match reload(server) {
+            Response::Error(error) => {
+                assert!(error.contains(say), "{error}");
+                error
+            }
+            Response::Ok(output) => panic!("reloaded: {}", output.text),
+        };
+        for edit in [&no_repo as &dyn Fn(String) -> String, &keyed] {
+            write(&dir, edit);
+            let error = refused(&server, "changes github,");
+            assert!(error.contains("restart yardd"), "{error}");
+            assert!(Arc::ptr_eq(&before, &live.get()));
+        }
+        // A repo with no `[github]` is the config's own error.
+        write(&dir, |text| {
+            let start = text.find("[github]").unwrap();
+            let end = text.find("[jobs]").unwrap();
+            format!("{}{}", &text[..start], &text[end..])
+        });
+        refused(&server, "[github] is missing");
+        assert!(reloads(&live).is_empty());
+
+        // And the other way: the table gone from a yardd that has one.
+        write(&dir, |text| {
+            let start = text.find("[repos.").unwrap();
+            let end = text.find("[hosts.").unwrap();
+            format!("{}[repos]\n{}", &text[..start], &text[end..])
+        });
+        let connected = self::live(&path);
+        let server = self::server(&connected);
+        write(&dir, |text| unconnected(&text));
+        refused(&server, "changes github,");
+    }
+
+    /// setup.md section 8: a configured key that is missing or malformed
+    /// refuses a reload as it refuses a start. A child process carries
+    /// `$CREDENTIALS_DIRECTORY`, so no other test sees it.
+    #[test]
+    fn a_reload_with_a_key_credential_that_is_no_key_is_refused_and_changes_nothing() {
+        const NAME: &str =
+            "a_reload_with_a_key_credential_that_is_no_key_is_refused_and_changes_nothing";
+        const MARK: &str = "reload-credentials";
+        // hermetic: this test sets it for the child it starts below.
+        let set = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+        let Some(credentials) = set.filter(|dir| dir.join(MARK).exists()) else {
+            let credentials = TempDir::new("reload", "credentials");
+            std::fs::write(credentials.join(MARK), "").unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let out = crate::testing::command(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::{NAME}"), "--nocapture"])
+                .env("CREDENTIALS_DIRECTORY", &*credentials)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        };
+        let dir = TempDir::new("reload", "credential");
+        let keyed = |text: String| {
+            text.replacen(
+                "key_path = \"keys/agents.pem\"",
+                "key_credential = \"agents.pem\"",
+                1,
+            )
+        };
+        let path = write(&dir, keyed);
+        let live = live(&path);
+        let server = server(&live);
+        let before = live.get();
+        assert!(before.github.is_some());
+        write(&dir, |text| {
+            keyed(text).replacen("alert_after_minutes = 30", "alert_after_minutes = 7", 1)
+        });
+        let key = credentials.join("agents.pem");
+        for (held, why) in [
+            ("garbage", "not a PEM file"),
+            ("not-connected\n", "the key file is missing"),
+        ] {
+            std::fs::write(&key, held).unwrap();
+            match reload(&server) {
+                Response::Error(error) => {
+                    assert!(error.contains("[github.agents]"), "{error}");
+                    assert!(error.contains(why), "{error}");
+                }
+                Response::Ok(output) => panic!("reloaded: {}", output.text),
+            }
+            assert!(Arc::ptr_eq(&before, &live.get()));
+        }
+        assert!(reloads(&live).is_empty());
+        // With the key there, the same file is taken.
+        let pem = crate::ports::github::live::tests::key_file("reload-credential");
+        std::fs::copy(&*pem, &key).unwrap();
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(live.get().waits.alert_after_minutes, 7);
     }
 
     #[test]

@@ -672,6 +672,10 @@ impl Store {
                 self.status_note(id)?;
                 None
             }
+            (SubjectKind::StatusPrep, Some(id)) => {
+                self.status_prep(id)?;
+                None
+            }
             _ => return Err(bad()),
         })
     }

@@ -809,6 +809,16 @@ impl LiveJobRunner {
         {
             let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
         }
+        // A Fiber session's commands go by its mark, which a job that resumed
+        // the session shares: a job that recorded its end already ended its
+        // own, and a late stop of it must not end the later job's.
+        if model
+            && !session_stopped
+            && read(&exit)?.is_none()
+            && let Some(note) = end_fiber(&dir)
+        {
+            let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
+        }
         // A token file or temp dir a model job left, killed before it
         // removed it, goes with it.
         if model {

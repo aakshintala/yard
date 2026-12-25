@@ -46,6 +46,7 @@ case $kind in
 esac
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64") platform=linux private="" units=/etc/systemd/system ;;
+  "Linux aarch64") platform=linux-arm64 private="" units=/etc/systemd/system ;;
   "Darwin arm64")
     # /etc and /var are links there; the helper opens the real folders.
     platform=macos private=/private units=/Library/LaunchDaemons
@@ -140,7 +141,7 @@ for name in "$state/builds" "$state/request"; do
 done
 
 review=""
-if [ "$platform" = linux ]; then
+if [ "$platform" != macos ]; then
   services=""
   for name in yardd.service yard-runner.service yard-worker.service; do
     if [ -e "$R$units/$name" ]; then
@@ -264,7 +265,7 @@ fi
 "$R$program" --gate ||
   die "the helper would keep this host's services down (above), so no unit was" \
     "installed. Do what it says, then run this again"
-if [ "$platform" = linux ]; then
+if [ "$platform" != macos ]; then
   # Also a service that only an edited config names.
   more=$(/usr/bin/python3 -I - "$R$config" 2>/dev/null <<'PY'
 import json
