@@ -213,7 +213,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         };
         let ports = Ports {
             store: &lane.store,
-            github: &lane.github,
+            code_host: &lane.code_host,
             jobs: &ends,
             git: &git,
         };
@@ -337,7 +337,7 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
             };
             let ports = Ports {
                 store: &store,
-                github: &lane.github,
+                code_host: &lane.code_host,
                 jobs: &jobs,
                 git: &lane.git,
             };
@@ -429,7 +429,7 @@ fn pass_dying_in_build(lane: &Lane) {
     use crate::service::{Ports, run_pass};
     let ports = Ports {
         store: &lane.store,
-        github: &lane.github,
+        code_host: &lane.code_host,
         jobs: &DieInWait(&lane.jobs),
         git: &lane.git,
     };
@@ -518,7 +518,7 @@ fn forget_is_refused_until_the_lease_ends_then_parks_the_ticket_and_a_close_comp
         use crate::service::{Ports, run_pass};
         let ports = Ports {
             store: &lane.store,
-            github: &lane.github,
+            code_host: &lane.code_host,
             jobs: &live.jobs,
             git: &live.git,
         };

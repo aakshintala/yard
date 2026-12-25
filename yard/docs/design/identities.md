@@ -78,7 +78,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | | | |
-| `set`, `settings` (settings.md) | | yes | yes | | | |
+| `set`, `settings` (settings.md; chief-set values are held from roles; approved own-repo groups and decision checks are not built yet) | | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
 | `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held | |
@@ -453,7 +453,7 @@ A daemon has no login Keychain, so a role's tool must keep its login in a file i
 | Fiber | A file under `~/.fiber/credentials/`, from `fiber login codex --device` | Supported, with a hub daemon for that account |
 | Pi | `~/.pi/agent/auth.json` (0600), written by `/login`; or a provider's key in the environment | Supported by its pages; UNVERIFIED in a service account |
 | Antigravity | An account login goes to the Keychain, with no file form given. An API key (`GEMINI_API_KEY`) works without one | Unsupported with a subscription. With an API key, UNVERIFIED |
-| Cursor | `CURSOR_API_KEY`, UNVERIFIED: its pages on this could not be read | Unsupported until shown |
+| Grok Build | `grok login --device-auth`, seen to work for a lane's account on Linux. Where it keeps the login on a Mac is UNVERIFIED | Unsupported until shown |
 | Muse | None known | Unsupported |
 
 - An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`. Yard does not unlock a Keychain, log an account in, or run the tool as the person.
@@ -495,9 +495,9 @@ The person is told all this, by the setup before it installs and by `yard doctor
 | `yard doctor` finds | It says |
 |---|---|
 | The Mac sleeps on power (`pmset -g custom`) | Work stops when this Mac sleeps. To keep it awake while plugged in: `sudo pmset -c sleep 0` |
-| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits |
+| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits. To see its sleep settings: `pmset -g custom` |
 | FileVault is on (`fdesetup status`) | After a restart yard starts only once someone has unlocked the disk. For a planned restart, `sudo fdesetup authrestart` unlocks it once |
-| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock |
+| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock. To see the setting: `defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates`. To change it: System Settings, General, Software Update |
 | It does not start after a power cut (`pmset`, `autorestart`) | To start it by itself: `sudo pmset -a autorestart 1` |
 
 These are notes, not failures: `yard doctor` still passes. Turning FileVault off is never suggested. After a wake or a start that follows more than an hour without yard, the status page says from when to when nothing ran.
@@ -548,7 +548,7 @@ Decided (P-12472, ratified with conditions in P-12474; D-1727-1), not built: rol
 1. Account. `yard-role-<name>`, home mode 0700, in `yard-clients` and a group of its own, whose only other member is `yard`. It has no sudo and is never in the group `yard` or `yard-worker`. The chief of staff's own session is unchanged.
 2. Runner. One system unit per role runs the existing `yard runner --confined` as that account, on its own socket, mode 0660 with the role's own group; `yard-clients` never opens it. It accepts connections only from `yardd`'s user. Refusing only its own uid, as `--confined` does for lanes (worker.md), is not enough: one role could drive another's runner.
 3. What goes through it. Start, stop, messages to a running session, results, and finding running sessions after a `yardd` restart. The role's plain helper jobs run there too. `yardd` opens no file in a role's home.
-4. Token. Each session's token is bound to the role's account and used over the local socket, not the network address. It is refused from any other account.
+4. Token. Each session's token is bound to the role's account and used over the local socket, not the network address. It is refused from any other account. Built (t-1999): the store issues a session's token with or without an account's uid (`Store::issue_activation_token_for`), both transports hold a bound one to this rule under every `enforce` value, and `yard credential --socket` sends it to the socket. No session is given a bound token until a role's account can be set; until then every session's token is unbound, as before.
 5. Files the role may read but not change. Its charter, the authority file, and the hooks and permission rules `yardd` writes for each session. They sit in a folder `yardd` owns, outside the role's home.
 6. Files the role owns. Job folders, temp, saved conversations and saved memory, its tool's login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run, with `deploy/copy-role-conversations.py` (built, t-1998; INSTALL.md, "Copying a role's conversations"). `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
 7. Building. Role accounts get no Rust tools and no access to lane worktrees. A role that must build uses `yard job run --slot`.

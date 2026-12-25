@@ -36,7 +36,7 @@ fn a_branch_with_no_diff_against_main_closes_before_its_first_push() {
     );
     // Nothing was pushed and no PR was opened, so nothing waits on CI.
     assert!(world.git.pushed().is_empty());
-    assert!(world.github.opened().is_empty());
+    assert!(world.code_host.opened().is_empty());
     assert!(!world.record(ticket).iter().any(|name| name == "push.done"));
     assert_eq!(
         world.store.ticket(ticket).unwrap().state,
@@ -59,10 +59,10 @@ fn a_merge_of_main_that_leaves_no_diff_closes_the_pr_unmerged_with_the_note() {
     assert_eq!(world.git.pushed(), [sha("c1")]);
     let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: the branch's diff against main is empty; main carries the change in main1.";
     assert_eq!(
-        world.github.pr_comments(),
+        world.code_host.pr_comments(),
         [(PrNumber(1), body.to_string())]
     );
-    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    let pr = world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap();
     assert_eq!(pr.state, PrState::Closed);
     assert!(!world.record(ticket).iter().any(|name| name == "merge.done"));
 }
@@ -71,7 +71,7 @@ fn a_merge_of_main_that_leaves_no_diff_closes_the_pr_unmerged_with_the_note() {
 fn an_empty_diff_with_no_main_commit_found_closes_without_naming_one() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     conflict_on(&world, "c1");
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
@@ -85,7 +85,7 @@ fn an_empty_diff_with_no_main_commit_found_closes_without_naming_one() {
     );
     let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: the branch's diff against main is empty.";
     assert_eq!(
-        world.github.pr_comments(),
+        world.code_host.pr_comments(),
         [(PrNumber(1), body.to_string())]
     );
 }
@@ -94,7 +94,7 @@ fn an_empty_diff_with_no_main_commit_found_closes_without_naming_one() {
 fn a_pushed_pr_waiting_on_ci_closes_once_another_pr_lands_its_change() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     assert!(world.record(ticket).iter().any(|name| name == "push.done"));
     // Main lands the same change while the PR waits on CI.

@@ -36,7 +36,7 @@ fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
         "{}",
         builds[1].brief
     );
-    let body = &world.github.opened()[0].body;
+    let body = &world.code_host.opened()[0].body;
     assert!(
         body.contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
         "{body}"
@@ -86,8 +86,8 @@ fn the_shipped_pr_body_carries_no_decision_and_no_note() {
         .filter(|spec| spec.kind == JobKind::Build)
         .collect();
     assert!(builds[1].brief.contains(NOTE), "{}", builds[1].brief);
-    let opened = world.github.opened();
-    let bodies = world.github.bodies();
+    let opened = world.code_host.opened();
+    let bodies = world.code_host.bodies();
     let all = opened
         .iter()
         .map(|pr| pr.body.as_str())
@@ -109,15 +109,15 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     use crate::types::PrNumber;
 
     let world = listing_decisions(parked_after_the_pr_opens("unpark-note-open"));
-    assert_eq!(world.github.opened().len(), 1);
-    assert!(!world.github.opened()[0].body.contains(NOTE));
-    assert!(world.github.bodies().is_empty());
+    assert_eq!(world.code_host.opened().len(), 1);
+    assert!(!world.code_host.opened()[0].body.contains(NOTE));
+    assert!(world.code_host.bodies().is_empty());
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(!bodies.is_empty());
     assert!(bodies.iter().all(|(pr, _)| *pr == PrNumber(1)));
     assert!(
@@ -144,7 +144,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(!bodies.is_empty(), "an owner note alone refreshes the body");
     assert!(
         bodies[0]
@@ -180,7 +180,7 @@ fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
     };
     let recorded = pushed_events(&world);
 
-    world.github.fail_next_set_pr_body();
+    world.code_host.fail_next_set_pr_body();
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     for _ in 0..20 {
         if world.yard(&args).is_err() {
@@ -189,12 +189,12 @@ fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
     }
     assert_eq!(world.git.pushed().len(), pushes);
     assert_eq!(pushed_events(&world), recorded);
-    assert!(world.github.bodies().is_empty());
+    assert!(world.code_host.bodies().is_empty());
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
     assert!(world.git.pushed().len() > pushes);
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(bodies[0].1.contains(&format!("- D-1-1 (flywheel): {NOTE}")));
 }
 
@@ -209,7 +209,7 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--why", "go on"];
     world.yard(&unpark).unwrap();
     let database = world.config.database.clone();
-    world.github.before_next_open(move || {
+    world.code_host.before_next_open(move || {
         let clock = Arc::new(FakeClock::new(Timestamp(2_000)));
         let store = Store::open(&database, clock).unwrap();
         let by = Some("flywheel");
@@ -221,8 +221,8 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    assert!(!world.github.opened()[0].body.contains(NOTE));
-    let bodies = world.github.bodies();
+    assert!(!world.code_host.opened()[0].body.contains(NOTE));
+    let bodies = world.code_host.bodies();
     assert!(
         bodies
             .iter()
@@ -250,12 +250,12 @@ fn an_unpark_note_reaches_a_pr_opened_outside_the_record() {
         title: "Work".to_string(),
         body: "someone's body".to_string(),
     };
-    world.github.open_pr(&existing).unwrap();
+    world.code_host.open_pr(&existing).unwrap();
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    assert_eq!(world.github.opened().len(), 1);
-    let bodies = world.github.bodies();
+    assert_eq!(world.code_host.opened().len(), 1);
+    let bodies = world.code_host.bodies();
     assert!(
         bodies[0]
             .1
@@ -782,7 +782,7 @@ fn show_puts_the_filer_after_the_whole_tier_line() {
     assert!(
         shown
             .text
-            .contains("\ntier: deep (set normal, raised by the conductor)\nfiled by: surveyor"),
+            .contains("\ntier: normal, review deep (raised by the conductor)\nfiled by: surveyor"),
         "{}",
         shown.text
     );
@@ -1040,9 +1040,9 @@ fn ticket_new_show_list_and_ready_print_tickets() {
             .unwrap()
             .is_empty()
     );
-    let filed = world.github.issue(IssueNumber(1)).unwrap();
+    let filed = world.code_host.issue(IssueNumber(1)).unwrap();
     assert_eq!(filed.title, "First");
-    assert!(world.github.issue(IssueNumber(2)).is_none());
+    assert!(world.code_host.issue(IssueNumber(2)).is_none());
 
     let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
     assert_eq!(shown.value["body"], "Sweep the lot.");
@@ -1595,7 +1595,7 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &jobs,
         git: &world.git,
     };
@@ -1623,7 +1623,7 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         ["placed", "claim.done", "job.started", "close.requested"]
     );
     assert!(world.git.pushed().is_empty());
-    assert!(world.github.opened().is_empty());
+    assert!(world.code_host.opened().is_empty());
 }
 
 /// identities.md section 3, D-162-1: `--direct` hears no worker, so it
@@ -2536,7 +2536,7 @@ fn run_prints_a_wait_and_exits_ten() {
     let world = World::new("run-wait");
     world.new_ticket("Work", &[]);
     world
-        .github
+        .code_host
         .open_with(crate::ports::github::CheckState::Pending);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     let wait = world.yard(&args).unwrap();
@@ -2763,15 +2763,15 @@ fn a_direct_run_reads_a_set_limit_not_the_files() {
     let at_merge = |name: &str, set: bool| {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
         let waiting = world.yard(&args).unwrap();
         assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
         let events = world.store.events(TicketId(1)).unwrap();
         let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
         for count in 1..=2 {
             let (event, payload) = refused(count).to_row().unwrap();
             world
@@ -2815,15 +2815,15 @@ fn a_yardd_pass_reads_a_set_limit_not_the_files() {
     let at_merge = |name: &str, set: bool| {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
         let waiting = world.yard(&args).unwrap();
         assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
         let events = world.store.events(TicketId(1)).unwrap();
         let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
         for count in 1..=2 {
             let refused = Event::MergeRefused {
                 commit: commit.clone(),
@@ -2860,7 +2860,7 @@ fn a_yardd_pass_reads_a_set_limit_not_the_files() {
             .pass_through(
                 TicketId(1),
                 &shared,
-                Some((&world.github, &world.git)),
+                Some((&world.code_host, &world.git)),
                 &|jobs| Box::new(jobs),
             )
             .unwrap()
@@ -2909,7 +2909,7 @@ fn both_production_paths_hand_the_conductor_the_same_settings() {
                 lane_tokens: Default::default(),
             };
             let shared = Shared::new(1);
-            let ports = Some((&world.github as &dyn GitHub, &world.git as &dyn Git));
+            let ports = Some((&world.code_host as &dyn GitHub, &world.git as &dyn Git));
             let _ = lanes.pass_through(TicketId(1), &shared, ports, &|jobs| Box::new(jobs));
         } else {
             let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];

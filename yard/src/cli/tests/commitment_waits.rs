@@ -29,7 +29,7 @@ fn a_wait_on_main_is_added_until_main_has_passed_there() {
     let sha = |c: &str| CommitSha(c.repeat(40));
     let ended = || CommitCi::Ended("failure".to_string());
     let running = CommitCi::Running("queued".to_string());
-    world.github.set_history(vec![
+    world.code_host.set_history(vec![
         (sha("c"), running),
         (sha("b"), ended()),
         (sha("a"), CommitCi::Green),
@@ -52,7 +52,7 @@ fn a_wait_on_main_is_added_until_main_has_passed_there() {
     );
     // A later pass is a pass at the earlier commit too.
     world
-        .github
+        .code_host
         .set_history(vec![(sha("c"), CommitCi::Green), (sha("b"), ended())]);
     refused(on("b"), "main has passed there already, at ccccccc");
     assert_eq!(open(&world), held);

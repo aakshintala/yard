@@ -133,7 +133,7 @@ impl Conductor<'_> {
         lock: &MergeLock<'_>,
         error: PortError,
     ) -> Result<CommitSha, Halt> {
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         // The bound runs on the store's clock, reads included.
         let deadline = self.store.now().plus(BOUND);
         let mut tries = 0;

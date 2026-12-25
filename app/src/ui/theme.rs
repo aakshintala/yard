@@ -33,6 +33,9 @@ pub struct Theme {
     pub info: u32,
     /// Ghostty's selection is #606060, darkened so white text over it reaches 7:1.
     pub selection: u32,
+    /// The fill of a selected tab, a selected row and a field: `bg_deep` in the kit, which the
+    /// palette sets to the page and so gives them no fill.
+    pub fill: u32,
 }
 
 /// Ghostty's "12-bit Rainbow": background, foreground, bright cyan (12) for the accent, bright
@@ -47,6 +50,7 @@ pub const RAINBOW_12BIT: Theme = Theme {
     warning: 0xe09040,
     info: 0x0090c0,
     selection: 0x585858,
+    fill: 0x333333,
 };
 
 /// The theme dark draws in.
@@ -164,7 +168,9 @@ impl Theme {
             accent: rgb(self.accent),
         };
         let mut k = Kit::from_palette_focus(seed, PaletteFocus::Accent);
-        let (page, layer) = (k.c.page, k.c.layer_01);
+        // Before the states and the held text below, which are measured over every surface.
+        k.c.bg_deep = rgb(self.fill);
+        let (page, layer, deep) = (k.c.page, k.c.layer_01, k.c.bg_deep);
         let neutral = Kit::neutral(true);
         let state = |hue: u32, was: StateColors, plain: StateColors| {
             let hue = rgb(hue);
@@ -173,7 +179,7 @@ impl Theme {
             let base = mix(was.bg, was.fg, -0.12 / 0.88);
             let bg = mix(base, hue, 0.12);
             let border = mix(base, hue, 0.35);
-            let mut fg = legible_on_all(hue, &[bg, page, layer], STATE_TEXT);
+            let mut fg = legible_on_all(hue, &[bg, page, layer, deep], STATE_TEXT);
             // And the contrast neutral dark gives its state's text on each of those.
             let (nb, np, nl) = (plain.bg, neutral.c.page, neutral.c.layer_01);
             for (u, n) in [(bg, nb), (page, np), (layer, nl)] {
@@ -365,6 +371,33 @@ mod tests {
             3.0
         } else {
             0.0
+        }
+    }
+
+    #[test]
+    fn dark_selected_and_field_fill_is_distinguishable_from_base() {
+        let k = kit(true);
+        let ratio = contrast(&k, k.c.bg_deep, k.c.bg_base);
+        assert!(
+            ratio >= 1.5,
+            "bg_deep against bg_base: {ratio:.2}:1, expected at least 1.5:1"
+        );
+    }
+
+    #[test]
+    fn dark_state_text_keeps_its_step_on_the_selected_and_field_fill() {
+        let k = kit(true);
+        for (name, st) in [
+            ("danger", k.c.danger),
+            ("success", k.c.success),
+            ("warning", k.c.warning),
+            ("info", k.c.info),
+        ] {
+            let ratio = contrast(&k, st.fg, k.c.bg_deep);
+            assert!(
+                ratio >= STATE_TEXT,
+                "{name} text on bg_deep: {ratio:.2}:1, expected {STATE_TEXT}:1"
+            );
         }
     }
 

@@ -22,7 +22,7 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     let victim = world.ticket(TicketKind::Task, &[]);
     let nearly_done = world.ticket(TicketKind::Task, &[]);
     let fix = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     for ticket in [victim, nearly_done, fix] {
         world.run(ticket);
     }
@@ -32,7 +32,7 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
         .set_fixes_main(fix, true, "surveyor", Some("main is red"))
         .unwrap();
     let now = world.clock.now();
-    world.github.set_active_runs(vec![
+    world.code_host.set_active_runs(vec![
         active(7, victim, now, 600),
         // Two thirds through its workflow: past half, never cancelled.
         active(8, nearly_done, Timestamp(now.0 - 400_000), 600),
@@ -41,11 +41,11 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     // nothing is cancelled.
     world.clock.advance(Duration::from_secs(30));
     world.run(fix);
-    assert_eq!(world.github.run_acts(), Vec::new());
+    assert_eq!(world.code_host.run_acts(), Vec::new());
     world.clock.advance(Duration::from_secs(31));
     world.run(fix);
     let cancel = ("cancel", RunAttempt { run: 7, attempt: 1 });
-    assert_eq!(world.github.run_acts(), vec![cancel]);
+    assert_eq!(world.code_host.run_acts(), vec![cancel]);
     let events = world.store.events(victim).unwrap();
     let cancelled = events
         .iter()
@@ -57,17 +57,17 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     assert_eq!(cancelled.payload["saved_secs"], 539);
     // One runner was needed and one run was cancelled for it.
     world.run(fix);
-    assert_eq!(world.github.run_acts(), vec![cancel]);
+    assert_eq!(world.code_host.run_acts(), vec![cancel]);
     // GitHub shows the cancelled run as a failed check on the attempt the
     // record names: it gives no verdict, so no rerun, fix round or park.
     let cancelled_check = |head: &str, attempt: u32, conclusion: &str| {
-        let mut snapshot = FakeGitHub::snapshot_at(&sha(head), CheckState::Failed, attempt);
+        let mut snapshot = FakeCodeHost::snapshot_at(&sha(head), CheckState::Failed, attempt);
         snapshot.checks[0].run = Some(RunAttempt { run: 7, attempt });
         snapshot.checks[0].conclusion = Some(conclusion.to_string());
         snapshot
     };
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), cancelled_check("c1", 1, "cancelled"))
         .unwrap();
     // The fix still waits for its runner: the victim's run is not asked for.
@@ -76,7 +76,7 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
         matches!(outcome, Outcome::Wait { .. }),
         "a cancelled run is waited on, not judged: {outcome:?}"
     );
-    assert_eq!(world.github.run_acts(), vec![cancel]);
+    assert_eq!(world.code_host.run_acts(), vec![cancel]);
     assert!(
         !world
             .record(victim)
@@ -84,19 +84,19 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
             .any(|name| name.contains("ci_failed"))
     );
     // The fix's job starts; the victim's next pass asks for its run again.
-    let mut running = FakeGitHub::snapshot_at(&sha("c3"), CheckState::Pending, 1);
+    let mut running = FakeCodeHost::snapshot_at(&sha("c3"), CheckState::Pending, 1);
     running.checks[0].queued = false;
-    world.github.set_pr(PrNumber(3), running).unwrap();
+    world.code_host.set_pr(PrNumber(3), running).unwrap();
     world.run(fix);
     world.run(victim);
     let rerun = ("rerun", RunAttempt { run: 7, attempt: 1 });
-    assert_eq!(world.github.run_acts(), vec![cancel, rerun]);
+    assert_eq!(world.code_host.run_acts(), vec![cancel, rerun]);
     assert!(world.record(victim).contains(&"ci.requeued".to_string()));
     world.run(victim);
-    assert_eq!(world.github.run_acts(), vec![cancel, rerun]);
+    assert_eq!(world.code_host.run_acts(), vec![cancel, rerun]);
     // The requeued run's own failure, a later attempt, is judged normally.
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), cancelled_check("c3", 2, "failure"))
         .unwrap();
     let outcome = world.run(victim).outcome;
@@ -111,7 +111,7 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
     let world = World::new().parking_ci();
     let victim = world.ticket(TicketKind::Task, &[]);
     let fix = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     for ticket in [victim, fix] {
         world.run(ticket);
     }
@@ -122,7 +122,7 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
         .unwrap();
     let now = world.clock.now();
     world
-        .github
+        .code_host
         .set_active_runs(vec![active(7, victim, now, 600)]);
     world.clock.advance(Duration::from_secs(31));
     world.run(fix);
@@ -133,7 +133,7 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
 #[test]
 fn a_cancel_github_refuses_leaves_no_run_owed() {
     let (world, victim, fix) = waiting_fix();
-    world.github.fail_cancel(true);
+    world.code_host.fail_cancel(true);
     // The pass logs the refusal and goes on.
     world.run(fix);
     // The record was made before the call, then settled: the run is not
@@ -145,16 +145,16 @@ fn a_cancel_github_refuses_leaves_no_run_owed() {
         .position(|name| *name == "ci.cancelled_for_fix");
     let requeued = names.iter().position(|name| *name == "ci.requeued");
     assert!(cancelled < requeued && requeued.is_some(), "{names:?}");
-    assert_eq!(world.github.run_acts(), Vec::new());
+    assert_eq!(world.code_host.run_acts(), Vec::new());
 }
 
 #[test]
 fn a_run_rerun_since_it_was_listed_is_recorded_as_the_attempt_cancelled() {
     let (world, victim, fix) = waiting_fix();
-    world.github.cancel_attempt(2);
+    world.code_host.cancel_attempt(2);
     world.run(fix);
     assert_eq!(
-        world.github.run_acts(),
+        world.code_host.run_acts(),
         vec![("cancel", RunAttempt { run: 7, attempt: 2 })]
     );
     let events = world.store.events(victim).unwrap();
@@ -165,10 +165,10 @@ fn a_run_rerun_since_it_was_listed_is_recorded_as_the_attempt_cancelled() {
         .collect();
     assert_eq!(owed, vec![serde_json::json!(1), serde_json::json!(2)]);
     // Attempt 2's cancelled result gives no verdict.
-    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     snapshot.checks[0].run = Some(RunAttempt { run: 7, attempt: 2 });
     snapshot.checks[0].conclusion = Some("cancelled".to_string());
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     let outcome = world.run(victim).outcome;
     assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
 }
@@ -179,16 +179,16 @@ fn a_fix_parked_while_queued_no_longer_holds_back_the_requeue() {
     world.run(fix);
     // Without a runner the fix's check fails where no rerun can help: it
     // parks `ci_failed` with its queue stretch still open.
-    let mut failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 1);
     failed.checks[0].run = None;
-    world.github.set_pr(PrNumber(2), failed).unwrap();
+    world.code_host.set_pr(PrNumber(2), failed).unwrap();
     let Outcome::Park(_) = world.run(fix).outcome else {
         panic!("expected a park");
     };
     world.run(victim);
     assert!(world.record(victim).contains(&"ci.requeued".to_string()));
     assert_eq!(
-        world.github.run_acts().last(),
+        world.code_host.run_acts().last(),
         Some(&("rerun", RunAttempt { run: 7, attempt: 1 }))
     );
 }
@@ -200,9 +200,9 @@ fn the_cancel_is_recorded_before_github_is_asked() {
     // older than what is written after it.
     let clock = world.clock.clone();
     world
-        .github
+        .code_host
         .before_cancel(move || clock.advance(Duration::from_secs(5)));
-    world.github.fail_cancel(true);
+    world.code_host.fail_cancel(true);
     world.run(fix);
     let events = world.store.events(victim).unwrap();
     let at = |name: &str| events.iter().find(|event| event.name == name).unwrap().at;
@@ -228,7 +228,7 @@ fn an_event_written_without_an_attempt_is_still_requeued() {
         .unwrap();
     world.run(victim);
     assert!(world.record(victim).contains(&"ci.requeued".to_string()));
-    assert_eq!(world.github.run_acts().len(), 1);
-    assert_eq!(world.github.run_acts()[0].0, "rerun");
-    assert_eq!(world.github.run_acts()[0].1.run, 7);
+    assert_eq!(world.code_host.run_acts().len(), 1);
+    assert_eq!(world.code_host.run_acts()[0].0, "rerun");
+    assert_eq!(world.code_host.run_acts()[0].1.run, 7);
 }

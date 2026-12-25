@@ -1,20 +1,20 @@
 setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "models.fix" 68 14 306 21 bg=#e0e0e0 ink=#202020
-setting-models "" 16 56 358 62 bg=#e0e0e0 ink=#202020 label="Models, in order"
-- "GPT-6.1 Terra" 53 61 239 20 bg=#e0e0e0 ink=#202020
-- "Remove" 312 61 50 20 bg=#e0e0e0 ink=#202020
-- "Claude Sonnet 5.5" 53 94 239 20 bg=#e0e0e0 ink=#202020
-- "Remove" 312 94 50 20 bg=#e0e0e0 ink=#202020
-setting-add "" 16 126 102 24 bg=#e0e0e0 ink=#202020 label="Add a model"
-- "Add a model" 28 128 78 20 bg=#e0e0e0 ink=#202020
-setting-bound "model names from the file's pool" 16 158 358 12 bg=#e0e0e0 ink=#606060
-setting-why "" 16 178 358 28 bg=#e0e0e0 ink=#808080
-setting-set "" 16 214 44 24 bg=#e0e0e0 ink=#202020 label="Set"
-- "Set" 28 216 20 20 bg=#e0e0e0 ink=#202020
-setting-clear "" 68 214 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
-- "Use the default" 80 216 95 20 bg=#e0e0e0 ink=#202020
-- "Default [\"claude-sonnet-5-5\"]" 16 246 358 12 bg=#e0e0e0 ink=#606060
+setting-models "" 16 56 358 92 bg=#e0e0e0 ink=#202020 label="Models, in order"
+- "GPT-6.1 Terra" 68 68 224 20 bg=#e0e0e0 ink=#202020
+- "Remove" 312 68 50 20 bg=#e0e0e0 ink=#202020
+- "Claude Sonnet 5.5" 68 116 224 20 bg=#e0e0e0 ink=#202020
+- "Remove" 312 116 50 20 bg=#e0e0e0 ink=#202020
+setting-add "" 16 156 102 24 bg=#e0e0e0 ink=#202020 label="Add a model"
+- "Add a model" 28 158 78 20 bg=#e0e0e0 ink=#202020
+setting-bound "model names from the file's pool" 16 188 358 12 bg=#e0e0e0 ink=#606060
+setting-why "" 16 208 358 28 bg=#e0e0e0 ink=#808080
+setting-set "" 16 244 44 24 bg=#e0e0e0 ink=#202020 label="Set"
+- "Set" 28 246 20 20 bg=#e0e0e0 ink=#202020
+setting-clear "" 68 244 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
+- "Use the default" 80 246 95 20 bg=#e0e0e0 ink=#202020
+- "Default [\"claude-sonnet-5-5\"]" 16 276 358 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

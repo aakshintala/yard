@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
+use crate::dispatcher::Shares;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{Git, WorktreeState};
@@ -773,7 +774,7 @@ pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Ou
 pub struct Env<'a> {
     pub store: &'a Store,
     pub config: &'a Config,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
 }
@@ -875,22 +876,31 @@ pub(crate) fn reads_only(command: &Command) -> bool {
 /// `yard config check`: where each park reason goes under the config file,
 /// set beside where it went before the repo's role, and who takes each repo's
 /// CI wait, stall and churn alerts while their key is unset. Exit code 1 when
-/// any park route moved.
+/// any park route moved. With `--against`, also what the file changes
+/// against that one.
 ///
 /// Reads the file `--config` names and nothing else, kept out of [`run_in`],
 /// whose frame it would grow past clippy's stack limit.
 #[inline(never)]
-fn config_check(cli: &Cli) -> Result<Output, CliError> {
+fn config_check(cli: &Cli, against: Option<&Path>) -> Result<Output, CliError> {
     let path = cli.config.as_deref().ok_or_else(|| {
         CliError::Usage("give --config <yard.toml>: the file to check".to_string())
     })?;
-    let config = Config::load(path)?;
+    let (config, file) = Config::load_with_file(path)?;
     let (mut text, found) = crate::config::route_check::report(&config);
     let alerts = crate::config::route_check::repo_alerts(&config);
     for alert in &alerts {
         text.push_str(&format!("\n{alert}"));
     }
-    let mut output = Output::new(json!({ "changed": found, "alerts": alerts }), text)?;
+    let mut value = json!({ "changed": found, "alerts": alerts });
+    if let Some(live) = against {
+        use crate::config::diff;
+        let changes = diff::changes(&diff::read_live(live)?, &file);
+        text.push('\n');
+        text.push_str(&diff::text(&changes));
+        value["against"] = serde_json::to_value(changes)?;
+    }
+    let mut output = Output::new(value, text)?;
     output.code = u8::from(!found.is_empty());
     Ok(output)
 }
@@ -986,8 +996,8 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         // before a deploy, with no yardd, token or store, on a candidate
         // config (parks.md section 2, D-1064-3).
         Command::Config {
-            command: ConfigCommand::Check,
-        } => return config_check(cli),
+            command: ConfigCommand::Check { against },
+        } => return config_check(cli, against.as_deref()),
         _ => {}
     }
     let sent;
@@ -1555,7 +1565,7 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let env = Env {
         store: &store,
         config: &config,
-        github: &live.github,
+        code_host: &live.code_host,
         jobs: &live.jobs,
         git: &live.git,
     };
@@ -1621,14 +1631,14 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         let config = Arc::new(env.config.clone());
         conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
             Ok::<_, CliError>(Some(
-                env.github
+                env.code_host
                     .fetch_pr(repo, pr)
                     .map_err(ConductorError::from)?,
             ))
         })?;
         conductor::check_main_green_add(&config, when, |repo, shas, counted| {
             Ok::<_, CliError>(
-                conductor::main_since(env.github, repo, shas, counted)
+                conductor::main_since(env.code_host, repo, shas, counted)
                     .map_err(ConductorError::from)?,
             )
         })?;
@@ -1647,19 +1657,25 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         }) => {
             let by = named(by)?;
             let rows = conductor::adopt(
-                env.store, env.git, env.github, *ticket, by, note, *rewritten,
+                env.store,
+                env.git,
+                env.code_host,
+                *ticket,
+                by,
+                note,
+                *rewritten,
             )?;
             adopted(&rows, *rewritten)
         }
         Command::Import { command } => {
-            import_command(command, env.store, env.config, env.github, stdin)
+            import_command(command, env.store, env.config, env.code_host, stdin)
         }
         Command::Export(ExportArgs {
             command: Some(_), ..
         })
         | Command::Ticket {
             command: TicketCommand::Return(_),
-        } => move_out(command, env.store, env.config, env.git, env.github),
+        } => move_out(command, env.store, env.config, env.git, env.code_host),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -1691,7 +1707,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
     };
     let redactor = Redactor::from_config(env.config, Box::new(issued));
     let github = Redacting {
-        github: env.github,
+        code_host: env.code_host,
         redactor: &redactor,
     };
     let clean = |text: &str| github.clean(text);
@@ -2380,10 +2396,7 @@ pub fn execute_store_on(
         }
         Command::Milestone {
             command: MilestoneCommand::List { repo },
-        } => {
-            let rows = store.milestone_list(repo.as_deref())?;
-            Output::new(&rows, milestone_lines(&rows))
-        }
+        } => milestones_direct(store, config, repo.as_deref()),
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -2395,6 +2408,39 @@ pub fn execute_store_on(
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
         Command::Settle(_) => settle_command(command, store, config),
         Command::Finding { .. } => finding::finding_command(command, store),
+    }
+}
+
+/// `milestone list` with no service: no dispatcher runs, so the sets a share
+/// counts over are empty (order.md section 3).
+fn milestones_direct(
+    store: &Store,
+    config: &Config,
+    repo: Option<&str>,
+) -> Result<Output, CliError> {
+    let none = BTreeSet::new();
+    let config = crate::settings::in_force(config, store)?;
+    let shares = Shares::count(store, &config, &none, &none)?;
+    milestones_shared(store, repo, &shares)
+}
+
+/// `ticket ready` and `milestone list`, which read a repo's lane share, over
+/// lanes already counted in `shares`: yardd counts them with the sets it
+/// holds in memory.
+pub fn share_read(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    shares: Shares,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Ticket {
+            command: TicketCommand::Ready,
+        } => tickets::ready_shared(store, config, shares),
+        Command::Milestone {
+            command: MilestoneCommand::List { repo },
+        } => milestones_shared(store, repo.as_deref(), &shares),
+        _ => Err(not_this_command(command)),
     }
 }
 

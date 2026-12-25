@@ -13,6 +13,8 @@ def redact: walk(
                    then .value |= blank else . end)
       | if (.tools | type) == "array" then .tools |= map(select(startswith("mcp__") | not)) else . end
      else . end)
+  # grok: available_commands lists the user's skills
+  | (if .type == "available_commands" then .commands = [] else . end)
   # claude: user hook output
   | (if .type == "system" and .subtype == "hook_response" then .output = "" | .stdout = "" | .stderr = "" else . end)
   end);

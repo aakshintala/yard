@@ -47,6 +47,8 @@ fn activations_are_polled_with_the_confined_service_host_worker_disconnected() {
     let jobs = Arc::new(LocalRoles(AtomicUsize::new(0)));
     let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1000)));
     let mut dispatcher = Dispatcher::new(config, clock, jobs.clone(), shared).unwrap();
-    dispatcher.activate();
+    let shared = dispatcher.shared.clone();
+    let tick = shared.tick.begin(dispatcher.clock.clone());
+    dispatcher.activate(&tick);
     assert_eq!(jobs.0.load(Ordering::SeqCst), 1);
 }

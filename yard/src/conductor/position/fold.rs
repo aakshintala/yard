@@ -30,6 +30,15 @@ impl Facts {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
+    /// The tier used by a model job, including the special repeated diagnosis.
+    pub fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
+        match kind {
+            JobKind::Review | JobKind::Behaviour | JobKind::Verify => self.tier(set),
+            JobKind::Diagnose if self.diagnose_deep => Tier::Deep,
+            _ => set,
+        }
+    }
+
     /// Whether an answer sent the ticket back to the job node `node`, which
     /// has not ended done since (`yard answer --then`).
     pub fn rerunning(&self, node: &str) -> bool {
