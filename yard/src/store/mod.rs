@@ -33,6 +33,7 @@ pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
 mod cpu_readings;
+mod days;
 mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
@@ -242,6 +243,7 @@ pub use conditions::{
     release_headline,
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
+pub use days::{Day, hold_end};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, past_max_round_refusal,
     round_limit_acknowledgement,
@@ -639,6 +641,7 @@ impl Store {
     fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        days::add_zone_date(&conn, clock.clone())?;
         let store = Store {
             conn,
             instance: next_instance(),

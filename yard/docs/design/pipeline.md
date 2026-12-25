@@ -537,6 +537,8 @@ The trial of this design needs these numbers, each from the store:
 
 `yard stats pipeline [--repo] [--since]` prints them. The design is kept if resumed tickets take no more rounds than the baseline, with no rise in repeated findings, at a token cost within one and a half times the baseline's; the figures are revisited with four weeks of tickets.
 
+Weeks and days here are in the owner's time zone (`[console] time_zone`): a week begins on Monday at 00:00 there, a bare `--since YYYY-MM-DD` is that day's midnight there, and the dates printed are days there. `--since` with a time and `Z` is UTC. From a midnight, the baseline starts at the midnight 28 calendar days before.
+
 ## 7. Tick cadence
 
 The dispatcher ticks, then pauses. A tick runs every chore and starts each pass that is due; the pause sleeps out `[service] tick_secs` (default 30), which stays as the backstop for what nothing signals: CI state, PR changes and anything that fires by time.

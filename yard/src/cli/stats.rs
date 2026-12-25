@@ -15,8 +15,8 @@ pub enum StatsCommand {
         /// Only this repo's tickets.
         #[arg(long)]
         repo: Option<String>,
-        /// The trial's start: `YYYY-MM-DD`, its midnight UTC;
-        /// `YYYY-MM-DDTHH:MM`, in the owner's time zone; or
+        /// The trial's start: `YYYY-MM-DD`, that day's midnight in the
+        /// owner's time zone; `YYYY-MM-DDTHH:MM`, in that zone; or
         /// `YYYY-MM-DDTHH:MMZ`, UTC. Four weeks before now when not given.
         #[arg(long, value_parser = check_start)]
         since: Option<String>,
@@ -41,13 +41,16 @@ fn check_start(text: &str) -> Result<String, String> {
         })
 }
 
-/// The instant `--since` names: a bare day is its midnight UTC, and a time
-/// without `Z` is read in the owner's time zone.
-fn parse_start(text: &str) -> Result<Timestamp, CliError> {
+/// The instant `--since` names: a bare day is its midnight in the owner's
+/// time zone, and a time without `Z` is read in that zone.
+fn start(store: &Store, text: &str) -> Result<Timestamp, CliError> {
     let parse = crate::store::parse_at;
     let unreadable = || CliError::Usage(format!("\"{text}\" is not a date"));
     match text.len() {
-        10 => parse(&format!("{text}T00:00Z")).ok_or_else(unreadable),
+        10 => store
+            .day_named(text)
+            .map(|day| day.start)
+            .ok_or_else(unreadable),
         16 => {
             let wall = parse(&format!("{text}Z")).ok_or_else(unreadable)?;
             crate::store::instant_of(wall)
@@ -55,11 +58,6 @@ fn parse_start(text: &str) -> Result<Timestamp, CliError> {
         }
         _ => parse(text).ok_or_else(unreadable),
     }
-}
-
-/// The date of `at`, `YYYY-MM-DD`.
-fn date(at: Timestamp) -> String {
-    crate::store::format_at(at)[..10].to_string()
 }
 
 fn hours(secs: Option<i64>) -> String {
@@ -118,7 +116,7 @@ pub(super) fn stats_command(
     }
     let now = store.now();
     let since = match since {
-        Some(text) => parse_start(text)?,
+        Some(text) => start(store, text)?,
         None => Timestamp(now.0 - 28 * 24 * 60 * 60 * 1000),
     };
     if since > now {
@@ -129,6 +127,7 @@ pub(super) fn stats_command(
     }
     let stats = store.pipeline_stats(repo.as_deref(), since)?;
     let (trial, baseline) = (&stats.trial, &stats.baseline);
+    let date = |at| store.date_of(at);
     let mut text = format!(
         "trial {} to {}, baseline {} to {}, {}",
         date(trial.from),
