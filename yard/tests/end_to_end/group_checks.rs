@@ -8,11 +8,20 @@ use yard::conductor::ParkReport;
 
 const TEST: &str = "widgets::holds_three";
 const FINDING: &str = "The widget drops its fourth item.";
+/// A line only the failed check's log holds.
+const DIAGNOSTIC: &str = "assertion failed: the shelf holds 2 widgets, not 3";
 
 /// The next check fails `failed`, of which main fails `on_main`.
 fn check_fails(world: &World, failed: &[&str], on_main: &[&str]) {
     let output = local_failure(failed, on_main);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
+}
+
+/// The next check fails [`TEST`], with [`DIAGNOSTIC`] in its log.
+fn check_fails_with_a_log(world: &World) {
+    let output = local_failure(&[TEST], &[]);
+    let log = format!("{DIAGNOSTIC}\n");
+    (world.jobs).script_text(JobKind::Check, JobState::Failed, output, &log);
 }
 
 /// The next check passes.
@@ -75,7 +84,7 @@ fn assert_no_repair(world: &World, ticket: TicketId) {
 fn a_failed_check_and_the_findings_go_to_one_fix_counted_as_one_round() {
     let world = grouped_world();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    fails_the_check(&world);
+    check_fails_with_a_log(&world);
     finds(&world, JobKind::Review, FINDING);
     finds(&world, JobKind::Behaviour, "The screen shows no count.");
 
@@ -90,10 +99,7 @@ fn a_failed_check_and_the_findings_go_to_one_fix_counted_as_one_round() {
         brief.contains("Failed tests: `widgets::holds_three`."),
         "{brief}"
     );
-    assert!(
-        brief.contains("The last lines of the check's output"),
-        "{brief}"
-    );
+    assert!(brief.contains(DIAGNOSTIC), "{brief}");
     assert!(!brief.contains("There are no findings"), "{brief}");
     // It is round 1, and the only one.
     assert_eq!(times(&world, ticket, "fix.done"), 1);
@@ -114,7 +120,7 @@ fn a_failed_check_and_the_findings_go_to_one_fix_counted_as_one_round() {
 fn a_failed_check_alone_gets_a_fix_that_is_no_round() {
     let world = grouped_world();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    fails_the_check(&world);
+    check_fails_with_a_log(&world);
 
     assert_eq!(world.run(ticket), done());
 
@@ -127,6 +133,7 @@ fn a_failed_check_alone_gets_a_fix_that_is_no_round() {
         brief.contains("Failed tests: `widgets::holds_three`."),
         "{brief}"
     );
+    assert!(brief.contains(DIAGNOSTIC), "{brief}");
     assert!(brief.contains("There are no findings"), "{brief}");
     assert_eq!(times(&world, ticket, "fix.done"), 0);
     let record = world.record(ticket);
