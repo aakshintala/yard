@@ -168,6 +168,21 @@ fn a_check_still_running_past_ci_minutes_is_alerted_by_ci_and_then_stalls() {
         waiting.at(minute);
         waiting.pass();
     }
+    let alerts: Vec<String> = waiting
+        .world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd" && post.kind == yard::store::PostKind::Alert)
+        .map(|post| post.body)
+        .filter(|body| body.contains(&ci))
+        .collect();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].contains("ci (run 1 on ubuntu-latest)"),
+        "{alerts:?}"
+    );
     let open = waiting.watch();
     assert!(open.contains(&ci), "{open:?}");
     assert!(
