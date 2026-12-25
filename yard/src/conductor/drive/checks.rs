@@ -513,7 +513,7 @@ impl Conductor<'_> {
             authors: Vec::new(),
             family_preference: None,
             builder: None,
-            tier: self.tier(ticket.id, Step::Command)?,
+            tier: self.tier(ticket.id, Step::Command, JobKind::Check)?,
             repair: None,
             conflict: None,
             merge_review: None,

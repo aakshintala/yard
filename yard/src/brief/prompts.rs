@@ -22,6 +22,7 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
         SubjectKind::Alerts => "each listed alert was answered or cleared".to_string(),
         SubjectKind::Improve => "your improve report was written".to_string(),
         SubjectKind::Status => "your status note was posted or found empty".to_string(),
+        SubjectKind::StatusPrep => "each listed park and repeat was handled".to_string(),
     };
     format!("Your last session stopped ({reason}) before {settles}; carry on.")
 }
@@ -85,6 +86,9 @@ pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
         SubjectKind::Status => "Your status note is not posted yet: post it to the template, \
                                 or end with no post when nothing needs the owner."
             .to_string(),
+        SubjectKind::StatusPrep => {
+            "Handle every listed park and repeat still open, or say why it is left.".to_string()
+        }
     }
 }
 

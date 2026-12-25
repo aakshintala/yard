@@ -89,14 +89,20 @@ const CONSOLE: [(&str, Bound); 7] = [
 ];
 
 /// The keys of a `[repos.<name>]` table an operating setting may set.
-const REPO_KEYS: [&str; 2] = ["ci_start_minutes", "fix_cancel_after_secs"];
+const REPO_KEYS: [(&str, Bound); 4] = [
+    ("ci_start_minutes", Bound::AtLeast(1)),
+    ("fix_cancel_after_secs", Bound::AtLeast(1)),
+    ("share_milestones", Bound::Names),
+    ("share_percent", Bound::Range(0, 90)),
+];
 
 /// The list of keys a refusal names.
 pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, alerts.host, alerts.github_repo, \
+     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
+     repos.<name>.share_milestones, repos.<name>.share_percent, alerts.host, alerts.github_repo, \
      alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.yardd, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
@@ -123,6 +129,8 @@ enum Bound {
     OneRole,
     /// A non-empty list of the kinds of file the console knows.
     Kinds,
+    /// A list of names, each once; it may be empty.
+    Names,
 }
 
 impl Bound {
@@ -136,6 +144,7 @@ impl Bound {
             Bound::Role => "a configured role's name, or a list of them".to_string(),
             Bound::OneRole => "a configured role's name".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
+            Bound::Names => "a list of names, or []".to_string(),
         }
     }
 }
@@ -218,7 +227,7 @@ impl Key {
             }
             return Ok(key(vec!["roles", role, "model"], Bound::Models, None));
         }
-        for field in REPO_KEYS {
+        for (field, bound) in REPO_KEYS {
             let Some(repo) = name
                 .strip_prefix("repos.")
                 .and_then(|rest| rest.strip_suffix(&format!(".{field}")))
@@ -228,7 +237,7 @@ impl Key {
             if !file.repos.contains_key(repo) {
                 return Err(format!("{name}: repo {repo} is not in the file's [repos]"));
             }
-            return Ok(key(vec!["repos", repo, field], Bound::AtLeast(1), None));
+            return Ok(key(vec!["repos", repo, field], bound, None));
         }
         Err(not_one())
     }
@@ -260,7 +269,7 @@ impl Key {
         let repos = file
             .repos
             .keys()
-            .flat_map(|repo| REPO_KEYS.map(|field| format!("repos.{repo}.{field}")));
+            .flat_map(|repo| REPO_KEYS.map(|(field, _)| format!("repos.{repo}.{field}")));
         let fixed = FIXED
             .iter()
             .chain(&CONSOLE)
@@ -352,6 +361,26 @@ impl Key {
                     )),
                 }
             }
+            Bound::Names => {
+                let names = value
+                    .as_array()
+                    .and_then(|list| {
+                        list.iter()
+                            .map(toml::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{name} is a list of names, such as [\"one\", \"two\"], or []; \
+                             {text} is not"
+                        )
+                    })?;
+                let mut seen = BTreeSet::new();
+                match names.iter().find(|name| !seen.insert(**name)) {
+                    Some(twice) => Err(format!("{name} names {twice:?} twice")),
+                    None => Ok(value),
+                }
+            }
             Bound::Kinds => {
                 let words = value
                     .as_array()
@@ -419,6 +448,9 @@ impl Key {
             // alert, the rest get copies.
             Bound::Role => return json!({"kind": "role", "choices": roles(), "many": true}),
             Bound::OneRole => return json!({"kind": "role", "choices": roles()}),
+            // No control of the app's edits a list of names, and an app
+            // shows a row without one as it is.
+            Bound::Names => return Value::Null,
             Bound::Kinds => {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});
@@ -447,6 +479,7 @@ impl Key {
             ("_minutes", "minutes"),
             ("_days", "days"),
             ("_pct", "percent"),
+            ("_percent", "percent"),
         ]
         .iter()
         .find(|(end, _)| self.name.ends_with(end))
@@ -526,7 +559,8 @@ pub fn pool(file: &Config) -> Vec<Model> {
         .roles
         .iter()
         .flatten()
-        .filter_map(|(_, role)| role.model.as_ref());
+        .flat_map(|(_, role)| role.model_steps())
+        .map(|(_, step)| step);
     let listed = steps
         .chain(roles)
         .flat_map(|step| Tier::ALL.map(|tier| step.get(tier).to_vec()))
@@ -579,7 +613,8 @@ pub fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
         .roles
         .iter()
         .flatten()
-        .filter_map(|(_, role)| role.model.as_ref());
+        .flat_map(|(_, role)| role.model_steps())
+        .map(|(_, step)| step);
     let mut found: Vec<&Model> = Vec::new();
     for step in steps.chain(roles) {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
@@ -887,7 +922,7 @@ pub fn set(
         }
         None => None,
     };
-    store.set_setting(name, value.as_deref(), by, why, |rows| {
+    store.set_setting_with_chief(name, value.as_deref(), by, why, file.chief(), |rows| {
         let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
         merged(file, &used)
             .map(|_| ())
@@ -1076,6 +1111,11 @@ fn shown(config: &Config, key: &Key) -> String {
             .get(repo)
             .map(|repo| match field {
                 "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
+                "share_percent" => repo.share_percent.to_string(),
+                "share_milestones" => {
+                    let names = repo.share_milestones.iter().cloned().map(Into::into);
+                    written(&toml::Value::Array(names.collect())).unwrap_or_default()
+                }
                 _ => repo.ci_start_minutes.to_string(),
             })
             .unwrap_or_default(),
@@ -1196,7 +1236,8 @@ mod tests {
 
     /// The example file, with `extra` appended.
     fn file(extra: &str) -> Config {
-        let text = crate::config::testing::text("yard.db") + extra;
+        let text =
+            crate::config::testing::own_roles(&(crate::config::testing::full("yard.db") + extra));
         Config::parse(&text, Path::new("/srv/yard")).unwrap()
     }
 
@@ -1257,7 +1298,7 @@ mod tests {
         let file = file(POOL);
         assert_eq!(file.models.pool.len(), 3);
         assert_eq!(file.models.pool[1].provider.as_deref(), Some("claude"));
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             + "\n[[models.pool]]\nmodel = \"x\"\nfamily = \"a\"\n\n[[models.pool]]\nmodel = \"x\"\nfamily = \"b\"\n";
         let error = Config::parse(&text, Path::new("/srv")).unwrap_err();
         assert!(
@@ -1412,12 +1453,12 @@ mod tests {
         let why = refusal(set(
             &file,
             &store,
-            "roles.surveyor.model",
+            "roles.design.model",
             Some("[\"model-a\"]"),
             "flywheel",
             "w",
         ));
-        assert!(why.contains("no [roles.surveyor] table"), "{why}");
+        assert!(why.contains("no [roles.design] table"), "{why}");
     }
 
     /// Every bound: the value at each edge is taken, one past it refused.
@@ -1453,6 +1494,16 @@ mod tests {
                 "repos.example/widgets.fix_cancel_after_secs",
                 &["1", "60"],
                 &["0"],
+            ),
+            (
+                "repos.example/widgets.share_percent",
+                &["0", "25", "90"],
+                &["-1", "91", "2.5"],
+            ),
+            (
+                "repos.example/widgets.share_milestones",
+                &["[]", "[\"app\", \"upkeep\"]"],
+                &["\"app\"", "[1]", "[\"app\", \"app\"]"],
             ),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
@@ -1907,9 +1958,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("backups")).unwrap();
         let text = format!(
             "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n",
-            crate::config::testing::text("yard.db")
+            crate::config::testing::full("yard.db")
         );
-        let file = Config::parse(&text, &dir).unwrap();
+        let file = crate::config::testing::parse(&crate::config::testing::team_alerts(&text), &dir)
+            .unwrap();
         let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
             crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
         );
@@ -1965,7 +2017,7 @@ mod tests {
         let dir = crate::testing::TempDir::new("settings", "alerts");
         let dir = dir.to_path_buf();
         std::fs::create_dir_all(dir.join("backups")).unwrap();
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"));
         let file = Config::parse(&text, &dir).unwrap();
         let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
             crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
@@ -2282,6 +2334,47 @@ mod tests {
     }
 
     #[test]
+    fn chief_values_are_held_from_all_roles_and_preserve_events() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.roles
+            .as_mut()
+            .unwrap()
+            .get_mut("flywheel")
+            .unwrap()
+            .chief = true;
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let rows = store.settings().unwrap();
+        let events = store.setting_events().unwrap();
+        for actor in ["flywheel", "another-role"] {
+            for value in [Some("30"), None] {
+                let why = refusal(set(&file, &store, "waits.ci_minutes", value, actor, "w"));
+                assert!(why.contains("set by flywheel"), "{why}");
+                assert_eq!(store.settings().unwrap(), rows);
+                assert_eq!(store.setting_events().unwrap().len(), events.len());
+            }
+        }
+        set(&file, &store, "waits.ci_minutes", None, ADMIN, "w").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "another-role",
+            "w",
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn a_value_admin_set_is_refused_to_a_role() {
         let (store, _) = store();
         let file = file("");
@@ -2467,7 +2560,10 @@ mod tests {
                                 .map(|(role, _)| format!("roles.{role}.model")),
                         );
                     }
-                    "repos.<name>.ci_start_minutes" | "repos.<name>.fix_cancel_after_secs" => {
+                    "repos.<name>.ci_start_minutes"
+                    | "repos.<name>.fix_cancel_after_secs"
+                    | "repos.<name>.share_milestones"
+                    | "repos.<name>.share_percent" => {
                         let field = key.rsplit('.').next().unwrap();
                         keys.extend(
                             file.repos
@@ -2561,6 +2657,23 @@ mod tests {
         for name in &fixes {
             want.push((name, int(1, None, "seconds")));
         }
+        let shares: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.share_percent"))
+            .collect();
+        for name in &shares {
+            want.push((name, int(0, Some(90), "percent")));
+        }
+        // A list of milestone names has no control: `yard set` changes it.
+        let names: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.share_milestones"))
+            .collect();
+        for name in &names {
+            want.push((name, Value::Null));
+        }
         let kinds = "console.file_kinds";
 
         for file in [&with, &without] {
@@ -2574,7 +2687,7 @@ mod tests {
             };
             // The table's keys, each with its input.
             let table = table_keys(file);
-            for name in &table {
+            for name in table.iter().filter(|name| !names.contains(name)) {
                 assert!(input(name)["kind"].is_string(), "{name}");
             }
             for (name, expected) in &want {
@@ -2605,7 +2718,9 @@ mod tests {
                     table.contains(name) || name.starts_with("models."),
                     "{name} is read but not in settings.md's table"
                 );
-                assert!(row["input"]["kind"].is_string(), "{name}");
+                let has_input =
+                    row["input"]["kind"].is_string() || name.ends_with(".share_milestones");
+                assert!(has_input || names.iter().any(|n| n == name), "{name}");
             }
         }
         let file = &with;
@@ -2635,9 +2750,15 @@ mod tests {
         assert_eq!(model["kind"], "model");
         assert_eq!(model["choices"], choices["choices"]);
         // Every key the read lists has one.
+        // A list of milestone names has no control: `yard set` changes it.
         for key in Key::all(file) {
             let input = key.input(file, file);
-            assert!(input["kind"].is_string(), "{}: {input}", key.name);
+            let has_input = input["kind"].is_string() || key.name.ends_with(".share_milestones");
+            assert!(
+                has_input || names.contains(&key.name.as_str()),
+                "{}: {input}",
+                key.name
+            );
         }
     }
 
@@ -2662,7 +2783,8 @@ mod tests {
             .find(|row| row["key"] == "console.files_max_total_bytes")
             .unwrap();
         assert_eq!(total["input"]["min"], 50_000_000);
-        assert!(rows.iter().all(|row| row["input"]["kind"].is_string()));
+        assert!(rows.iter().all(|row| row["input"]["kind"].is_string()
+            || row["key"].as_str().unwrap().ends_with(".share_milestones")));
     }
 
     /// The nine keys settings.md lists that `yard set` did not take: each
@@ -2773,7 +2895,7 @@ mod tests {
         assert_eq!(now.merge_lock_lease_secs, 120);
         assert_eq!(now.service.lane_wait_move_secs, 0);
         // A bound the file's own value must hold at load, as a set one does.
-        let text = |extra: &str| crate::config::testing::text("yard.db") + extra;
+        let text = |extra: &str| crate::config::testing::full("yard.db") + extra;
         for bad in [
             "\n[service]\nlane_wait_move_secs = 299\n",
             "\n[limits]\ngit_timeout_secs = 29\n",
@@ -2957,7 +3079,7 @@ mod tests {
     /// input gives one, and the set accepts a list of the authors' alone.
     #[test]
     fn under_prefer_different_no_input_gives_a_family() {
-        let text = crate::config::testing::text("yard.db").replacen(
+        let text = crate::config::testing::full("yard.db").replacen(
             "\n[models]\n",
             "\n[models]\nreview_family = \"prefer_different\"\n",
             1,

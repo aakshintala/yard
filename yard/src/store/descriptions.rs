@@ -99,7 +99,7 @@ mod tests {
             roles: ["flywheel", "unknown", "1st", "switchyard"]
                 .map(String::from)
                 .to_vec(),
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         };
         assert_eq!(routing.note_to("flywheel").as_deref(), Some("flywheel"));
         // A role named `unknown` or `1st` is not written to as a filer:

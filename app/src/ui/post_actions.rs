@@ -10,9 +10,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[cfg(not(target_os = "linux"))]
+use rune::Share;
 use rune::{
-    Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col, el, row,
-    text,
+    Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, TextEdit, Tx, col, el, row, text,
 };
 use rune_kit::{
     Button, ButtonSkin, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, Menu,
@@ -465,14 +466,25 @@ fn bar(at: At, k: &Kit) -> El {
     )
 }
 
+/// A radius no chip reaches, so the renderer clamps it to half each chip's own height. The kit's
+/// button grows with the text size, so a fixed radius of half the default height would stop
+/// being half the height at a larger size.
+const PILL: f32 = 999.0;
+
 /// The chips under a post: each emoji and its count, tinted when the owner is among those who
-/// reacted, naming them on hover. A press adds or takes away the owner's.
+/// reacted, naming them on hover. A press adds or takes away the owner's. Each is a pill with a
+/// hairline border, and they wrap onto a second line rather than run off the post.
 pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
     let id = at.key();
-    let mut out = row().key(format!("{id}-chips")).gap(4.0).pt(4.0);
+    let mut out = row()
+        .key(format!("{id}-chips"))
+        .gap(4.0)
+        .pt(4.0)
+        .flex_wrap();
+    let border = k.c.border_muted;
     for (i, r) in list.iter().enumerate() {
         let mine = r.by.iter().any(|b| b == "owner");
         let names =
@@ -492,9 +504,15 @@ pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
                 } else {
                     ButtonVariant::Outline
                 })
+                // The tinted chip has no ring of its own; both get the same hairline border.
+                .skin_with(move |s| ButtonSkin {
+                    ring: Some((1.0, border)),
+                    ..s
+                })
                 .help(names)
                 .on_press(move |st: &mut State, tx: &mut Tx| react(st, at, emoji.clone(), tx))
                 .build(k)
+                .radius(PILL)
                 .key(format!("{id}-chip-{i}"))
                 .label(label),
         );
@@ -830,12 +848,20 @@ fn share(st: &mut State, at: At, tx: &mut Tx) {
         let shared = share_text(&words, &s.name, &s.place);
         #[cfg(test)]
         st.acts.shared.push(shared.clone());
-        let _ = st;
-        tx.share(
-            Share::new().text(shared),
-            at.key(),
-            |_: &mut State, _, _: &mut Tx| {},
-        );
+        #[cfg(target_os = "linux")]
+        {
+            tx.copy(shared);
+            attach::notice(st, "Copied", tx);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = st;
+            tx.share(
+                Share::new().text(shared),
+                at.key(),
+                |_: &mut State, _, _: &mut Tx| {},
+            );
+        }
     });
 }
 

@@ -48,6 +48,7 @@ pub(crate) struct Read {
     title_max: usize,
     dispatch_stop_after: u32,
     failed_test_pattern: Option<TestPatterns>,
+    fix_first_pattern: Option<TestPatterns>,
     second_review: Option<SecondReviewGate>,
     overlap_wait: Duration,
     close_issue: CloseIssue,
@@ -89,6 +90,7 @@ pub(crate) fn read(config: &Config, repo: &str) -> Read {
         title_max: read.title_max(),
         dispatch_stop_after: read.dispatch_stop_after(),
         failed_test_pattern: read.failed_test_pattern(),
+        fix_first_pattern: read.fix_first_pattern(),
         second_review: read.second_review(),
         overlap_wait: read.overlap_wait(),
         close_issue: read.close_issue(),
@@ -100,7 +102,7 @@ pub(crate) fn read(config: &Config, repo: &str) -> Read {
 }
 
 fn example() -> Config {
-    Config::parse(&crate::config::testing::text("yard.db"), Path::new("/yard")).unwrap()
+    Config::parse(&crate::config::testing::full("yard.db"), Path::new("/yard")).unwrap()
 }
 
 fn minutes(minutes: u64) -> Duration {
@@ -153,6 +155,7 @@ fn a_repo_with_no_settings_reads_each_fallback() {
             title_max: 80,
             dispatch_stop_after: config.dispatch_stop_after,
             failed_test_pattern: None,
+            fix_first_pattern: None,
             second_review: None,
             overlap_wait: minutes(240),
             close_issue: CloseIssue::Always,
@@ -205,7 +208,7 @@ type = "merge"
 
 /// The example repo with every key the conductor reads set.
 pub(crate) fn every_key_text() -> String {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "main_checks = [\"ci\"]\n",
         "main_checks = [\"ci\"]\n\
          merge_check = \"scripts/merge-check --all\"\n\
@@ -214,6 +217,7 @@ pub(crate) fn every_key_text() -> String {
          generated = [{ paths = \"web/*.snap\", regenerate = \"make snaps\" }]\n\
          check_timeout_secs = 900\n\
          failed_test_pattern = '^FAIL (.+)$'\n\
+         fix_first_pattern = '^MISSED +(.+)$'\n\
          merge_always_full = [\"schema/*\"]\n\
          flake = \"fail\"\n\
          file_flake_tickets = false\n\
@@ -377,6 +381,7 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
             title_max: 80,
             dispatch_stop_after: config.dispatch_stop_after,
             failed_test_pattern: Some(TestPatterns::One("^FAIL (.+)$".to_string())),
+            fix_first_pattern: Some(TestPatterns::One("^MISSED +(.+)$".to_string())),
             second_review: Some(second),
             overlap_wait: minutes(30),
             close_issue: CloseIssue::Merged,

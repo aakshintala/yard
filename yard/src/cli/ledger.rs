@@ -100,9 +100,7 @@ fn line(entry: &LedgerEntry) -> String {
         (Some(_), None) => " then -".to_string(),
         _ => String::new(),
     };
-    let due = entry
-        .due_at
-        .map_or("-".to_string(), crate::store::format_at);
+    let due = entry.due_at.map_or("-".to_string(), crate::store::shown_at);
     let outcome = match (&entry.outcome, &entry.note) {
         (Some(outcome), Some(note)) => format!("{outcome}: {}", escape(note)),
         (Some(outcome), None) => outcome.clone(),

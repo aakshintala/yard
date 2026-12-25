@@ -366,8 +366,8 @@ impl Conductor<'_> {
     ///
     /// Reads the record and the set tier afresh on every call, so a raise or a
     /// role's change made during this pass is seen by the next job.
-    pub(super) fn tier(&self, ticket: TicketId, step: Step) -> Result<Tier, Halt> {
-        let facts = Facts::fold(&self.events(ticket)?);
+    pub(super) fn tier(&self, ticket: TicketId, step: Step, kind: JobKind) -> Result<Tier, Halt> {
+        let mut facts = Facts::fold(&self.events(ticket)?);
         let set = self.store.ticket(ticket)?.tier;
         let launches = matches!(
             step,
@@ -386,10 +386,10 @@ impl Conductor<'_> {
             if touches_deep(&self.settings().deep_paths(), &paths) {
                 let to = Tier::Deep;
                 self.append(ticket, &Event::TierRaised { to, paths })?;
-                return Ok(to);
+                facts.raised = Some(to);
             }
         }
-        Ok(facts.tier(set))
+        Ok(facts.job_tier(set, kind))
     }
 
     /// What every model job is started with: the ticket, its split parent's

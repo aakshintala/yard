@@ -13,9 +13,9 @@ fn a_failed_check_outside_main_checks_goes_to_the_roles_alerts_names() {
     let text = format!(
         "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
          check_outside_main = [\"ops\", \"design\"]\n",
-        crate::config::testing::text("yard.db")
+        crate::config::testing::full("yard.db")
     );
-    let mut config = Config::parse(&text, dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(&text, dir.path()).unwrap();
     for repo in config.repos.values_mut() {
         repo.required_checks.clear();
         repo.main_checks = vec!["test".to_string()];
@@ -62,9 +62,9 @@ fn an_unset_check_outside_main_goes_to_each_repos_role() {
     let dir = TempDir::new("disp", "main-outside-repo-role");
     let text = format!(
         "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n",
-        crate::config::testing::text("yard.db")
+        crate::config::testing::full("yard.db")
     );
-    let mut config = Config::parse(&text, dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(&text, dir.path()).unwrap();
     let mut widgets = config.repos["example/widgets"].clone();
     widgets.required_checks.clear();
     widgets.main_checks = vec!["test".to_string()];

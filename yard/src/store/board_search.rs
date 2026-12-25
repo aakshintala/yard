@@ -61,7 +61,8 @@ pub enum BoardHit {
 
 /// The one statement that matches, places, orders and pages a search.
 ///
-/// `hit` is each post holding a word. A post of a standing topic is in the
+/// `hit` is each post holding a word, but no standing topic's root: it is
+/// `yardd`'s note, never shown (t-1947). A post of a standing topic is in the
 /// message thread its `reply_to` reaches, as the Direct read has it: `up`
 /// walks there from each hit, and `down` walks a thread's replies for its
 /// latest time, so no other post of the standing topic is read; D-1324-2
@@ -79,7 +80,8 @@ hit(i, post, sender, topic) AS MATERIALIZED (
     SELECT w.i, p.id, p.sender, p.topic
     FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
     WHERE :topics AND board_text MATCH w.text_q AND board_text.rowid % 2 = 0
-      AND p.turn = 0),
+      AND p.turn = 0
+      AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = p.id)),
 up(post, at_id) AS (
     SELECT DISTINCT h.post, h.post
     FROM hit h JOIN standing_topics s ON s.topic = h.topic
@@ -93,14 +95,17 @@ mine(i, post, thread) AS MATERIALIZED (
     FROM hit h LEFT JOIN top t ON t.post = h.post
     WHERE :from IS NULL OR h.sender = :from),
 -- A title belongs to the root's row; a reply's title column is never its
--- thread's title, and is dropped with the non-roots. A turn message's own
--- first line titles nothing; the title a rename stored does.
+-- thread's title, and is dropped with the non-roots. The first line of a turn
+-- message or of a standing topic's root titles nothing; the title a rename
+-- stored does.
 title(i, post) AS (
     SELECT w.i, p.id
     FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
     WHERE :topics AND :from IS NULL
       AND board_text MATCH w.title_q AND board_text.rowid % 2 = 0
-      AND (p.turn = 0 OR p.title IS NOT NULL)),
+      AND (p.title IS NOT NULL
+           OR (p.turn = 0
+               AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = p.id)))),
 matched(thread, in_title) AS MATERIALIZED (
     SELECT thread, count(DISTINCT CASE WHEN titled THEN i END) = json_array_length(:words)
     FROM (SELECT i, thread, 0 AS titled FROM mine UNION ALL SELECT i, post, 1 FROM title)

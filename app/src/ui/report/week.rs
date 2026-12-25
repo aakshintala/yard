@@ -17,6 +17,8 @@ const TALL: f32 = 96.0;
 
 pub(in crate::ui) struct Week {
     pub(super) range: Range,
+    pub(in crate::ui) repo: Option<String>,
+    pub(in crate::ui) repos: Vec<String>,
     pub(in crate::ui) read: Read<Box<reports::Week>>,
     /// The day whose numbers a chart's box shows, while hovered or held.
     pub(super) shown: Option<(Chart, usize)>,
@@ -35,6 +37,8 @@ impl Week {
     pub(in crate::ui) fn new() -> Self {
         Week {
             range: Range::Week,
+            repo: None,
+            repos: Vec::new(),
             read: Read::Loading,
             shown: None,
             token: fresh(),
@@ -62,9 +66,10 @@ impl Chart {
 /// Reads `range` for the week holding `token`; the answer lands only on that week.
 pub(in crate::ui) fn fetch(st: &mut State, range: Range, token: u64) {
     let Some(origin) = st.kept() else { return };
+    let repo = weeks(st).find(|w| w.token == token).and_then(|w| w.repo.clone());
     crate::ui::run(
         st,
-        move |f| reports::week(f, &origin, range),
+        move |f| reports::week(f, &origin, range, repo.as_deref()),
         move |st, answer, _| land(st, token, answer),
     );
 }
@@ -73,6 +78,7 @@ pub(in crate::ui) fn fetch(st: &mut State, range: Range, token: u64) {
 pub(super) fn land(st: &mut State, token: u64, answer: Result<reports::Week, crate::client::ReadError>) {
     for w in weeks(st) {
         if w.token == token {
+            if let Ok(r) = &answer { w.repos = r.repos.clone(); }
             w.read = match (&answer, &w.read) {
                 (Ok(r), _) => Read::Ready(Box::new(r.clone())),
                 // A read again that fails leaves what is drawn.
@@ -93,6 +99,22 @@ pub(super) fn again(st: &mut State) -> bool {
         fetch(st, *range, *token);
     }
     !open.is_empty()
+}
+
+pub(in crate::ui) fn choose_repo(st: &mut State, repo: Option<String>) {
+    let token = fresh();
+    let mut range = Range::Week;
+    for w in weeks(st) {
+        w.repo = repo.clone();
+        range = w.range;
+        w.read = Read::Loading;
+        w.shown = None;
+        w.token = token;
+    }
+    if matches!(st.top(), crate::ui::Screen::Report(r) if repo.as_deref().is_some_and(|name| name != r.standing.repo)) {
+        crate::ui::back(st);
+    }
+    fetch(st, range, token);
 }
 
 fn choose(st: &mut State, range: Range) {
@@ -341,15 +363,22 @@ fn plots(w: &reports::Week, k: &Kit) -> Vec<Plot> {
         stacked: true,
         value: count,
     };
+    let has_kinds = w.days.iter().any(|d| d.spend_by_kind.is_some());
+    let names = ["Build", "Fix", "Review", "Prepare", "Roles", "Other"];
+    let colors = [k.c.success.fg, k.c.danger.fg, k.c.info.fg, k.c.warning.fg, k.c.text_accent, k.c.text_faint];
+    let series = if has_kinds {
+        names.iter().enumerate().map(|(i, name)| Series {
+            name: (*name).into(), color: colors[i],
+            values: per(&|d| d.spend_by_kind.as_ref().map_or(0.0, |s| s.values()[i])),
+        }).collect()
+    } else {
+        vec![Series { name: "Spend".into(), color: k.c.text_accent, values: per(&|d| d.spend_usd) }]
+    };
     let spend = Plot {
         chart: Chart::Spend,
         title: "Spend",
-        series: vec![Series {
-            name: "Spend".into(),
-            color: k.c.text_accent,
-            values: per(&|d| d.spend_usd),
-        }],
-        stacked: false,
+        series,
+        stacked: has_kinds,
         value: whole_dollars,
     };
     vec![flow, parks, spend]
@@ -363,7 +392,13 @@ fn numbers(p: &Plot, day: Option<usize>) -> String {
     };
     match p.chart {
         Chart::Flow => format!("{} merged, {} filed", of(&p.series[0]), of(&p.series[1])),
-        Chart::Spend => format!("{} spent", dollars(of(&p.series[0]))),
+        Chart::Spend => {
+            let total: f64 = p.series.iter().map(of).sum();
+            let each: Vec<_> = p.series.iter().filter(|s| p.stacked && of(s) > 0.0)
+                .map(|s| format!("{} {}", s.name, dollars(of(s)))).collect();
+            if each.is_empty() { format!("{} spent", dollars(total)) }
+            else { format!("{} spent: {}", dollars(total), each.join(", ")) }
+        },
         Chart::Parks => {
             let all: f64 = p.series.iter().map(of).sum();
             if all == 0.0 {
@@ -737,6 +772,26 @@ pub(in crate::ui) fn view(week: &Week, k: &Kit, device: &Device) -> El {
     let mut out = out.child(said);
     for p in plots(w, k) {
         out = out.child(plot(&p, w, week, k, device));
+        if p.chart == Chart::Spend {
+            if p.stacked {
+                let mut kinds: Vec<_> = p.series.iter().enumerate().map(|(i, s)| (i, s, s.values.iter().sum::<f64>())).filter(|(_, _, v)| *v > 0.0).collect();
+                kinds.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+                let total: f64 = kinds.iter().map(|(_, _, v)| v).sum();
+                for (_, s, value) in kinds {
+                    out = out.child(row().w_full().px(16.0).gap(8.0).center_y()
+                        .child(el().w(10.0).h(10.0).radius(2.0).fill(s.color))
+                        .child(text(s.name.clone()).font(k.ty.ui).color(k.c.text_base).grow(1.0))
+                        .child(text(format!("{} · {:.0}%", dollars(value), value / total * 100.0)).font(k.ty.ui).color(k.c.text_base)));
+                }
+            }
+            if week.repo.is_none()
+                && let Some(value) = w.not_tied_usd.filter(|v| *v > 0.0)
+            {
+                out = out.child(row().w_full().px(16.0).pt(8.0).justify_between()
+                    .child(text("Not tied to a repo").font(k.ty.ui).color(k.c.text_muted))
+                    .child(text(dollars(value)).font(k.ty.ui).color(k.c.text_muted)));
+            }
+        }
     }
     out.child(heading("Review findings, by cause", k)).child(
         text(findings(w))

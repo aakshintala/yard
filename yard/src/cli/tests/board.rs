@@ -232,6 +232,48 @@ fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
 }
 
 #[test]
+fn a_commitment_is_marked_for_the_normal_model_and_listed_so() {
+    let world = World::new("normal-model");
+    let add = |extra: &[&str]| {
+        let mut args = vec![
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            "in:5m",
+            "--then",
+            "look",
+            "--no-event",
+            "a reply",
+        ];
+        args.extend(extra);
+        world.yard(&args).unwrap().text
+    };
+    assert!(add(&["--normal-model"]).contains("open, normal model"));
+    assert!(!add(&[]).contains("normal model"));
+    let marked = world
+        .yard(&["commitment", "mark", "C-2", "--normal-model"])
+        .unwrap();
+    assert!(
+        marked.text.contains("open, normal model"),
+        "{}",
+        marked.text
+    );
+    let cleared = world.yard(&["commitment", "mark", "1", "--clear"]).unwrap();
+    assert!(!cleared.text.contains("normal model"), "{}", cleared.text);
+    let listed = world.yard(&["commitment", "list"]).unwrap().text;
+    let lines: Vec<&str> = listed.lines().collect();
+    assert!(!lines[0].contains("normal model"), "{listed}");
+    assert!(lines[1].contains("normal model"), "{listed}");
+    world
+        .yard(&["commitment", "drop", "C-2", "--why", "answered"])
+        .unwrap();
+    let closed = world.yard(&["commitment", "mark", "C-2", "--clear"]);
+    assert!(closed.is_err());
+}
+
+#[test]
 fn add_repeat_reads_the_roles_budget_and_list_shows_its_fires() {
     let mut world = World::new("repeat");
     world.config.roles.get_or_insert_default().insert(

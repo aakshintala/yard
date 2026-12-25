@@ -78,7 +78,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | | | |
-| `set`, `settings` (settings.md) | | yes | yes | | | |
+| `set`, `settings` (settings.md; chief-set values are held from roles; approved own-repo groups and decision checks are not built yet) | | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
 | `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held | |
@@ -108,6 +108,12 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |
 | Issue an enrolment code from a signed-in device (section 4; not built) | yes, always with passkey | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||
+| `repo look`, `repo status` (repo-add.md; not built) | | yes | the chief and the repo's role | | | |
+| `repo add`, `try`, `on`, `remove` (repo-add.md; not built) | | yes | the chief. `on` only asks the owner | | | |
+| `repo rules` to read; `--set`, `--withdraw` (repo-policy.md; not built) | puts a proposal in force, by a signed press | yes | the chief and the repo's role. `--set` only asks the owner | | | |
+| `repo checks --add`, `--remove` (repo-policy.md; not built) | | | the repo's role, with a ratified decision | | | |
+| `ticket ask-merge` (repo-policy.md; not built) | | yes | the chief and the repo's role. It approves nothing | | | |
+| Approve a merge in a repo with `merge_approval = "owner"` (repo-policy.md section 4; not built) | yes, by a signed press on the card | | | | | |
 
 Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
 
@@ -127,13 +133,13 @@ Roles are team mates who run the factory. A role may do everything except what i
 - No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
 - A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
-- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. The built-in `switchyard` role holds it by default. Any other name in `may` or `may_not` fails the config load.
+- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. No role holds it by default (D-1708-1). Any other name in `may` or `may_not` fails the config load.
 
 Every use of a role command is recorded with its actor, which is what bounds it; a command is not split between roles, so a role with the problem in front of it never waits for another role to run one command.
 
-- Records, `--by` and the board carry the bare role name; `role:<name>` is the token's identity only. A token row that carries a bare built-in name is read as `role:<name>`; nothing is reissued.
-- `may` adds to a built-in's defaults and `may_not = [...]` takes a default away. A `may` line never removes a grant by leaving it out. `workflows` is the only grant.
-- `token issue` for `role:<name>` is refused when `<name>` is not a built-in and the config has no `[roles.<name>]`. A live token whose role has left the config is refused as `unauthorized`. The config file is admin's, so adding a grant is the owner's step.
+- Records, `--by` and the board carry the bare role name; `role:<name>` is the token's identity only. An old token row that carries the bare name `surveyor`, `flywheel` or `switchyard` is read as `role:<name>`, and either spelling revokes it; nothing is reissued. Those names are no roles unless the config names them, so such a token is refused as a retired role's.
+- A role holds the grants its `may` lists, less those its `may_not` lists, and none by default. `workflows` is the only grant.
+- `token issue` for `role:<name>` is refused when the config has no `[roles.<name>]`. A live token whose role has left the config is refused as `unauthorized`. The config file is admin's, so adding a grant is the owner's step.
 - A role token is accepted for every row of the table whose role columns say yes, whatever the role's name.
 - `park move` and `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` are accepted from a role that is not the park's taker; the record carries the actor. The taker is still who the park is for.
 - `yard caps` raises and lowers for any role. It prints the effective cap beside the one asked for when they differ.
@@ -315,6 +321,7 @@ Everything below follows this part unless it names a difference: the Linux table
 | The person's own account | None of yard. It opens the console and the app, and runs `yard` with a token, or `sudo` by hand | Its home and Keychain |
 
 - The accounts are made as the lane host's are (`deploy/macos/install-users.sh`): with `dscl`, hidden, with no password, each with a group of its own, never in `staff` or `admin`. `yard-clients` has the members it has on Linux, and `yard` is also in `yard-worker` and in each role's group.
+- With `--home`, the installer validates all role names, checks every existing account it will set up is hidden and outside `staff` and `admin`, and counts free IDs for every missing user and group before making or changing anything. It names an unsafe account and the command to fix it. Without arguments, a lane-only install keeps its existing order and checks.
 - None of them can open the person's home, which macOS makes 0750 with group `staff`, or the person's Keychain, whose file is in that home. macOS puts every account in some groups by itself, among them one for each folder shared with File Sharing (seen on the Mac's lane account), so a shared folder may be open to yard's accounts. The checks below therefore try real reads and do not trust a list of groups.
 - The chief of staff's session is outside yard, in none of the accounts above. It has no `sudo`, as on Linux. It deploys with `yard deploy start`, which needs none, and what needs `sudo` the person runs. Its session runs in an account of its own, `yard-chief` (setup.md section 2); it is never `yard`, and its token is bound to that account.
 - The socket is `/var/lib/yard-run/yardd.sock`, in a folder of its own (0711, owner `yard`, group `yard-clients`). macOS empties `/var/run` at every start and launchd makes no runtime folder, so the folder is made once, at install. A socket left there by a power cut is harmless: `yardd` replaces one that nobody answers on. A role runner's socket is `/var/lib/yard-role-run/<name>/runner.sock`, folder 0750 with the role's group.
@@ -488,9 +495,9 @@ The person is told all this, by the setup before it installs and by `yard doctor
 | `yard doctor` finds | It says |
 |---|---|
 | The Mac sleeps on power (`pmset -g custom`) | Work stops when this Mac sleeps. To keep it awake while plugged in: `sudo pmset -c sleep 0` |
-| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits |
+| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits. To see its sleep settings: `pmset -g custom` |
 | FileVault is on (`fdesetup status`) | After a restart yard starts only once someone has unlocked the disk. For a planned restart, `sudo fdesetup authrestart` unlocks it once |
-| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock |
+| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock. To see the setting: `defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates`. To change it: System Settings, General, Software Update |
 | It does not start after a power cut (`pmset`, `autorestart`) | To start it by itself: `sudo pmset -a autorestart 1` |
 
 These are notes, not failures: `yard doctor` still passes. Turning FileVault off is never suggested. After a wake or a start that follows more than an hour without yard, the status page says from when to when nothing ran.
@@ -543,7 +550,7 @@ Decided (P-12472, ratified with conditions in P-12474; D-1727-1), not built: rol
 3. What goes through it. Start, stop, messages to a running session, results, and finding running sessions after a `yardd` restart. The role's plain helper jobs run there too. `yardd` opens no file in a role's home.
 4. Token. Each session's token is bound to the role's account and used over the local socket, not the network address. It is refused from any other account.
 5. Files the role may read but not change. Its charter, the authority file, and the hooks and permission rules `yardd` writes for each session. They sit in a folder `yardd` owns, outside the role's home.
-6. Files the role owns. Job folders, temp, saved conversations and saved memory, its tool's login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run. `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
+6. Files the role owns. Job folders, temp, saved conversations and saved memory, its tool's login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run, with `deploy/copy-role-conversations.py` (built, t-1998; INSTALL.md, "Copying a role's conversations"). `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
 7. Building. Role accounts get no Rust tools and no access to lane worktrees. A role that must build uses `yard job run --slot`.
 8. Keys and settings. Every role account, not only Fiber's, has its own SSH key for its test machine: `fiber-qa` for Fiber's role and `yard-test` for yard's. It also has the matching SSH config block, with its `IdentityFile` path changed to that key, the `known_hosts` entries, and the `.gitconfig` settings: name and email, the `yard credential` helper, and the rewrite from SSH to HTTPS. Each key leaves `yard`'s home only after login works from the new account, and for `fiber-qa` a test push too.
 9. Switch, on a Linux host; a Mac home has no unset stage. Fiber's role moves first. Yard's role follows after a day without trouble, so it can still fix yard if the first move breaks something. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
@@ -659,6 +666,8 @@ Writes come in two tiers. The signed tier is off unless `[console] signed_writes
 |---|---|---|
 | Session | A reply, a note, closing a topic or a question (the latter approves nothing), and an answer to a question whose `keep_list` field is empty. With `signed_writes` off, a reply that is only yes or no can also answer a keep-list question ("A typed yes or no", below) | A live session, and the `Host`, `Origin` and content-type checks of console-api.md |
 | Signed | An answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
+
+The merge card and the card that changes a repo's rules (repo-policy.md; **not built**) are in the signed tier. Only a press answers them: no typed yes, no `yard answer --owner-said` and no `yard decision record --owner-said`. In a repo with `review = "off"` `yardd` posts `yard/review` from the repo's rules, with text that says so; everywhere else it still posts it only from a review worker's record.
 
 - A session write is recorded on the board with the session's credential label and `signed: false`; a signed one with `signed: true`.
 - An owner answer counts as approval of a keep-list item when it is `signed: true`, when it is an answer in session that the owner has confirmed (section 4a), or when it is a console answer to a question with `keep_list` set, made while `signed_writes` is off. A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
@@ -895,9 +904,9 @@ What this gives up. A session's record can replace a console answer, a keep-list
 
 On a Linux host today, role activations are trusted owner-side sessions sharing yardd's uid and admin access to the store, including with a service-host worker token. They need the owner's harness login; a Unix user and a login per role are decided and not built (section 3, A Unix user per role). On a Mac home each role has its own from the first start. The review-trust and enforcement guards continue to cover in-process lane jobs, not these role sessions.
 
-- On yardd's host (Linux) both PEM files sit in a root-owned directory, mode 0400. The `yardd` unit loads them with systemd's `LoadCredential=agents.pem:<path>` and `LoadCredential=reviewer.pem:<path>`. systemd copies them to a directory only the running service can read. A shell as `yard` cannot read the source files.
+- On yardd's host (Linux) both PEM files sit in a root-owned directory, mode 0400. The `yardd` unit loads them with systemd's `LoadCredential=agents.pem:<path>` and `LoadCredential=reviewer.pem:<path>`. systemd copies them to a directory only the running service can read. A shell as `yard` cannot read the source files. The unit also has `SetCredential=agents.pem:not-connected` and `SetCredential=reviewer.pem:not-connected`, which systemd uses only when that file is not there, so it starts with the folder empty. A configured `key_credential` that reads `not-connected` is a missing key, and `yardd` exits at start naming it.
 - On a Mac home, decided and not built, launchd has no `LoadCredential=`. Both files sit in `/etc/yard/credentials`, which only `yard` can open (folder 0700, files 0400, owner `yard`), and the `dev.yard.yardd` plist sets `CREDENTIALS_DIRECTORY` to it. A shell as `yard` can read them there, so nothing but `yardd` runs as `yard` (section 3, yardd's host (a Mac), Keys). The rest of this section holds for both.
-- Config: `[github.agents] key_credential = "agents.pem"` (and the same for `reviewer`), read from `$CREDENTIALS_DIRECTORY`. yardd's host uses it in place of `key_path`; `key_path` stays for tests and the scratch setup. Each App has exactly one of `key_path` and `key_credential`, or the config fails to load. `deploy/systemd/yardd.service` has `User=yard` and both `LoadCredential=` lines.
+- Config: `[github.agents] key_credential = "agents.pem"` (and the same for `reviewer`), read from `$CREDENTIALS_DIRECTORY`. yardd's host uses it in place of `key_path`; `key_path` stays for tests and the scratch setup. Each App has exactly one of `key_path` and `key_credential`, or the config fails to load. `deploy/systemd/yardd.service` has `User=yard`, both `LoadCredential=` lines and both `SetCredential=` lines. With no repo, `[github]` may be left out and no key is loaded (setup.md section 8).
 - `yardd` keeps the key in memory only while signing a JWT.
 - Agents App tokens reach the conductor and lanes through `yard gh-token --repo owner/name`, which returns a 1-hour installation token limited to that repo and to the caller's permission set:
   - conductor (worker): `contents`, `pull_requests`, `issues` and `actions` write; `checks` and `statuses` read.

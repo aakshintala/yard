@@ -24,7 +24,7 @@ fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let key = key_file("server-gh-token");
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", stub.url),
@@ -94,7 +94,7 @@ fn a_workers_read_only_gh_token_is_contents_read_and_nothing_wider() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let key = key_file("server-gh-token-ro");
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", stub.url),
@@ -221,7 +221,7 @@ fn a_lane_token_lists_its_repo_and_a_push_with_it_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let key = key_file("lane-push");
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", api.url),
@@ -320,7 +320,7 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let key = key_file("server-gh-redact");
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", stub.url),
@@ -365,7 +365,7 @@ fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
     let dir = crate::testing::temp_path("gh-refused");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = crate::config::testing::text("yard.db");
+    let text = crate::config::testing::full("yard.db");
     let config = Config::parse(&text, &dir).unwrap();
     let surveyor = actor::Actor::Identity("surveyor".to_string());
     let lane = actor::Actor::Identity("lane:t-1".to_string());
@@ -458,7 +458,7 @@ fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
     .unwrap()
     .command;
     for enforce in ["off", "warn"] {
-        let text = crate::config::testing::text("yard.db").replacen(
+        let text = crate::config::testing::full("yard.db").replacen(
             "enforce = \"off\"",
             &format!("enforce = \"{enforce}\""),
             1,
@@ -530,7 +530,7 @@ fn a_report_write_is_held_to_its_from_and_admin_may_name_a_role() {
     assert_eq!(claimed_name(&command), Some("flywheel"));
     let dir = crate::testing::TempDir::new("server", "report-admit");
     let mut server = quiet_server();
-    server.config = Config::parse(&crate::config::testing::text("yard.db"), &dir)
+    server.config = Config::parse(&crate::config::testing::full("yard.db"), &dir)
         .unwrap()
         .into();
     let caller = |actor| actor::Caller {
@@ -570,7 +570,7 @@ fn quiet_server() -> Server {
             unreachable!("no adoption")
         }
     }
-    let text = crate::config::testing::text("yard.db");
+    let text = crate::config::testing::full("yard.db");
     let config = Config::parse(&text, std::path::Path::new("")).unwrap();
     Server {
         config: config.into(),
@@ -621,7 +621,7 @@ fn status_activation_token_is_held_to_its_note_by_the_server() {
     for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
         let dir = crate::testing::temp_path("status-token-server");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let mut config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
         config.identity.enforce = enforce;
         let mut server = quiet_server();
         server.config = config.clone().into();
@@ -672,6 +672,7 @@ fn status_activation_token_is_held_to_its_note_by_the_server() {
         for words in [
             "post --from flywheel --to owner --kind post --work yard-status --text x",
             "ticket new --repo example/widgets --title x --summary x",
+            "unpark t-1",
         ] {
             let response = send(words);
             assert!(
@@ -946,7 +947,7 @@ fn status_lists_a_held_slot_with_its_ticket_job_and_age() {
     let dir = crate::testing::temp_path("status-held");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let fake = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
@@ -1009,7 +1010,7 @@ fn status_lists_a_held_slot_on_the_review_worker_even_when_it_is_disconnected() 
     let dir = crate::testing::temp_path("status-held-review");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let fake = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
@@ -1066,7 +1067,7 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     let dir = crate::testing::temp_path("status-dropped");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
     let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
     let shared = Shared::new(1);
@@ -1110,7 +1111,7 @@ fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
     let dir = crate::testing::temp_path("status-stale-quarantine");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
     let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
     let shared = Shared::new(1);
@@ -1153,7 +1154,7 @@ fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
 #[test]
 fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     let dir = crate::testing::TempDir::new("server", "wakes");
-    let text = crate::config::testing::text("yard.db");
+    let text = crate::config::testing::full("yard.db");
     let mut server = quiet_server();
     server.config = Config::parse(&text, dir.path()).unwrap().into();
     let parse = |args: &[&str]| {
@@ -1266,7 +1267,7 @@ fn an_entry_write_as_admin_naming_a_role_is_held_to_that_roles_scope() {
         let dir = crate::testing::temp_path(&format!("entry-admit-{enforce}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let text = crate::config::testing::text("yard.db").replacen(
+        let text = crate::config::testing::full("yard.db").replacen(
             "enforce = \"off\"",
             &format!("enforce = \"{enforce}\""),
             1,
@@ -1339,10 +1340,10 @@ fn only_the_chiefs_role_token_writes_a_journal_line_outside_an_activation() {
     std::fs::create_dir_all(&dir).unwrap();
     let text = format!(
         "{}\n[roles.chief]\nactivations = false\nchief = true\n",
-        crate::config::testing::text("yard.db")
+        crate::config::testing::full("yard.db")
     );
     let mut server = quiet_server();
-    server.config = Config::parse(&text, &dir).unwrap().into();
+    server.config = crate::config::testing::parse(&text, &dir).unwrap().into();
     let run = |args: &[&str], role: &str| {
         let caller = actor::Caller {
             actor: actor::Actor::Identity(format!("role:{role}")),

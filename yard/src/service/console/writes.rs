@@ -810,7 +810,7 @@ pub fn run(
                         "summary_cap",
                         &format!(
                             "summaries may use {per_day} tokens a day and {used} are taken; \
-                             the day ends at 00:00 UTC"
+                             the day ends at midnight"
                         ),
                     ));
                 }

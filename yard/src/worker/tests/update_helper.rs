@@ -67,7 +67,7 @@ pub(super) fn yardd_restarting(
         .replacen("\nhost = \"lane-host\"\n", &own_host, 1)
         + "\n[roles]\nstandup_chair = \"chief\"\n\n\
            [roles.chief]\nactivations = false\nchief = true\n";
-    let config = Config::parse(&text, &dir).unwrap();
+    let config = crate::config::testing::parse(&text, &dir).unwrap();
     let shared = Arc::new(Shared::new(1));
     let on = shared.clone();
     let own = FakeHelper::start(&quick(&dir).dir, own, move |commit| restarted(&on, commit));
@@ -367,7 +367,7 @@ fn a_host_whose_fallback_is_refused_stays_out_and_the_chief_hears_once() {
         // yardd starts again, over the same store, and the host is still out.
         let helpers = crate::service::deploy::Helpers::default();
         helpers.set(yardd.own.helper.clone(), &OLD[..12], "ghs_x");
-        let config = Config::parse(&yardd.text, &yardd.dir).unwrap();
+        let config = crate::config::testing::parse(&yardd.text, &yardd.dir).unwrap();
         let last = second.fake.helper.answer().unwrap();
         let tokens = Default::default();
         let (order, says) = helpers.refusing(&config, &yardd.store, &tokens, HOSTS[1], Some(&last));

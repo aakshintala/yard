@@ -526,8 +526,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<String>,
         /// For a repo without `ci_verdict`: each test the logs of the failed
-        /// `checks` name, and `job:<workflow>/<job>` for a check whose log
-        /// names none. Only the failure groups read it (t-1213); `new` is
+        /// `checks` name, each match of `fix_first_pattern` in them, and
+        /// `job:<workflow>/<job>` for a check whose log names none. Only the failure groups read it (t-1213); `new` is
         /// what the fix brief tells the job.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tests: Vec<String>,
@@ -569,7 +569,7 @@ pub enum Event {
     /// the failure is not main's: yardd sends one CI fix round itself
     /// (repos.md, `rerun_failed_checks`). `checks` are the failed Actions jobs
     /// with a log, `no_log` the failed checks without one, `tests` the failing
-    /// tests the logs named, and `refused` is GitHub's reason when it refused
+    /// tests the logs named and what `fix_first_pattern` matched in them, and `refused` is GitHub's reason when it refused
     /// the rerun. The next fix job is that round; a `wait_ci.done` ends it
     /// (t-847).
     #[serde(rename = "ci_fix.sent")]

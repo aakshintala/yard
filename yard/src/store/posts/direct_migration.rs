@@ -1,6 +1,6 @@
 //! The move of each role's standing topic into ordinary threads (t-1974;
 //! roles.md section 10): the data step of migration
-//! `202612251200_direct_threads`, and where a post still written to the old
+//! `202612251901_direct_threads`, and where a post still written to the old
 //! conversation lands. Post ids, what is read, what is marked unread and what
 //! is open stay as they were. It writes no post, and starts no run but the
 //! ones a queued or running one already owed.

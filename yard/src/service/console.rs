@@ -796,10 +796,11 @@ impl Console {
             }
             "/api/reports" => {
                 let query = query_of(target);
-                let repo = reports::chosen_repo(query, &self.config.get());
+                let config = self.config.get();
+                let repo = reports::chosen_repo(query, &config);
                 match (reports::range_days(query), repo) {
                     (Some(days), Ok(repo)) => self.read("/api/reports", |store| {
-                        reports::week(store, days, repo.as_deref()).map(Some)
+                        reports::week(store, days, repo.as_deref(), &config).map(Some)
                     }),
                     _ => Answer::error(400, true),
                 }

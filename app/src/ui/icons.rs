@@ -41,6 +41,8 @@ icons! {
     SEARCH = "tab-search", r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#;
     /// Settings: the mock's gear.
     GEAR = "gear", r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>"#;
+    /// System at a glance: a dial with its needle, for the System panel.
+    GLANCE = "glance", r#"<path d="M5.6 19a9 9 0 1 1 12.8 0Z"/><path d="m12 13 3.5-4"/>"#;
     /// Send: an arrow pointing up.
     SEND = "send", r#"<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>"#;
     /// Back: a chevron pointing left.
@@ -298,6 +300,7 @@ mod tests {
     fn every_changed_control_is_a_named_glyph_with_a_44_point_target_and_an_icon() {
         let mut rt = home_ready(PHONE);
         assert_glyph(&rt, "home-settings", "Settings");
+        assert_glyph(&rt, "home-glance", "System at a glance");
         settings_open(&mut rt);
         assert_glyph(&rt, "back", "Back");
 

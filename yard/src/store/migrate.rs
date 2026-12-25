@@ -27,7 +27,7 @@ use crate::types::Timestamp;
 pub(super) const DIRECT_SHELF_FILL: &str = "202612232000_shelf_direct_fill";
 
 /// The migration whose data step is [`Store::move_direct_threads`].
-pub(super) const DIRECT_THREADS: &str = "202612251200_direct_threads";
+pub(super) const DIRECT_THREADS: &str = "202612251901_direct_threads";
 
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.

@@ -127,7 +127,7 @@ mod tests {
     use std::path::Path;
 
     fn parse(extra: &str) -> Result<Config, String> {
-        Config::parse(&(testing::text("yard.db") + extra), Path::new(""))
+        Config::parse(&(testing::full("yard.db") + extra), Path::new(""))
             .map_err(|error| error.to_string())
     }
 

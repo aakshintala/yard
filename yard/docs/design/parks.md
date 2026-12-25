@@ -30,6 +30,7 @@ The rule for the conductor and for every new failure it learns to see:
 | The condition | Is |
 |---|---|
 | Clears with no change to the ticket, its branch or a decision: a GitHub outage, a rate limit, a host whose worker is not connected, CI still running, a red main | A wait. It holds no build slot, is retried on the dispatcher's tick, and does not count toward `pass_failed` |
+| The owner has not yet approved this merge, in a repo that asks for it (repo-policy.md section 4; not built) | A wait, `merge` with cause `owner_approval`. It holds no lane, is not a stall, and its card is the only notice. After the owner turned it down the cause is `owner_declined`, and the repo's role is started with the note |
 | Needs someone to change the ticket, its branch, a document or a decision | A park |
 | A job ends `blocked: environment` after `yard slot run` timed out with yardd's recorded cause `full`, still belonging to that job | A bounded build-slot wait. The job ends and frees its lane; the same step runs again when its recorded host has a free build slot, resuming the lane's session in the same worktree when possible, otherwise starting fresh from the saved work. It spends no `job.retried`, failure limit or unfinished-job retry. The ticket shows the host and `build_slot` / `full` |
 

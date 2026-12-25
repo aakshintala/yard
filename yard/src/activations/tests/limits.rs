@@ -180,3 +180,49 @@ fn a_start_the_cap_holds_keeps_no_place_on_its_ticket_for_an_owners_note() {
     assert_eq!(started, vec![owners.id]);
     assert_eq!(h.row(held.id).state, ActivationState::Queued);
 }
+
+/// The cap's day is the owner's: it does not turn at 00:00 UTC, which is
+/// 4 pm in California, but at midnight there.
+#[test]
+fn the_cap_counts_and_turns_by_the_day_in_the_owners_zone() {
+    let h = harness("max_tokens_per_day = 100\nmax_parallel = 4\nimprove_every_hours = 0");
+    h.clock.set_los_angeles();
+    let at = |text| crate::store::parse_at(text).unwrap();
+    for (when, tokens) in [("2026-12-24T23:59Z", 60), ("2026-12-25T00:01Z", 40)] {
+        h.clock.step(at(when));
+        h.jobs.use_tokens(Some(tokens));
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.store.stop_activation(id).unwrap();
+        h.tick();
+    }
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let [alert] = h.alerts().try_into().unwrap();
+    assert!(alert.contains("on 2026-12-24"), "{alert}");
+    assert!(!alert.contains("UTC"), "{alert}");
+    // The reset time is midnight Pacific, in the words a card uses.
+    let resets = crate::store::cards::clock_words(at("2026-12-25T08:00Z"), h.store.now());
+    let filter = PostFilter {
+        addressee: "owner",
+        after: 0,
+        kind: Some(PostKind::Alert),
+        open_questions: false,
+    };
+    let card = h.store.read_posts(&filter).unwrap().remove(0);
+    let shown = serde_json::to_string(&card).unwrap();
+    assert!(
+        shown.contains(&format!("Its work waits until {resets}.")),
+        "{shown}"
+    );
+    h.clock.step(at("2026-12-25T07:59Z"));
+    h.store.close_token_caps().unwrap();
+    assert!(h.store.topic(card.id).unwrap().open);
+    assert!(h.tick().is_empty());
+    h.clock.step(at("2026-12-25T08:00Z"));
+    h.store.close_token_caps().unwrap();
+    assert!(!h.store.topic(card.id).unwrap().open);
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 0);
+    assert!(!h.tick().is_empty());
+}

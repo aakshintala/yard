@@ -131,6 +131,9 @@ mod system_fuel;
 mod system_glance;
 mod system_machines;
 mod system_page;
+mod system_panel;
+#[cfg(test)]
+mod system_panel_tests;
 mod system_tabs;
 mod system_work;
 mod tabbed;
@@ -140,7 +143,7 @@ pub mod theme;
 use layout::{CARD_GAP, narrow_target};
 pub use layout::{open_about, view};
 pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
-use nav::{rail, rail_covers, solo, thread, ticket_card};
+use nav::{rail, rail_covers, sheet_over_thread, solo, thread, ticket_card, uncover_main};
 
 #[cfg(test)]
 mod display_names_tests;
@@ -216,6 +219,8 @@ pub struct Device {
     pub formatting: bool,
     /// Home's New thread menu is open (`new_thread`). Set from the state when drawn.
     pub new_thread: bool,
+    /// The System panel is open (`system_panel`). Set from the state when drawn.
+    pub system_panel: bool,
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
     pub card: Option<card::Card>,
@@ -242,6 +247,7 @@ impl Device {
             theme: ColorScheme::System,
             formatting: true,
             new_thread: false,
+            system_panel: false,
             card: None,
             reduced_motion: false,
         }
@@ -268,6 +274,8 @@ pub struct State {
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
     rail: thread::rail::Open,
+    /// The System panel and its read (`system_panel.rs`).
+    system_panel: system_panel::Open,
     /// The thread, by its screen's id on the stack, that Expand draws over its channel.
     solo: Option<u64>,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
@@ -493,6 +501,7 @@ impl State {
             destination: Default::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
+            system_panel: system_panel::Open::default(),
             solo: None,
             hiding: Vec::new(),
             attempt: 0,
@@ -606,10 +615,10 @@ impl State {
 /// Expand and Collapse thread: the top screen, if it is the thread `id`, covers its channel or
 /// goes back beside it.
 pub(in crate::ui) fn expand(st: &mut State, id: u64, on: bool) {
-    if let Some((at, Screen::Thread(t))) = st.screens.last()
+    if let Screen::Thread(t) = st.top()
         && t.id == id
     {
-        st.solo = on.then_some(*at);
+        st.solo = on.then_some(*st.nav.top());
     }
 }
 
@@ -946,7 +955,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            thread::subscribers::escape(st)
+            system_panel::escape(st)
+                || thread::subscribers::escape(st)
                 || thread::rail::escape(st)
                 || sheet::escape(st)
                 || search::escape(st)

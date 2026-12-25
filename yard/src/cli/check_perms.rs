@@ -197,9 +197,11 @@ pub fn lines(
     });
 
     let label = "credentials source directory";
-    let loaded = [&config.github.agents, &config.github.reviewer]
-        .iter()
-        .any(|app| app.key_credential.is_some());
+    let loaded = config.github.iter().any(|github| {
+        [&github.agents, &github.reviewer]
+            .iter()
+            .any(|app| app.key_credential.is_some())
+    });
     out.push(match loaded {
         true => check(plain(label, credentials, user(ROOT), 0o700), accounts),
         false => skipped(
@@ -209,6 +211,9 @@ pub fn lines(
             "no App has key_credential",
         ),
     });
+    if config.github.is_none() {
+        out.push(skipped("GitHub", None, String::new(), "not connected yet"));
+    }
 
     out.push(check(
         plain(
