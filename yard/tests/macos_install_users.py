@@ -137,6 +137,30 @@ class Installer(unittest.TestCase):
         self.assertEqual(first['dirs'], {path: ['-o', owner, '-g', group, '-m', mode]
                                          for path, (owner, group, mode) in expected.items()})
 
+    def test_review_directories_reject_existing_links(self):
+        script = self.path / 'installer.sh'
+        script.write_text(SCRIPT.read_text().replace('/var/lib/yard-review-run', str(self.path / 'review')))
+        review = self.path / 'review'
+        review.mkdir()
+        target = self.path / 'target'
+        target.mkdir(mode=0o755)
+        stub = STUB.replace("for path in a[7:]: s['dirs'][path] = a[1:7]",
+                            "for path in a[7:]:\n        s['dirs'][path] = a[1:7]\n        if Path(path).is_symlink(): os.chmod(path, int(a[6], 8))")
+        (self.path / 'install').write_text(stub)
+        env = dict(os.environ, STATE=str(self.state), PATH=str(self.path) + os.pathsep + os.environ['PATH'])
+        for name in ('clones', 'worktrees', 'jobs', 'tmp'):
+            with self.subTest(name=name):
+                link = review / name
+                link.symlink_to(target, target_is_directory=True)
+                before = target.stat()
+                result = subprocess.run(['sh', str(script), '--home'], env=env, text=True, capture_output=True)
+                after = target.stat()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(link), result.stderr)
+                self.assertEqual((after.st_uid, after.st_gid, after.st_mode),
+                                 (before.st_uid, before.st_gid, before.st_mode))
+                link.unlink()
+
     def test_preflight_refuses_without_changes(self):
         for case in ('bad', 'unhidden', 'admin', 'staff', 'ids', 'role-only'):
             with self.subTest(case=case):
