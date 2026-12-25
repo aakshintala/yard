@@ -494,9 +494,9 @@ The person is told all this, by the setup before it installs and by `yard doctor
 | `yard doctor` finds | It says |
 |---|---|
 | The Mac sleeps on power (`pmset -g custom`) | Work stops when this Mac sleeps. To keep it awake while plugged in: `sudo pmset -c sleep 0` |
-| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits |
+| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits. To see its sleep settings: `pmset -g custom` |
 | FileVault is on (`fdesetup status`) | After a restart yard starts only once someone has unlocked the disk. For a planned restart, `sudo fdesetup authrestart` unlocks it once |
-| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock |
+| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock. To see the setting: `defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates`. To change it: System Settings, General, Software Update |
 | It does not start after a power cut (`pmset`, `autorestart`) | To start it by itself: `sudo pmset -a autorestart 1` |
 
 These are notes, not failures: `yard doctor` still passes. Turning FileVault off is never suggested. After a wake or a start that follows more than an hour without yard, the status page says from when to when nothing ran.

@@ -1450,6 +1450,11 @@ fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &
             }
         };
     }
+    // Notes, not checks: they print here and never change the exit code.
+    let on_mac = cfg!(target_os = "macos");
+    for line in sleep::lines(on_mac, config.database.exists(), &sleep::run_command) {
+        let _ = writeln!(out, "{line}");
+    }
     for line in memory::lines(&yardd_status(&config)) {
         let _ = writeln!(out, "{line}");
     }
@@ -1459,5 +1464,6 @@ fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod sleep;
 #[cfg(test)]
 mod tests;
