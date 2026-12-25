@@ -847,12 +847,26 @@ pub fn stop_jobs(
     ticket: TicketId,
     keys: Option<&[String]>,
 ) -> Result<(), ServiceError> {
+    let listed = store.unfinished_jobs_on(host)?;
+    stop_listed(store, host, shared, jobs, ticket, listed, keys)
+}
+
+/// [`stop_jobs`] over the jobs `listed` as `host`'s.
+pub(super) fn stop_listed(
+    store: &Store,
+    host: &str,
+    shared: &Shared,
+    jobs: &dyn JobRunner,
+    ticket: TicketId,
+    listed: Vec<UnfinishedJob>,
+    keys: Option<&[String]>,
+) -> Result<(), ServiceError> {
     let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
     let slots = shared.slots(host);
     let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
     let recorded = recorded_stopped(store, ticket)?;
-    for job in store.unfinished_jobs_on(host)? {
+    for job in listed {
         if job.ticket != ticket || !wanted(&job.key) {
             continue;
         }

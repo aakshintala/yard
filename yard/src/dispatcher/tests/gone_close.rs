@@ -3,7 +3,7 @@
 //! their host has left the config, and then the ticket closes.
 
 use super::*;
-use crate::ports::job_runner::{JobKind, Usage};
+use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::store::testing::ticket;
 use crate::types::JobId;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -266,7 +266,86 @@ fn a_job_on_a_host_that_left_the_config_ends_lost_and_the_ticket_closes() {
     );
     assert!(lanes.stops.lock().unwrap().is_empty());
     assert!(store.unfinished_jobs(id).unwrap().is_empty());
+    let jobs = store.jobs(id).unwrap();
+    assert_eq!(jobs[0].state, Some(JobState::Failed));
+    assert_eq!(
+        jobs[0].log.as_deref(),
+        Some("lost: host gone-host is not in [hosts]; the ticket closed")
+    );
     assert!(!names(&store, id).contains(&"job.stopped".to_string()));
+}
+
+/// yardd's own lanes, so a stop is routed to a host as it is in service.
+fn live_lanes(config: &Config) -> Arc<crate::service::LiveLanes> {
+    Arc::new(crate::service::LiveLanes {
+        config: config.clone().into(),
+        yard: std::path::PathBuf::from("yard"),
+        workers: Default::default(),
+        tokens: Default::default(),
+        lane_tokens: Default::default(),
+    })
+}
+
+#[test]
+fn a_job_is_stopped_on_its_own_host_when_the_tickets_host_left_the_config() {
+    let (mut config, _dir) = config("gone-repo-ticket-host-gone");
+    let host = config.service.host.clone();
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (id, _) = gone_repo_close(&mut config, &store, Some(&host));
+    store
+        .append_event(id, PLACED, &json!({ "host": "gone-host" }))
+        .unwrap();
+    let lanes = live_lanes(&config);
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+
+    ticks(&mut dispatcher, 2);
+
+    assert!(store.unfinished_jobs(id).unwrap().is_empty());
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Closed
+    );
+}
+
+#[test]
+fn a_job_on_a_host_other_than_the_tickets_is_stopped_through_that_host() {
+    let dir = TempDir::new("disp", "gone-repo-other-host");
+    let text = crate::config::testing::text("yard.db").replacen(
+        "[service]\n",
+        "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+        1,
+    ) + "\n[hosts.other-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/other.token\"\n";
+    let mut config = Config::parse(&text, dir.path()).unwrap();
+    let host = config.service.host.clone();
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    // The job's run is on the ticket's host, as a host check's is.
+    let (id, job) = gone_repo_close(&mut config, &store, Some(&host));
+    store.set_job_host(job.unwrap(), "other-host").unwrap();
+    let lanes = live_lanes(&config);
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
+
+    ticks(&mut dispatcher, 1);
+
+    // No worker of that host is connected, so its stop does not get through.
+    assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Open
+    );
+    let failed: Vec<String> = shared
+        .lock()
+        .stuck_stops
+        .values()
+        .map(|stuck| stuck.host.clone())
+        .collect();
+    assert_eq!(failed, ["other-host"]);
 }
 
 #[test]
