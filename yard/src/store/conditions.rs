@@ -17,7 +17,7 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
-//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
+//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |

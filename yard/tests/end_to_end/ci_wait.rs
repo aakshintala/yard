@@ -1491,80 +1491,22 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
 /// check running, and the wait is inside `[waits] ci_minutes`.
 #[test]
 fn a_ticket_whose_ci_is_still_running_is_not_stalled_at_50_minutes() {
-    use std::sync::Arc;
-    use yard::dispatcher::Dispatcher;
-    use yard::service::{Lanes, Shared};
+    use super::ci_stall::Waiting;
 
-    /// The watch alone is under test: the tick's own passes do nothing.
-    struct NoPasses;
-    impl Lanes for NoPasses {
-        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, yard::conductor::ConductorError> {
-            Err(yard::conductor::ConductorError::Missing("no passes"))
-        }
-        fn main_ci(
-            &self,
-            _: &str,
-        ) -> Result<yard::ports::github::BaseCi, yard::conductor::ConductorError> {
-            Ok(yard::ports::github::BaseCi::Green)
-        }
-        fn adopt(
-            &self,
-            _: TicketId,
-            _: &str,
-            _: &str,
-            _: bool,
-        ) -> Result<Vec<yard::store::EventRow>, yard::conductor::ConductorError> {
-            unreachable!("no adoption here")
-        }
-    }
-
-    let dir = hermetic::temp_path("stallci");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("yard.toml");
-    let text = include_str!("../../yard.example.toml")
-        .replace("worker_token = \"keys/lane-host.token\"\n", "")
-        .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
-    std::fs::write(&path, text).unwrap();
-    let config = yard::config::Config::load(&path).unwrap();
-
-    let mut world = World::new();
-    // The conductor and the watch read one store.
-    world.store = yard::store::Store::open(&config.database, world.clock.clone()).unwrap();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
-    world.run(ticket);
+    let mut waiting = Waiting::new();
     let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
     running.checks[0].queued = false;
-    world.github.set_pr(PrNumber(1), running).unwrap();
+    waiting.world.github.set_pr(PrNumber(1), running).unwrap();
     // The check starts at once: what that records is at minute 0.
-    world.run(ticket);
-    let record = world.record(ticket);
+    waiting.pass();
+    let record = waiting.world.record(waiting.ticket);
 
-    world.clock.advance(Duration::from_secs(50 * 60));
-    world.run(ticket);
+    waiting.at(50);
+    waiting.pass();
     assert_eq!(
-        world.record(ticket),
+        waiting.world.record(waiting.ticket),
         record,
         "a running check records nothing"
     );
-    let mut dispatcher = Dispatcher::new(
-        config,
-        world.clock.clone(),
-        Arc::new(NoPasses),
-        Arc::new(Shared::new(1)),
-    )
-    .unwrap();
-    dispatcher.tick().unwrap();
-    dispatcher.settle();
-
-    let open: Vec<String> = world
-        .store
-        .open_conditions()
-        .unwrap()
-        .into_iter()
-        .map(|open| open.name)
-        .collect();
-    assert_eq!(open, Vec::<String>::new());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(waiting.watch(), Vec::<String>::new());
 }

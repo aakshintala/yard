@@ -1090,7 +1090,7 @@ The long session also watched, every 30 minutes, for what no event reports. With
 
 | Duty | The alert | What the role that takes it does |
 |---|---|---|
-| A dead job | `stall:<ticket>`: a running job with no activity of its own for 45 minutes, or an open PR with no running job and no event for 45 minutes (pipeline.md section 8) | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
+| A dead job | `stall:<ticket>`: a running job with no activity of its own for 45 minutes, or an open PR with no running job, no event for 45 minutes and no head check seen running in them (pipeline.md section 8) | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
 | Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
 | Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
 
