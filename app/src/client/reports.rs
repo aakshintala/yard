@@ -40,10 +40,18 @@ impl Range {
 }
 
 /// `GET <origin>/api/reports?range=<range>`.
-pub fn week(fetch: &dyn Fetch, origin: &str, range: Range) -> Result<Week, ReadError> {
+pub fn week(
+    fetch: &dyn Fetch,
+    origin: &str,
+    range: Range,
+    repo: Option<&str>,
+) -> Result<Week, ReadError> {
+    let query = repo
+        .map(|r| format!("&repo={}", escape(r)))
+        .unwrap_or_default();
     super::read(
         fetch,
-        &format!("{origin}/api/reports?range={}", range.query()),
+        &format!("{origin}/api/reports?range={}{query}", range.query()),
     )
 }
 
@@ -63,6 +71,10 @@ pub fn report(fetch: &dyn Fetch, origin: &str, repo: &str) -> Result<Standing, R
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Week {
     pub range: String,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub not_tied_usd: Option<f64>,
     /// Oldest first, in the owner's time zone.
     #[serde(default)]
     pub days: Vec<Day>,
@@ -87,6 +99,37 @@ pub struct Day {
     pub parks: BTreeMap<String, u32>,
     #[serde(default)]
     pub spend_usd: f64,
+    #[serde(default)]
+    pub spend_by_kind: Option<KindSpend>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct KindSpend {
+    #[serde(default)]
+    pub build: f64,
+    #[serde(default)]
+    pub fix: f64,
+    #[serde(default)]
+    pub review: f64,
+    #[serde(default)]
+    pub prepare: f64,
+    #[serde(default)]
+    pub roles: f64,
+    #[serde(default)]
+    pub other: f64,
+}
+
+impl KindSpend {
+    pub fn values(&self) -> [f64; 6] {
+        [
+            self.build,
+            self.fix,
+            self.review,
+            self.prepare,
+            self.roles,
+            self.other,
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

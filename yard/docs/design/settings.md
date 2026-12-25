@@ -77,6 +77,8 @@ Operating settings, the whole list:
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
 | `repos.<name>.fix_cancel_after_secs` | 60 | At least 1. Seconds a red main's fix's required check waits for a runner before yard cancels other tickets' runs (ci-throughput.md section 6; repos.md section 4). `fix_cancel_max_fraction` is the file's alone |
+| `repos.<name>.share_milestones` | `[]` | A list of milestone names, each once, or `[]`. The milestones a share of the repo's lanes goes to (order.md section 3, A share of lanes for some milestones) |
+| `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 

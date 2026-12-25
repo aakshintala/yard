@@ -1286,6 +1286,37 @@ fn a_permission_refusal_to_open_is_told_from_other_errors() {
 }
 
 /// A malformed `worker.toml` at 0644 still has its mode failure printed.
+/// The sleep and restart notes print, and never change the exit code: the
+/// same install exits the same with a note printed as without, and a broken
+/// install still exits 1 with its notes printed.
+#[test]
+fn sleep_notes_print_and_never_change_the_exit_code() {
+    let dir = temp_dir("notes-exit");
+    let path = install(&dir);
+    let args = || -> Vec<std::ffi::OsString> {
+        vec!["doctor".into(), "--config".into(), path.clone().into()]
+    };
+    let note = |_: &Config| vec!["note laptop: stand-in".to_string()];
+    let none = |_: &Config| Vec::<String>::new();
+
+    let mut quiet = Vec::new();
+    let quiet_code = report(args(), &mut quiet, &open_file, &none);
+    let mut noted = Vec::new();
+    let noted_code = report(args(), &mut noted, &open_file, &note);
+    let noted = String::from_utf8(noted).unwrap();
+    assert_eq!(quiet_code, 0, "{quiet:?}");
+    assert_eq!(noted_code, quiet_code, "{noted}");
+    assert!(noted.contains("\nnote laptop: stand-in\n"), "{noted}");
+
+    fs::remove_file(dir.join("bin/claude")).unwrap();
+    let mut broken = Vec::new();
+    let broken_code = report(args(), &mut broken, &open_file, &note);
+    let broken = String::from_utf8(broken).unwrap();
+    assert_eq!(broken_code, 1, "{broken}");
+    assert!(broken.contains("note laptop: stand-in\n"), "{broken}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_malformed_worker_toml_still_reports_its_mode() {
     let dir = temp_dir("worker-toml-bad");

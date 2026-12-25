@@ -805,20 +805,25 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
     assert_eq!(handle.send("after the end"), harness::Sent::Ended);
 }
 
-/// An activation's `TMPDIR` reaches its Fiber session beside the threads, and
-/// nothing else of the job's environment does (t-1691).
+/// An activation's `TMPDIR` and the session's mark reach a Fiber session beside
+/// the threads, and nothing else of the job's environment does (t-1691, t-1762).
 #[test]
 fn the_jobs_temp_dir_reaches_the_session_in_its_environment() {
     let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
     let mut s = spec(&h);
     s.env.push(("TMPDIR".into(), "/yard-tmp/a9".into()));
+    s.env.push(("YARD_FIBER_SESSION".into(), "/jobs/a9".into()));
     s.env.push(("RUST_TEST_THREADS".into(), "4".into()));
     s.env.push(("OTHER".into(), "kept out".into()));
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "DONE", "{:?}", done.last);
     assert_eq!(
         named(&commands(&h), "start")[0]["args"]["env"],
-        json!(["RUST_TEST_THREADS=4", "TMPDIR=/yard-tmp/a9"])
+        json!([
+            "RUST_TEST_THREADS=4",
+            "TMPDIR=/yard-tmp/a9",
+            "YARD_FIBER_SESSION=/jobs/a9"
+        ])
     );
 }
 

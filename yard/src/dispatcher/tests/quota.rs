@@ -2,6 +2,81 @@
 
 use super::*;
 
+#[test]
+fn raised_build_uses_normal_quota_and_host_fit() {
+    use crate::types::Tier;
+    struct TierFit;
+    impl Lanes for TierFit {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+        fn harness_gap(&self, _: TicketId, _: &str, kind: JobKind, tier: Tier) -> Option<bool> {
+            Some(kind == JobKind::Build && tier != Tier::Normal)
+        }
+    }
+    let (mut config, _dir) = config("raised-build-quota");
+    let mut normal = config.models.build.0.normal[0].clone();
+    normal.provider = Some("normal-provider".to_string());
+    let mut deep = normal.clone();
+    deep.provider = Some("deep-provider".to_string());
+    config.models.build.0.normal = vec![normal];
+    config.models.build.0.deep = vec![deep];
+    let host = config.service.host.clone();
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "raised", &[]).id;
+    at_build(&store, id);
+    store
+        .append_event(
+            id,
+            "tier.raised",
+            &json!({"to": "deep", "paths": ["src/test.rs"]}),
+        )
+        .unwrap();
+    store
+        .quota_depleted("normal-provider", Timestamp(3_601_000))
+        .unwrap();
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(TierFit),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let ticket = store.ticket(id).unwrap();
+    let tiers = dispatcher.tiers(&ticket).unwrap();
+    assert_eq!(
+        dispatcher.fit_of(&mut Default::default(), &ticket, tiers, &host),
+        Fit::Fits
+    );
+    let view = store.quota_view(&config.quota).unwrap();
+    let wait = dispatcher
+        .out_of_quota(&view, &ticket, &store.events(id).unwrap(), &host)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.0, JobKind::Build);
+    assert!(
+        wait.1
+            .iter()
+            .any(|reason| reason.contains("normal-provider")),
+        "{:?}",
+        wait.1
+    );
+}
+
 /// models.md M2: twenty ready tickets and no build entry with quota give
 /// one alert to flywheel, and no pass runs.
 #[test]

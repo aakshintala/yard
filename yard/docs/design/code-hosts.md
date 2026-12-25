@@ -663,4 +663,5 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 | console-api.md, `/api/nav` | Each repo's link shapes, in the `console` batch |
 | identities.md section 5 | `yard host-token` beside `yard gh-token`, in the `cli` batch |
 | repo-policy.md, repo-add.md (t-1994) | Who may set `no_ci`; what a person with no merge block is told |
+| release.md section 6 | The guide to adding a host, and the tests every adapter must pass |
 | review-rounds.md section 2c; worker.md section 9a | A bug's proof with `no_ci`; `no_ci` refused on `own_repo` |

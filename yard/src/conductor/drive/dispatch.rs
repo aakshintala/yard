@@ -566,7 +566,6 @@ impl Conductor<'_> {
         let StepRun {
             step,
             ticket,
-            facts,
             authors,
             ..
         } = at;
@@ -589,13 +588,7 @@ impl Conductor<'_> {
             authors: authors.to_vec(),
             family_preference: None,
             builder: None,
-            // A diagnosis a role ran again walks the `deep` list
-            // (review-rounds.md, section 2b; D-155-1); one after a
-            // capture or a reopen walks the ordinary one (move.md, 4a).
-            tier: match (kind, facts.diagnose_deep) {
-                (JobKind::Diagnose, true) => Tier::Deep,
-                _ => self.tier(ticket.id, step)?,
-            },
+            tier: self.tier(ticket.id, step, kind)?,
             repair: None,
             conflict: None,
             merge_review: None,

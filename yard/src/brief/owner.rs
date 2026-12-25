@@ -53,6 +53,19 @@ impl Owners {
         Self::joining(store, name, posts_of(store, subject)?, BTreeSet::new())
     }
 
+    /// Give each of `posts` as a message of its own too: one a run on a
+    /// cheaper model left to this one.
+    pub fn also(&mut self, store: &Store, name: &str, posts: &[i64]) -> Result<(), StoreError> {
+        for &id in posts {
+            if !self.is_below(id) {
+                self.older.retain(|(post, _)| *post != id);
+                self.below.push(message(store, name, &store.post(id)?)?);
+            }
+        }
+        self.below.sort_by_key(|message| message.post);
+        Ok(())
+    }
+
     /// Those a resumed `session` is given: every one it was not given
     /// before, or what a fresh session gets when it holds nothing of the
     /// subject. `also` are posts of a post subject's thread written since.

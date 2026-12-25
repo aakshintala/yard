@@ -35,7 +35,7 @@ fn activating() -> (Store, Arc<FakeClock>) {
 
 /// The pack of a note started now, and its activation.
 fn pack(store: &Store) -> (String, i64) {
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = super::tests::note_now(store);
     let subject = store.activation(activation).unwrap().subject;
     let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
     let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();

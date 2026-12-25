@@ -672,6 +672,7 @@ fn status_activation_token_is_held_to_its_note_by_the_server() {
         for words in [
             "post --from flywheel --to owner --kind post --work yard-status --text x",
             "ticket new --repo example/widgets --title x --summary x",
+            "unpark t-1",
         ] {
             let response = send(words);
             assert!(

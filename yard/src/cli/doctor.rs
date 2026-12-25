@@ -104,6 +104,12 @@ pub fn brief_files() -> Vec<String> {
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
             crate::briefs::ROLE_NAMES_FILE,
+            crate::briefs::CHEAPER_RUN_FILE,
+            crate::briefs::HAND_OVER_MESSAGE_FILE,
+            crate::briefs::HANDED_UP_FILE,
+            crate::briefs::HANDED_UP_WHY_FILE,
+            crate::briefs::HANDED_UP_MESSAGES_FILE,
+            crate::briefs::HANDED_UP_OWNER_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::status_note::PREAMBLE_FILE,
@@ -1388,8 +1394,29 @@ fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
     cli_to(args, out, &open_file)
 }
 
+/// The sleep and restart notes for `config`'s host, from its own commands.
+type NotesFn = dyn Fn(&Config) -> Vec<String>;
+
+fn mac_notes(config: &Config) -> Vec<String> {
+    sleep::lines(
+        cfg!(target_os = "macos"),
+        config.database.exists(),
+        &sleep::run_command,
+    )
+}
+
 /// `cli`, writing its report to `out`, opening files with `open`.
 fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &OpenFn) -> u8 {
+    report(args, out, open, &mac_notes)
+}
+
+/// `cli_to`, printing the notes `notes` gives in place of this host's.
+fn report(
+    args: impl IntoIterator<Item = OsString>,
+    out: &mut dyn Write,
+    open: &OpenFn,
+    notes: &NotesFn,
+) -> u8 {
     let args = Args::parse_from(args);
     let config = match Config::load(&args.config) {
         Ok(config) => config,
@@ -1450,6 +1477,10 @@ fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &
             }
         };
     }
+    // Notes, not checks: they print here and never change the exit code.
+    for line in notes(&config) {
+        let _ = writeln!(out, "{line}");
+    }
     for line in memory::lines(&yardd_status(&config)) {
         let _ = writeln!(out, "{line}");
     }
@@ -1459,5 +1490,6 @@ fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod sleep;
 #[cfg(test)]
 mod tests;

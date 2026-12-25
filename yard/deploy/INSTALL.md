@@ -895,6 +895,29 @@ sudo -u yard ls -l /run/yard-role-<name>/runner.sock    # srw-rw---- yard-role-<
 
 It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), add `yard-role-runner@<name>.service` to `services` in `/etc/yard-update.json` and run its installer again, so a deploy moves this runner to the new build and gates it.
 
+### Copying a role's conversations
+
+A role's saved Claude Code conversations and memory move with it. Copy them once its account exists, before the role is switched to it. The copy changes nothing for the role until then: `yardd` goes on using the originals, which stay where they are.
+
+**None of the role's sessions may run while you copy, its helper jobs included.** A conversation copied while it is being written is cut short, and a later run does not replace it. `yard activation list --role <name>` shows the activations; let a running or queued one end, or stop it with `yard activation stop <id>`.
+
+A kept helper (`yard job run --keep`) goes on after its activation ends: that list does not show it, and stopping the ended activation does not stop it. `yard commitment list --role <name> --state open` shows one still running as a commitment on `job:<id>:ended`. Let it end, or stop it with `yard job kill <id>`, until no such line is left.
+
+From the `yard/` directory of a checkout, as root:
+
+```sh
+sudo python3 deploy/copy-role-conversations.py <name> <old folder> <new folder>
+```
+
+- `<old folder>` is where `yardd` runs the role's sessions now: `.activations/<name>` beside the role's charter file, so `/etc/yard/roles.d/.activations/<name>` for a role in `roles.d`.
+- `<new folder>` is where they will run in the role's account. Claude Code finds a conversation by that path, so a wrong one leaves the copy unused.
+- `--yard-user <user>` names `yardd`'s user when it is not `yard`.
+- `--claude-config <dir>` names `yardd`'s `CLAUDE_CONFIG_DIR`, when it runs with one: without it the originals are read from `.claude` in its home. This shows whether it does: `sudo cat /proc/$(systemctl show -p MainPID --value yardd)/environ | tr '\0' '\n' | grep CLAUDE_CONFIG_DIR`.
+
+It copies that role's project folder only, from `~/.claude/projects` of `yardd`'s user (or `projects` under `--claude-config`) to `~/.claude/projects` of `yard-role-<name>`, owned by that account, directories 0700 and files 0600. It refuses a project folder that is a link, and copies no link inside one. It prints both folders, each file it copied and the totals.
+
+It can be run again: it adds what is missing and never replaces a file already there. If the role has run since the last copy, it prints `kept, differs from the original:` for each conversation or memory file that has changed. To take the newer one, delete that copy from the role's account, with the role's sessions still stopped, and run it again. Conversations held on another tool than Claude Code are not copied.
+
 ## 13. Moving a repo's tickets onto yard
 
 A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.

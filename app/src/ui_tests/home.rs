@@ -599,6 +599,15 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
 }
 
 #[test]
+fn a_sliver_of_a_text_under_the_header_is_told_from_one_mostly_showing() {
+    let text = [4.0, 182.0, 30.0, 12.0];
+    // 2 of its 12 points show, then 8, then none.
+    assert!(sliver_below(text, 192.0));
+    assert!(!sliver_below(text, 186.0));
+    assert!(!sliver_below(text, 194.0));
+}
+
+#[test]
 fn t788_inbox_tab_is_not_the_stub() {
     let mut rt = home_ready(PHONE);
     tap(&mut rt, "bar-inbox");

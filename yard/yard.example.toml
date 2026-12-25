@@ -107,7 +107,8 @@ check_tests = "cargo test -- --exact"
 # sighting_logins = ["tester"]
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
-# deep. Default none. Yard's own repo lists its core directories.
+# deep for review, behaviour review and verify, not build or fix. Default
+# none. Yard's own repo lists its core directories.
 deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/src/ports"]
 # Optional: whole minutes (at least 1) a PR at the pushed head may wait with
 # no check started on it before its ticket parks as `ci_missing`. The window
@@ -360,8 +361,9 @@ models = ["muse/"]
 # an ordered list, the first entry the one wanted: a job takes the first
 # entry the family rules allow. One table is a list of one. A step may
 # instead be a table of the ticket tiers, small, normal and deep, each a
-# list: a job takes the list of the ticket's tier when it starts. All three
-# tiers are required.
+# list: a job takes the tier a role set when it starts. Review, behaviour
+# review and verify use the higher of that tier and a deep-path raise. All
+# three tiers are required.
 # Optional on an entry: provider, the subscription it draws on (default
 # model:<model>); quota_key, a limit inside the provider for this model
 # alone.

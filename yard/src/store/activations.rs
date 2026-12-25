@@ -470,7 +470,9 @@ impl Store {
             true => self.current_reminders(batch)?.is_empty(),
             false => self.current_alert_batch_members(batch)?.is_empty(),
         };
-        if !empty {
+        // A run that takes over from a cheaper one runs with none of its
+        // batch left open.
+        if !empty || self.hand_over(id)?.handed_from.is_some() {
             return Ok(false);
         }
         self.conn.execute(
@@ -525,8 +527,11 @@ impl Store {
             } else {
                 false
             };
+            // What a cheaper run handed over is owed its one run.
             if row.state == ActivationState::Queued
-                && (settled_retry || !self.alert_current(Subject::parse(&row.subject)?)?)
+                && (settled_retry
+                    || (!self.alert_current(Subject::parse(&row.subject)?)?
+                        && self.hand_over(row.id)?.handed_from.is_none()))
             {
                 self.conn.execute(
                     "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
@@ -656,6 +661,7 @@ impl Store {
             (SubjectKind::Due, _) => vec![words("something it had promised to do")],
             (SubjectKind::Improve, _) => vec![words("its improvement work")],
             (SubjectKind::Status, _) => vec![words("its status note")],
+            (SubjectKind::StatusPrep, _) => vec![words("its work before a status note")],
             _ => vec![words("its work")],
         })
     }
@@ -826,6 +832,9 @@ impl Store {
                      WHERE id = ?1",
                     params![id, self.now().0],
                 )?;
+                if subject.kind == SubjectKind::StatusPrep {
+                    self.finish_status_prep(subject.id.unwrap_or_default())?;
+                }
             }
             ActivationState::Running => {
                 // An event that came before the stop is dropped with the
