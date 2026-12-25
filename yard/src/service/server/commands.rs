@@ -45,6 +45,18 @@ impl Server {
         crate::cli::move_out(&request.command, &store, &self.config.get(), &*git, &github)
     }
 
+    /// `ticket ready` and `milestone list`: a repo's lane share, as `yard
+    /// set` has it in force, counted over the sets this service holds, read
+    /// under one lock with the claims (order.md section 3).
+    fn share_read(&self, command: &Command, store: &Store) -> Result<Output, CliError> {
+        let config = crate::settings::in_force(&self.config.get(), store)?;
+        let shares = {
+            let state = self.shared.lock();
+            dispatcher::Shares::count(store, &config, &state.running, &state.harness_resumed)?
+        };
+        crate::cli::share_read(command, store, &config, shares)
+    }
+
     /// A command the store runs, with the caller's grants and the table's
     /// guard: every command [`Self::execute`] does not run itself.
     pub(super) fn execute_on_store(
@@ -157,26 +169,12 @@ impl Server {
                         .map_err(|error| error.to_string())
                 })
             }
-            // A repo's lane share is counted over the sets this service
-            // holds, read under one lock with the claims (order.md section 3).
             Command::Ticket {
                 command: TicketCommand::Ready,
             }
             | Command::Milestone {
                 command: MilestoneCommand::List { .. },
-            } => {
-                let config = self.config.get();
-                let shares = {
-                    let state = self.shared.lock();
-                    dispatcher::Shares::count(
-                        &store,
-                        &config,
-                        &state.running,
-                        &state.harness_resumed,
-                    )?
-                };
-                crate::cli::share_read(command, &store, &config, shares)
-            }
+            } => self.share_read(command, &store),
             _ => execute_store_on(command, &store, &self.config.get(), stdin, &guard, &on_base),
         }
     }

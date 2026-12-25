@@ -3,6 +3,7 @@
 
 use super::wait_rows::{Rig, job_cap, rig_with};
 use super::*;
+use crate::types::Priority;
 
 const REPO: &str = "example/widgets";
 
@@ -102,4 +103,63 @@ fn a_ticket_the_share_passed_over_is_outranked_by_share() {
     rig.tick();
     let rows = rig.rows(other);
     assert_eq!(rows.last().unwrap().cause, Some(format!("{fix} share")));
+}
+
+/// An urgent ticket, a started one, one marked for a host and the red main's
+/// fix keep their places, though it is the set's turn: the set ticket takes
+/// only the first place left to the share.
+#[test]
+fn tickets_the_share_may_not_move_keep_their_places() {
+    let (rig, _) = shared_rig("share-fixed", 10, |_| {});
+    let urgent = in_milestone(&rig, "urgent", "one");
+    let started = in_milestone(&rig, "started", "one");
+    let marked = in_milestone(&rig, "marked", "one");
+    let main_fix = in_milestone(&rig, "main fix", "one");
+    let other = in_milestone(&rig, "other", "one");
+    let fix = in_milestone(&rig, "fix", "app");
+    rig.store
+        .set_priority(urgent, Priority::Urgent, "owner", Some("needed"))
+        .unwrap();
+    rig.store
+        .append_event(started, "build.done", &json!({"job": 1, "commit": "abc"}))
+        .unwrap();
+    rig.store
+        .set_host_mark(marked, Some(&rig.config.service.host), "surveyor")
+        .unwrap();
+    rig.store
+        .set_fixes_main(main_fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+    // The mark is in effect only while its repo's main is red.
+    let repo = rig.store.ticket(main_fix).unwrap().repo;
+    rig.store.record_main(&repo, true).unwrap();
+
+    let ready = rig.store.ready_ordered().unwrap();
+    let waiting = ready.iter().map(|(ticket, _)| (ticket.id, None)).collect();
+    let movable: BTreeSet<TicketId> = launch::lane_keys(&rig.store, &rig.config, waiting, &ready)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, _, key)| key.share_may_move())
+        .map(|(id, _, _)| id)
+        .collect();
+    assert_eq!(movable, BTreeSet::from([other, fix]));
+    assert_eq!(
+        listed(&rig),
+        [main_fix, urgent, started, marked, fix, other]
+    );
+}
+
+/// A ticket with a close asked for takes no lane in the dispatcher, so
+/// `ticket ready` neither moves it nor counts it.
+#[test]
+fn a_closing_ticket_keeps_its_place_and_takes_no_lane() {
+    let (rig, _) = shared_rig("share-closing", 10, |_| {});
+    let other = in_milestone(&rig, "other", "one");
+    let closing = in_milestone(&rig, "closing", "app");
+    let fix = in_milestone(&rig, "fix", "app");
+    let close = json!({"reason": "abandon", "by": "owner"});
+    rig.store
+        .request_close(closing, "close.requested", &close)
+        .unwrap();
+
+    assert_eq!(listed(&rig), [fix, closing, other]);
 }

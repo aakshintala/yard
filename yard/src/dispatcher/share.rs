@@ -176,7 +176,8 @@ impl Shares {
     }
 
     /// `ready`, the ready list, in the order lanes would go to it: each ticket
-    /// listed takes a lane and none ends. Hosts are not read.
+    /// listed takes a lane and none ends. A ticket with a close asked for
+    /// keeps its place and takes none. Hosts are not read.
     pub fn ready_list(
         mut self,
         store: &Store,
@@ -186,10 +187,11 @@ impl Shares {
         if self.repos.is_empty() {
             return Ok(ready);
         }
+        let closing: BTreeSet<TicketId> = store.close_requested()?.into_iter().collect();
         let waiting = ready.iter().map(|(ticket, _)| (ticket.id, None)).collect();
         let movable: BTreeSet<TicketId> = launch::lane_keys(store, config, waiting, &ready)?
             .into_iter()
-            .filter(|(_, _, key)| key.share_may_move())
+            .filter(|(id, _, key)| key.share_may_move() && !closing.contains(id))
             .map(|(id, _, _)| id)
             .collect();
         let places = ready
@@ -204,7 +206,9 @@ impl Shares {
         while let Some(id) = queue.pick(&self.repos) {
             queue.let_in();
             if let Some(entry) = by_id.remove(&id) {
-                self.take(id, &entry.0.repo);
+                if !closing.contains(&id) {
+                    self.take(id, &entry.0.repo);
+                }
                 ordered.push(entry);
             }
         }
