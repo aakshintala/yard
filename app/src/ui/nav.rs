@@ -82,8 +82,8 @@ pub(super) fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
 }
 
-/// Whether `screen` opens in the rail on a wide window: a thread, a report beside Reports'
-/// list (app.md, "Reports"), a channel's shelf (app.md, "The shelf") or a role's sheet
+/// Whether `screen` opens in the rail on a wide window: a thread, a standing report beside
+/// System's Reports tab (app.md, "Reports"), a channel's shelf (app.md, "The shelf") or a role's sheet
 /// (console-api.md, "A role's sheet").
 pub(super) fn rail(screen: &Screen) -> bool {
     matches!(

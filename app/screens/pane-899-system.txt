@@ -21,6 +21,8 @@ system-tab-machines "" 173 139 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
 system-tab-fuel "" 260 139 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 270 149 22 12 bg=#e0e0e0 ink=#202020
 - "4" 298 149 7 12 bg=#e0e0e0 ink=#606060
+system-tab-reports "" 319 139 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 329 149 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 0 179 899 555 bg=#e0e0e0 ink=#202020
 system-panel "" 0 179 899 598 under the bar label="Overview"
 - "mac is past its disk guard" 72 207 780 20 bg=#e0e0e0 ink=#202020

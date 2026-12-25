@@ -846,6 +846,11 @@ pub(super) fn body(
         ],
         Tab::Machines => vec![machines(s, sys, width, down, at, k)],
         Tab::Fuel => vec![fuel(sys, now, width, down, at, k)],
+        Tab::Reports => s
+            .reports
+            .iter()
+            .map(|r| super::reports::view(r, k, device))
+            .collect(),
     }
 }
 

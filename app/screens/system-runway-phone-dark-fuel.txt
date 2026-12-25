@@ -21,6 +21,8 @@ system-tab-machines "" 153 137 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
 system-tab-fuel "" 240 137 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 3"
 - "Fuel" 250 147 22 12 bg=#000000 ink=#e0e0e0
 - "3" 278 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-reports "" 299 137 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
+- "Reports" 309 147 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
 system-panel "" 0 177 390 243 bg=#000000 ink=#e0e0e0 label="Fuel"
 - "Fuel" 16 197 28 21 bg=#000000 ink=#e0e0e0

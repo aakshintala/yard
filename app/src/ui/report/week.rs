@@ -1,4 +1,4 @@
-//! The week (console-api.md, "The week"; app.md, "Reports"): the range, up to four sentences, a
+//! The week (console-api.md, "The week"; app.md, "Reports"), on System's Reports tab: the range, up to four sentences, a
 //! chart per question with a bar per day, and the review findings by cause. A day's numbers show
 //! in its chart's box while the pointer is over it on the Mac, or while it is held on iPhone;
 //! otherwise the box holds the range's totals. Each day is one accessible element.
@@ -17,12 +17,12 @@ const TALL: f32 = 96.0;
 
 pub(in crate::ui) struct Week {
     pub(super) range: Range,
-    pub(super) read: Read<Box<reports::Week>>,
+    pub(in crate::ui) read: Read<Box<reports::Week>>,
     /// The day whose numbers a chart's box shows, while hovered or held.
     pub(super) shown: Option<(Chart, usize)>,
     /// The read whose answer this week takes: a read started before the owner left and came
     /// back, or chose another range, carries an older token and lands nowhere.
-    pub(super) token: u64,
+    pub(in crate::ui) token: u64,
 }
 
 /// A token no read has had.
@@ -32,7 +32,7 @@ fn fresh() -> u64 {
 }
 
 impl Week {
-    pub(super) fn new() -> Self {
+    pub(in crate::ui) fn new() -> Self {
         Week {
             range: Range::Week,
             read: Read::Loading,
@@ -60,7 +60,7 @@ impl Chart {
 }
 
 /// Reads `range` for the week holding `token`; the answer lands only on that week.
-pub(super) fn fetch(st: &mut State, range: Range, token: u64) {
+pub(in crate::ui) fn fetch(st: &mut State, range: Range, token: u64) {
     let Some(origin) = st.kept() else { return };
     crate::ui::run(
         st,
@@ -708,7 +708,7 @@ pub(super) fn findings(w: &reports::Week) -> String {
     words.join(", ")
 }
 
-pub(super) fn view(week: &Week, k: &Kit, device: &Device) -> El {
+pub(in crate::ui) fn view(week: &Week, k: &Kit, device: &Device) -> El {
     let mut ranges = row().w_full().px(16.0).pt(8.0).gap(6.0).flex_wrap();
     for r in Range::ALL {
         let variant = if r == week.range {
