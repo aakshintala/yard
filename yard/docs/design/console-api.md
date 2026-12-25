@@ -1662,7 +1662,7 @@ There is no home page. The console and the app open to the place the owner last 
 
 | Item | Rule |
 |---|---|
-| The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Inbox with its count; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, System; and at the foot the Settings gear. Tickets and System are yard's own places, as an app's screens: another app on the same primitives brings its own |
+| The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Inbox with its count; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, System; and at the foot the System at a glance glyph beside the Settings gear. Tickets and System are yard's own places, as an app's screens: another app on the same primitives brings its own |
 | The health dot | Beside "Yard": good while yard runs, the paused mark while paused, bad while `yardd` is not answering. Paused and down also show the word. It opens System. The System row shows the same dot and word while yard is paused or down, and nothing while it runs |
 | A channel's row | Bold while it holds an unread thread (Unread). Its count is the threads in it that need the owner |
 | A role's row under Direct | Follows the channel rule: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero. Its mark or picture carries the dot of `direct[].state` (app.md, "A role's state under Direct") |
@@ -1699,7 +1699,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Home's rows | Each row is one line. "Direct" has a row per role holding its mark or picture, with the dot of its state, and its name. A row holds no description and no activity line |
 | Home's channels | "+" beside the heading, always drawn, opens the new-channel sheet. Channels that need the owner or hold an unread post come first, then the rest by latest activity. Six are shown, then "More channels", which opens the rest and reads "Fewer channels" |
 | A new thread | On home, a round 52px button, "+", named "New thread", floating above the bar at the right. In a channel and on a role's page the box starts one. No other screen offers it |
-| Settings | A gear at the top right of home, named "Settings" |
+| Settings | A gear at the top right of home, named "Settings", with the "System at a glance" glyph to its left |
 | A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> threads, <m> need you" (with m at 0, "<n> threads"; with one, "1 needs you"), the Shelf glyph (at every width, before ⋯), and a round ⋯ where More holds Hide, and in the app Settings above it (app.md, "A channel's Settings") (a channel with nothing for More shows no ⋯). The name and the counts line wrap to two lines at most, then end with "…", at every text size and width; a name with no spaces breaks inside the word, the full name stays whole for VoiceOver, and on the Mac the cut name shows whole in a tooltip (D-1506-1). From 900px the channel's header card writes it "#<name>", with no space. A role's page is the same, with the role's name and no "#", and its pill is one button, named "About <Role>" and its counts, that opens the role's sheet ([A role's sheet](#a-roles-sheet)). Back goes to home |
 | A thread's top | A round Back button, "Thread" with its place in a pill, and a round ⋯. Back goes to the channel, the role's page or Inbox the thread was opened from, or else to the thread's own channel |
 | Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
@@ -2193,6 +2193,18 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `system` | `trouble[].kind` includes `push` |
 
 ## System
+
+### The System panel
+
+The "System at a glance" glyph beside Settings opens the System panel without changing the place, thread, scroll position or draft. From 900 points it is a popover anchored to the glyph; under 900 it is a sheet sliding up. Escape, a press outside, the glyph again or a downward swipe on the sheet closes it and returns focus to the glyph. Opening it moves focus into the panel.
+
+In order it holds "System" and the state in one word; Needs attention rows only when present; Fuel; Machines; and "Open full page", which closes the panel and opens System. Needs attention shares the page's words, order and targets: a press closes the panel and opens its ticket, thread or tab, focusing what opened; a row without a target is plain text.
+
+Fuel groups limits by service in the server's order, with each limit's name, percentage left and short time to reset (such as "6d", "3h" or "40m"), empty when unknown. A limit that runs out before reset has the watch colour and mark and says when it runs out. An older console without service and limit fields shows `name` without groups. Machines lists each host and its lanes and builds in use and limit under those headings; a disconnected host has the bad mark and "Not connected" in place of figures. A zero limit with none in use reads "Off".
+
+The panel makes the same `GET /api/system` read as the page each time it opens. It says "Loading" until that answer lands, and "Could not read System" with Retry when the read fails, so it never shows old figures as current. "Open full page" is there in both. It scrolls inside itself when tall or at the largest text size, keeping "Open full page" reachable. The keyboard reaches the glyph and every panel control, and a screen reader hears each line as one sentence, including the full service and limit name and the reset time in words.
+
+### The full page
 
 The look: `mocks/mac/mock-fuel.html`, with Fuel.
 

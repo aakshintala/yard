@@ -88,6 +88,7 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     }
     compare(&mut rt, "home-1200");
     crate::ui::icons::assert_glyph(&rt, "side-settings", "Settings");
+    crate::ui::icons::assert_glyph(&rt, "side-glance", "System at a glance");
     assert!(
         !texts(&rt).iter().any(|text| text.contains("Settings")),
         "the left column draws no Settings text: {:?}",
