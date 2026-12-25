@@ -1320,6 +1320,16 @@ mod tests {
     }
 
     #[test]
+    fn identical_job_end_returns_the_recorded_handoff() {
+        let (store, _) = store();
+        let (ticket, _, key) = running(&store, "work");
+        let first = store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD).unwrap();
+        let second = store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(store.events(ticket).unwrap().iter().filter(|row| row.name == JOB_ENDED).count(), 1);
+    }
+
+    #[test]
     fn a_second_call_is_refused() {
         let (store, _) = store();
         let (ticket, _, key) = running(&store, "work");
