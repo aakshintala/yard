@@ -7,7 +7,7 @@
 //! started Fiber's hub, which runs other jobs' sessions, so here every
 //! process is told from the hub's before it is killed.
 //!
-//! Holds: the job's inherited mark, finding hub processes, sorting what a
+//! Holds: the job's inherited mark, a Fiber session's mark, finding hub processes, sorting what a
 //! job started, the kills, and the watch that runs while the harness does.
 //!
 //! Edit it for: what the end of a model job kills, spares or names.
@@ -166,22 +166,80 @@ pub(in crate::ports::job_runner) fn end_started(
     ran: Option<Duration>,
     worktree: Option<&Path>,
 ) -> Option<String> {
-    end_with(dir, own, ran, worktree, hubs_among).unwrap_or_else(|error| {
+    end_with(dir, CHECK_ID, own, ran, worktree, hubs_among).unwrap_or_else(|error| {
         Some(format!(
             "could not look for processes the job started: {error}"
         ))
     })
 }
 
+/// The variable a Fiber session's commands carry: the dir of the job that
+/// started the session (t-1762). They run below the shared hub, so nothing
+/// else ties them to a job, and `resume` cannot change a session's
+/// environment, so it names the session's first job, not the one running.
+pub(in crate::ports::job_runner) const FIBER_MARK: &str = "YARD_FIBER_SESSION";
+
+/// The file in the job dir holding the value of its session's [`FIBER_MARK`].
+const FIBER_RECORD: &str = "fiber-session-mark";
+
+/// Record the mark of the session the Fiber job in `dir` runs, and return
+/// it: `dir` for a new session, and for one that goes on from the job in
+/// `from`, that job's record. `None` when that job has none: its session was
+/// started before sessions had a mark.
+pub(in crate::ports::job_runner) fn record_fiber_mark(
+    dir: &Path,
+    from: Option<&Path>,
+) -> io::Result<Option<String>> {
+    let mark = match from {
+        None => Some(dir.to_string_lossy().into_owned()),
+        Some(from) => fiber_mark(from)?,
+    };
+    if let Some(mark) = &mark {
+        supervise::write_atomic(&dir.join(FIBER_RECORD), mark)?;
+    }
+    Ok(mark)
+}
+
+/// The mark on record for the job in `dir`, if any.
+fn fiber_mark(dir: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(dir.join(FIBER_RECORD)) {
+        Ok(mark) => Ok(Some(mark).filter(|mark| !mark.is_empty())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Kill what carries the mark of the session the Fiber job in `dir` ran, and
+/// nothing else: never by tree, cgroup or process session, which are the
+/// hub's. Does nothing for a job with no mark on record. Returns the line
+/// for the job's log, as [`end_started`] does.
+///
+/// Every job of one session shares its mark, so call it only for the job
+/// the session last ran.
+pub(in crate::ports::job_runner) fn end_fiber(dir: &Path) -> Option<String> {
+    let mark = match fiber_mark(dir) {
+        Ok(mark) => mark?,
+        Err(error) => return Some(format!("could not read the Fiber session's mark: {error}")),
+    };
+    end_with(Path::new(&mark), FIBER_MARK, false, None, None, hubs_among).unwrap_or_else(|error| {
+        Some(format!(
+            "could not look for processes the Fiber session started: {error}"
+        ))
+    })
+}
+
+/// [`end_started`] and [`end_fiber`]: `mark_name` is the variable whose
+/// value `dir` marks what to end.
 fn end_with(
     dir: &Path,
+    mark_name: &str,
     own: bool,
     ran: Option<Duration>,
     worktree: Option<&Path>,
     find_hubs: impl Fn(&[i32]) -> Result<Vec<i32>, String>,
 ) -> Result<Option<String>, PortError> {
     use std::os::unix::ffi::OsStrExt;
-    let mut mark = format!("{CHECK_ID}=").into_bytes();
+    let mut mark = format!("{mark_name}=").into_bytes();
     mark.extend_from_slice(dir.as_os_str().as_bytes());
     let me = std::process::id() as i32;
     let deadline = Instant::now() + JOB_END_WAIT;
@@ -218,7 +276,9 @@ fn end_with(
                 )));
             }
         };
-        unmark_hubs(&table, me, &hubs, dir);
+        if mark_name == CHECK_ID {
+            unmark_hubs(&table, me, &hubs, dir);
+        }
         let known = |pid| carries(pid, dir) || hubs.iter().all(|&hub| began_before(pid, hub));
         let sorted = sort(&table, me, &found, &hubs, known, inside);
         if sorted.kill.is_empty() || Instant::now() >= deadline {
@@ -560,17 +620,29 @@ mod tests {
         assert!(!sorted.spared.contains(&ME) && !sorted.spared.contains(&21));
     }
 
+    /// Each socket is held by a child of its own: other tests run hubs in this
+    /// process.
     #[test]
     fn a_hub_is_the_process_that_listens_on_a_run_hub_socket() {
         let dir = crate::testing::TempDir::new("job-end", "hub");
         fs::create_dir(dir.path().join("run")).unwrap();
-        let path = dir.path().join("run/hub");
-        let me = [std::process::id() as i32];
-        let other = std::os::unix::net::UnixListener::bind(dir.path().join("other")).unwrap();
-        assert_eq!(hubs_among(&me), Ok(Vec::new()));
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        assert_eq!(hubs_among(&me), Ok(me.to_vec()));
-        drop((listener, other));
+        let listens_on = |name: &str| {
+            let path = dir.path().join(name);
+            let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+            crate::testing::command("sleep")
+                .arg("300")
+                .stdin(std::os::fd::OwnedFd::from(listener))
+                .spawn()
+                .unwrap()
+        };
+        let mut children = [listens_on("other"), listens_on("run/hub")];
+        let pids = children.each_ref().map(|child| child.id() as i32);
+        let hubs = hubs_among(&pids);
+        for child in &mut children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(hubs, Ok(vec![pids[1]]));
     }
 
     /// When the hub cannot be told, nothing is killed and the log says what
@@ -595,7 +667,7 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         let no_answer = |_: &[i32]| Err("no answer".into());
-        let left = end_with(dir.path(), false, None, None, no_answer).unwrap();
+        let left = end_with(dir.path(), CHECK_ID, false, None, None, no_answer).unwrap();
         let ran = child.try_wait().unwrap().is_none();
         let _ = child.kill();
         let _ = child.wait();
@@ -605,5 +677,32 @@ mod tests {
             assert!(left.contains("no answer"), "{left}");
         }
         assert!(ran, "the child was killed");
+    }
+
+    /// A hub that carries the session's mark, as one a command of the session
+    /// started does, is not ended.
+    #[test]
+    fn a_hub_with_the_fiber_sessions_mark_is_spared() {
+        let dir = crate::testing::TempDir::new("job-end", "marked-hub");
+        let mut child = crate::testing::command("sleep")
+            .arg("300")
+            .env(FIBER_MARK, dir.path())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let hub = |pids: &[i32]| {
+            asked.borrow_mut().extend_from_slice(pids);
+            Ok(vec![pid])
+        };
+        let left = end_with(dir.path(), FIBER_MARK, false, None, None, hub);
+        let ran = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ran, "the hub was killed");
+        assert_eq!(left.unwrap(), None);
+        if cfg!(target_os = "linux") {
+            assert_eq!(*asked.borrow(), [pid]);
+        }
     }
 }

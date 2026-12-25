@@ -73,7 +73,8 @@ use serde_json::{Value, json};
 
 use super::activation_tmp;
 use super::live::{
-    CHECK_ID, ORDER, Order, Reaper, adopt_orphans, end_started, leads_session, mark_started,
+    CHECK_ID, FIBER_MARK, ORDER, Order, Reaper, adopt_orphans, end_fiber, end_started,
+    leads_session, mark_started, record_fiber_mark,
 };
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
@@ -254,6 +255,13 @@ pub fn run(
     {
         spec.env.push(window);
     }
+    // What a Fiber session starts is known by this mark at the job's end.
+    if driver == harness::Driver::Fiber {
+        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+        if let Some(mark) = record_fiber_mark(dir, from.as_deref())? {
+            spec.env.push((FIBER_MARK.into(), mark));
+        }
+    }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
     let mut events = OpenOptions::new()
@@ -265,7 +273,8 @@ pub fn run(
 
     let handle = Handle::default();
     // A Fiber session runs below the shared hub, out of this process's
-    // reach: its driver closes it (t-1762). Every other harness runs below
+    // reach: its driver closes it, and what it started is ended by the
+    // session's mark ([`end_fiber`], t-1762). Every other harness runs below
     // this process, which ends all the job started (t-1757).
     let ends_all = driver != harness::Driver::Fiber && leads_session();
     if ends_all {
@@ -400,6 +409,7 @@ pub fn run(
     // worktree.
     let mut left = match ends_all {
         true => end_started(dir, true, Some(began.elapsed()), Some(&order.worktree)),
+        false if driver == harness::Driver::Fiber => end_fiber(dir),
         false => None,
     };
     let turn = &finished.last.last_turn;
