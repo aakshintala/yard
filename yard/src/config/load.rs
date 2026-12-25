@@ -910,22 +910,35 @@ impl Config {
         {
             resolve(path);
         }
-        for (table, app) in [
-            ("agents", &mut config.github.agents),
-            ("reviewer", &mut config.github.reviewer),
-        ] {
-            match (&mut app.key_path, &app.key_credential) {
-                (Some(path), None) => resolve(path),
-                (None, Some(name))
-                    if !name.is_empty() && Path::new(name).file_name() == Some(name.as_ref()) => {}
-                (None, Some(name)) => {
-                    return Err(serde::de::Error::custom(format!(
-                        "[github.{table}] key_credential {name:?} is not a file name"
-                    )));
+        match &mut config.github {
+            Some(github) => {
+                for (table, app) in [
+                    ("agents", &mut github.agents),
+                    ("reviewer", &mut github.reviewer),
+                ] {
+                    match (&mut app.key_path, &app.key_credential) {
+                        (Some(path), None) => resolve(path),
+                        (None, Some(name))
+                            if !name.is_empty()
+                                && Path::new(name).file_name() == Some(name.as_ref()) => {}
+                        (None, Some(name)) => {
+                            return Err(serde::de::Error::custom(format!(
+                                "[github.{table}] key_credential {name:?} is not a file name"
+                            )));
+                        }
+                        _ => {
+                            return Err(serde::de::Error::custom(format!(
+                                "[github.{table}]: set exactly one of key_path and key_credential"
+                            )));
+                        }
+                    }
                 }
-                _ => {
+            }
+            None => {
+                if let Some(repo) = config.repos.keys().next() {
                     return Err(serde::de::Error::custom(format!(
-                        "[github.{table}]: set exactly one of key_path and key_credential"
+                        "[github] is missing and [repos.{repo:?}] needs it: add [github] with \
+                         its api, [github.agents] and [github.reviewer]"
                     )));
                 }
             }
