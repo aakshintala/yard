@@ -187,7 +187,93 @@ pub enum Driver {
     Cursor,
 }
 
+/// How a tool reports compaction in an activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compaction {
+    Hooks,
+    Reported,
+    Unseen,
+}
+
+/// Role capabilities established by yard's tests, not a tool's claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleCapabilities {
+    pub reviewer: bool,
+    pub compaction: Compaction,
+    pub resume_by_id: bool,
+    pub clean_start: bool,
+    pub environment: bool,
+    /// The driver accepts the fixed text, either as a system prompt or
+    /// as the first part of the ordinary prompt.
+    pub system_text: bool,
+    pub rules: bool,
+    pub hooks: bool,
+}
+
+/// Material supplied to an activation's driver.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoleMaterial {
+    pub system_text: bool,
+    pub rules: bool,
+    pub hooks: bool,
+    pub environment: bool,
+}
+
+impl RoleCapabilities {
+    /// Refuse to discard activation material, naming the tool and input.
+    pub fn check(self, tool: &str, material: RoleMaterial) -> Result<(), String> {
+        for (supplied, supported, name) in [
+            (material.system_text, self.system_text, "system text"),
+            (material.rules, self.rules, "rules"),
+            (material.hooks, self.hooks, "hooks"),
+            (material.environment, self.environment, "environment"),
+        ] {
+            if supplied && !supported {
+                return Err(format!("{tool} cannot take activation {name}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Driver {
+    /// Each driver must explicitly declare its tested role capabilities.
+    pub fn role_capabilities(self) -> RoleCapabilities {
+        match self {
+            Driver::Claude => claude::ROLE_CAPABILITIES,
+            Driver::Fiber => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Reported,
+                resume_by_id: true,
+                clean_start: false,
+                environment: false,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+            Driver::Muse => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Reported,
+                resume_by_id: true,
+                clean_start: false,
+                environment: false,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+            Driver::Cursor => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Unseen,
+                resume_by_id: false,
+                clean_start: false,
+                environment: false,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+        }
+    }
+
     /// The driver for a configured harness name; None when there is none.
     pub fn named(name: &str) -> Option<Driver> {
         match name {
@@ -340,6 +426,80 @@ impl Spec {
             text.push_str(message);
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod role_capability_tests {
+    use super::*;
+
+    #[test]
+    fn every_named_driver_declares_role_capabilities() {
+        for name in Driver::NAMES {
+            let driver = Driver::named(name).expect("named driver");
+            let _ = driver.role_capabilities();
+        }
+        assert!(Driver::Claude.role_capabilities().reviewer);
+        assert_eq!(
+            Driver::Fiber.role_capabilities().compaction,
+            Compaction::Reported
+        );
+        assert_eq!(
+            Driver::Muse.role_capabilities().compaction,
+            Compaction::Reported
+        );
+        assert_eq!(
+            Driver::Cursor.role_capabilities().compaction,
+            Compaction::Unseen
+        );
+    }
+
+    #[test]
+    fn unsupported_material_is_refused_by_name() {
+        let capable = Driver::Claude.role_capabilities();
+        let all = RoleMaterial {
+            system_text: true,
+            rules: true,
+            hooks: true,
+            environment: true,
+        };
+        assert!(capable.check("test-tool", all).is_ok());
+        for (capabilities, thing) in [
+            (
+                RoleCapabilities {
+                    system_text: false,
+                    ..capable
+                },
+                "system text",
+            ),
+            (
+                RoleCapabilities {
+                    rules: false,
+                    ..capable
+                },
+                "rules",
+            ),
+            (
+                RoleCapabilities {
+                    hooks: false,
+                    ..capable
+                },
+                "hooks",
+            ),
+            (
+                RoleCapabilities {
+                    environment: false,
+                    ..capable
+                },
+                "environment",
+            ),
+        ] {
+            let error = capabilities.check("test-tool", all).unwrap_err();
+            assert!(
+                error.contains("test-tool") && error.contains(thing),
+                "{error}"
+            );
+        }
     }
 }
 
