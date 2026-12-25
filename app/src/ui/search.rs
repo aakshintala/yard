@@ -735,8 +735,8 @@ fn small(words: String, k: &Kit) -> El {
 fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El {
     let (key, label, top, under, line): (String, String, El, String, Option<String>) = match f {
         Found::Topic(t) => {
-            // A role's standing topic is titled with its id (console-api.md, Search).
-            let title = match t.place.name == "Direct" {
+            // A role's Direct conversation is titled with its id (console-api.md, Search).
+            let title = match t.place.kind == "direct" {
                 true => display_names::shown(&t.title).unwrap_or_else(|| t.title.clone()),
                 false => t.title.clone(),
             };
@@ -2358,14 +2358,37 @@ mod tests {
         t["place"] = json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false});
         t["line"]["sender"] = json!("switchyard");
         t["line"]["text"] = json!("merge is running");
+        t["matches"] = json!(1);
         fake.serve("/api/search?q=merge", found.to_string());
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "merge");
         let seen = texts(&rt);
         assert!(seen.iter().any(|t| t.contains("Lantern")), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "Direct"), "{seen:?}");
         assert!(seen.iter().any(|t| t.contains("Shunter: ")), "{seen:?}");
         assert!(!seen.iter().any(|t| t == "coordinator"), "{seen:?}");
+    }
+
+    /// With no display name, the conversation with a role is titled with the role's id.
+    #[test]
+    fn a_direct_result_with_no_display_name_reads_with_the_id() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["coordinator"]["name"] = Value::Null;
+        fake.serve("/api/nav", nav.to_string());
+        let mut found: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+        let t = &mut found["results"][0];
+        t["title"] = json!("coordinator");
+        t["place"] = json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false});
+        t["matches"] = json!(0);
+        fake.serve("/api/search?q=merge", found.to_string());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "merge");
+        let seen = texts(&rt);
+        assert!(seen.iter().any(|t| t == "coordinator"), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "Direct"), "{seen:?}");
     }
 
     /// A result's line is a post's own text: its mentions read by name, and a post that says

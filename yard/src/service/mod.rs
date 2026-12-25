@@ -64,6 +64,7 @@ pub use live_lanes::{LiveLanes, branch_heads, lane_token_from, ticket_host};
 use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
+mod stop_placed;
 
 pub use crate::store::LOST_ON_REGISTER;
 pub use pass::{

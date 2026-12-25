@@ -312,7 +312,7 @@ impl Store {
 
     /// The commitment a fire's due post `post` is about: its body names it
     /// after the headline, `C-<id>: <text>`.
-    pub(in crate::store) fn fire_commitment(
+    pub(crate) fn fire_commitment(
         &self,
         post: i64,
     ) -> Result<Option<crate::store::Commitment>, StoreError> {
@@ -535,7 +535,7 @@ impl Store {
                     }
                     if !attached {
                         // A restart is of the same stand-up (section 4).
-                        self.insert_activation(
+                        let next = self.insert_activation(
                             &row.role,
                             subject,
                             row.ticket,
@@ -544,6 +544,7 @@ impl Store {
                             Some(id),
                             row.standup,
                         )?;
+                        self.carry_owner_cause(id, next, true)?;
                     }
                     // The restart reads the new event too.
                     follow_up = false;
@@ -551,7 +552,7 @@ impl Store {
             }
         }
         if follow_up && !attached {
-            self.insert_activation(
+            let next = self.insert_activation(
                 &row.role,
                 subject,
                 row.ticket,
@@ -560,6 +561,7 @@ impl Store {
                 None,
                 row.standup,
             )?;
+            self.carry_owner_cause(id, next, false)?;
         }
         // A run's lesson changes with no stand-up, and an objection's
         // exchange (section 4).

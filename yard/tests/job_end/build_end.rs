@@ -335,6 +335,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        sender_uid: None,
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.

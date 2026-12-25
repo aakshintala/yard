@@ -929,6 +929,26 @@ pub enum CommitmentCommand {
         #[arg(long)]
         #[serde(default)]
         no_event: Option<String>,
+        /// The run it wakes is on the role's `model`, not its
+        /// `wake_models` entry. A sweep holding it is too.
+        #[arg(long)]
+        #[serde(default)]
+        normal_model: bool,
+    },
+    /// Mark an open or fired commitment as needing the role's `model`, or
+    /// clear that.
+    Mark {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// Its run is on the role's `model`.
+        #[arg(long, required_unless_present = "clear")]
+        #[serde(default)]
+        normal_model: bool,
+        /// Take the mark off.
+        #[arg(long)]
+        #[serde(default)]
+        clear: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

@@ -526,7 +526,8 @@ pub fn pool(file: &Config) -> Vec<Model> {
         .roles
         .iter()
         .flatten()
-        .filter_map(|(_, role)| role.model.as_ref());
+        .flat_map(|(_, role)| role.model_steps())
+        .map(|(_, step)| step);
     let listed = steps
         .chain(roles)
         .flat_map(|step| Tier::ALL.map(|tier| step.get(tier).to_vec()))
@@ -579,7 +580,8 @@ pub fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
         .roles
         .iter()
         .flatten()
-        .filter_map(|(_, role)| role.model.as_ref());
+        .flat_map(|(_, role)| role.model_steps())
+        .map(|(_, step)| step);
     let mut found: Vec<&Model> = Vec::new();
     for step in steps.chain(roles) {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {

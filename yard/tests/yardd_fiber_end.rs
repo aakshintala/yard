@@ -96,6 +96,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        sender_uid: None,
         test_threads: 1,
         yard: env!("CARGO_BIN_EXE_yardd").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.

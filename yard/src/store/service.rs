@@ -438,6 +438,13 @@ impl Store {
         self.unfinished_where("runs.host = ?1", [host])
     }
 
+    /// The jobs placed on `host` that have not ended, oldest first: the host
+    /// each job was started on, else its run's (a host check keeps its
+    /// lane's run).
+    pub fn unfinished_jobs_placed_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
+        self.unfinished_where("COALESCE(jobs.host, runs.host) = ?1", [host])
+    }
+
     /// The jobs sent to the review worker that have not ended, whichever
     /// host's run started them, oldest first.
     pub fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
