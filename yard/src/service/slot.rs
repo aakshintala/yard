@@ -852,6 +852,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_lost_check_without_a_waiting_pass_releases_its_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, &host).unwrap();
+        let job = store.new_job(run, id, JobKind::Check).unwrap();
+        let shared = Shared::new(1);
+        let ledger = Arc::new(Kept::default());
+        shared.keep_holds(ledger.clone());
+        let slots = shared.slots(&host);
+        let need = Need::default();
+        assert_eq!(slots.take(&job.key, Duration::ZERO, &need), Ok(1));
+        assert_eq!(ledger.0.lock().unwrap().len(), 1);
+        crate::cli::stop_jobs(
+            &store, id, &Some("owner".into()), "stop the check",
+            crate::cli::UntilArg::default(), None,
+            &|_| Ok(crate::cli::JobStop::Gone("host has no such job".into())),
+        ).unwrap();
+        assert!(store.unfinished_jobs(id).unwrap().is_empty());
+        slots.sweep_holds_now();
+        assert_eq!(slots.take("next-check", Duration::ZERO, &need), Ok(1));
+        assert!(ledger.0.lock().unwrap().iter().all(|hold| hold.key != job.key));
+    }
+
     /// A reviewer job's token takes, claims and frees a slot for the job it
     /// was minted for, and for no other (pipeline.md, section 2).
     #[test]
