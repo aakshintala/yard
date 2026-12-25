@@ -2067,6 +2067,96 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
 }
 
+/// t-1773, D-1773-1: a placement at `second_review` on a head that review
+/// does not run on is refused with the reason that applies, and writes
+/// nothing. On a due, unapproved head it is taken.
+#[test]
+fn ticket_place_at_a_second_review_the_head_is_not_due_is_refused() {
+    use crate::types::CommitSha;
+
+    let world = World::new("ticket-place-second-review");
+    world.new_ticket("Work", &[]);
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            crate::store::DecisionKind::Role,
+            "Read the head again.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    let head = |name: &str| CommitSha(name.to_string());
+    let built = |name: &str| {
+        append_to_t1(
+            &world,
+            &Event::Built {
+                node: None,
+                job: JobId(1),
+                commit: head(name),
+            },
+        );
+    };
+    let due = |name: &str, check: &[&str]| {
+        append_to_t1(
+            &world,
+            &Event::SecondReviewDue {
+                head: head(name),
+                paths: vec!["crates/loop/src/reviewer/mod.rs".to_string()],
+                check: check.iter().map(|path| path.to_string()).collect(),
+                role: "surveyor".to_string(),
+            },
+        );
+    };
+    let place = || {
+        world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "second_review",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+    };
+    let refused = |reasons: &[&str]| {
+        let before = world.store.events(TicketId(1)).unwrap();
+        let error = place().unwrap_err().to_string();
+        for reason in reasons {
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(world.store.events(TicketId(1)).unwrap(), before);
+    };
+
+    built("c1");
+    refused(&["no second_review.due", "touches a named path"]);
+    due("c1", &["scripts/check"]);
+    refused(&["required check", "yard approve t-1 --head c1"]);
+    due("c1", &[]);
+    append_to_t1(
+        &world,
+        &Event::SecondReviewApproved {
+            role: "surveyor".to_string(),
+            head: head("c1"),
+        },
+    );
+    refused(&["surveyor has approved t-1 at c1"]);
+    // A due record of an older head does not make the new one due.
+    built("c2");
+    refused(&["no second_review.due"]);
+
+    due("c2", &[]);
+    place().unwrap();
+    let rows = world.store.events(TicketId(1)).unwrap();
+    assert_eq!(rows.last().unwrap().name, "ticket.placed");
+}
+
 /// t-1231: a role's decision post on a ticket mints a `D-<ticket>-<n>` id
 /// that `yard ticket place` accepts.
 #[test]

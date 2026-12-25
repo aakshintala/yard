@@ -365,7 +365,22 @@ pub(super) fn ticket_command(
                 )));
             }
             let name = named_decision.name();
-            let rows = store.place_ticket(*ticket, node, by, &name, |_| guard())?;
+            let rows = store.place_ticket(*ticket, node, by, &name, |rows| {
+                guard()?;
+                let events = rows
+                    .iter()
+                    .map(Event::from_row)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())?;
+                match pipeline.placement_refused(
+                    *ticket,
+                    node,
+                    &crate::conductor::Facts::fold(&events),
+                ) {
+                    Some(reason) => Err(reason),
+                    None => Ok(()),
+                }
+            })?;
             let text = format!(
                 "{ticket} placed at {node} of pipeline {} under {name}; {}",
                 pipeline.name,

@@ -290,11 +290,15 @@ pub enum Event {
     /// the open park is `pipeline_changed` the same transaction appends
     /// `unparked` by `by` (`docs/design/pipeline.md`, "How the position is
     /// derived"). At the node `check` it also drops the failed check standing
-    /// before it, so the check runs next (t-1463).
+    /// before it, so the check runs next (t-1463). At a `review` node or a
+    /// group, that review (the group's reviews) and each code or behaviour
+    /// review after it have not read the head until they end again (t-1773).
+    /// Never written while the merge call is under way.
     ///
     /// `after_job`: the ticket's newest job when it was placed. A job up to it
-    /// is never taken for the repair the placement asks for (t-1534). An older
-    /// placement has none: the jobs started up to its time count instead.
+    /// is never taken for the repair (t-1534) or the review (t-1773) the
+    /// placement asks for. An older placement has none: for a repair, the jobs
+    /// started up to its time count instead.
     #[serde(rename = "ticket.placed")]
     TicketPlaced {
         node: String,

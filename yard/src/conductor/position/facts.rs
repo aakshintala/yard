@@ -172,6 +172,14 @@ pub struct Facts {
     /// a code or behaviour kind, the node it names or the default
     /// pipeline's of that kind.
     pub reviewed_nodes: Vec<String>,
+    /// Every placement on record, with the reviews ended since: a review a
+    /// placement covers has not read the head until it ends again
+    /// (`Pipeline::has_read`).
+    pub placed_reviews: Vec<PlacedReview>,
+    /// How many `ticket.placed` this record holds, a reopened ticket's
+    /// earlier ones included: the merge begins only while the store holds no
+    /// more (`Store::begin_merge`).
+    pub placements: u32,
     /// The `review` node each finding was raised under, with a verify's new
     /// findings under the node it was the job of.
     pub raised_under: Vec<(String, FindingId)>,
@@ -696,4 +704,20 @@ pub struct SecondReviewDue {
     /// The repo's `second_review.role` when it was found: only its approval
     /// of the head counts.
     pub role: String,
+}
+
+/// One `ticket.placed` and the reviews that answer it. Placements add up: a
+/// later one drops no review an earlier one is still owed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedReview {
+    /// The node the ticket was placed at.
+    pub node: String,
+    /// The decision it was placed under.
+    pub decision: String,
+    /// The ticket's newest job at the placement: a review begun by it does
+    /// not answer the placement.
+    pub after: Option<JobId>,
+    /// The `review` nodes whose review began and ended after the placement,
+    /// while the head they read stands.
+    pub read: Vec<String>,
 }

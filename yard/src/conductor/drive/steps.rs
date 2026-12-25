@@ -876,11 +876,14 @@ impl Conductor<'_> {
                     .to_string(),
             ),
             None if facts.second_review_runs()
-                && !facts
-                    .reviewed_nodes
-                    .iter()
-                    .any(|node| node == SECOND_REVIEW) =>
+                && !self.shape(ticket).pipeline.has_read(SECOND_REVIEW, facts) =>
             {
+                brief.push_str(&self.placed_review(
+                    ticket,
+                    facts,
+                    SECOND_REVIEW,
+                    JobKind::Review,
+                )?);
                 return self.second_review_step(at, brief, asked);
             }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
@@ -889,6 +892,9 @@ impl Conductor<'_> {
             ReviewKind::Behaviour => JobKind::Behaviour,
             _ => JobKind::Review,
         };
+        if kind != ReviewKind::Merge {
+            brief.push_str(&self.placed_review(ticket, facts, &review_node, job_kind)?);
+        }
         // A review left behind by a pass that died is the review of
         // the commit it started on: on another head it is discarded,
         // so a head adopted since is never merged on an old review.
@@ -991,6 +997,33 @@ impl Conductor<'_> {
             .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
+    }
+
+    /// What the order of the review of `node` says of the placements it is
+    /// owed to: empty when there is none. A job of `kind` that a dead pass
+    /// began before the newest of them read the head without its decision, so
+    /// it is discarded and the review starts afresh (t-1773).
+    fn placed_review(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        node: &str,
+        kind: JobKind,
+    ) -> Result<String, Halt> {
+        let pipeline = self.shape(ticket).pipeline;
+        let owing: Vec<_> = pipeline.owing(node, facts).collect();
+        if owing.is_empty() {
+            return Ok(String::new());
+        }
+        let after = owing.iter().filter_map(|placed| placed.after).max();
+        while let Some(job) = self.store.unfinished_job(ticket.id, kind)?
+            && Some(job.id) <= after
+        {
+            self.jobs.stop(&job.key)?;
+            let log = "discarded: it started before the ticket was placed at its review";
+            self.finish_stopped(job.id, &job.key, log)?;
+        }
+        Ok(placed_review_section(self.store, ticket.id, &owing)?)
     }
 
     /// Main of `ticket`'s repo when the ticket carries the `fixes_main`

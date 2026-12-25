@@ -101,6 +101,9 @@ impl Facts {
     fn clear_reviews(&mut self) {
         self.reviewed.clear();
         self.reviewed_nodes.clear();
+        for placed in &mut self.placed_reviews {
+            placed.read.clear();
+        }
     }
 
     /// Record `node` as the one that raised each of `findings` it has not
@@ -391,6 +394,7 @@ impl Facts {
                         acknowledged: facts.acknowledged,
                         acknowledged_fixes: facts.acknowledged_fixes,
                         fixes: facts.fixes,
+                        placements: facts.placements,
                         reopened: true,
                         ..Facts::default()
                     };
@@ -528,6 +532,13 @@ impl Facts {
                     facts.placed_after = *after_job;
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
+                    facts.placements += 1;
+                    facts.placed_reviews.push(PlacedReview {
+                        node: node.clone(),
+                        decision: decision.clone(),
+                        after: *after_job,
+                        read: Vec::new(),
+                    });
                     facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
@@ -891,6 +902,7 @@ impl Facts {
                     causes,
                     node,
                     commit,
+                    job,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -903,6 +915,12 @@ impl Facts {
                     facts.reviewed.push(*kind);
                     if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
                         facts.reviewed_nodes.push(node.to_string());
+                        // A review begun before a placement does not answer it.
+                        for placed in &mut facts.placed_reviews {
+                            if placed.after.is_none_or(|after| *job > after) {
+                                placed.read.push(node.to_string());
+                            }
+                        }
                     }
                     facts.raise(node, findings);
                     facts.supersede(*kind, node, commit, findings);
