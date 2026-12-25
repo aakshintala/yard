@@ -521,7 +521,7 @@ Role accounts and this check are not built. Until t-1729 and t-1731 land, no rol
 These tools change almost daily and yard pins none of them (`worker.md`, section 9). yard finds out that a version broke a driver in this order:
 
 1. **Every run.** Each job's row records `harness_version`. A driver that meets output it can't read, or that has no result line, fails the run and says so; it never reads it as success.
-2. **On a new version.** When the installed version differs from the last one that passed, yard runs the activation check for that tool. It does this before the next activation on it where it can, and otherwise straight after.
+2. **On a new version.** Before each activation, yard reads the installed version of its tool. A version passes when no required step of the activation check below fails on it. When the installed one differs from the last that passed, yard runs the check, and no activation on that tool starts until that version passes. A check that can't run yet holds the activation; it never runs first and gets checked after.
 3. **Once a day.** The canary plays each driver (`eval.md`, section 12). It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
 
 The **activation check** is one short run per tool on a cheap model:
@@ -536,10 +536,9 @@ The **activation check** is one short run per tool on a cheap model:
 
 A failure alerts the operator and names the tool, the old and new versions, and the step that failed. Then:
 
-- **The reviewer step failed**: the tool counts as having no reviewer, so its roles don't activate unless they have their own account and access rules on.
-- **Another required step failed**: its roles don't activate until the check passes.
+- **A required step failed**, the reviewer's included: its roles don't activate until the check passes. A tool whose reviewer broke is not a tool with no reviewer: a role's own account and access rules don't let it run without the reviewer it had (D-1780-1), Claude Code's auto mode above all.
 - **An optional step failed**: its fallback applies.
-- **The provider was down or out of quota**: that is `unavailable`, not a failure. The last result stands and the check runs again later.
+- **The provider was down or out of quota**: that is `unavailable`, not a failure, and the check runs again later. A version that already has a result keeps it. A new version has none, so its roles stay held until the check has run.
 
 A held role shows its reason like any other hold. The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
