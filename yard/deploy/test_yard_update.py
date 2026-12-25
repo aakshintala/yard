@@ -120,6 +120,23 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(result["running"], OLD)
         self.assertEqual(list((self.root / "builds").iterdir()), [])
 
+    def test_each_host_fetches_its_own_platform_artifact(self):
+        original = self.github.artifacts[0]
+        self.github.artifacts = [dict(original, id=i, name="yard-release-" + platform)
+                                 for i, platform in enumerate(("linux", "linux-arm64", "macos"), 1)]
+        for i, platform in enumerate(("linux", "linux-arm64", "macos"), 1):
+            with self.subTest(platform=platform):
+                root = self.root / platform
+                root.mkdir()
+                (root / "request").mkdir(mode=0o700)
+                (root / "builds").mkdir()
+                (root / "request/request.json").write_text(json.dumps(self.value))
+                with update.opened(os.open(root, os.O_RDONLY | os.O_DIRECTORY)) as fd:
+                    helper = update.Helper(fd, dict(self.settings, platform=platform), uid=os.getuid())
+                    helper.run(lambda repo, token: self.github)
+                self.assertEqual(json.loads((root / "result.json").read_text())["outcome"], "fetched")
+                self.assertEqual(self.github.calls[-1], ("download", i))
+
     def test_verified_artifact_is_staged_and_version_checked(self):
         with mock.patch.object(update.subprocess, "run", wraps=update.subprocess.run) as run:
             result = self.run_helper()
@@ -432,7 +449,8 @@ class ConfigAndNetworkTests(unittest.TestCase):
     MAC = dict(LANE, platform="macos", services=["dev.yard.runner", "dev.yard.worker"])
 
     def config(self, value):
-        host = ("Darwin", "arm64") if value["platform"] == "macos" else ("Linux", "x86_64")
+        host = {"macos": ("Darwin", "arm64"), "linux": ("Linux", "x86_64"),
+                "linux-arm64": ("Linux", "aarch64")}[value["platform"]]
         with mock.patch.object(update.platform, "system", return_value=host[0]), \
              mock.patch.object(update.platform, "machine", return_value=host[1]), \
              mock.patch.object(update, "read_file", return_value=copy.deepcopy(value)) as read:
@@ -441,10 +459,21 @@ class ConfigAndNetworkTests(unittest.TestCase):
             return result
 
     def test_config_of_each_kind_of_host(self):
-        for good in (self.LANE, self.YARDD, self.MAC):
+        for good in (self.LANE, self.YARDD, self.MAC,
+                     dict(self.LANE, platform="linux-arm64"),
+                     dict(self.YARDD, platform="linux-arm64")):
             with self.subTest(good=good):
                 self.assertEqual(self.config(good), dict(good, migrate_minutes=15))
         self.assertEqual(self.config(dict(self.YARDD, migrate_minutes=40))["migrate_minutes"], 40)
+
+    def test_arm_config_refuses_another_hosts_platform(self):
+        for configured in ("linux", "macos"):
+            with self.subTest(configured=configured), \
+                 mock.patch.object(update.platform, "system", return_value="Linux"), \
+                 mock.patch.object(update.platform, "machine", return_value="aarch64"), \
+                 mock.patch.object(update, "read_file", return_value=dict(self.LANE, platform=configured)), \
+                 self.assertRaisesRegex(update.Refused, "'platform'"):
+                update.config(0)
 
     def test_config_refusals_name_the_key(self):
         for key in self.LANE:

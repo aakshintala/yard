@@ -193,11 +193,12 @@ def config(parent):
             "helper config key 'repo' must be owner/name")
     require(type(value["request_uid"]) is int and value["request_uid"] > 0,
             "helper config key 'request_uid' must be a uid other than root's")
-    actual = {("Linux", "x86_64"): "linux", ("Darwin", "arm64"): "macos"}.get(
+    actual = {("Linux", "x86_64"): "linux", ("Linux", "aarch64"): "linux-arm64",
+              ("Darwin", "arm64"): "macos"}.get(
         (platform.system(), platform.machine()))
     require(actual is not None and value["platform"] == actual,
             "helper config key 'platform' is not this host's")
-    require(actual == "linux" or "store" not in value,
+    require(actual in ("linux", "linux-arm64") or "store" not in value,
             "helper config keys 'store' and 'socket' are refused on macOS: yardd's host is Linux")
     for key in ("binaries", "briefs", "store", "socket"):
         if key in value:
@@ -207,7 +208,7 @@ def config(parent):
                     f"helper config key '{key}' must be an absolute path without . or ..")
     names = value["services"]
     pattern = (r"[A-Za-z0-9_][A-Za-z0-9_.@-]*" +
-               (r"\.service" if actual == "linux" else ""))
+               (r"\.service" if actual in ("linux", "linux-arm64") else ""))
     require(isinstance(names, list) and names and
             all(isinstance(name, str) and re.fullmatch(pattern, name) for name in names) and
             len(set(names)) == len(names),
@@ -706,7 +707,7 @@ class Helper:
             return
         value = None
         with opened(self.requests()) as request_dir:
-            if self.settings["platform"] == "linux" and \
+            if self.settings["platform"] in ("linux", "linux-arm64") and \
                     "request.json" not in os.listdir(request_dir):
                 self.start_down()
                 return

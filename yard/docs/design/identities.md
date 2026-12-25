@@ -108,6 +108,12 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |
 | Issue an enrolment code from a signed-in device (section 4; not built) | yes, always with passkey | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||
+| `repo look`, `repo status` (repo-add.md; not built) | | yes | the chief and the repo's role | | | |
+| `repo add`, `try`, `on`, `remove` (repo-add.md; not built) | | yes | the chief. `on` only asks the owner | | | |
+| `repo rules` to read; `--set`, `--withdraw` (repo-policy.md; not built) | puts a proposal in force, by a signed press | yes | the chief and the repo's role. `--set` only asks the owner | | | |
+| `repo checks --add`, `--remove` (repo-policy.md; not built) | | | the repo's role, with a ratified decision | | | |
+| `ticket ask-merge` (repo-policy.md; not built) | | yes | the chief and the repo's role. It approves nothing | | | |
+| Approve a merge in a repo with `merge_approval = "owner"` (repo-policy.md section 4; not built) | yes, by a signed press on the card | | | | | |
 
 Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
 
@@ -659,6 +665,8 @@ Writes come in two tiers. The signed tier is off unless `[console] signed_writes
 |---|---|---|
 | Session | A reply, a note, closing a topic or a question (the latter approves nothing), and an answer to a question whose `keep_list` field is empty. With `signed_writes` off, a reply that is only yes or no can also answer a keep-list question ("A typed yes or no", below) | A live session, and the `Host`, `Origin` and content-type checks of console-api.md |
 | Signed | An answer to a question whose `keep_list` field names an item; `pause` and `resume`; each action button | A live session and a fresh assertion over that action, as below |
+
+The merge card and the card that changes a repo's rules (repo-policy.md; **not built**) are in the signed tier. Only a press answers them: no typed yes, no `yard answer --owner-said` and no `yard decision record --owner-said`. In a repo with `review = "off"` `yardd` posts `yard/review` from the repo's rules, with text that says so; everywhere else it still posts it only from a review worker's record.
 
 - A session write is recorded on the board with the session's credential label and `signed: false`; a signed one with `signed: true`.
 - An owner answer counts as approval of a keep-list item when it is `signed: true`, when it is an answer in session that the owner has confirmed (section 4a), or when it is a console answer to a question with `keep_list` set, made while `signed_writes` is off. A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
