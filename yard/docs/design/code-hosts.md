@@ -29,7 +29,7 @@ One rule decides most of what follows: **the host reports facts, and yard judges
 
 ### The merge
 
-Yard's guarantee has two halves, and neither needs GitHub's words: **only the head yard judged can merge, and yard sends no merge once it has lost its claim.** It does not promise that a merge sent while the claim held also finishes while it holds ("An answer that never comes", below). It takes two things the host must do and three things yard does.
+Yard's guarantee has three parts, and none needs GitHub's words: **only the head yard judged can merge, yard sends no merge once it has lost its claim, and yard adds no work to a branch while a merge it sent may still land.** It does not promise that a merge sent while the claim held also finishes while it holds ("An answer that never comes", below). It takes two things the host must do and four things yard does.
 
 The host must:
 
@@ -41,6 +41,7 @@ Yard:
 1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge. The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not. That limit is a fixed number of seconds the adapter enforces, so yard has stopped waiting before the lease ends. It bounds yard's wait and not the host's work.
 2. Reads the PR, its checks and main again just before the call, and applies the review, red-main and hold rules. None of these involves the host.
 3. Reads the PR back when the answer is lost: merged gives the commit, closed is a person's act, and open means it has not merged when read. The read takes a time bound. An outcome still unknown after 10 minutes parks the ticket, as today.
+4. Moves the PR's head before it starts work on a branch whose merge was sent and never answered (not built; below).
 
 A refused merge answers one of these, in place of today's status codes and matched text:
 
@@ -56,11 +57,27 @@ GitLab and Forgejo both take the expected head with the merge and refuse a diffe
 
 #### An answer that never comes
 
-A host that has received a merge request may still carry it out after yard stopped waiting, and after the claim ran out. No time limit on yard's side can stop that, and the merge operations of the three hosts (section 6) take no deadline and nothing that cancels a sent request. Reading the PR as open does not prove the request is dead. Yard is safe against a late merge, and does not claim to prevent one:
+A host that has received a merge request may still carry it out after yard stopped waiting, and after the claim ran out. No time limit on yard's side can stop that, and the merge operations of the three hosts (section 6) take no deadline and nothing that cancels a sent request. Reading the PR as open does not prove the request is dead.
 
-- It can only merge the head yard judged, under rules that passed while the claim was held. A push to the branch since then makes the host refuse it, so no later work is merged or left behind by it.
-- Every pass reads the PR before any step, so whoever holds the ticket next finds the merge and records it. A second merge request for a merged PR is refused.
-- A hold, a blocker or a red main that appears after the request was sent does not stop it. This is so for any request already on its way.
+So a sent merge with no answer stays **unresolved** until the PR reads merged or closed, or its head is no longer the one the request named. An open PR at that head does not resolve it, and neither does the answer to a later request. Yard records each merge before it sends it (`merge.sent { pr, head }`), so whoever holds the ticket next knows one is out, after a restart too. An adapter never sends a merge again after a send that got no answer: it answers `Unknown`.
+
+The harm is in work begun meanwhile. A new holder reads the PR open and starts a fix, and the old request merges the unchanged head before the fix is pushed. Reading does not stop that, and the head check cannot see work that is not pushed. So while a merge is unresolved, yard starts nothing that can add commits to the branch (a build, a fix, a repair, a merge of main) until it has **moved the head**: it pushes an empty commit to the branch, then reads the PR.
+
+| The read shows | Yard then |
+|---|---|
+| Merged | The old request won. Records the merge and starts nothing |
+| Open at the new head | The old request names a head the PR no longer has, so the host refuses it. The work starts from the new head, and checks and reviews run on it as on any new head |
+| No answer, or still the old head, or the push failed | Starts nothing, and tries again |
+
+Sending the same merge again needs no move, since it adds nothing to the branch.
+
+**Not built**: today yard reads the PR back and goes on (`merge_readback.rs`), on GitHub too. This changes what yard does, so it is not one of the moves in section 7 and needs a ticket of its own.
+
+With that rule, this is all a late merge can do:
+
+- Merge the head yard judged, under rules that passed while the claim was held. No commit pushed since goes with it, and no work has begun that it could leave behind.
+- Land unseen. Every pass reads the PR before any step, so it is found and recorded. A second merge request for a merged PR is refused.
+- Land despite a hold, a blocker or a red main that appeared after the request was sent. This is so for any request already on its way.
 
 The base is not compared by any of the three hosts. Yard reads it before the call, and main's own CI catches what slips through, as today.
 
@@ -629,7 +646,7 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 - OPEN: whether a repo with `no_ci` may be the `[tools]` repo that yard deploys itself from. Picking a commit to deploy needs a finished pipeline on it. Until that is decided, the two together should be refused.
 - OPEN: how a bug in a `no_ci` repo proves its fix. Today a diagnosis names the CI job that would have caught it. The per-repo test policy decides this.
 - UNVERIFIED: that a GitLab status posted by yard (`post_verdict`) shows as a pipeline of its own. If it does, that adapter must leave such pipelines out of `runs`, or yard would wait on itself.
-- UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request. A late merge is harmless only if so (section 1).
+- UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request. A late merge is harmless, and moving the head stops one, only if so (section 1).
 - UNVERIFIED: that GitLab's count of replaced jobs gives a steady attempt number when two retries overlap.
 - UNVERIFIED: that Forgejo raises a job's try number as soon as it takes a rerun, not only when a runner picks the job up, and that a rerun adds and removes no jobs. Its adapter's attempt number needs both.
 
