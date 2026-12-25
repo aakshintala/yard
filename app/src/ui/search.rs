@@ -1326,6 +1326,9 @@ mod tests {
         assert_eq!(searches(&fake), ["q=box"]);
         assert_eq!(ids(&mut rt), ["30", "50", "t-56"]);
         compare(&mut rt, "search-390");
+        rt.set_system_dark(true);
+        rt.frame(1.0 / 60.0);
+        compare(&mut rt, "search-390-dark");
     }
 
     #[test]
