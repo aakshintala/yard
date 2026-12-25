@@ -241,7 +241,7 @@ impl Dispatcher {
                 Step::PlanVerify => JobKind::PlanVerify,
                 _ => return None,
             };
-            let tier = facts.tier(ticket.tier);
+            let tier = facts.job_tier(ticket.tier, kind);
             let list = self.config.models.of(kind)?.get(tier);
             // By the list and the marks alone: the entries left and the reasons
             // quota gives for the rest.

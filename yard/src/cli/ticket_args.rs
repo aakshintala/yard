@@ -78,8 +78,8 @@ pub enum TicketCommand {
     /// again at diagnose.
     Reopen(TicketReopenArgs),
 
-    /// Set a ticket's review tier. The conductor may raise it to deep later,
-    /// when the diff touches a deep path; a tier here never lowers that.
+    /// Set the tier for build, fix and review models. A conductor raise for a
+    /// deep path changes reviews only and never lowers the tier a role set.
     Tier(TicketTierArgs),
 
     /// Change an open ticket's title or body. Any role or admin may, whoever
