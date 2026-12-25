@@ -193,7 +193,7 @@ A repo may name one workflow whose runs hold its merges: while the newest nightl
 
 `jobs` is how a repo leaves out a run that did none of the work the hold is about. A rehearsal that skips the preflight job does not count. A scheduled run that found main unchanged and skipped every later job does not count either, though it ended green: a run that did not do the work again cannot end the pause.
 
-Only a run whose branch is the repo's default branch counts. Config load fails on a `release_hold` with no `workflow`, an empty `events`, or an empty name in `jobs`, with a message naming the key. A repo with no `release_hold` makes neither read below.
+Only a run whose branch is the repo's default branch counts. Config load fails on a `release_hold` with no `workflow`, an empty `events`, or an empty name in `jobs`, with a message naming the key. A repo with no `release_hold` holds nothing, and one that also has no `alert_workflows` (the next subsection) makes neither read below.
 
 #### The rule
 
@@ -222,7 +222,7 @@ When both causes are on, both must clear before an unmarked ticket merges.
 
 - For each repo with the setting, `yardd` lists the workflow's runs on the default branch every 5 minutes, and reads a run's jobs once, when the run completes or gains an attempt. It reads no logs.
 - The state is rebuilt from GitHub and kept in memory. After `yardd` starts, a repo with the setting merges nothing but a marked ticket until the first read succeeds.
-- A read that fails changes nothing: the last state read stands, and the failure is the `github` condition's, as for any read. A read that answers closes `github` and `github:<repo>`, whoever opened them, as a pass past an outage does; what is open is read from the store, so a restart of `yardd` between the failure and the answer does not leave them open (t-904). The idle-holder sweep also releases a ticket's hold on `github` or `github:<repo>` once its open wait is not on GitHub, so the last such ticket's pass ending another way closes them (t-904). A read of main that answers closes any of the two that no ticket holds, for a repo with no `release_hold` (one with it has its release read keep them; `github` stays while any repo has one) (t-904).
+- A read that fails changes nothing: the last state read stands, and the failure is the `github` condition's, as for any read. A read that answers closes `github` and `github:<repo>`, whoever opened them, as a pass past an outage does; what is open is read from the store, so a restart of `yardd` between the failure and the answer does not leave them open (t-904). The idle-holder sweep also releases a ticket's hold on `github` or `github:<repo>` once its open wait is not on GitHub, so the last such ticket's pass ending another way closes them (t-904). A read of main that answers closes any of the two that no ticket holds, for a repo whose workflow runs are not read, one with neither `release_hold` nor `alert_workflows` (one with either has its run read keep them; `github` stays while any repo has one) (t-904).
 - Among the runs listed, `yardd` goes back from the newest until one counts, and at most 20 runs. When none of the 20 counts, nothing is held.
 
 #### What a role and the owner see
@@ -231,6 +231,37 @@ When both causes are on, both must clear before an unmarked ticket merges.
 - The condition alerts the repo's role (`[alerts] release`) as `main:<repo>` does (parks.md): at once when the hold starts, with the run, linked, and the names of its failed jobs. Its headline is "The nightly release is red on <repo>, so merges are held". It closes itself with "A release run passed on <repo>. Merges go on."
 - `yard status` prints, under the repo, `release: red since <time>, run <id>, <n> merges held`. `GET /api/system` `mains[].note` reads "The release run is red, so merges are held", or names both causes when main is red too.
 - A merge made under the mark during this hold appends `main.hold_passed` with `cause: "release"`, which Activity shows as above with "while the release run is red".
+
+### A failed listed workflow starts the repo's role
+
+A repo may name workflows whose failed runs matter, such as its nightlies. When one fails, `yardd` starts a session for the repo's role at once, naming the run and the jobs that failed. It holds no merge; a workflow whose failures should hold merges is `release_hold`'s. The owner, 2026-12-24: "Failed nightlies should spin up a session instantly, not wait 12 hours." (t-1721, D-1721-1)
+
+#### The setting
+
+One `[[repos."<owner>/<name>".alert_workflows]]` table for each workflow:
+
+| Key | Meaning |
+|---|---|
+| `workflow` | The workflow's file name, such as `mutants-scheduled.yml`. Required |
+| `events` | The run events that may count. Default `["schedule", "workflow_dispatch"]`, as for `release_hold` |
+| `jobs` | Job names, matched as `release_hold`'s are. They are asked of a green run only: one that lacks or skipped a named job closes nothing. A failed run always alerts, whatever it skipped, since an early failure skips the later jobs. Default empty |
+
+Config load fails on a table with a blank `workflow` or one holding `:`, an empty `events`, an empty name in `events` or `jobs`, a workflow listed twice, or the workflow `release_hold` names, with a message naming the keys.
+
+#### The rule
+
+- The runs are read, and the one that decides picked, as for `release_hold` above: the default branch, the newest created of the completed runs that count, at its newest attempt, at most 20 back, every 5 minutes. A failed read is the `github` condition's and changes nothing.
+- When that run is red (`failure`, `timed_out` or `startup_failure`), that run and attempt alerts once. What has alerted is kept in the store, so a restart repeats nothing. A failed rerun or a newer failed run alerts again.
+- The first read is no different: of several old failures only the deciding run alerts, and a green deciding run alerts nothing.
+- While the newest run is being run again it is in progress, so the run before it decides, and alerts if it is red and never has.
+- A green deciding run closes every open alert of that workflow for a run created no later than it, with "A later run of <workflow> passed on <repo>."
+- A workflow taken off the list has its open alerts closed at the next read, since nothing would read the run that closes them.
+
+#### The alert
+
+- Each run and attempt is its own condition, `workflow:<repo>:<workflow>:<run>.<attempt>`, with no holders. Its headline is "<workflow> failed on <repo>", with the run, linked, and the names of its failed jobs.
+- It goes to the role `[alerts] workflow_failed` names, a name or a list; unset, the repo's role (console-api.md, Alerts a role acts on).
+- It is not batched into an alert sweep (roles.md, Alert sweeps): it queues its own activation as it is written. The `release:<repo>` alert does the same.
 
 ### Waits at merge
 

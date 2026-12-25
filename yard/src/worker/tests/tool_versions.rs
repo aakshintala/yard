@@ -818,6 +818,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: crate::types::Tier::Normal,
         repair: None,
@@ -831,6 +832,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
     assert!(

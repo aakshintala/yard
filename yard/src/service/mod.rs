@@ -58,12 +58,13 @@ use gate::{BuildSlots, Starts};
 
 pub use daemon::{ServiceError, bind, main, pipeline_parks, started};
 use daemon::{check_install, load_keys};
-pub(crate) use daemon::{restart_text, restart_workers, workers_up};
+pub(crate) use daemon::{named_thread, restart_text, restart_workers, workers_up};
 use live_lanes::live_ports;
 pub use live_lanes::{LiveLanes, branch_heads, lane_token_from, ticket_host};
 use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
+mod stop_placed;
 
 pub use crate::store::LOST_ON_REGISTER;
 pub use pass::{
@@ -107,6 +108,8 @@ pub struct Shared {
     pub waits: AtomicUsize,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
+    /// What the console answers at once, counted.
+    places: console::places::Places,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub tokens: TokenCache,
@@ -432,6 +435,7 @@ impl Shared {
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
             heavy: console::heavy::Reads::default(),
+            places: console::places::Places::default(),
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),

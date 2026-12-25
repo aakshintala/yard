@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::*;
@@ -1320,7 +1321,7 @@ fn a_write_needs_the_consoles_own_origin() {
 
 #[test]
 fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
-    let world = world("slow", Duration::from_millis(300));
+    let world = world("slow", Duration::from_secs(1));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slow: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| {
@@ -1329,7 +1330,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
             std::thread::spawn(move || {
                 // One byte of a head that never ends, every thirtieth of a
                 // timeout: a per-read timeout fires only if this thread
-                // stalls for the whole 300 ms.
+                // stalls for the whole second.
                 while !stop.load(Ordering::SeqCst) && stream.write_all(b"x").is_ok() {
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -1373,7 +1374,10 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
     for thread in slow {
         thread.join().unwrap();
     }
-    assert!(answered, "16 slow clients held every slot past 10 s");
+    assert!(
+        answered,
+        "{MAX_CONNECTIONS} slow clients held every slot past 10 s"
+    );
 }
 
 mod activity;
@@ -1400,6 +1404,7 @@ mod passkey;
 mod pause;
 mod phases;
 mod pictures;
+mod places;
 mod post_edits;
 mod push;
 mod readers;

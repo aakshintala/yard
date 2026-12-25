@@ -61,6 +61,11 @@ impl Lanes for LiveLanes {
         // first; the plain open only refuses a store with a migration pending.
         let store = Store::open(&self.config.get().database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
+        // With its repo gone the ticket is only closing (t-1776): each job
+        // is stopped where it was placed, not on the ticket's host.
+        if !self.config.get().repos.contains_key(&repo) {
+            return self.stop_where_placed(&store, &repo, ticket, keys, shared);
+        }
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
         let jobs = self.jobs(
             host,
@@ -691,6 +696,7 @@ impl LiveLanes {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier,
             repair: None,
@@ -708,6 +714,7 @@ impl LiveLanes {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         jobs.pick(&spec)
     }
@@ -873,7 +880,11 @@ impl LiveLanes {
     /// The review worker's runner for `repo`'s review, behaviour and verify
     /// jobs (identities.md ticket 6). A [`ReviewRouter`] uses it from
     /// `yard review trust-on` on, and not before.
-    fn review_jobs(&self, config: &Config, repo: &str) -> Result<RemoteJobRunner, StoreError> {
+    pub(super) fn review_jobs(
+        &self,
+        config: &Config,
+        repo: &str,
+    ) -> Result<RemoteJobRunner, StoreError> {
         Ok(RemoteJobRunner {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
@@ -905,7 +916,11 @@ impl LiveLanes {
 
     /// `host`'s job runner: its worker's when it has a `worker_token`,
     /// otherwise `live`, in this process.
-    fn jobs(&self, host: &str, live: LiveJobRunner) -> Result<Box<dyn JobRunner>, PortError> {
+    pub(super) fn jobs(
+        &self,
+        host: &str,
+        live: LiveJobRunner,
+    ) -> Result<Box<dyn JobRunner>, PortError> {
         known(&self.config.get(), host)?;
         let host = &host.to_string();
         Ok(match self.config.get().remote(host) {

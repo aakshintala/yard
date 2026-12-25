@@ -1,7 +1,8 @@
 //! One CI failure on many tickets (pipeline.md, "One failure on many
 //! tickets"): the same test failing on two or more of a repo's tickets
 //! within the repo's `failure_group_hours` raises one alert to the repo's
-//! role, once per test per window.
+//! role, once per test per window. A failure known only by its job's name is
+//! in no group: the name shows no shared cause (t-1720).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,12 +22,20 @@ use crate::types::{TicketId, Timestamp};
 /// event.
 pub const FAILURE_GROUPED: &str = "ci.failure_grouped";
 
-/// `{commit, tests}`: on a ticket whose pipeline has no `fix_ci` job, the
+/// `{commit, tests, jobs}`: on a ticket whose pipeline has no `fix_ci` job, the
 /// tests (or `job:<workflow>/<job>` names) of a CI failure that stood after
 /// the rerun and that main's own red does not forgive, where a `fix_ci`
 /// pipeline writes `wait_ci.failed`. The failure groups count it as that
-/// event's `new` and `tests`; the conductor reads it as no event.
+/// event's `new` and `tests`; the conductor reads it as no event. `jobs`, as
+/// `wait_ci.failed` has it, lists the entries of `tests` that name a job and
+/// no test.
 pub const CI_TESTS_FAILED: &str = "ci.tests_failed";
+
+/// The events the failure groups read, as the partial index
+/// `events_failures` names them: a read that says this uses it, and costs
+/// what those events are, not every event of the window (t-1748).
+const FAILURE_EVENTS: &str = "e.name IN ('flake.seen', 'wait_ci.failed', 'ci.tests_failed', \
+                              'ci.failure_grouped')";
 
 /// The fewest tickets a test must fail on to group.
 const GROUP_TICKETS: usize = 2;
@@ -39,11 +48,15 @@ impl Store {
         ticket: TicketId,
         commit: &str,
         tests: &[String],
+        jobs: &[String],
     ) -> Result<(), StoreError> {
         if tests.is_empty() {
             return Ok(());
         }
-        let payload = json!({ "commit": commit, "tests": tests });
+        let mut payload = json!({ "commit": commit, "tests": tests });
+        if !jobs.is_empty() {
+            payload["jobs"] = json!(jobs);
+        }
         self.append_event(ticket, CI_TESTS_FAILED, &payload)?;
         Ok(())
     }
@@ -53,21 +66,27 @@ impl Store {
     /// that time. A failure is a `flake.seen` (a pass on rerun included) or
     /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
     /// `tests`, on a pipeline with no `fix_ci` job), so one main's own red
-    /// forgave does not count; a failed job whose log named no test is its
-    /// `job:<workflow>/<job>` name; a stale quarantine entry is none.
+    /// forgave does not count. A failure that names only its job or check (a
+    /// name [`crate::conductor::names_no_test`] tells, or an entry its event
+    /// lists in `jobs`) and a stale quarantine entry are none. A repo's `failed_test_pattern` can name the cause a job with no
+    /// tests prints, which then groups as a test does.
     /// Returns the posts written.
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
         let mut posts = Vec::new();
+        // Read once, so a test already told of costs neither a read nor the
+        // write lock on each tick.
+        let told = self.grouped_tests(repo, since)?;
         for (test, tickets) in self.failed_tests(repo, since)? {
             let Some(&newest) = tickets.iter().next_back() else {
                 continue;
             };
-            if tickets.len() < GROUP_TICKETS {
+            if tickets.len() < GROUP_TICKETS || told.contains(&test) {
                 continue;
             }
             let post = self.atomically(|| {
-                if self.grouped_since(repo, &test, since)? {
+                // Again under the write lock: another may have told meanwhile.
+                if self.grouped_tests(repo, since)?.contains(&test) {
                     return Ok(None);
                 }
                 self.alert_group(repo, &test, &tickets, newest, window_ms)
@@ -85,22 +104,26 @@ impl Store {
         repo: &str,
         since: Timestamp,
     ) -> Result<BTreeMap<String, BTreeSet<TicketId>>, StoreError> {
-        let mut statement = self.conn.prepare(
+        let from = "FROM events e INDEXED BY events_failures
+                    CROSS JOIN tickets t ON t.id = e.ticket_id";
+        let mut statement = self.conn.prepare(&format!(
             "SELECT json_extract(e.payload, '$.test'), e.ticket_id
-             FROM events e JOIN tickets t ON t.id = e.ticket_id
-             WHERE e.name = 'flake.seen' AND e.at >= ?1 AND t.repo = ?2
+             {from}
+             WHERE {FAILURE_EVENTS} AND e.name = 'flake.seen'
+               AND e.at >= ?1 AND t.repo = ?2
              UNION ALL
              SELECT n.value, e.ticket_id
-             FROM events e JOIN tickets t ON t.id = e.ticket_id,
-                  json_each(e.payload, '$.new') n
-             WHERE e.name = 'wait_ci.failed' AND e.at >= ?1 AND t.repo = ?2
+             {from} CROSS JOIN json_each(e.payload, '$.new') n
+             WHERE {FAILURE_EVENTS} AND e.name = 'wait_ci.failed'
+               AND e.at >= ?1 AND t.repo = ?2
+               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))
              UNION ALL
              SELECT n.value, e.ticket_id
-             FROM events e JOIN tickets t ON t.id = e.ticket_id,
-                  json_each(e.payload, '$.tests') n
-             WHERE e.name IN ('wait_ci.failed', 'ci.tests_failed')
-               AND e.at >= ?1 AND t.repo = ?2",
-        )?;
+             {from} CROSS JOIN json_each(e.payload, '$.tests') n
+             WHERE {FAILURE_EVENTS} AND e.name IN ('wait_ci.failed', 'ci.tests_failed')
+               AND e.at >= ?1 AND t.repo = ?2
+               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))"
+        ))?;
         let rows = statement
             .query_map(params![since.0, repo], |row| {
                 Ok((row.get::<_, Option<String>>(0)?, TicketId(row.get(1)?)))
@@ -108,6 +131,9 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut tests: BTreeMap<String, BTreeSet<TicketId>> = BTreeMap::new();
         for (test, ticket) in rows {
+            // A job's name alone shows no shared cause: a job that checks each
+            // branch's own diff fails for each branch's own reason (t-1720).
+            let test = test.filter(|test| !crate::conductor::names_no_test(test));
             // The verdict spells a test in full and marks a `fixes_main`
             // target; both are the one test a sighting names.
             // A stale quarantine entry is the branch's own file, never a test
@@ -121,20 +147,22 @@ impl Store {
         Ok(tests)
     }
 
-    /// Whether `test` of `repo` had its group's alert since `since`.
-    fn grouped_since(&self, repo: &str, test: &str, since: Timestamp) -> Result<bool, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
-                 WHERE e.name = ?1 AND e.at >= ?2 AND t.repo = ?3
-                   AND json_extract(e.payload, '$.test') = ?4
-                 LIMIT 1",
-                params![FAILURE_GROUPED, since.0, repo, test],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+    /// The tests of `repo` whose group had its alert since `since`.
+    fn grouped_tests(&self, repo: &str, since: Timestamp) -> Result<BTreeSet<String>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT json_extract(e.payload, '$.test')
+             FROM events e INDEXED BY events_failures
+             CROSS JOIN tickets t ON t.id = e.ticket_id
+             WHERE {FAILURE_EVENTS} AND e.name = ?1 AND e.at >= ?2 AND t.repo = ?3"
+        ))?;
+        let rows = statement.query_map(params![FAILURE_GROUPED, since.0, repo], |row| {
+            row.get::<_, Option<String>>(0)
+        })?;
+        Ok(rows
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect())
     }
 
     /// Inside the caller's transaction: post the group's alert to `repo`'s
@@ -356,15 +384,15 @@ mod tests {
         other.repo = "example/other".to_string();
         let b = store.new_ticket(&other).unwrap().id;
         let c = ticket(&store, "c", &[]).id;
-        seen(&store, a, "job:ci/test");
-        seen(&store, b, "job:ci/test");
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
         // A failure main's red forgave is in `checks` only, not `new`.
         failed(&store, c, &[]);
         assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
-        seen(&store, c, "job:ci/test");
+        seen(&store, c, "t::flaky");
         let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
         assert_eq!(posts.len(), 1);
-        assert!(posts[0].body.contains("\nTest: job:ci/test\n"));
+        assert!(posts[0].body.contains("\nTest: t::flaky\n"));
         assert!(
             store
                 .group_failures("example/other", 24 * HOUR_MS)
@@ -439,6 +467,102 @@ mod tests {
         let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
         assert_eq!(posts.len(), 1, "{posts:?}");
         assert!(posts[0].body.contains("\nTest: same_test\n"));
+    }
+
+    /// A job that checks each branch's own diff fails under one name for
+    /// unrelated causes: the name alone is no shared failure (t-1720).
+    #[test]
+    fn one_job_name_with_no_known_cause_is_no_shared_failure() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let job = "job:Mutants (shard 2, base 39e2e7ea)";
+        failed_with(&store, a, &[], &[job]);
+        failed_with(&store, b, &[], &[job]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+    }
+
+    /// The same holds for a sighting of a job or a whole check, and for the
+    /// entries a failure lists in `jobs` (t-1720).
+    #[test]
+    fn no_spelling_of_a_failure_without_a_test_groups() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let jobs = [
+            "ci/mutants ended failure",
+            "ci/test: no junit.xml in the artifact",
+        ]
+        .map(String::from);
+        for id in [a, b] {
+            seen(&store, id, "job:ci/lint");
+            seen(&store, id, "check:example/widgets");
+            // A pipeline with a `fix_ci` job, and one without.
+            let payload = json!({"commit": "c1", "checks": ["test"], "new": jobs, "jobs": jobs});
+            store.append_event(id, "wait_ci.failed", &payload).unwrap();
+            store.note_failed_tests(id, "c2", &jobs, &jobs).unwrap();
+        }
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+    }
+
+    /// A test whose name reads like a job entry is still a test: only `jobs`
+    /// says which entries name a job (t-1720).
+    #[test]
+    fn a_test_named_like_a_job_entry_still_groups() {
+        for test in [
+            "ci/test: suite request ended failure",
+            "ci/test: yard a/b uploaded no report",
+            "ci/test: binary search has no result",
+            "job::tests::claims",
+            "check::tests::passes",
+        ] {
+            let (store, _clock) = store();
+            let a = ticket(&store, "a", &[]).id;
+            let b = ticket(&store, "b", &[]).id;
+            failed(&store, a, &[test]);
+            failed(&store, b, &[test]);
+            let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+            assert_eq!(posts.len(), 1, "{test}: {posts:?}");
+        }
+    }
+
+    /// A cause the repo's `failed_test_pattern` reads from a job's log
+    /// groups when two tickets share it, and not when each has its own
+    /// (t-1720).
+    #[test]
+    fn a_cause_the_repos_pattern_names_groups_only_when_it_is_the_same() {
+        use crate::ports::github::{FailedTestPattern, log_failed_tests};
+        let pattern = FailedTestPattern::new(r"^MISSED (\S+): ").unwrap();
+        let cause = |at: &str| {
+            let log = format!("2026-12-24T10:00:00.0000000Z MISSED {at}: replace f with ()");
+            log_failed_tests(Some(&pattern), &log)
+        };
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let c = ticket(&store, "c", &[]).id;
+        store
+            .note_failed_tests(a, "c1", &cause("src/lua.rs:1112:9"), &[])
+            .unwrap();
+        store
+            .note_failed_tests(b, "c2", &cause("src/delete.rs:325:47"), &[])
+            .unwrap();
+        assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
+
+        store
+            .note_failed_tests(c, "c3", &cause("src/lua.rs:1112:9"), &[])
+            .unwrap();
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(
+            posts[0].body.contains(&format!(
+                "\nTest: src/lua.rs:1112:9\nTickets of {REPO}: {a}, {c}\n"
+            )),
+            "{}",
+            posts[0].body
+        );
     }
 
     /// An open fix for red main covers only the tests its filing names, and
@@ -574,5 +698,44 @@ mod tests {
         sighted(&store, c, "t::flaky", None);
         let body = covered(&store);
         assert!(body.ends_with("No open ticket covers it."), "{body}");
+    }
+
+    /// The dispatcher groups on every tick, so what a repo's repeat
+    /// failures cost must not be one read of the window's events each
+    /// (t-1748).
+    #[test]
+    fn grouping_reads_the_window_no_more_often_for_more_failing_tests() {
+        let (mut store, clock) = store();
+        let work = crate::store::testing::count_work(&mut store);
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        // The window's other events, older than the failures.
+        store
+            .atomically(|| {
+                for n in 0..2_000 {
+                    store.append_event(a, "other", &json!({ "n": n }))?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        // The SQL steps, in thousands, of a tick with nothing new to say.
+        let quiet_tick = |tests: std::ops::Range<usize>| {
+            for n in tests {
+                seen(&store, a, &format!("t::flaky_{n}"));
+                seen(&store, b, &format!("t::flaky_{n}"));
+            }
+            store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+            let before = work.taken().1;
+            assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
+            work.taken().1 - before
+        };
+        let one = quiet_tick(0..1);
+        let twenty = quiet_tick(1..20);
+        assert!(
+            // The unit is a thousand steps, and one test's tick costs less.
+            twenty < 3 * one.max(1),
+            "{one}k steps with one failing test, {twenty}k with twenty"
+        );
     }
 }

@@ -77,6 +77,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     thread::menu::window(width);
+    tables::window(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
@@ -303,6 +304,7 @@ fn wide(
         card: Some(st.cards[1].clone()),
         ..device.clone()
     };
+    let on_system = matches!(place, Some(Screen::System(_)));
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
         (Some(s @ Screen::Tickets(_)), Some(i)) => {
@@ -321,13 +323,33 @@ fn wide(
             };
             draw(s, k, i > 0, &own)
         }
+        (Some(s @ Screen::System(_)), Some(i))
+            if side_card > 0.0 && matches!(side, Some(Screen::Report(_))) =>
+        {
+            // Beside an open report, System fits its cards and chart labels to what is left.
+            // `system_page::content` takes the window's width, so give it one that leaves that.
+            let window = drawn_width + split::LEFT;
+            let own = Device {
+                pane: [
+                    if window >= super::WIDE {
+                        window
+                    } else {
+                        drawn_width
+                    },
+                    device.pane[1],
+                ],
+                ..main_device
+            };
+            draw(s, k, i > 0, &own)
+        }
         (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
         _ => needs::view_home(home, k, &main_device),
     };
     // System, and Settings with the screens it opens, fill the main column; an open thread is
-    // kept but not drawn while they show (console-api.md, System and Moving about).
-    let system = matches!(place, Some(Screen::System(_)))
-        || above.iter().any(|s| matches!(s, Screen::Settings(_)));
+    // kept but not drawn while they show (console-api.md, System and Moving about). A standing
+    // report opened from System's Reports tab does show.
+    let settings = above.iter().any(|s| matches!(s, Screen::Settings(_)));
+    let system = settings || (on_system && !matches!(side, Some(Screen::Report(_))));
     let to = match (rail, place) {
         (Some(Screen::Thread(t)), _) if !system => Some(attach::Target::Reply(t.id)),
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),
@@ -366,24 +388,7 @@ fn wide(
             };
             draw(t, k, false, &own)
         } else {
-            // A report's chart fits its labels to the width it gets, not the window's: the
-            // rail's, or the main column's when it covers it. A thread reads the window's pane.
-            if matches!(t, Screen::Report(_)) {
-                let own = Device {
-                    pane: [
-                        if side_card > 0.0 {
-                            side_inner
-                        } else {
-                            drawn_width
-                        },
-                        device.pane[1],
-                    ],
-                    ..side_device
-                };
-                draw(t, k, true, &own)
-            } else {
-                draw(t, k, true, &side_device)
-            }
+            draw(t, k, true, &side_device)
         };
         let drawn = el()
             .key(if is_card { "card" } else { "rail" })

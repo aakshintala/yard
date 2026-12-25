@@ -304,6 +304,7 @@ impl Setup {
             revision: 1,
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,
@@ -316,6 +317,7 @@ impl Setup {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         }
     }
 

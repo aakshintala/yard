@@ -85,9 +85,11 @@ pub(super) struct Places {
     homing: Option<u64>,
     /// A thread opened again for the place gone back to, by its uid, and where its posts were
     /// scrolled.
-    scroll: Option<(u64, f32)>,
+    scroll: Option<(u64, Option<f32>)>,
     /// The thread or shelf an image was opened over on a wide window, by its id on the stack.
     under: Option<Under>,
+    /// The channel's list an image or a text file was opened over on a wide window, when scrolled up.
+    list: Option<channel::Covered>,
 }
 
 /// Where the pane under a full-size image was scrolled. The image takes the whole window, so on
@@ -240,9 +242,9 @@ pub(super) fn carried(st: &State) -> Option<u64> {
 
 /// After a screen opened as place `to`: it is the place here, and on a wide window with no
 /// thread beside it, the thread it had open when left opens beside it again, unless a press on a
-/// notification opened it on a confirm card.
+/// notification opened it on a confirm card. That thread, or one carried here, reads at once.
 pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
-    st.places.carry = None;
+    let carried = st.places.carry.take().is_some();
     let Some(to) = to else {
         return;
     };
@@ -260,31 +262,34 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
     if open_thread(st).is_some() {
         // A thread carried here, or kept on choosing the place again, is now its thread.
         drop(st.places.kept.remove(&key));
+        if carried {
+            thread::reread(st);
+        }
         return;
     }
     // A notification asked for a card here: the thread stays kept until the place is next chosen.
     if !wide(st) || (key == Spot::Needs.key() && answers::wanted(st)) {
         return;
     }
-    let Some(screen) = st.places.kept.remove(&key) else {
+    let Some(mut screen) = st.places.kept.remove(&key) else {
         return;
     };
-    if let Screen::Thread(t) = &screen {
-        st.places.scroll = thread::keep::rewind(t).map(|y| (t.uid(), y));
+    if let Screen::Thread(t) = &mut screen {
+        thread::keep::to_newest(t);
+        st.places.scroll = Some((t.uid(), thread::keep::rewind(t)));
     }
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
     drop(st.nav.push_at(id, st.clock));
     st.nav.settle();
-    // A read that ended while it was kept found no screen: read again.
-    if let Screen::Thread(t) = st.top_mut()
-        && t.reading
-    {
-        t.reading = false;
-        let tid = t.id;
-        thread::refresh(st, tid);
-    }
+    thread::reread(st);
+}
+
+/// Whether thread `uid` is still to be scrolled to where it was left. Until then its posts are
+/// drawn at the offset of the thread they replace, which says nothing of what the owner read.
+pub(super) fn restoring(st: &State, uid: u64) -> bool {
+    st.places.scroll.is_some_and(|(u, _)| u == uid)
 }
 
 /// Takes the open thread off the stack, keeping it for the place, while a page opens over the
@@ -385,6 +390,7 @@ pub(super) fn cover(st: &mut State) {
         Screen::Shelf(s) => s.scroll.get(),
         _ => None,
     };
+    st.places.list = wide(st).then(|| channel::covered(st)).flatten();
     let id = *st.nav.top();
     st.places.under = y.map(|y| Under {
         id,
@@ -403,16 +409,21 @@ fn uncover(st: &mut State, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    // Held until the list is laid out again and reports where it is.
+    let mut changed = false;
+    if let Some(list) = st.places.list.take() {
+        (st.places.list, changed) = channel::uncovered(st, list, tx);
+    }
     let Some(under) = st.places.under.take() else {
-        return false;
+        return changed;
     };
     if *st.nav.top() != under.id {
-        return false;
+        return changed;
     }
     match st.top() {
         Screen::Thread(t) => {
             let _ = thread::keep::rewind(t);
-            st.places.scroll = Some((t.uid(), under.y));
+            st.places.scroll = Some((t.uid(), Some(under.y)));
         }
         Screen::Shelf(s) if !under.closed => {
             // Forgotten, so the next place reported is of the shelf laid out again.
@@ -427,9 +438,9 @@ fn uncover(st: &mut State, tx: &mut Tx) -> bool {
         }
         Screen::Shelf(_) => {
             st.places.under = Some(under);
-            return false;
+            return changed;
         }
-        _ => return false,
+        _ => return changed,
     }
     true
 }

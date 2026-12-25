@@ -139,7 +139,7 @@ pub fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
             )
         }
         Read::Ready(shown) if matches!(f.kind.as_str(), "markdown" | "json") => {
-            let drawn = super::theme::select_tree(links::drawn(shown).build(k), k);
+            let drawn = super::theme::select_tree(super::tables::build(links::drawn(shown), shown, k), k);
             page.scroll(ScrollSpec::default()).child(
                 col()
                     .key("file-text")

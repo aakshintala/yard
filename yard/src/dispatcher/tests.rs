@@ -10,6 +10,7 @@ mod cpu;
 mod deploy;
 mod error_counts;
 mod fix_first;
+mod gone_close;
 mod hand_ci;
 mod harness_waits;
 mod host_fit;
@@ -25,6 +26,7 @@ mod mark_refusals;
 mod open_prs;
 mod output_retention;
 mod outside_main;
+mod own_samples;
 mod panics;
 mod quarantine_read;
 mod quota;
@@ -708,7 +710,7 @@ fn a_pass_lock_refusal_keeps_another_pass_in_flight_merge_fence() {
         lease,
     };
     // Another pass's merge call is under way: a hold is refused.
-    assert_eq!(store.begin_merge(held).unwrap(), None);
+    assert_eq!(store.begin_merge(held, 0).unwrap(), None);
     let refused = || {
         matches!(
             store.set_merge_hold(id, true, "flywheel", Some("wait")),
@@ -895,4 +897,35 @@ fn quota_posts(store: &Store) -> Vec<crate::store::Post> {
         .into_iter()
         .filter(|post| post.body.starts_with("Wait quota:"))
         .collect()
+}
+
+#[test]
+fn a_requested_close_of_a_placed_ticket_whose_repo_left_the_config_closes_it() {
+    let (mut config, _dir) = config("close-gone-repo");
+    let host = config.service.host.clone();
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "a", &[]).id;
+    store
+        .append_event(id, PLACED, &json!({ "host": host }))
+        .unwrap();
+    let close = json!({"reason": "abandon", "by": "owner"});
+    let done = store
+        .close_or_request(id, None, "close.requested", &close, || Ok(()))
+        .unwrap();
+    assert!(matches!(done, crate::store::CloseDone::Requested(_)));
+    config.repos.clear();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+
+    for _ in 0..3 {
+        dispatcher.tick().unwrap();
+        dispatcher.settle();
+    }
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Closed
+    );
 }

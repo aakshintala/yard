@@ -30,7 +30,22 @@ const UNNAMED_LIMIT: u32 = 3;
 /// those is `timeout` when killed at its timeout, else `check`; those two
 /// name nothing, so they never make a repeat.
 pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
-    let mut failures = suspects(output);
+    let mut failures = named_in(log, suspects(output));
+    if failures.is_empty() {
+        let timed_out = matches!(output,
+            JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
+        failures.push(if timed_out { "timeout" } else { UNNAMED_CHECK }.to_string());
+    }
+    failures
+}
+
+/// What a check's log alone names as failed, as [`check_failures`] names it.
+pub fn log_failures(log: &str) -> Vec<String> {
+    named_in(log, Vec::new())
+}
+
+/// `failures` and what `log` names besides.
+fn named_in(log: &str, mut failures: Vec<String>) -> Vec<String> {
     for scan in failed_scans(log) {
         if !failures.contains(&scan) {
             failures.push(scan);
@@ -50,11 +65,6 @@ pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
                 failures.push(failure);
             }
         }
-    }
-    if failures.is_empty() {
-        let timed_out = matches!(output,
-            JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
-        failures.push(if timed_out { "timeout" } else { UNNAMED_CHECK }.to_string());
     }
     failures
 }

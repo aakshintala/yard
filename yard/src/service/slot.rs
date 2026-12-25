@@ -3073,6 +3073,7 @@ mod tests {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: crate::types::Tier::Normal,
             repair: None,
@@ -3085,6 +3086,7 @@ mod tests {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let started = crate::ports::job_runner::JobRunner::start(&gate, "check-1", &spec);
         restore(&config, &store, &shared, &host);

@@ -857,6 +857,22 @@ fn a_ticket_placed_at_merge_with_an_open_finding_does_not_merge() {
     assert_eq!(walked(Pipeline::default_pipeline(), &clean), Step::Merge);
 }
 
+/// t-1773: a role sends a reviewed ticket back to its code review: the
+/// review runs again on the head before any merge.
+#[test]
+fn a_ticket_placed_at_a_review_it_passed_runs_the_review_again() {
+    let mut events = up_to_review(&[]);
+    let pipeline = Pipeline::default_pipeline();
+    assert_eq!(walked(pipeline, &events), Step::Merge);
+    events.push(Event::TicketPlaced {
+        after_job: None,
+        node: "code_review".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    assert_eq!(walked(pipeline, &events), Step::Review);
+}
+
 /// A ticket whose last node done is gone from its pipeline parks
 /// `pipeline_changed`, naming it; a placement is the remedy.
 #[test]

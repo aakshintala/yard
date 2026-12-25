@@ -429,6 +429,8 @@ mod tests {
         let quota: Vec<client::Quota> = kinds
             .chars()
             .map(|c| client::Quota {
+                service: None,
+                limit: None,
                 name: c.to_string(),
                 left: 50,
                 reset: String::new(),
@@ -438,6 +440,7 @@ mod tests {
                     _ => None,
                 },
                 resets_at: Some(NOW + 3 * DAY),
+                at_reset: None,
             })
             .collect();
         let p = fuel_line(&quota, NOW);

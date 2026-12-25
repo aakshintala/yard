@@ -191,6 +191,7 @@ fn job_spec() -> JobSpec {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -203,6 +204,7 @@ fn job_spec() -> JobSpec {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 

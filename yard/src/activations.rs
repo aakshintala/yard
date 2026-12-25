@@ -903,6 +903,7 @@ fn start(
         revision: 0,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -930,6 +931,7 @@ fn start(
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     // A resume that fails starts fresh, from the full brief.
     let held_event = session.as_ref().and_then(|held| held.shown_event);

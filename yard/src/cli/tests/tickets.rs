@@ -1903,6 +1903,60 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
     assert!(refused.contains("no review node"), "{refused}");
 }
 
+/// A ticket whose last result is its check's, its review's or a repair's
+/// keeps it when those nodes move into a group (pipeline.md section 1,
+/// "Groups"): `--against-open` names no park.
+#[test]
+fn pipeline_check_against_open_keeps_a_result_whose_node_moved_into_a_group() {
+    use crate::types::{CommitSha, JobId, ReviewId};
+    let commit = || CommitSha("c1".to_string());
+    let results = [
+        Event::Checked {
+            job: JobId(1),
+            commit: commit(),
+            receipt: None,
+        },
+        Event::CheckRepaired {
+            job: JobId(1),
+            commit: commit(),
+            node: None,
+        },
+        Event::Reviewed {
+            node: Some("review".to_string()),
+            job: JobId(1),
+            review: ReviewId(1),
+            commit: commit(),
+            findings: Vec::new(),
+            kind: crate::store::ReviewKind::Code,
+            causes: Vec::new(),
+        },
+    ];
+    let repair = ONE_REVIEW.find("[pipeline.default.repair]").unwrap();
+    let review = ONE_REVIEW.find("[pipeline.default.review]").unwrap();
+    let grouped = format!("{}{}", &ONE_REVIEW[..repair], &ONE_REVIEW[review..])
+        .replace("pass = \"review\"\nfail = \"repair\"\n", "")
+        .replace("approved = \"publish\"\nfindings = \"fix\"\n", "")
+        .replace("done = \"check\"", "done = \"verdicts\"")
+        + "\n[pipeline.default.verdicts]\ntype = \"group\"\n\
+           members = [\"check\", \"review\"]\npass = \"publish\"\nfail = \"fix\"\n";
+    for (n, event) in results.iter().enumerate() {
+        let world = World::new(&format!("pipeline-check-group-{n}"));
+        world.new_ticket("Work", &[]);
+        append_to_t1(&world, event);
+        let file = world.dir.join("pipeline.toml");
+        std::fs::write(&file, &grouped).unwrap();
+        let open = world
+            .yard(&[
+                "pipeline",
+                "check",
+                file.to_str().unwrap(),
+                "--against-open",
+            ])
+            .unwrap();
+        assert_eq!(open.value["parks"], serde_json::json!([]), "{}", open.text);
+    }
+}
+
 /// t-530: a file that renames the build node, its brief kept, would park
 /// a ticket whose last result is the build's: `--against-open` names it.
 #[test]
@@ -2009,6 +2063,96 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     assert_eq!(placed["decision"], decision.as_str());
     // With no park open, a placement releases nothing.
     place("merge", &decision).unwrap();
+    let rows = world.store.events(TicketId(1)).unwrap();
+    assert_eq!(rows.last().unwrap().name, "ticket.placed");
+}
+
+/// t-1773, D-1773-1: a placement at `second_review` on a head that review
+/// does not run on is refused with the reason that applies, and writes
+/// nothing. On a due, unapproved head it is taken.
+#[test]
+fn ticket_place_at_a_second_review_the_head_is_not_due_is_refused() {
+    use crate::types::CommitSha;
+
+    let world = World::new("ticket-place-second-review");
+    world.new_ticket("Work", &[]);
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            crate::store::DecisionKind::Role,
+            "Read the head again.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    let head = |name: &str| CommitSha(name.to_string());
+    let built = |name: &str| {
+        append_to_t1(
+            &world,
+            &Event::Built {
+                node: None,
+                job: JobId(1),
+                commit: head(name),
+            },
+        );
+    };
+    let due = |name: &str, check: &[&str]| {
+        append_to_t1(
+            &world,
+            &Event::SecondReviewDue {
+                head: head(name),
+                paths: vec!["crates/loop/src/reviewer/mod.rs".to_string()],
+                check: check.iter().map(|path| path.to_string()).collect(),
+                role: "surveyor".to_string(),
+            },
+        );
+    };
+    let place = || {
+        world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "second_review",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+    };
+    let refused = |reasons: &[&str]| {
+        let before = world.store.events(TicketId(1)).unwrap();
+        let error = place().unwrap_err().to_string();
+        for reason in reasons {
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(world.store.events(TicketId(1)).unwrap(), before);
+    };
+
+    built("c1");
+    refused(&["no second_review.due", "touches a named path"]);
+    due("c1", &["scripts/check"]);
+    refused(&["required check", "yard approve t-1 --head c1"]);
+    due("c1", &[]);
+    append_to_t1(
+        &world,
+        &Event::SecondReviewApproved {
+            role: "surveyor".to_string(),
+            head: head("c1"),
+        },
+    );
+    refused(&["surveyor has approved t-1 at c1"]);
+    // A due record of an older head does not make the new one due.
+    built("c2");
+    refused(&["no second_review.due"]);
+
+    due("c2", &[]);
+    place().unwrap();
     let rows = world.store.events(TicketId(1)).unwrap();
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
 }

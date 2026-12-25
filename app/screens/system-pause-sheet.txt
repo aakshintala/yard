@@ -18,9 +18,11 @@ system-tab-work "" 90 137 60 32 bg=#c0c0c0 ink=#202020 label="Work 9"
 system-tab-machines "" 154 137 83 32 bg=#c0c0c0 ink=#202020 label="Machines 2"
 - "Machines" 164 147 50 12 bg=#c0c0c0 ink=#202020
 - "2" 220 147 7 12 bg=#c0c0c0 ink=#404040
-system-tab-fuel "" 241 137 55 32 bg=#c0c0c0 ink=#202020 label="Fuel 4"
+system-tab-fuel "" 241 137 55 32 bg=#c0c0c0 ink=#202020 label="Fuel 6"
 - "Fuel" 251 147 22 12 bg=#c0c0c0 ink=#202020
-- "4" 279 147 7 12 bg=#c0c0c0 ink=#404040
+- "6" 279 147 7 12 bg=#c0c0c0 ink=#404040
+system-tab-reports "" 300 137 60 32 bg=#c0c0c0 ink=#202020 label="Reports"
+- "Reports" 310 147 40 12 bg=#c0c0c0 ink=#202020
 system-list "" 0 177 390 601 bg=#c0c0c0 ink=#202020
 system-panel "" 0 177 390 598 bg=#c0c0c0 ink=#202020 label="Overview"
 - "mac is past its disk guard" 52 205 310 20 bg=#c0c0c0 ink=#202020
@@ -38,9 +40,9 @@ glance-machines "" 16 592 358 52 bg=#c0c0c0 ink=#202020 label="Machines, 4 of 6 
 - "Machines" 28 600 334 20 bg=#c0c0c0 ink=#202020
 - "4 of 6 lanes in use" 28 623 96 12 bg=#c0c0c0 ink=#404040
 - "mac: 12 GB disk free" 153 623 106 12 bg=#c0c0c0 ink=#202020
-glance-fuel "" 16 644 358 50 bg=#c0c0c0 ink=#202020 label="Fuel, no estimate for 1 of 4"
+glance-fuel "" 16 644 358 50 bg=#c0c0c0 ink=#202020 label="Fuel, no estimate for 1 of 6"
 - "Fuel" 28 652 334 20 bg=#c0c0c0 ink=#202020
-- "no estimate for 1 of 4" 28 674 110 12 bg=#c0c0c0 ink=#404040
+- "no estimate for 1 of 6" 28 674 109 12 bg=#c0c0c0 ink=#404040
 system-version "" 16 710 358 41 bg=#c0c0c0 ink=#202020
 - "Version" 16 710 51 21 bg=#c0c0c0 ink=#202020
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 739 358 12 bg=#c0c0c0 ink=#606060

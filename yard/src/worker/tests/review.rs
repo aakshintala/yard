@@ -437,6 +437,7 @@ fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -451,6 +452,7 @@ fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let mut order = check_order(Path::new("lane"));
     runner.for_review(&mut order, &spec, "key").unwrap();
@@ -540,6 +542,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -554,6 +557,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     router.start(&before.key, &spec).unwrap();
     assert_eq!(lanes.started().len(), 1);
@@ -669,6 +673,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -685,6 +690,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
         assert_eq!(router.recorded_by(kind).as_deref(), Some(REVIEW_WORKER));
@@ -902,6 +908,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,
@@ -914,6 +921,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let pick = runner.pick(&spec).unwrap();
     assert_eq!(pick.chosen, None);

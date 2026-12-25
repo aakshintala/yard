@@ -516,6 +516,9 @@ use enforce::{
 #[path = "service/role_rows.rs"]
 mod role_rows;
 
+#[path = "service/starter_role.rs"]
+mod starter_role;
+
 #[path = "service/socket_refusals.rs"]
 mod socket_refusals;
 
@@ -546,6 +549,9 @@ use job_cap::job_world;
 #[path = "service/release_hold.rs"]
 mod release_hold;
 use release_hold::{to_flywheel, waits_with};
+
+#[path = "service/workflow_alerts.rs"]
+mod workflow_alerts;
 
 #[path = "service/run_mark.rs"]
 mod run_mark;

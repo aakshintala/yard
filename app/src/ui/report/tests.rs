@@ -1,4 +1,4 @@
-//! Reports' list and the reports it opens, against the console's fixtures
+//! System's Reports tab and the standing reports it opens, against the console's fixtures
 //! (`yard/console/fixtures/reports/`).
 
 use std::sync::Arc;
@@ -12,40 +12,55 @@ use crate::ui_tests::{
     KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
+mod late;
 mod served;
 
-/// Reports' list at `size`, read.
+/// System on its Reports tab at `size`, read.
 pub(crate) fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
     rt.update(|st, _| super::super::reports::open(st));
-    // Until the list's own read has ended, not a count of frames.
+    // Until the tab's own reads and System's have ended, not a count of frames.
     until(&mut rt, |st| {
-        st.screens.iter().any(|(_, s)| {
-            matches!(s, Screen::Reports(r) if !matches!(r.read, super::super::reports::Read::Loading))
-        })
+        super::super::reports::settled(st) && crate::ui::system_tests::settled(st)
     });
-    rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     rt
 }
 
-/// Whether the open report has been read.
+/// Whether the tab's week and an open standing report have been read.
 fn report_read(st: &State) -> bool {
-    st.screens.iter().any(|(_, s)| match s {
-        Screen::Report(Report {
-            kind: Kind::Week(w),
-        }) => !matches!(w.read, Read::Loading),
-        Screen::Report(Report {
-            kind: Kind::Standing(s),
-        }) => !matches!(s.read, Read::Loading),
-        _ => false,
-    })
+    super::super::reports::settled(st)
+        && !st.screens.iter().any(
+            |(_, s)| matches!(s, Screen::Report(r) if matches!(r.standing.read, Read::Loading)),
+        )
 }
 
 /// Presses the row `key` and waits for the report it opens to be read.
 pub(crate) fn open(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key} in {:?}", texts(rt));
+    crate::ui_tests::tap(rt, key);
+    until(rt, report_read);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// Scrolls the tab until `key` shows.
+fn show(rt: &mut Runtime<State>, key: &str) {
+    let target = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// Presses the range `key` and waits for its week.
+fn range(rt: &mut Runtime<State>, key: &str) {
+    show(rt, key);
     crate::ui_tests::tap(rt, key);
     until(rt, report_read);
     for _ in 0..30 {
@@ -74,7 +89,7 @@ fn label(rt: &Runtime<State>, key: &str) -> Option<String> {
 }
 
 #[test]
-fn the_list_shows_each_standing_report_with_its_age_and_the_week() {
+fn the_tab_shows_each_standing_report_with_its_age_above_the_week() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
     for words in [
@@ -84,32 +99,42 @@ fn the_list_shows_each_standing_report_with_its_age_and_the_week() {
         "20 minutes ago",
         "Fiber's health",
         "3 days ago",
-        "Weekly",
         "The week",
+        WEEK[0],
     ] {
         assert!(shows(&rt, words), "{words} in {:?}", texts(&rt));
     }
+    assert!(!shows(&rt, "Weekly"), "the week is drawn, not a row to it");
+    assert!(rect(&rt, "reports-example-fiber")[1] < rect(&rt, "week-sentences")[1]);
     assert_eq!(
         label(&rt, "reports-example-yard").as_deref(),
         Some("Where yard stands, 20 minutes ago")
     );
     // Fiber's report is good but three days old: its row carries the watch mark.
-    let marks: Vec<String> = crate::ui_tests::on_screen(&rt)
-        .into_iter()
-        .filter(|e| e.role == "img")
-        .filter_map(|e| e.label)
+    let marks: Vec<String> = ["reports-example-yard", "reports-example-fiber"]
+        .iter()
+        .flat_map(|row| {
+            let [x, y, w, h] = rect(&rt, row);
+            crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .filter(|e| e.role == "img")
+                .filter(|e| e.rect[0] >= x && e.rect[0] < x + w)
+                .filter(|e| e.rect[1] >= y && e.rect[1] < y + h)
+                .filter_map(|e| e.label)
+                .collect::<Vec<_>>()
+        })
         .collect();
     assert_eq!(marks, ["Watch", "Watch"], "yard's is at risk, Fiber's is old");
     compare(&mut rt, "reports-phone");
 }
 
 #[test]
-fn a_list_that_cannot_be_read_says_so() {
+fn a_list_that_cannot_be_read_says_so_over_the_week() {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/reports/standing", "not json");
     let rt = list(&fake, PHONE);
     assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
-    assert!(has(&rt, "reports-week"), "the week still opens");
+    assert!(shows(&rt, WEEK[0]), "the week still draws");
 }
 
 #[test]
@@ -118,7 +143,7 @@ fn a_standing_report_opens_pushed_on_iphone_whole() {
     let mut rt = list(&fake, PHONE);
     open(&mut rt, "reports-example-yard");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Report(_))));
-    assert!(!has(&rt, "reports"), "pushed over the list");
+    assert!(!has(&rt, "reports-list"), "pushed over the tab");
     assert_eq!(said(&rt, "report-byline"), "Written by Flywheel, 2 Dec 11:40");
     for words in [
         "Where yard stands",
@@ -146,7 +171,9 @@ fn a_standing_report_opens_pushed_on_iphone_whole() {
     assert!(texts(&rt).iter().any(|t| t.contains("Quarantining it in")));
     compare(&mut rt, "report-standing-phone");
     crate::ui_tests::tap(&mut rt, "back");
-    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
+    until(&mut rt, |st| matches!(st.top(), Screen::System(_)));
+    rt.frame(1.0);
+    assert!(has(&rt, "reports-list"), "back to the tab");
 }
 
 #[test]
@@ -188,7 +215,7 @@ fn a_report_that_cannot_be_read_says_so() {
     let mut rt = list(&fake, PHONE);
     open(&mut rt, "reports-example-yard");
     assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
-    assert!(shows(&rt, "Where yard stands"), "the list's title stands");
+    assert!(shows(&rt, "Where yard stands"), "the row's title stands");
 }
 
 const WEEK: [&str; 4] = [
@@ -201,8 +228,8 @@ const WEEK: [&str; 4] = [
 #[test]
 fn the_week_shows_four_sentences_its_charts_and_findings() {
     let fake = Arc::new(Fake::console());
+    fake.serve("/api/reports/standing", "[]");
     let mut rt = list(&fake, PHONE);
-    open(&mut rt, "reports-week");
     for s in WEEK {
         assert!(shows(&rt, s), "{s} in {:?}", texts(&rt));
     }
@@ -260,9 +287,7 @@ fn the_week_shows_four_sentences_its_charts_and_findings() {
 fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
-    open(&mut rt, "reports-week");
-    crate::ui_tests::tap(&mut rt, "range-30d");
-    until(&mut rt, report_read);
+    range(&mut rt, "range-30d");
     assert!(
         texts(&rt).iter().any(|t| t.contains(" in the last 30 days; ")),
         "{:?}",
@@ -270,15 +295,15 @@ fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     );
     assert!(has(&rt, "flow-day-29") && !has(&rt, "flow-day-30"));
     assert!(said(&rt, "chart-flow-box").starts_with("30 days: "));
-    crate::ui_tests::tap(&mut rt, "range-90d");
-    until(&mut rt, report_read);
+    range(&mut rt, "range-90d");
     assert!(texts(&rt).iter().any(|t| t.contains(" in the last 90 days; ")));
     assert!(has(&rt, "flow-day-89"));
-    // Back and in again: the week opens on this week.
-    crate::ui_tests::tap(&mut rt, "back");
-    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
-    open(&mut rt, "reports-week");
-    assert!(shows(&rt, WEEK[0]));
+    // Another tab and back: the week opens on this week.
+    crate::ui::system_tests::tab(&mut rt, "overview");
+    crate::ui::system_tests::tab(&mut rt, "reports");
+    until(&mut rt, report_read);
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, WEEK[0]), "{:?}", texts(&rt));
 }
 
 /// The centre of the element keyed `key`.
@@ -291,7 +316,7 @@ fn centre(rt: &Runtime<State>, key: &str) -> (f32, f32) {
 fn on_the_mac_a_day_hovered_shows_its_numbers() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, MAC);
-    open(&mut rt, "reports-week");
+    show(&mut rt, "chart-flow");
     let (x, y) = centre(&rt, "flow-day-0");
     rt.pointer_move(x, y);
     rt.frame(1.0 / 60.0);
@@ -310,9 +335,8 @@ fn on_the_mac_a_day_hovered_shows_its_numbers() {
 fn on_iphone_a_day_held_shows_its_numbers_until_lifted() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
-    open(&mut rt, "reports-week");
+    show(&mut rt, "chart-flow");
     let (x, y) = centre(&rt, "flow-day-2");
-    assert!(y < PHONE.1, "the flow chart is on the first screen");
     rt.pointer_down(x, y);
     rt.frame(0.6);
     assert_eq!(said(&rt, "chart-flow-box"), "Sat 28 Nov: 63 merged, 126 filed");
@@ -322,25 +346,24 @@ fn on_iphone_a_day_held_shows_its_numbers_until_lifted() {
 }
 
 #[test]
-fn on_a_wide_mac_the_report_opens_beside_the_list() {
+fn on_a_wide_mac_a_standing_report_opens_beside_the_tab() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, WIDE);
     open(&mut rt, "reports-example-yard");
-    assert!(has(&rt, "reports") && has(&rt, "rail"));
-    let [lx, _, lw, _] = rect(&rt, "reports");
+    assert!(has(&rt, "reports-list") && has(&rt, "rail"));
+    let [lx, _, lw, _] = rect(&rt, "reports-list");
     let [rx, ..] = rect(&rt, "report");
-    assert!(rx >= lx + lw - 1.0, "the report is beside the list");
+    assert!(rx >= lx + lw - 1.0, "the report is beside the tab");
     compare(&mut rt, "reports-wide");
     // Another report takes the open one's place.
-    crate::ui_tests::tap(&mut rt, "reports-week");
-    until(&mut rt, report_read);
+    open(&mut rt, "reports-example-fiber");
     let reports = read(&mut rt, |st| {
         st.open()
             .filter(|s| matches!(s, Screen::Report(_)))
             .count()
     });
     assert_eq!(reports, 1);
-    assert!(has(&rt, "week-sentences"));
+    assert!(shows(&rt, "On track"));
 }
 
 #[test]
@@ -361,30 +384,6 @@ fn the_sentences_and_names_read_as_the_page_does() {
     assert_eq!(week::date("soon"), "soon");
     assert_eq!(week::cause("head_moved"), "Head moved");
     assert_eq!(week::cause(""), "No cause");
-}
-
-#[test]
-fn home_opens_reports_on_iphone_and_on_the_mac() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = runtime(&fake, kept(KEPT), PHONE);
-    rt.update(|st, _| super::super::home::refresh(st));
-    until(&mut rt, home_settled);
-    assert!(has(&rt, "home-reports"));
-    let list = rect(&rt, "home-list");
-    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -2000.0);
-    for _ in 0..40 {
-        rt.frame(1.0 / 60.0);
-    }
-    crate::ui_tests::tap(&mut rt, "home-reports");
-    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
-    let mut rt = runtime(&fake, kept(KEPT), WIDE);
-    rt.update(|st, _| super::super::home::refresh(st));
-    until(&mut rt, home_settled);
-    assert!(has(&rt, "home-reports"));
-    rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-reports"));
-    rt.frame(1.0 / 60.0);
-    crate::ui_tests::tap(&mut rt, "home-reports");
-    until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Reports(_))));
 }
 
 #[test]
@@ -414,12 +413,8 @@ fn a_day_is_picked_by_where_the_finger_is_on_the_row() {
 fn on_iphone_a_day_of_ninety_can_be_held() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
-    open(&mut rt, "reports-week");
-    crate::ui_tests::tap(&mut rt, "range-90d");
-    until(&mut rt, report_read);
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
+    range(&mut rt, "range-90d");
+    show(&mut rt, "chart-flow");
     let (x, y) = centre(&rt, "flow-day-45");
     rt.pointer_down(x, y);
     rt.frame(0.6);
@@ -434,7 +429,6 @@ fn on_iphone_a_day_of_ninety_can_be_held() {
 fn a_read_that_lands_late_does_not_overwrite_a_newer_week() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
-    open(&mut rt, "reports-week");
     rt.update(|st, _| {
         let old = super::weeks(st).map(|w| w.token).next().unwrap();
         // The owner left and came back: the open week now waits on a newer read.
@@ -444,11 +438,8 @@ fn a_read_that_lands_late_does_not_overwrite_a_newer_week() {
         }
         week::land(st, old, Err(crate::client::ReadError::NoAnswer));
     });
-    let loading = read(&mut rt, |st| {
-        st.screens.iter().any(|(_, s)| {
-            matches!(s, Screen::Report(Report { kind: Kind::Week(w) }) if matches!(w.read, Read::Loading))
-        })
-    });
+    let mut loading = false;
+    rt.update(|st, _| loading = super::weeks(st).any(|w| matches!(w.read, Read::Loading)));
     assert!(loading, "an old read's answer lands nowhere");
 }
 
@@ -464,7 +455,9 @@ fn the_list_and_an_open_report_are_read_again_on_the_schedule() {
     rt.frame(11.0);
     until(&mut rt, |st| {
         st.screens.iter().any(|(_, s)| {
-            matches!(s, Screen::Reports(r) if matches!(&r.read, super::super::reports::Read::Ready(l) if l.iter().any(|l| l.line == "Newly written.")))
+            matches!(s, Screen::System(s) if s.reports.as_ref().is_some_and(|r| {
+                matches!(&r.list, super::super::reports::List::Ready(l) if l.iter().any(|l| l.line == "Newly written."))
+            }))
         })
     });
     rt.frame(1.0 / 60.0);
@@ -522,12 +515,7 @@ fn thirty_and_ninety_days_label_the_highest_bar_and_the_latest_day_only() {
         ),
     ] {
         let mut rt = list(&fake, PHONE);
-        open(&mut rt, "reports-week");
-        crate::ui_tests::tap(&mut rt, range);
-        until(&mut rt, report_read);
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
-        }
+        self::range(&mut rt, range);
         for (chart, want) in [("flow", flow), ("parks", parks), ("spend", spend)] {
             let want: Vec<_> = want.into_iter().map(|(d, j, t)| (d, j, t.to_owned())).collect();
             assert_eq!(values_of(&rt, chart), want, "{chart} at {range}");
@@ -540,7 +528,6 @@ fn this_week_at_the_largest_iphone_text_size_keeps_all_seven_values() {
     let fake = Arc::new(Fake::console());
     for scale in [1.0, 23.0 / 17.0, 3.0] {
         let mut rt = list(&fake, PHONE);
-        open(&mut rt, "reports-week");
         rt.set_system_text_scale(scale);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -625,7 +612,6 @@ fn this_weeks_values_sit_over_their_own_bars_at_text_sizes_1_and_1_5() {
     for size in [PHONE, WIDE] {
         for scale in [1.0, 1.5] {
             let mut rt = list(&fake, size);
-            open(&mut rt, "reports-week");
             rt.set_system_text_scale(scale);
             for _ in 0..30 {
                 rt.frame(1.0 / 60.0);
@@ -648,9 +634,7 @@ fn the_latest_days_value_sits_over_its_bar_at_text_sizes_1_and_1_5() {
         for scale in [1.0, 1.5] {
             for (range, n) in [("range-30d", 30), ("range-90d", 90)] {
                 let mut rt = list(&fake, size);
-                open(&mut rt, "reports-week");
-                crate::ui_tests::tap(&mut rt, range);
-                until(&mut rt, report_read);
+                self::range(&mut rt, range);
                 rt.set_system_text_scale(scale);
                 for _ in 0..30 {
                     rt.frame(1.0 / 60.0);
@@ -688,7 +672,6 @@ fn this_weeks_values_sit_over_their_bars_in_a_pane_wider_than_the_body() {
     let fake = Arc::new(Fake::console());
     for scale in [1.0, 1.5] {
         let mut rt = list(&fake, (1700.0, 900.0));
-        open(&mut rt, "reports-week");
         rt.set_system_text_scale(scale);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -738,49 +721,54 @@ fn wheel(rt: &mut Runtime<State>, card: &str, dy: f32) {
     }
 }
 
-/// console-api.md, "A card": from 900 points Reports and an open report are cards whose header
-/// is 52 tall with the title at 17 and a quiet line after it (t-1016).
+/// console-api.md, "A card": from 900 points an open report is a card whose header is 52 tall
+/// with the title at 17 and a quiet line after it (t-1016).
 #[test]
-fn from_900_points_reports_and_a_report_are_cards_with_a_title_and_a_quiet_line() {
+fn from_900_points_a_standing_report_is_a_card_with_a_title_and_a_quiet_line() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, WIDE);
-    let title = header_texts(&rt, "main-card", "main-rule", 17.0);
-    assert_eq!(title, ["Reports"]);
-    let quiet = header_texts(&rt, "main-card", "main-rule", 0.0);
-    assert!(
-        quiet.iter().any(|t| t.contains("standing")),
-        "Reports' quiet line: {quiet:?}"
+    open(&mut rt, "reports-example-yard");
+    assert_eq!(
+        header_texts(&rt, "side-card", "side-rule", 17.0),
+        ["Where yard stands"]
     );
-    open(&mut rt, "reports-week");
-    assert_eq!(header_texts(&rt, "side-card", "side-rule", 17.0), ["The week"]);
     assert!(
         header_texts(&rt, "side-card", "side-rule", 0.0)
             .iter()
-            .any(|t| t == "Weekly report")
+            .any(|t| t == "Standing report, example/yard")
     );
-    // Under 900 the heads are the 48-point ones, with no card.
-    let rt = list(&fake, (899.0, 800.0));
-    assert!(!has(&rt, "main-card") && !has(&rt, "main-rule"));
 }
 
-/// The header's line shows only while the list, or the open report, is scrolled.
+/// The header's line shows only while the open report is scrolled.
 #[test]
-fn the_reports_and_report_headers_show_their_line_only_while_scrolled() {
+fn the_report_header_shows_its_line_only_while_scrolled() {
     let fake = Arc::new(Fake::console());
-    let mut rt = list(&fake, (1200.0, 180.0));
-    wheel(&mut rt, "main-card", 5000.0);
-    assert_eq!(line(&rt, "main-rule"), 0.0, "Reports at its top");
-    wheel(&mut rt, "main-card", -40.0);
-    assert_eq!(line(&rt, "main-rule"), 1.0, "Reports scrolled");
-    wheel(&mut rt, "main-card", 5000.0);
-    assert_eq!(line(&rt, "main-rule"), 0.0, "Reports back at its top");
-
     let mut rt = list(&fake, (1200.0, 420.0));
-    open(&mut rt, "reports-week");
+    show(&mut rt, "reports-example-yard");
+    open(&mut rt, "reports-example-yard");
     wheel(&mut rt, "side-card", 5000.0);
     assert_eq!(line(&rt, "side-rule"), 0.0, "the report at its top");
     wheel(&mut rt, "side-card", -60.0);
     assert_eq!(line(&rt, "side-rule"), 1.0, "the report scrolled");
     wheel(&mut rt, "side-card", 5000.0);
     assert_eq!(line(&rt, "side-rule"), 0.0, "the report back at its top");
+}
+
+/// The tab alone, as the owner sees it on each device in each mode (iPhone light is
+/// `reports-phone`).
+#[test]
+fn the_tab_draws_on_the_mac_and_on_iphone_in_the_dark() {
+    let fake = Arc::new(Fake::console());
+    for (name, size, dark) in [
+        ("reports-phone-dark", PHONE, true),
+        ("reports-mac", MAC, false),
+        ("reports-mac-dark", MAC, true),
+    ] {
+        let mut rt = list(&fake, size);
+        rt.set_system_dark(dark);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        compare(&mut rt, name);
+    }
 }

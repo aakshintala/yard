@@ -26,7 +26,7 @@ pub mod status;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) use inbox::Inbox;
@@ -363,6 +363,8 @@ pub struct Handle {
     stop: Arc<AtomicBool>,
     pub(crate) inbox: Arc<Inbox>,
     held: Arc<AtomicUsize>,
+    /// The pid of the harness that runs under this process, 0 for none.
+    pub(crate) harness: Arc<AtomicU32>,
 }
 
 /// While it lives, the run waits on someone outside it, and the idle and
@@ -393,6 +395,16 @@ impl Handle {
 
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// The pid of the harness process now running or not yet waited for:
+    /// whoever reaps this process's children must leave it. `None` between
+    /// attempts, and always for Fiber, whose sessions run below its hub.
+    pub fn harness_pid(&self) -> Option<u32> {
+        match self.harness.load(Ordering::SeqCst) {
+            0 => None,
+            pid => Some(pid),
+        }
     }
 
     /// Hold the idle windows while a tool call waits on the owner: the wait

@@ -229,6 +229,11 @@ pub struct Repo {
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
     pub release_hold: Option<ReleaseHold>,
+    /// `[[repos.<repo>.alert_workflows]]` (order.md, "A failed listed
+    /// workflow starts the repo's role"): the workflows whose failed runs
+    /// alert at once and hold no merge. Empty: none is read.
+    #[serde(default)]
+    pub alert_workflows: Vec<AlertWorkflow>,
     /// `[repos.<repo>.report]` (console-api.md, Standing reports): who
     /// writes the repo's standing report. Absent: it has none.
     #[serde(default)]
@@ -285,9 +290,8 @@ pub struct Repo {
     #[serde(default)]
     pub close_issue: CloseIssue,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
-    /// paths"): the path prefixes whose change waits at merge for a review
-    /// from a third model family or the approval of `role`. Absent: no head
-    /// waits for one.
+    /// paths"): the path prefixes whose change waits at merge for a second
+    /// review or the approval of `role`. Absent: no head waits for one.
     #[serde(default)]
     pub second_review: Option<SecondReview>,
     /// Optional: this repo's most lanes on any one host, under the host's
@@ -597,6 +601,23 @@ pub struct ReleaseHold {
     pub jobs: Vec<String>,
 }
 
+/// One `[[repos.<repo>.alert_workflows]]` entry. Its keys are
+/// [`ReleaseHold`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertWorkflow {
+    /// The workflow's file name, such as `scheduled.yml`. Required.
+    pub workflow: String,
+    /// The run events that may count.
+    #[serde(default = "default_release_events")]
+    pub events: Vec<String>,
+    /// Job names: a green run closes an alert only when, for each, it has a
+    /// job whose name is that name or begins with it and was not skipped.
+    /// A red run alerts whatever it skipped.
+    #[serde(default)]
+    pub jobs: Vec<String>,
+}
+
 /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -652,6 +673,48 @@ impl PullRequests {
 
 fn default_release_events() -> Vec<String> {
     vec!["schedule".to_string(), "workflow_dispatch".to_string()]
+}
+
+impl Repo {
+    /// Whether the dispatcher reads any workflow's runs for this repo.
+    pub fn reads_runs(&self) -> bool {
+        self.release_hold.is_some() || !self.alert_workflows.is_empty()
+    }
+
+    /// Why `alert_workflows` cannot be used: an entry
+    /// [`ReleaseHold::check`] would refuse, a workflow name with a `:`, one
+    /// listed twice, or one that is also `release_hold`'s. `name` is the
+    /// repo's, for the message.
+    pub(super) fn check_alert_workflows(&self, name: &str) -> Result<(), String> {
+        let key = format!("[repos.{name:?}.alert_workflows]");
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in &self.alert_workflows {
+            let form = ReleaseHold {
+                workflow: entry.workflow.clone(),
+                events: entry.events.clone(),
+                jobs: entry.jobs.clone(),
+            };
+            form.check().map_err(|error| format!("{key} {error}"))?;
+            let workflow = &entry.workflow;
+            // The alert's condition is named `workflow:<repo>:<workflow>:...`.
+            if workflow.contains(':') {
+                return Err(format!("{key} workflow {workflow:?} holds a ':'"));
+            }
+            if !seen.insert(workflow) {
+                return Err(format!("{key} lists {workflow:?} twice"));
+            }
+            if self
+                .release_hold
+                .as_ref()
+                .is_some_and(|hold| &hold.workflow == workflow)
+            {
+                return Err(format!(
+                    "{key} and [repos.{name:?}.release_hold] both name workflow {workflow:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ReleaseHold {

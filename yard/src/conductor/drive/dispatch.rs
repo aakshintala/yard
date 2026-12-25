@@ -415,8 +415,12 @@ impl Conductor<'_> {
                 // ran is read again here. The read and a record that the call
                 // is under way are one transaction, and a hold set after it
                 // is refused until the call ends (however long it takes), so
-                // no hold that was set is passed by the merge.
-                self.begin_merge(ticket, facts)?;
+                // no hold that was set is passed by the merge. A placement
+                // is ordered the same way: one made since `facts` was read
+                // stops the call, and the next step reads it.
+                if !self.begin_merge(ticket, facts)? {
+                    return Ok(());
+                }
                 // Stopping a host check may take time; a blocker added while
                 // it stopped must be seen before sending the merge.
                 self.check_merge_hold(ticket.id)?;
@@ -431,13 +435,16 @@ impl Conductor<'_> {
                     }
                     None => github.merge(&ticket.repo, pr, head, &squash),
                 };
+                // Recorded before the lock goes (t-565), and before the merge
+                // record ends: a placement between the two would be passed by.
+                let recorded = self
+                    .merge_result(ticket, pr, head, facts, lock.as_ref(), merged)
+                    .and_then(|commit| Ok(self.append(ticket.id, &Event::Merged { pr, commit })?));
                 if let Err(error) = self.store.end_merge(ticket.id) {
                     // The record is cleared by the ticket's next claim.
                     eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
                 }
-                let commit = self.merge_result(ticket, pr, head, facts, lock.as_ref(), merged)?;
-                // Recorded before the lock goes (t-565).
-                self.append(ticket.id, &Event::Merged { pr, commit })?;
+                recorded?;
                 drop(lock);
                 return Ok(());
             }
@@ -580,6 +587,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings,
             authors: authors.to_vec(),
+            family_preference: None,
             builder: None,
             // A diagnosis a role ran again walks the `deep` list
             // (review-rounds.md, section 2b; D-155-1); one after a
@@ -598,6 +606,7 @@ impl Conductor<'_> {
             slot: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         })
     }
 

@@ -289,6 +289,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, Step::Merge)?,
             repair: None,
@@ -303,6 +304,7 @@ impl Conductor<'_> {
             token_limit: None,
             build_only: false,
             failed_first: Vec::new(),
+            compare_base: false,
         };
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;

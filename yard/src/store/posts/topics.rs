@@ -377,7 +377,7 @@ impl Store {
             (false, Some(text)) => format!("{} resolved this: {text}", role_name(by)),
             (false, None) => format!("{} resolved this", role_name(by)),
         };
-        let body = self.redacted(&body);
+        let body = self.keeping_hosts_of(YARDD, || self.redacted(&body));
         let event = self.insert_post(Post {
             id: 0,
             at: self.now(),

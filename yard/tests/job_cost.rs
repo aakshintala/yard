@@ -585,6 +585,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
                 revision: 1,
                 findings: Vec::new(),
                 authors: Vec::new(),
+                family_preference: None,
                 builder: None,
                 tier,
                 repair: None,
@@ -604,6 +605,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
                 token_limit: None,
                 build_only: false,
                 failed_first: Vec::new(),
+                compare_base: false,
             };
             let picked = runner.pick(&spec).unwrap().chosen.unwrap();
             let job = store.new_job(run, ticket, kind).unwrap();

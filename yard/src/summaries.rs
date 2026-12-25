@@ -206,6 +206,7 @@ fn start(
         revision: 0,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         // The step's small list: a summary is a small job.
         tier: Tier::Small,
@@ -227,6 +228,7 @@ fn start(
         token_limit: Some(job.reserve),
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     match jobs.start(&key, &spec) {
         Ok(handle) => store

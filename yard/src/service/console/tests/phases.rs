@@ -256,6 +256,7 @@ fn a_job_start_is_a_step_for_a_model_job_and_a_check_job() {
                 session: None,
                 why: None,
                 chosen_by: None,
+                author_family: false,
             },
             Event::JobStarted {
                 job: check.id,
@@ -409,4 +410,66 @@ fn a_moved_unparked_or_settled_line_shows_its_ruling() {
     ] {
         assert!(texts.iter().any(|text| text == line), "{line}: {texts:?}");
     }
+}
+
+/// A job whose latest pick ran on an author's family says so on the step
+/// where it ended (console-api.md, `phases[].steps[]`); another reads as
+/// before.
+#[test]
+fn a_job_on_an_author_s_family_says_so_where_it_ended() {
+    let world = world("phases-author-family", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "One family", "", None);
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let new = |kind| world.store.new_job(run, id, kind).unwrap().id;
+    let (review, plan, other) = (
+        new(JobKind::Review),
+        new(JobKind::PlanVerify),
+        new(JobKind::Verify),
+    );
+    let picked = |job, author_family| Event::JobModelPicked {
+        job,
+        model: "model-a".to_string(),
+        provider: "p".to_string(),
+        skipped: Vec::new(),
+        revision: None,
+        list: Vec::new(),
+        session: None,
+        why: None,
+        chosen_by: None,
+        author_family,
+    };
+    let ended = |job| Event::JobEnded {
+        job,
+        outcome: "failed".to_string(),
+        handoff: 0,
+    };
+    let verified = Event::PlanVerified {
+        job: plan,
+        findings: Vec::new(),
+        node: None,
+    };
+    let events = [
+        picked(review, true),
+        picked(plan, true),
+        picked(other, false),
+        ended(review),
+        verified,
+        ended(other),
+    ];
+    append(&world, id, &events);
+    let all = texts(&json_of(&world, &format!("/api/tickets/{id}")));
+    let wrote: Vec<_> = all
+        .iter()
+        .filter(|text| text.contains("a family that wrote"))
+        .collect();
+    assert_eq!(wrote.len(), 2, "{all:?}");
+    assert!(
+        wrote[0].ends_with(", on a family that wrote the change"),
+        "{wrote:?}"
+    );
+    assert!(
+        wrote[1].ends_with(", on a family that wrote the plan"),
+        "{wrote:?}"
+    );
 }

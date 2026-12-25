@@ -109,7 +109,8 @@ fn chosen<'a>(
 }
 
 /// Refuse `entry` when section 3's family or quota rules bar it: a review,
-/// behaviour or verify job never runs on a family that wrote the change, a
+/// behaviour or verify job never runs on a family that wrote the change
+/// (under `review_family = "different"`), a
 /// fix job runs on the build's family while the list has a usable entry of
 /// it, and no job runs on a provider that is out.
 fn rules(
@@ -123,8 +124,11 @@ fn rules(
         parked.job,
         JobKind::Review | JobKind::Behaviour | JobKind::Verify
     );
+    // Under `prefer_different` the family is a preference and a pin is a
+    // role's explicit choice.
+    let barred = config.models.review_family == crate::config::ReviewFamily::Different;
     let authors = store.author_families(ticket).map_err(|e| e.to_string())?;
-    if reviews && authors.contains(&entry.family) {
+    if reviews && barred && authors.contains(&entry.family) {
         return Err(format!(
             "the family rule: {} is of family {}, which wrote the change",
             entry.recorded(),

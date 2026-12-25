@@ -1,6 +1,10 @@
 //! Messages sent to a running session through the supervisor
 //! (`docs/design/harness.md`, section 2).
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+
 use super::*;
 
 /// The stand-in's `claude.pre` for a send test: the recorded stream up to
@@ -198,6 +202,82 @@ fn a_send_through_the_send_socket_reaches_the_session_in_order() {
         .collect();
     assert_eq!(read, ["first", "second"]);
     assert!(!socket.exists(), "the send socket outlives the run");
+}
+
+/// t-1734: a job that outlives its runner keeps receiving through its send
+/// socket once a new `yard runner` has bound the same runtime directory, as
+/// after `yard-update` restarts the unit. The unit's directory is kept by
+/// `RuntimeDirectoryPreserve=yes` (`deploy/systemd`, checked by
+/// `tests/runner_units.rs`); systemd's removal itself is not run here.
+#[test]
+fn a_send_reaches_a_job_after_its_runner_is_replaced_on_the_same_send_dir() {
+    let setup = Setup::new("sendrs");
+    reading_one_message(&setup);
+    let mut config = setup.harnessed(&[]);
+    config.own_uid_sends = true;
+    // The runner's socket and, beside it, the send directory, as in the
+    // unit's runtime directory.
+    let mut host =
+        crate::worker::tests::worker_config(&setup.root, "127.0.0.1:1", "unused-by-a-runner");
+    host.runner = setup.root.join("run/runner.sock");
+    host.state = config.state.clone();
+    config.send_dir = Some(host.send_dir());
+    let key = "t-3-build-1-1";
+    let _witness = Witness::new(setup.job_dir(key));
+
+    let first = serving(&host);
+    let jobs = LiveJobRunner::new(config);
+    let job = jobs.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+    // The runner stops; the job's supervisor keeps running.
+    first.stop();
+    let second = serving(&host);
+    let socket = host.send_dir().join(key);
+    assert!(socket.exists(), "no send socket at {}", socket.display());
+
+    let posted = builtin::post(&socket, DECISION).unwrap();
+    assert_eq!(posted.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        jobs.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
+    assert_eq!(read["message"]["content"][0]["text"], DECISION);
+    second.stop();
+}
+
+/// A `yard runner` serving on its own thread until [`Serving::stop`].
+struct Serving {
+    runner: Arc<crate::worker::runner::Runner>,
+    thread: thread::JoinHandle<std::io::Result<()>>,
+}
+
+impl Serving {
+    fn stop(self) {
+        self.runner.stop();
+        self.thread.join().unwrap().unwrap();
+    }
+}
+
+/// Bind and serve a runner for `host`, returning once it has answered a
+/// call, so its start-up has run.
+fn serving(host: &crate::worker::WorkerConfig) -> Serving {
+    let runner = Arc::new(crate::worker::runner::Runner::new(host.clone()));
+    let listener = runner.bind().unwrap();
+    let serves = Arc::clone(&runner);
+    let thread = thread::spawn(move || serves.serve(listener));
+    let mut call = UnixStream::connect(&host.runner).unwrap();
+    call.set_read_timeout(Some(wait::bound())).unwrap();
+    let find = crate::worker::protocol::Message::Find {
+        id: 1,
+        key: "t-9-build-1-1".to_string(),
+    };
+    call.write_all(find.line().as_bytes()).unwrap();
+    let mut reply = String::new();
+    BufReader::new(call).read_line(&mut reply).unwrap();
+    assert!(!reply.is_empty(), "the runner did not answer");
+    Serving { runner, thread }
 }
 
 /// `[hosts.<name>] send_mid_run` false: a local runner answers `ended` too,

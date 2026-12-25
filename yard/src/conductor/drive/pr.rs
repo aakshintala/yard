@@ -146,7 +146,7 @@ impl Conductor<'_> {
 
     /// The merge's second review rule (move.md, "A second review for named
     /// paths"). A pushed head whose diff touches the repo's `second_review`
-    /// paths merges once a third model family's review of it ended with no
+    /// paths merges once its second review ended with no
     /// open finding, or `role` approved it; one whose diff changes what a
     /// required check does merges only on `role`'s approval. The first
     /// sight of what a head touches is recorded as `second_review.due`, with
@@ -248,13 +248,15 @@ impl Conductor<'_> {
                 )),
             ));
         }
-        if facts
-            .reviewed_nodes
-            .iter()
-            .any(|node| node == SECOND_REVIEW)
+        // One a role placed the ticket at since is not read: it runs again.
+        if self
+            .shape(&self.store.ticket(ticket)?)
+            .pipeline
+            .has_read(SECOND_REVIEW, facts)
         {
             // A fix after the second review's findings may have run on the
-            // reviewer's own family: the review then no longer stands.
+            // reviewer's own family: the review then no longer stands, unless
+            // family is only a preference (`prefer_different`).
             let events = self.events(ticket)?;
             let reviewer = events.iter().rev().find_map(|event| match event {
                 Event::Reviewed {
@@ -278,6 +280,7 @@ impl Conductor<'_> {
                 None => None,
             };
             if let Some(family) = family
+                && self.settings().models().review_family == crate::config::ReviewFamily::Different
                 && self.store.author_families(ticket)?.contains(&family)
             {
                 return Err(Halt::Wait(
@@ -291,14 +294,14 @@ impl Conductor<'_> {
             self.store.resolve_second_reviews(
                 ticket,
                 None,
-                &format!("A third model family's review of {head} stands"),
+                &format!("The second review of {head} stands"),
             )?;
             return Ok(false);
         }
         Err(Halt::Wait(
             Step::Merge,
             Wait::SecondReview(format!(
-                "a review by a third model family or {approve}: the diff touches {}",
+                "a second review or {approve}: the diff touches {}",
                 due.paths.join(", ")
             )),
         ))

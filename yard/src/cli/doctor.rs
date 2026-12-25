@@ -2,7 +2,7 @@
 //! on the first two groups (paths it writes, the briefs); `yard doctor`
 //! checks those and the rest: the App keys, each repo's clone, the
 //! programs jobs run, and, asked of this host's runner, the cargo each
-//! repo's build gets.
+//! Rust repo's build gets.
 //!
 //! Holds: `yard doctor` and the checks `yardd` will not start without. They
 //! open no descriptor on the store: `yard config reload` runs them in a running
@@ -24,7 +24,7 @@ use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
-    CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, HOST_CPU_BRIEF, MERGE_BRIEF,
+    CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF, MERGE_BRIEF,
     MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF, TASK_QUESTIONS_BRIEF,
 };
 
@@ -48,12 +48,13 @@ impl Check {
 }
 
 /// The address a job `yardd` starts as its own child reaches it at: failed
-/// when some host runs jobs in process and the config names none, since
-/// every such job would then be refused; not applicable when every host has
-/// a worker.
+/// when the config names none and some host runs jobs in process or a role
+/// is configured, since every such job, a role's activation among them,
+/// would then be refused; not applicable otherwise.
 fn job_api_check(config: &Config) -> Check {
     let name = "network API address for jobs in process";
-    if !config.runs_in_process() {
+    let roles = config.roles.iter().flatten().next().is_some();
+    if !roles && !config.runs_in_process() {
         return Check {
             note: Some("not applicable: every host's jobs run in its worker".to_string()),
             ..Check::new(name, Ok(()))
@@ -97,6 +98,7 @@ pub fn brief_files() -> Vec<String> {
             EVERY_JOB_BRIEF,
             HOST_CPU_BRIEF,
             CODE_REVIEW_BRIEF,
+            FIX_AGAIN_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
@@ -888,12 +890,28 @@ pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig
 /// job on this host, as its user and in the repo's clone, so the toolchain
 /// the repo pins is the one checked. The line names the user the runner
 /// reports, which on the box is the lane user, not the doctor's (D-1067-1).
+/// A repo whose clone tracks no `Cargo.toml` is not asked about; one whose
+/// clone cannot be read is.
 pub fn runner_cargo_checks(config: &Config, socket: &Path) -> Vec<Check> {
-    let repos: Vec<String> = config.repos.keys().cloned().collect();
-    if repos.is_empty() {
-        return Vec::new();
+    let mut git = LiveGit::new(&config.clones, &config.worktrees);
+    git.timeout = Duration::from_secs(30);
+    let mut repos = Vec::new();
+    let mut without = Vec::new();
+    for (name, repo) in &config.repos {
+        git.main = repo.base_branch.clone();
+        match git.tracks(name, "Cargo.toml") {
+            Ok(false) => without.push(Check {
+                note: Some("cargo doesn't apply: git tracks no Cargo.toml".to_string()),
+                ..Check::new(name.clone(), Ok(()))
+            }),
+            Ok(true) | Err(_) => repos.push(name.clone()),
+        }
     }
-    cargo_checks(&repos, ask_runner_cargo(socket, &repos))
+    if !repos.is_empty() {
+        without.extend(cargo_checks(&repos, ask_runner_cargo(socket, &repos)));
+    }
+    without.sort_by(|a, b| a.name.cmp(&b.name));
+    without
 }
 
 /// The runner's answer to `cargo` for `repos`, or why there is none.
@@ -1192,6 +1210,7 @@ fn yardd_status(config: &Config) -> Result<serde_json::Value, String> {
             waiting: Vec::new(),
             note: None,
             by: None,
+            history: false,
         }),
         stdin: String::new(),
         token: None,

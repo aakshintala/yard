@@ -7,7 +7,7 @@
 //! Edit it for: the brief's parts and budgets, and the commands a status
 //! activation may run. What the pack holds is `store/status_notes.rs`'s.
 
-use crate::brief::{Brief, Part, hold, whole};
+use crate::brief::{Brief, Part, whole};
 use crate::cli::{ActivationCommand, Command, PostArgs};
 use crate::config::Role;
 use crate::store::{OWNER, PostKind, StatusNote, Store, status_slug};
@@ -16,9 +16,8 @@ use crate::store::{OWNER, PostKind, StatusNote, Store, status_slug};
 pub const PREAMBLE_FILE: &str = "status.md";
 pub const PREAMBLE_MAX_BYTES: usize = 6000;
 
-/// The facts pack's budget. Its lists drop no entry; every line is cut to
-/// a few hundred bytes, and what the owner is owed comes first, so a pack
-/// this long loses its least urgent tail.
+/// The facts pack's budget. Every line is cut to a few hundred bytes, and a
+/// pack past this leaves lines out in `status_notes/trim.rs`'s order.
 pub const PACK_MAX_BYTES: usize = 24_000;
 
 /// `briefs/status.md` from `[jobs] briefs`, filled for `note`.
@@ -77,7 +76,9 @@ pub fn build(
     let pack = store
         .status_facts(&note)
         .map_err(|error| error.to_string())?;
-    parts.push(hold(whole("The facts pack", &pack, PACK_MAX_BYTES)));
+    // Not held: the pack fits itself, and passes the budget rather than
+    // cut what the owner is owed.
+    parts.push(whole("The facts pack", &pack, PACK_MAX_BYTES));
     Ok(Brief {
         parts,
         stable_bytes,

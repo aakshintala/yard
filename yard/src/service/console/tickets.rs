@@ -138,30 +138,38 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
 pub const CLOSED_PAGE: usize = 50;
 
 /// What `GET /api/tickets` lists: the open tickets, or one page of the
-/// closed ones newest closed first, from after `before` (D-1189-1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// closed ones newest closed first, from after `before` (D-1189-1), of
+/// every repository or of `repo` (`owner/name`) alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
     Open,
-    Closed { before: Option<TicketId> },
+    Closed {
+        before: Option<TicketId>,
+        repo: Option<String>,
+    },
 }
 
 impl Filter {
     /// The filter of a query string: none, `state=open`, or `state=closed`
-    /// with an optional `before=t-<n>`. `None` for any other key or value.
+    /// with an optional `before=t-<n>` and `repo=<owner/name>`. `None` for
+    /// any other key or value.
     pub fn parse(query: &str) -> Option<Filter> {
-        let (mut state, mut before) = (None, None);
+        let (mut state, mut before, mut repo) = (None, None, None);
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             match pair.split_once('=')? {
                 ("state", "open") if state.is_none() => state = Some(false),
                 ("state", "closed") if state.is_none() => state = Some(true),
                 ("before", id) if before.is_none() => before = Some(id.parse().ok()?),
+                ("repo", name) if repo.is_none() && !name.is_empty() => {
+                    repo = Some(name.to_string());
+                }
                 _ => return None,
             }
         }
-        match (state, before) {
-            (Some(true), before) => Some(Filter::Closed { before }),
-            (_, Some(_)) => None,
-            _ => Some(Filter::Open),
+        match (state, before, repo) {
+            (Some(true), before, repo) => Some(Filter::Closed { before, repo }),
+            (_, None, None) => Some(Filter::Open),
+            _ => None,
         }
     }
 }
@@ -189,8 +197,8 @@ fn read_open(store: &Store) -> Result<Vec<Read>, StoreError> {
 pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> {
     let (reads, next_before) = match filter {
         Filter::Open => (read_open(store)?, None),
-        Filter::Closed { before } => {
-            let Some(page) = store.closed_page(before, CLOSED_PAGE)? else {
+        Filter::Closed { before, ref repo } => {
+            let Some(page) = store.closed_page(before, repo.as_deref(), CLOSED_PAGE)? else {
                 return Ok(None);
             };
             let next = (page.len() == CLOSED_PAGE)
@@ -257,6 +265,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             "blocked_by": read.blockers.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "updated_at": read.rows.last().map_or(ticket.created_at.0, |row| row.at.0),
             "milestone_rank": rank,
+            "repo_full": ticket.repo,
         });
         if let (Value::Object(row), Value::Object(fields)) = (&mut row, fields) {
             row.extend(fields);
@@ -1062,19 +1071,29 @@ fn derived(read: &Read) -> Position {
 
 /// The step a ticket in flight is at.
 fn current(read: &Read) -> Step {
-    match derived(read) {
-        Position::Run(step) | Position::Wait { step, .. } => step,
+    step_in(&derived(read))
+}
+
+fn step_in(position: &Position) -> Step {
+    match position {
+        Position::Run(step) | Position::Wait { step, .. } => *step,
         Position::Park(report) => report.step,
         Position::Finished => Step::AfterMerge,
     }
 }
 
-fn doing(read: &Read) -> String {
-    let facts = &read.facts;
-    if let Position::Park(report) = derived(read) {
+/// The step a record puts its ticket at, for the status note's facts pack.
+pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
+    step_in(&place(shape, facts, None).position)
+}
+
+/// The words for where a record puts its ticket in flight.
+pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
+    let position = place(shape, facts, None).position;
+    if let Position::Park(report) = &position {
         return format!("parking: {}", park_reason(report.reason));
     }
-    match current(read) {
+    match step_in(&position) {
         Step::Claim => "claiming".to_string(),
         Step::Questions => "question pass".to_string(),
         Step::Diagnose => "diagnosing".to_string(),
@@ -1098,6 +1117,10 @@ fn doing(read: &Read) -> String {
         Step::Plan => "planning".to_string(),
         Step::PlanVerify => "verifying the plan".to_string(),
     }
+}
+
+fn doing(read: &Read) -> String {
+    doing_of(Shape::from(&read.ticket), &read.facts)
 }
 
 fn plural(n: usize, noun: &str) -> String {
@@ -1180,6 +1203,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         },
         Event::TicketPlaced { node, by, .. } => format!("Placed at {node} by {by}"),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckFixed { .. } => "Fixed for the failed check, no round".to_string(),
         Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
         Event::CheckMainRed { .. } => {
             "Local check fails as main does: waiting for main".to_string()
@@ -1393,6 +1417,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::HostCheckLost { .. }
         | Event::HostCheckCompleted { .. }
         | Event::BranchDeleted { .. }
+        | Event::CheckCompared { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }

@@ -177,6 +177,11 @@ pub struct JobSpec {
     /// The model families recorded on the ticket's build and fix jobs, which
     /// wrote the change. A review or verify job may not run on any of them.
     pub authors: Vec<String>,
+    /// `None` under `[models] review_family = "different"`: `authors` bar an
+    /// entry. `Some` under `prefer_different`: they only rank it last
+    /// (`docs/design/models.md`, section 3), and the families listed, a
+    /// second review's first reviewers', rank just before them.
+    pub family_preference: Option<Box<Vec<String>>>,
     /// The family recorded on the ticket's latest build job: a fix job
     /// prefers it. `None` before the build and for other kinds.
     pub builder: Option<String>,
@@ -253,6 +258,11 @@ pub struct JobSpec {
     /// gets them as `YARD_FAILED_FIRST`, one per line. Empty for every
     /// other job.
     pub failed_first: Vec<String>,
+    /// For the check of a group (pipeline.md, "Groups"): a failure is
+    /// compared with the base branch's head as last fetched even when the
+    /// branch lacks it, and nothing is merged for it (D-1736-1). False for
+    /// every other job.
+    pub compare_base: bool,
 }
 
 /// What an author's job carries for the lane's session.
@@ -280,6 +290,10 @@ pub struct LaneJob {
     /// review worker refuses it when the ref is missing or at another
     /// commit; a published head may be fetched by its sha.
     pub head_published: bool,
+    /// For a fix job: whether it was sent a finding that an earlier fix was
+    /// sent and a later verify left open (t-1816). Its brief then opens the
+    /// findings with `fix-again.md`.
+    pub fix_again: bool,
 }
 
 /// The quota readings as a pick reads them. A reading is keyed by its

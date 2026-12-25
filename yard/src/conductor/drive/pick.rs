@@ -3,6 +3,17 @@
 use super::*;
 use crate::session_age::{LastTurn, NextTurn, Verdict};
 
+/// Whether the job of `spec`, picked on `family`, reads what that family
+/// wrote and ran on it by preference only: what `job.model_picked` records as
+/// `author_family`.
+fn reviews_on_author(spec: &JobSpec, family: &str) -> bool {
+    let reviews = matches!(
+        spec.kind,
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify
+    );
+    reviews && spec.family_preference.is_some() && spec.authors.iter().any(|a| a == family)
+}
+
 impl Conductor<'_> {
     /// [`Conductor::job`] without the park: how the job ended, for a step that
     /// reads a failed job's output.
@@ -45,7 +56,7 @@ impl Conductor<'_> {
         step: Step,
         job: &crate::store::Job,
         spec: &JobSpec,
-    ) -> Result<Option<JobSpec>, Halt> {
+    ) -> Result<Option<Box<JobSpec>>, Halt> {
         // The ticket's `not-harness:` marks as they stand now (move.md
         // section 9): every job kind, reviews and verifies included.
         let ticket = self.store.ticket(spec.ticket)?;
@@ -222,6 +233,9 @@ impl Conductor<'_> {
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
                         chosen_by: chosen_by(&spec.quota, &model.model),
+                        // Set only where the family is a preference
+                        // (`family_preference`), and only reviews carry one.
+                        author_family: reviews_on_author(spec, &model.family),
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -245,7 +259,8 @@ impl Conductor<'_> {
                 let row = event.to_row().map_err(StoreError::Json)?;
                 Ok((Some(started), Some(row)))
             })?;
-        Ok(started)
+        // Boxed to keep `run_job`'s frame under the stack lint.
+        Ok(started.map(Box::new))
     }
 
     /// Which session `spec`'s job runs in, its model `model`: a fresh one
@@ -465,6 +480,7 @@ impl Conductor<'_> {
             revision,
             list,
             chosen_by,
+            author_family,
             ..
         }) = picked
         {
@@ -478,6 +494,7 @@ impl Conductor<'_> {
                     revision,
                     list,
                     chosen_by,
+                    author_family,
                     session: Some(if lane { "new" } else { "fresh" }.to_string()),
                     why: Some(why.to_string()),
                 },

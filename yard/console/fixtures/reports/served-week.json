@@ -5,6 +5,14 @@
       "filed": 1,
       "merged": 0,
       "parks": {},
+      "spend_by_kind": {
+        "build": 0.0,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 0.0
     },
     {
@@ -14,6 +22,14 @@
       "parks": {
         "questions": 1
       },
+      "spend_by_kind": {
+        "build": 0.0,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 0.0
     },
     {
@@ -21,6 +37,14 @@
       "filed": 0,
       "merged": 1,
       "parks": {},
+      "spend_by_kind": {
+        "build": 1.5,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 1.5
     },
     {
@@ -28,6 +52,14 @@
       "filed": 0,
       "merged": 0,
       "parks": {},
+      "spend_by_kind": {
+        "build": 0.0,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 0.0
     },
     {
@@ -35,6 +67,14 @@
       "filed": 1,
       "merged": 1,
       "parks": {},
+      "spend_by_kind": {
+        "build": 2.25,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 2.25
     },
     {
@@ -44,6 +84,14 @@
       "parks": {
         "job_failed": 1
       },
+      "spend_by_kind": {
+        "build": 0.0,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 0.0
     },
     {
@@ -51,6 +99,14 @@
       "filed": 0,
       "merged": 0,
       "parks": {},
+      "spend_by_kind": {
+        "build": 0.0,
+        "fix": 0.0,
+        "other": 0.0,
+        "prepare": 0.0,
+        "review": 0.0,
+        "roles": 0.0
+      },
       "spend_usd": 0.0
     }
   ],
@@ -63,5 +119,6 @@
     "median_hours": 12.0,
     "p90_hours": 48.0
   },
+  "not_tied_usd": 3.75,
   "range": "week"
 }

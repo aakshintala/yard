@@ -119,7 +119,6 @@ fn place(rt: &mut Runtime<State>) -> String {
         Screen::System(_) => "System".into(),
         Screen::Stub(_) => "stub".into(),
         Screen::Tickets(_) => "tickets".into(),
-        Screen::Reports(_) => "reports".into(),
         Screen::Home(_) => "Home".into(),
         _ => "other".into(),
     })
@@ -267,7 +266,7 @@ fn the_mac_opens_the_place_last_open_or_general_when_it_is_gone() {
 }
 
 #[test]
-fn a_place_opened_is_kept_and_so_are_the_stubs_tickets_and_reports() {
+fn a_place_opened_is_kept_and_so_are_the_stubs_and_tickets() {
     let mut rt = opened(kept(KEPT), MAC);
     assert_eq!(kept_place(&mut rt).as_deref(), Some("general"));
     crate::ui_tests::tap(&mut rt, "channel-eval");
@@ -278,27 +277,38 @@ fn a_place_opened_is_kept_and_so_are_the_stubs_tickets_and_reports() {
     crate::ui_tests::tap(&mut rt, "home-system");
     rt.frame(1.0 / 60.0);
     assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
-    for (key, name) in [("home-reports", "Reports"), ("home-tickets", "Tickets")] {
-        rt.update(move |_, tx| tx.scroll_into_view_in("home-list", key));
-        rt.frame(1.0 / 60.0);
-        crate::ui_tests::tap(&mut rt, key);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(place(&mut rt), name.to_lowercase());
-        assert_eq!(
-            kept_place(&mut rt).as_deref(),
-            Some(name.to_lowercase().as_str())
-        );
-    }
+    let (key, name) = ("home-tickets", "Tickets");
+    rt.update(move |_, tx| tx.scroll_into_view_in("home-list", key));
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, key);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(place(&mut rt), name.to_lowercase());
+    assert_eq!(
+        kept_place(&mut rt).as_deref(),
+        Some(name.to_lowercase().as_str())
+    );
+    assert!(!crate::ui_tests::has(&rt, "home-reports"));
 }
 
 #[test]
-fn the_mac_opens_tickets_or_reports_when_that_was_the_last_place() {
-    for kept_as in ["tickets", "reports"] {
-        let mut prefs = kept(KEPT);
-        prefs.set(PLACE, kept_as).unwrap();
-        let mut rt = opened(prefs, MAC);
-        assert_eq!(place(&mut rt), kept_as);
-    }
+fn the_mac_opens_tickets_when_that_was_the_last_place() {
+    let mut prefs = kept(KEPT);
+    prefs.set(PLACE, "tickets").unwrap();
+    let mut rt = opened(prefs, MAC);
+    assert_eq!(place(&mut rt), "tickets");
+}
+
+#[test]
+fn a_reports_place_kept_before_opens_system_on_its_reports_tab() {
+    let mut prefs = kept(KEPT);
+    prefs.set(PLACE, "reports").unwrap();
+    let mut rt = opened(prefs, MAC);
+    assert_eq!(place(&mut rt), "System");
+    until(&mut rt, crate::ui::reports::settled);
+    rt.frame(1.0 / 60.0);
+    assert!(crate::ui_tests::has(&rt, "reports-list"));
+    assert!(crate::ui_tests::has(&rt, "week-sentences"));
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
 }
 
 #[test]
@@ -549,8 +559,8 @@ fn the_phone_list_ends_clear_of_the_bar_and_the_new_thread_button() {
     }
     let [_, bar_y, _, _] = crate::ui_tests::rect(&rt, "home-bar");
     let [_, new_y, _, _] = crate::ui_tests::rect(&rt, "home-new");
-    let [_, reports_y, _, reports_h] = crate::ui_tests::rect(&rt, "home-reports");
-    let end = reports_y + reports_h;
+    let [_, last_y, _, last_h] = crate::ui_tests::rect(&rt, "home-tickets");
+    let end = last_y + last_h;
     assert!(
         end <= new_y && end <= bar_y,
         "last row ends at {end}, + at {new_y}, bar at {bar_y}"

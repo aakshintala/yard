@@ -68,7 +68,7 @@ pub fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
     let short = &ask.head[..ask.head.len().min(12)];
     let means = if ask.check.is_empty() {
         format!(
-            "Its merge waits for a review by a third model family or for your approval \
+            "Its merge waits for its second review or for your approval \
              of head {}: the diff touches {}.",
             ask.head,
             ask.paths.join(", ")
@@ -128,7 +128,7 @@ impl Store {
             second_review_late_card(ask),
         )?;
         if let Some(post) = &post {
-            self.immediate_review_alert(post)?;
+            self.immediate_alert(post)?;
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -159,7 +159,7 @@ impl Store {
             second_review_card(ask),
         )?;
         if let Some(post) = &post {
-            self.immediate_review_alert(post)?;
+            self.immediate_alert(post)?;
         }
         if let Some(tx) = tx {
             tx.commit()?;

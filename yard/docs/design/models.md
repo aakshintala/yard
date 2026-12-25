@@ -54,7 +54,7 @@ deep   = [{ model = "<large-model>",  family = "a", provider = "p1" }]
 | Which tier | The ticket's tier when the job starts. A ticket is `normal` until a role sets its tier (`yard ticket tier`) or the conductor raises it to `deep` for a diff under a deep path, so a build can run at `normal` and its fixes at `deep` |
 | Inside the tier | The list is walked by the rules of section 3, quota included. Quota never moves a job to another tier's list: with no entry of its tier able to run, the ticket waits (section 4) |
 | The default config | `build` and `fix` by tier, a small, a medium and a large model of one family; `questions`, `diagnose`, `merge` and `check-repair` stay single lists |
-| Reviews | The rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
+| Reviews | Under `review_family = "different"` (below), the rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
 | The `summarise` step | Optional (console-api.md (Summarise)). A thread's summary job takes its `small` list, as a small job. With no `summarise` key it takes the `fix` step's, since the default config gives the review steps no tiers to take the lowest from |
 | Changing a list | A PR that changes a step's list links a bench report (bench.md section 7), or says why none was run |
 
@@ -72,9 +72,20 @@ An entry is a model at an effort, so one model at two efforts is two entries, wr
 
 The order is the preference: the first entry is the model wanted when quota is no object. A role's `model` (roles.md section 1) takes the same list form.
 
-Config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
+### The review family setting
 
-A pipeline's `plan` and `plan_verify` nodes (pipeline.md section 1) take the `build` and `verify` steps' lists, or the step a node's `models` names. Beside the build and fix rule, config load checks the plan's: it fails when, at some tier of the `plan_verify` list, there is a family the `plan` node's list can pick (at any of its tiers) for which that tier holds no entry of another family, and it names the pipeline, the node, the tier and that family (D-1431-1). The two lists may otherwise share families in any order, since the pick passes over the family that wrote the ticket's plan (section 3). The list's last entry is its fallback (D-1198-1), the only one that may run on the planner's family: a repo that wants the plan verified when no other family has quota puts one of the planner's family there, and no other marker names it.
+`[models] review_family` says whether a review must come from a model family other than the one that wrote what it reads. It takes `"different"`, the default, or `"prefer_different"`; any other value is a config error naming both.
+
+| Value | What it does |
+|---|---|
+| `"different"` | A review, behaviour, verify or plan verify job never runs on an author's family (section 3), and config load refuses lists that could leave one with no entry to run |
+| `"prefer_different"` | The family is a preference. Such a job takes the first usable entry of another family, and an author's when none is usable. Config load checks no family rule, so lists holding one family load: someone with one subscription can run yard |
+
+Under either value a review is a fresh session: it never resumes the session of a build or fix job.
+
+Under `"different"`, config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
+
+A pipeline's `plan` and `plan_verify` nodes (pipeline.md section 1) take the `build` and `verify` steps' lists, or the step a node's `models` names. Beside the build and fix rule, config load checks the plan's under `"different"`: it fails when, at some tier of the `plan_verify` list, there is a family the `plan` node's list can pick (at any of its tiers) for which that tier holds no entry of another family, and it names the pipeline, the node, the tier and that family (D-1431-1). The two lists may otherwise share families in any order, since the pick passes over the family that wrote the ticket's plan (section 3). The list's last entry is its fallback (D-1198-1), the only one that may run on the planner's family: a repo that wants the plan verified when no other family has quota puts one of the planner's family there, and no other marker names it.
 
 ## 2. The quota reading
 
@@ -99,14 +110,15 @@ The feed (D-183-1, as amended by t-1380). `GET <[quota] feed>` returns JSON of t
 
 ```
 {"generatedAt": "<RFC 3339>",
- "providers": [{"id": "claude", "status": "healthy|warning|critical|depleted",
+ "providers": [{"id": "claude", "name": "Claude", "status": "healthy|warning|critical|depleted",
                 "capturedAt": "<RFC 3339>",
-                "quotas": [{"key": "weekly", "percentRemaining": 37,
+                "quotas": [{"key": "weekly", "label": "Weekly", "percentRemaining": 37,
                             "resetsAt": "<RFC 3339>", "status": "healthy|..."}]}],
  "disabledProviderIds": ["..."]}
 ```
 
 - A provider's `id` is matched to an entry's `provider`; a quota's `key` to an entry's `quota_key`.
+- Names for a reader: a provider's `name` and a quota's `label` are optional. One that is missing, empty or not text never makes the entry unreadable. The name shown is then made from the id or key: drop everything up to the last ":", split on "-", "_" and spaces, capitalise each word (`opencode-go` is "Opencode Go", `time:Monthly` is "Monthly"). There is no table of names and no setting. Ids and keys stay the identity for readings, history and `quota_key`.
 - Status: the provider's `status`; when the entry has a `quota_key`, that quota's own `status` instead. A `quota_key` the feed does not list is `unknown`.
 - Percent left (for `min_left`): the matched quota's `percentRemaining`, else the lowest across the provider's quotas. Reset time (for a job's `depleted` with no reset in its message): `resetsAt` of the same quota, else of the quota with the lowest `percentRemaining`.
 - `at` is the provider's `capturedAt`, the feed's own time for when it read that provider, not `yardd`'s fetch time. Staleness against `max_age_minutes` is now minus `capturedAt`, so a feed serving an old cached reading reads as stale.
@@ -116,7 +128,7 @@ The feed (D-183-1, as amended by t-1380). `GET <[quota] feed>` returns JSON of t
 - A quota with no `resetsAt` keeps its percent and has no reset time. A quota with no `percentRemaining` keeps its status, has no percent, and is left out when the provider's lowest percent is picked. Absent means the field is not there: an explicit `null` is present but bad, so the entry cannot be read.
 - `percentRemaining` is compared as the feed gives it, fractions included: 9.6 is under a `min_left` of 10, and the lowest quota is chosen on the unrounded value. A reading with a status yard does not know is `unknown` but keeps its percent, so its `min_left` still applies.
 
-`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota.
+`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota. A quota's reading also stores the feed's names, `service` (the provider's `name`) and `label`, each null when the feed gave none that is usable.
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
@@ -134,15 +146,15 @@ When a job is about to start, `yardd` walks the step's list in order and takes t
 
 | Rule | Detail |
 |---|---|
-| Family, for a review, behaviour or verify job | Not a family recorded on the ticket's build and fix jobs (contracts.md, Reviews). Unchanged |
-| Family, for a plan verify job | Not a family recorded on the ticket's `plan` jobs, unless the walk reaches the list's last entry, its fallback. The build and fix families do not bar it: no code is written yet |
+| Family, for a review, behaviour or verify job | Under `review_family = "different"`, not a family recorded on the ticket's build and fix jobs (contracts.md, Reviews). Under `"prefer_different"`, an entry of such a family is taken only when no entry of another family passes the other rows |
+| Family, for a plan verify job | Under `"different"`, not a family recorded on the ticket's `plan` jobs, unless the walk reaches the list's last entry, its fallback. Under `"prefer_different"`, an entry of a planner's family is taken only when no other passes, wherever it sits on the list. The build and fix families do not bar it: no code is written yet |
 | Family, for a fix job | The family of the ticket's build job, when the list has a usable entry of it. A fix by a second family widens the set the reviews must avoid, so it is the last resort, not the second choice |
 | Harness, by host | Not an entry served by a harness the job's host refuses: `worker.toml` `refuse_harness` (harness.md section 1), which the worker sends in its `capacity`. The host's refusals take entries out of the list first, and the other rows of this table then pick among what is left, so one list serves every host. The review worker is a host and is read the same way. With no entry left the pass waits as section 4 gives, and the wait names the refused harness |
 | Quota | The provider's status, and the entry's `quota_key` when set, is `healthy` or `warning`. `critical` passes only for a ticket already in flight: finish what is started before starting more. `depleted` never passes. `unknown` passes |
 | Floor | `[quota.providers.<name>] min_left` (default none): the entry is skipped while the reading's `left` is known and below it. For a provider someone wants kept in reserve |
-| Order among those that pass | List order, with `unknown` entries after the known ones |
+| Order among those that pass | List order, with `unknown` entries after the known ones. Under `"prefer_different"` the family preference comes first: an `unknown` entry of another family is taken before a known one of an author's. A second review ranks a first reviewer's family between the two (move.md section 10) |
 
-The pick is recorded on the job's row (`model`, `family`, `provider`) and as `job.model_picked` with the entries passed over and why. A pick that is not the first entry is a fallback, and section 5 counts them.
+The pick is recorded on the job's row (`model`, `family`, `provider`) and as `job.model_picked` with the entries passed over and why. A pick that is not the first entry is a fallback, and section 5 counts them. Under `"prefer_different"`, a review, behaviour, verify, plan verify or second review job that ran on an author's family (the planner's, for a plan verify) has `author_family` on its `job.model_picked`, which the page and `yard ticket show` show (console-api.md, `phases[].steps[]`).
 
 A job that fails on a limit is started again by a fresh pick over the whole list: the first entry that passes and that this job has not yet tried, wherever it sits, since an `unknown` entry ranked behind the one that just failed may be earlier in the list. It is recorded as `job.retried` with `rule` `quota`, and is bounded by the list's length: an entry the pass has already started this job on is not taken again, whatever its reading says (with `backoff_minutes` at 0 it would be eligible at once). When every entry has been tried or is out, the pass waits on `quota:<step>`; the next pass starts over.
 
@@ -155,7 +167,7 @@ A job that fails for any other reason parks `job_failed`. Quota moves a job alon
 | The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
 | Who | Any role (identities.md section 1: every role holds every role command). A lane is refused |
 | What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too: there a bare model name is refused as ambiguous. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused, naming the list, so what can run is still what config says |
-| What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
+| What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule. Under `review_family = "prefer_different"` the family of a review, behaviour, verify or plan verify step is a preference and a pin is a role's explicit choice: it may name an entry of an author's family even while another is usable. The quota rules and the fix step's family rule still apply |
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it. The choice is a pin (D-185-1): later jobs at that step run only on the chosen entry; when its provider is out, or critical for a ticket not in flight, the job waits on `quota:<step>` with a wait that names the pinned model, and a job that fails on a limit starts again on the same entry once its provider has room, so the fresh pick over the whole list applies only to a step with no pin. A pin whose entry no tier's list holds now (config was reloaded) waits and names it; a ticket closed and opened again starts with no pin |
 | The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
 
@@ -174,7 +186,7 @@ The brake is a backstop. What stops a ticket day to day is the round limit and t
 | No entry passes, for a ticket in flight | The pass ends as a wait on `quota:<step>` (parks.md section 1). No park, no `pass_failed` count, no lane held past the wait: the ticket keeps its claim but counts against no host's lane cap while it waits, and takes a lane again through admission when its pass starts |
 | No entry passes the quota rules for a ready ticket's first step (the first job its record puts next: its questions, its diagnosis or its build, not a later one). Refusals and marks are read by placement (below, "A host that cannot run a ticket's steps") | The dispatcher does not launch it, and lanes stay free. No pass runs, so the dispatcher itself opens `quota:<step>` when it skips the first such ticket, counts the ready tickets it skips for that reason, and closes the condition on the tick where none is skipped and no ticket in flight waits on it |
 | The alert | One `alert` to the role `[alerts] quota` names (the chief of staff, which paces quota across repos) when a `quota:<step>` condition has been open `[waits] alert_after_minutes`, naming the providers, their status and reset times, and how many tickets wait. A clearing `note` when it ends |
-| A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time. The condition names every holder's reasons, not the last pass's, and a holder takes its own away when it stops waiting |
+| A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time. Under `"prefer_different"` no family is left out, so a review waits only when no entry at all passes. The condition names every holder's reasons, not the last pass's, and a holder takes its own away when it stops waiting |
 
 Yard spends only what the configured subscriptions hold. It never turns on a provider's paid overage and never falls back to a pay-per-token key; a list entry that would do either is the config author's choice, made where the owner can read it.
 
@@ -222,13 +234,14 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 
 | Where | What it says |
 |---|---|
-| contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
-| `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
+| contracts.md Config | `[models]` entries are lists; `review_family`; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
+| `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `job.model_picked` also gains `author_family`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park. A host fits a ticket before it is placed; the condition `fit:<step>` and the park cause `host_fit` (section 4) |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to `[alerts] quota` |
 | pipeline.md section 1 | A `plan_verify` node walks its list barring the planner's families but at its last entry; load refuses a list with no entry of another family than one the planner's list can pick (section 1) |
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
-| console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5 |
+| console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5; the step line for a job on an author's family; no `family` limit in settings under `prefer_different` |
+| move.md section 10 | The second review follows `review_family` |
 
 ## Old amendment numbers
 
