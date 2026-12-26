@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::describe;
-use super::event::{Event, Listed, Skipped};
+use super::event::{Event, Listed, Paced, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;

@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::config::Quota;
 use crate::ports::job_runner::QuotaView;
+use crate::store::pace::MAX_PERIOD_MINUTES;
 use crate::store::{QuotaReading, Store};
 use crate::types::Timestamp;
 
@@ -190,7 +191,8 @@ pub fn parse(body: &str) -> Result<Parsed, String> {
 /// `capturedAt` and `quotas` are required, and each quota's `key` and
 /// `status`. A quota's `percentRemaining` and `resetsAt` may be absent:
 /// without a percent the quota is left out of the lowest; without a reset
-/// it has none. Either present but bad, a null included, makes the entry
+/// it has none. Its `periodMinutes` is optional: one that is not a whole
+/// number of minutes up to a year is as if absent. Either present but bad, a null included, makes the entry
 /// unreadable.
 fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, String> {
     let status = text(entry, "status")?;
@@ -237,6 +239,10 @@ fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, Strin
         );
         read.service = service.clone();
         read.label = reader_name(quota, "label");
+        read.period_minutes = quota
+            .get("periodMinutes")
+            .and_then(Value::as_i64)
+            .filter(|minutes| (1..=MAX_PERIOD_MINUTES).contains(minutes));
         readings.push(read);
     }
     let (left, resets_at) = match lowest {
@@ -282,6 +288,7 @@ fn reading(
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
     }
 }
 

@@ -25,6 +25,8 @@ pub struct QuotaReading {
     pub service: Option<String>,
     /// The feed's label for the quota, on a quota's reading.
     pub label: Option<String>,
+    /// How long the quota's period is, when the feed gives it.
+    pub period_minutes: Option<i64>,
 }
 
 impl QuotaReading {
@@ -66,8 +68,9 @@ impl Store {
     pub fn set_quota_reading(&self, reading: &QuotaReading) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO quota_readings
-                (provider, status, left_pct, resets_at, at, source, service, label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (provider, status, left_pct, resets_at, at, source, service, label,
+                 period_minutes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 reading.provider,
                 reading.status,
@@ -77,6 +80,7 @@ impl Store {
                 reading.source,
                 reading.service,
                 reading.label,
+                reading.period_minutes,
             ],
         )?;
         Ok(())
@@ -85,7 +89,8 @@ impl Store {
     /// Every stored reading, by provider.
     pub fn quota_readings(&self) -> Result<Vec<QuotaReading>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT provider, status, left_pct, resets_at, at, source, service, label
+            "SELECT provider, status, left_pct, resets_at, at, source, service, label,
+                    period_minutes
              FROM quota_readings ORDER BY provider",
         )?;
         let rows = statement
@@ -99,6 +104,7 @@ impl Store {
                     source: row.get(5)?,
                     service: row.get(6)?,
                     label: row.get(7)?,
+                    period_minutes: row.get(8)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -152,8 +158,9 @@ impl Store {
         for reading in readings {
             tx.execute(
                 "INSERT INTO quota_readings
-                    (provider, status, left_pct, resets_at, at, source, service, label)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed', ?6, ?7)",
+                    (provider, status, left_pct, resets_at, at, source, service, label,
+                     period_minutes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed', ?6, ?7, ?8)",
                 params![
                     reading.provider,
                     reading.status,
@@ -162,6 +169,7 @@ impl Store {
                     reading.at.0,
                     reading.service,
                     reading.label,
+                    reading.period_minutes,
                 ],
             )?;
         }
@@ -208,8 +216,8 @@ impl Store {
     /// (`docs/design/models.md`, sections 2 and 3): the providers a job
     /// refused, the readings that keep an entry out (`depleted`, or under
     /// the provider's `min_left`), those `critical`, and those known to
-    /// have room. A feed reading older than `max_age_minutes` is
-    /// `unknown`, as is any status but the four.
+    /// have room, with the paces of their limits. A feed reading older than
+    /// `max_age_minutes` is `unknown`, as is any status but the four.
     pub fn quota_view(&self, quota: &crate::config::Quota) -> Result<QuotaView, StoreError> {
         let now = self.now();
         let mut view = QuotaView::default();
@@ -241,6 +249,15 @@ impl Store {
                 _ => {}
             }
             let provider = key.split(QuotaView::KEY_SEP).next().unwrap_or_default();
+            // A quota's own pace, and its provider's: the lowest of its
+            // quotas'.
+            if provider != key
+                && let Some(pace) = super::pace::pace(&reading, now)
+            {
+                view.paces.insert(key.clone(), pace);
+                let lowest = view.paces.entry(provider.to_string()).or_insert(pace);
+                *lowest = pace.min(*lowest);
+            }
             let floor = quota.providers.get(provider).and_then(|p| p.min_left);
             if let (Some(left), Some(floor)) = (reading.left, floor)
                 && left < floor
@@ -267,8 +284,7 @@ pub struct ProviderMeasure {
     /// Jobs started on the provider: one per job, by its latest
     /// `job.model_picked`.
     pub started: u32,
-    /// Of those, the picks that were not the list's first entry: their
-    /// `job.model_picked` passed an entry over.
+    /// Of those, the fallbacks ([`is_fallback`]).
     pub fallbacks: u32,
     /// Tokens those jobs used, input plus output, as their rows record.
     pub tokens: i64,
@@ -288,6 +304,18 @@ pub struct ModelMoves {
     /// Of those tickets, how many merged after their last move in the
     /// window with no `parked` between.
     pub merged_clean: u32,
+}
+
+/// Whether the `job.model_picked` of `payload` is a fallback: it passed an
+/// entry over for any reason but its pace. An entry in both `skipped` and
+/// `paces` could have run (models.md, section 3).
+pub(super) fn is_fallback(payload: &serde_json::Value) -> bool {
+    let rows = |key: &str| payload[key].as_array().map_or(&[][..], Vec::as_slice);
+    rows("skipped").iter().any(|entry| {
+        !rows("paces")
+            .iter()
+            .any(|pace| pace["model"] == entry["model"])
+    })
 }
 
 impl Store {
@@ -311,10 +339,7 @@ impl Store {
             else {
                 continue;
             };
-            let fallback = payload["skipped"]
-                .as_array()
-                .is_some_and(|skipped| !skipped.is_empty());
-            picks.insert(job, (provider.to_string(), fallback));
+            picks.insert(job, (provider.to_string(), is_fallback(&payload)));
         }
         let mut by_provider: BTreeMap<String, ProviderMeasure> = BTreeMap::new();
         let mut tokens = self.conn.prepare("SELECT tokens FROM jobs WHERE id = ?1")?;
@@ -540,7 +565,17 @@ mod tests {
                 &json!({"job": failed, "kind": "build", "rule": "quota"}),
             )
             .unwrap();
-        started(JobKind::Review, "a", "p1", false, None);
+        // The second passed an equal over on its pace: no fallback.
+        let paced = started(JobKind::Review, "a", "p1", true, None);
+        store
+            .append_event(
+                id,
+                "job.model_picked",
+                &json!({"job": paced, "model": "a", "provider": "p1",
+                        "skipped": [{"model": "z", "why": "its pace is 0.93"}],
+                        "paces": [{"model": "z", "pace_pct": 93}, {"model": "a", "pace_pct": 110}]}),
+            )
+            .unwrap();
         // A retry on another rule is no limit failure.
         store
             .append_event(

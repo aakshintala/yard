@@ -50,6 +50,7 @@ fn parked_on_fix_of(name: &str, built: Option<&str>) -> World {
             family: entry.family.clone(),
             provider: entry.provider(),
             quota_key: entry.quota_key.clone(),
+            equal: false,
         })
         .collect();
     for tier in Tier::ALL {
@@ -168,6 +169,7 @@ fn under_prefer_different_a_review_may_be_pinned_to_the_builds_family() {
         family: entry.family.clone(),
         provider: entry.provider(),
         quota_key: entry.quota_key.clone(),
+        equal: false,
     };
     let list: Vec<live::Model> = world
         .config
@@ -236,6 +238,7 @@ fn a_pinned_step_whose_provider_is_out_waits_and_runs_on_no_other_entry() {
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
     };
     world.store.set_quota_reading(&reading).unwrap();
     let started = world.jobs.started().len();
@@ -260,6 +263,7 @@ fn live_list(list: &[crate::config::Model]) -> Vec<live::Model> {
             family: entry.family.clone(),
             provider: entry.provider(),
             quota_key: entry.quota_key.clone(),
+            equal: false,
         })
         .collect()
 }
@@ -468,6 +472,7 @@ fn a_fix_may_take_another_family_when_the_builds_family_is_out() {
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
     };
     world.store.set_quota_reading(&reading).unwrap();
     move_to(&world, "model-c").unwrap();
@@ -526,6 +531,7 @@ fn a_keyed_entry_is_barred_by_its_own_quota_reading() {
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
     };
     // Another quota of the provider is out: this entry still runs, so the
     // build's family is usable and the other family is refused.

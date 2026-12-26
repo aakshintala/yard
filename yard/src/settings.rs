@@ -673,15 +673,20 @@ pub fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
         .flatten()
         .flat_map(|(_, role)| role.model_steps())
         .map(|(_, step)| step);
-    let mut found: Vec<&Model> = Vec::new();
+    let mut found: Vec<Model> = Vec::new();
     for step in steps.chain(roles) {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+            // `equal` is of the entry's place on that list, not the model's.
+            let entry = Model {
+                equal: false,
+                ..entry.clone()
+            };
             if entry.model == model && !found.contains(&entry) {
                 found.push(entry);
             }
         }
     }
-    match found[..] {
+    match &found[..] {
         [] => Err(format!(
             "model {model:?} is not in the file: neither [[models.pool]] nor any model list \
              names it; adding a model is an edit to the file"
@@ -708,7 +713,8 @@ fn step_of<'a>(config: &'a Config, step: &str) -> Option<&'a Step> {
     })
 }
 
-/// A model entry as the file writes it.
+/// A model entry as the file writes it, without `equal`: a set list is in
+/// strict order (`docs/design/settings.md`, "The pool").
 fn entry_value(entry: &Model) -> toml::Value {
     let mut table = toml::Table::new();
     table.insert("model".into(), entry.model.clone().into());
@@ -1517,6 +1523,38 @@ mod tests {
             error.to_string().contains("lists model \"x\" twice"),
             "{error}"
         );
+    }
+
+    /// A model marked equal on one list and not on another is one entry, and
+    /// a set list carries no mark: it is in strict order.
+    #[test]
+    fn a_set_list_drops_the_equal_mark_and_the_mark_makes_no_second_entry() {
+        let model = |name: &str, equal: bool| Model {
+            model: name.to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: None,
+            quota_key: None,
+            display: None,
+            harness: None,
+            equal,
+        };
+        let mut file = file("");
+        let step = |list: Vec<Model>| {
+            Step(crate::config::Tiers {
+                small: list.clone(),
+                normal: list.clone(),
+                deep: list,
+            })
+        };
+        file.models.build = step(vec![model("model-a-1", false), model("model-a-2", true)]);
+        file.models.fix = step(vec![model("model-a-2", false)]);
+        assert_eq!(
+            entry_of(&file, "model-a-2").unwrap(),
+            model("model-a-2", false)
+        );
+        let value = entry_value(&model("model-a-2", true));
+        assert!(value.get("equal").is_none(), "{value:?}");
     }
 
     #[test]

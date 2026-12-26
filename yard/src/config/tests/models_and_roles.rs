@@ -295,6 +295,47 @@ fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
     Config::parse(&with("model-a"), Path::new("")).unwrap();
 }
 
+/// `equal` is of an entry's place on a list: it loads on any entry but a
+/// list's first, and a pool row, which has no place, is refused.
+#[test]
+fn an_equal_mark_loads_after_the_first_entry_and_nowhere_else() {
+    let questions = |first: &str, second: &str| {
+        with_models(&format!(
+            "[models]\n{REVIEWS}\
+             diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             build = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             questions = [{{ model = \"q1\", family = \"family-a\"{first} }}, \
+                          {{ model = \"q2\", family = \"family-c\"{second} }}]\n"
+        ))
+    };
+    let config = Config::parse(&questions("", ", equal = true"), Path::new("")).unwrap();
+    let marks: Vec<bool> = config
+        .models
+        .questions
+        .get(Tier::Normal)
+        .iter()
+        .map(|entry| entry.equal)
+        .collect();
+    assert_eq!(marks, [false, true]);
+
+    let error = Config::parse(&questions(", equal = true", ""), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("the first entry of a model list, \"q1\", is marked equal"),
+        "{error}"
+    );
+    let pool = "\n[[models.pool]]\nmodel = \"q1\"\nfamily = \"family-a\"\nequal = true\n";
+    let error = Config::parse(&(questions("", "") + pool), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[[models.pool]] marks model \"q1\" equal"),
+        "{error}"
+    );
+}
+
 /// A harness is one yard drives: any other name fails the load, and
 /// a `via` key is no longer read.
 #[test]

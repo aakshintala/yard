@@ -829,6 +829,7 @@ impl JobRunner for FakeJobRunner {
         }
         let chosen = self.models.borrow().get(&spec.kind).cloned()?;
         Some(Pick {
+            paces: Vec::new(),
             chosen: Some(chosen),
             skipped: Vec::new(),
             list: Vec::new(),

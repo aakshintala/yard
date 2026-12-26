@@ -923,6 +923,7 @@ fn one_build_entry(mut config: Config, lanes: u32) -> Config {
         quota_key: None,
         display: None,
         harness: None,
+        equal: false,
     };
     config.models.build = crate::config::Step(crate::config::Tiers {
         small: vec![entry.clone()],
