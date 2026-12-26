@@ -374,7 +374,10 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
+        "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`, except for the script tests described below."
+    ));
+    assert!(brief.contains(
+        "A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
@@ -388,9 +391,9 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 /// build and fix briefs also say to finish the code before asking for one.
 #[test]
 fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
-    let shipped = "A formatter compiles nothing: run it directly in the worktree, never through `yard slot run`. Finish writing the code before you ask for a slot.";
-    let yards = "A formatter, such as `cargo fmt`, compiles nothing: run it directly in the worktree, never through `yard slot run`. Finish writing the code before you ask for a slot.";
-    let merge = "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`.";
+    let shipped = "A formatter compiles nothing: run it directly in the worktree, never through `yard slot run`.";
+    let yards = "A formatter, such as `cargo fmt`, compiles nothing: run it directly in the worktree, never through `yard slot run`.";
+    let merge = "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`, except for the script tests described below.";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let silent: Vec<&str> = [
         ("briefs/build.md", shipped),
@@ -403,6 +406,8 @@ fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
     .filter(|(name, says)| {
         let brief = fs::read_to_string(root.join(name)).unwrap();
         !brief.contains(says)
+            || (*name != "briefs/merge.md"
+                && !brief.contains("Finish writing the code before you ask for a slot."))
     })
     .map(|(name, _)| name)
     .collect();
@@ -428,7 +433,10 @@ fn test_briefs_exempt_noncompiling_script_tests_from_slots() {
     .into_iter()
     .filter(|name| !fs::read_to_string(root.join(name)).unwrap().contains(rule))
     .collect();
-    assert!(silent.is_empty(), "missing script test slot rule: {silent:?}");
+    assert!(
+        silent.is_empty(),
+        "missing script test slot rule: {silent:?}"
+    );
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
