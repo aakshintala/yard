@@ -359,7 +359,7 @@ impl Conductor<'_> {
     ) -> Result<String, Halt> {
         let github = self.code_host.for_ticket(ticket.id);
         let logs = fix_ci_logs(
-            github.failed_logs(&ticket.repo, &failure.commit)?,
+            github.ended_failed_logs(&ticket.repo, &failure.commit)?,
             &failure.checks,
         );
         let rerun = match failure.rerun_failed {
@@ -523,6 +523,7 @@ mod tests {
 
     fn log(job: &str) -> FailedLog {
         FailedLog {
+            run_unfinished: false,
             run: 0,
             workflow: String::new(),
             job: job.to_string(),
