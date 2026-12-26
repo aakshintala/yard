@@ -276,6 +276,16 @@ class Case(unittest.TestCase):
 
 
 class YarddHostTests(Case):
+    def test_bootstrap_undo_reports_old_build_for_worker_rollback(self):
+        host = self.host()
+        (host.root / "state.json").unlink()
+        host.request(action="install", commit=NEW)
+        host.when_answering(action="undo")
+        result = host.run()
+        self.assertEqual(host.installed(), OLD)
+        self.assertEqual(result["outcome"], "restored")
+        self.assertEqual(result["running"], OLD)
+
     def test_arm_install_keep_and_undo_with_and_without_store(self):
         for yardd in (True, False):
             for end in ("keep", "undo"):
