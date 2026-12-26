@@ -386,7 +386,9 @@ impl gate::HoldLedger for StoreHolds {
             if record_expired(&config, &hold, left.as_ref())
                 && let Some(shared) = shared.upgrade()
             {
-                shared.slots(&hold.host).free_key(&hold.key);
+                shared
+                    .slots(&hold.host)
+                    .free_key_reason(&hold.key, "past deadline");
             }
             expiring
                 .lock()
@@ -462,7 +464,9 @@ pub(crate) fn drop_if_unlisted(config: &Config, shared: &Shared, hold: &crate::s
     let dropped = Store::open_configured(config, Arc::new(SystemClock))
         .and_then(|store| store.drop_slot_hold(&hold.key));
     match dropped {
-        Ok(()) => shared.slots(&hold.host).free_key(&hold.key),
+        Ok(()) => shared
+            .slots(&hold.host)
+            .free_key_reason(&hold.key, "guard not listed"),
         Err(error) => eprintln!("yardd: dropping the slot hold {}: {error}", hold.key),
     }
 }

@@ -124,7 +124,9 @@ pub fn drop_dead_holds(
             continue;
         }
         store.drop_slot_hold(&hold.key)?;
-        shared.slots(host).free_key(&hold.key);
+        shared
+            .slots(host)
+            .free_key_reason(&hold.key, "guard not listed");
         freed += 1;
     }
     Ok(freed)
@@ -146,6 +148,49 @@ mod tests {
         .unwrap()
     }
 
+    /// Only actual lifecycle transitions produce lines.
+    #[test]
+    fn slot_lifecycle_logs_only_transitions() {
+        const CHILD: &str = "YARD_TEST_SLOT_LIFECYCLE_LOG";
+        if std::env::var_os(CHILD).is_some() {
+            let slots = super::super::gate::BuildSlots::new(1);
+            slots.set_host("box");
+            let need = Need {
+                claim_within: Some(std::time::Duration::from_secs(60)),
+                ..Need::default()
+            };
+            slots.take("run", std::time::Duration::ZERO, &need).unwrap();
+            assert!(
+                slots
+                    .take("waiting", std::time::Duration::ZERO, &need)
+                    .is_err()
+            );
+            assert!(slots.claim("run", None).unwrap());
+            assert!(slots.claim("run", Some(42)).unwrap());
+            slots.free_key_reason("run", "guard asked");
+            slots.free_key_reason("run", "guard asked");
+            return;
+        }
+        let name = "service::dead_holds::tests::slot_lifecycle_logs_only_transitions";
+        let output = crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<_> = stderr.lines().collect();
+        assert_eq!(lines.len(), 3, "{stderr}");
+        for (line, action) in lines.iter().zip(["grant", "claim", "free"]) {
+            assert!(
+                line.contains(action) && line.contains("key=run host=box slot=1"),
+                "{line}"
+            );
+        }
+        assert!(lines[2].contains("reason=guard asked"));
+    }
+
     /// The worker's guard listing leaves an explanation in yardd's log.
     #[test]
     fn an_unlisted_guard_free_is_logged() {
@@ -153,13 +198,14 @@ mod tests {
             a_later_register_frees_a_dead_hold_and_keeps_one_whose_guard_runs();
             return;
         }
-        let name = format!("{}::an_unlisted_guard_free_is_logged", module_path!());
+        let name = "service::dead_holds::tests::an_unlisted_guard_free_is_logged";
         let output = crate::testing::command(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture"])
+            .args(["--exact", name, "--nocapture"])
             .env("YARD_TEST_UNLISTED_LOG", "1")
             .output()
             .unwrap();
         assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.lines().any(|line| line.contains("guard not listed")
