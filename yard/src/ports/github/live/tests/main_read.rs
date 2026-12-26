@@ -96,7 +96,7 @@ fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
     ));
     let stub = Stub::start(script);
     let h = harness(&stub, "base");
-    let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    let answers: Vec<BaseCi> = (0..5).map(|_| h.code_host.base_ci(REPO).unwrap()).collect();
     use BaseCi::{Green, Pending, Red};
     assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
 }
@@ -112,7 +112,7 @@ fn no_push_run_listed_on_the_head_yet_is_not_green() {
     script.extend(read(&[], failed, statuses(&[])));
     let stub = Stub::start(script);
     let h = harness(&stub, "base-unlisted");
-    let answers: Vec<BaseCi> = (0..2).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    let answers: Vec<BaseCi> = (0..2).map(|_| h.code_host.base_ci(REPO).unwrap()).collect();
     assert_eq!(answers, [BaseCi::Pending, BaseCi::Red]);
 }
 
@@ -147,7 +147,7 @@ fn a_push_run_on_main_that_waits_its_turn_keeps_main_pending_until_it_ends() {
     script.extend(read(&["completed", "completed"], passed, statuses(&[])));
     let stub = Stub::start(script);
     let h = harness(&stub, "base-queued");
-    let answers: Vec<BaseCi> = (0..6).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    let answers: Vec<BaseCi> = (0..6).map(|_| h.code_host.base_ci(REPO).unwrap()).collect();
     use BaseCi::{Green, Pending, Red};
     assert_eq!(answers, [Pending, Pending, Pending, Pending, Red, Green]);
     assert_eq!(stub.sent().len(), 2 + 6 * 4, "every scripted call was made");
@@ -168,10 +168,10 @@ fn the_failed_checks_of_main_are_read_once_its_push_runs_finished() {
     script.extend(read(&["completed"], failed, statuses(&[])));
     let stub = Stub::start(script);
     let h = harness(&stub, "base-failed");
-    let waiting = h.github.base_failed(REPO).unwrap();
+    let waiting = h.code_host.base_failed(REPO).unwrap();
     assert!(waiting.is_empty(), "{waiting:?}");
     let names: Vec<String> = h
-        .github
+        .code_host
         .base_failed(REPO)
         .unwrap()
         .into_iter()
@@ -241,7 +241,7 @@ fn a_commit_is_green_only_once_its_full_run_completed_with_success() {
     let stub = Stub::start(script);
     let h = harness(&stub, "commit-ci");
     let answers: Vec<_> = (0..6)
-        .map(|_| h.github.commit_ci(REPO, HEAD).unwrap())
+        .map(|_| h.code_host.commit_ci(REPO, HEAD).unwrap())
         .collect();
     assert_eq!(
         answers,
@@ -269,7 +269,7 @@ fn the_base_branch_commits_are_listed_newest_first() {
     ];
     let stub = Stub::start(script);
     let h = harness(&stub, "base-commits");
-    let listed = h.github.base_commits(REPO, 2).unwrap();
+    let listed = h.code_host.base_commits(REPO, 2).unwrap();
     assert_eq!(listed, [CommitSha("bbbb".into()), CommitSha("aaaa".into())]);
 }
 
@@ -299,7 +299,7 @@ fn a_commit_is_green_by_its_counted_checks_only() {
     let stub = Stub::start(script);
     let h = harness(&stub, "commit-main-state");
     let states: Vec<_> = (0..3)
-        .map(|_| h.github.commit_main_state(REPO, HEAD, &counted).unwrap())
+        .map(|_| h.code_host.commit_main_state(REPO, HEAD, &counted).unwrap())
         .collect();
     assert_eq!(states, [BaseCi::Green, BaseCi::Red, BaseCi::Pending]);
 }
@@ -350,7 +350,7 @@ fn main_is_read_back_to_a_commit_it_still_holds() {
     ];
     let stub = Stub::start(script);
     let h = harness(&stub, "base-commits-from");
-    let read = || h.github.base_commits_from(REPO, "aaaaaaa").unwrap();
+    let read = || h.code_host.base_commits_from(REPO, "aaaaaaa").unwrap();
     let waited = CommitSha("aaaaaaa00".into());
     let mut all: Vec<CommitSha> = after.into_iter().rev().map(CommitSha).collect();
     all.push(waited.clone());
@@ -385,7 +385,7 @@ fn a_wait_on_main_needs_every_counted_check() {
     let stub = Stub::start(script);
     let h = harness(&stub, "main-passed");
     let green = || {
-        crate::conductor::main_since(&h.github, REPO, &[HEAD], &counted)
+        crate::conductor::main_since(&h.code_host, REPO, &[HEAD], &counted)
             .unwrap()
             .remove(0)
             .green
@@ -412,7 +412,7 @@ fn the_failed_checks_of_one_commit_are_read_from_its_own_checks() {
     let stub = Stub::start(script);
     let h = harness(&stub, "commit-failed");
     let names: Vec<String> = h
-        .github
+        .code_host
         .commit_failed(REPO, HEAD)
         .unwrap()
         .into_iter()

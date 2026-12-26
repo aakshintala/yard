@@ -7,7 +7,7 @@
 
 use serde_json::json;
 use yard::conductor::{Outcome, ParkReason, Wait};
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::StoreError;
@@ -113,8 +113,8 @@ fn fix_why_round(name: &str, why: &str, answer: &str, smell: bool) {
         else {
             break;
         };
-        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
-        world.github.set_pr(PR, green).unwrap();
+        let green = FakeCodeHost::snapshot(pushed, CheckState::Passed);
+        world.code_host.set_pr(PR, green).unwrap();
         report = world.run(ticket);
     }
 
@@ -192,8 +192,8 @@ fn a_fix_ends_through_the_tool_with_its_claims_and_evidence() {
         ..
     } = &report.outcome
     {
-        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
-        world.github.set_pr(PR, green).unwrap();
+        let green = FakeCodeHost::snapshot(pushed, CheckState::Passed);
+        world.code_host.set_pr(PR, green).unwrap();
         report = world.run(ticket);
     }
 
@@ -253,7 +253,7 @@ fn a_fix_ends_through_the_tool_with_its_claims_and_evidence() {
         "{}",
         verify.brief
     );
-    let body = world.github.body(PR).unwrap();
+    let body = world.code_host.body(PR).unwrap();
     assert!(body.contains("## Evidence"), "{body}");
     assert!(body.contains("  > 10 of 10 passed"), "{body}");
     assert!(
@@ -338,6 +338,6 @@ fn a_check_repair_ends_with_the_repair_form() {
     );
     let newest = world.store.newest_author_handoff(ticket).unwrap().unwrap();
     assert_eq!(newest.node, "repair");
-    let body = world.github.body(PR).unwrap();
+    let body = world.code_host.body(PR).unwrap();
     assert!(body.contains("- The repair's."), "{body}");
 }

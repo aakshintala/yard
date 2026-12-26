@@ -2,7 +2,7 @@
 //! red, in progress, none, and a rollback (D-555-1).
 
 use super::*;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::types::CommitSha;
 
 const REPO: &str = "example/yard";
@@ -14,8 +14,8 @@ fn sha(digit: char) -> String {
 
 /// Main, newest first: `a` running, `b` queued, `c` red, `d` cancelled,
 /// `e` with no run, `f` green, `0` green.
-fn history() -> FakeGitHub {
-    let github = FakeGitHub::new();
+fn history() -> FakeCodeHost {
+    let github = FakeCodeHost::new();
     github.set_history(vec![
         (CommitSha(sha('a')), CommitCi::Running("in_progress".into())),
         (CommitSha(sha('b')), CommitCi::Running("queued".into())),
@@ -93,7 +93,7 @@ fn a_named_commit_that_is_not_green_is_refused_naming_its_state_and_the_last_gre
 
 #[test]
 fn with_no_green_commit_in_the_last_50_it_refuses() {
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let mut commits: Vec<(CommitSha, CommitCi)> = (0..LOOKBACK)
         .map(|n| {
             (
@@ -188,7 +188,7 @@ fn a_pick_older_than_the_running_build_says_it_is_a_rollback() {
 
 #[test]
 fn a_short_hash_is_refused_before_any_read() {
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let error = run(&github, REPO, Some("abc123")).unwrap_err();
     assert!(
         error.to_string().contains("not a full commit hash"),

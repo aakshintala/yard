@@ -42,8 +42,9 @@ fn root_body(role: &str) -> String {
 }
 
 impl Store {
-    /// Open the standing topic of each role of `roles` that has none yet,
-    /// as `yardd` does at start and on each reload. Returns the roots opened.
+    /// Open the standing topic of each role of `roles` that has none yet.
+    /// `yardd` opens none (t-1928): only tests of an old store call it.
+    /// Returns the roots opened.
     pub fn open_standing_topics(&self, roles: &[&str]) -> Result<Vec<i64>, StoreError> {
         let mut opened = Vec::new();
         for role in roles {
@@ -111,12 +112,22 @@ impl Store {
             .optional()?)
     }
 
-    /// The role of an unchannelled topic split from a standing conversation.
+    /// The role a Direct thread is with, while it is in no channel: one opened
+    /// as Direct, or moved out of an old standing topic.
     pub fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT s.role FROM direct_splits s JOIN posts p ON p.id = s.root WHERE s.root = ?1 AND p.work IS NULL",
             [topic], |row| row.get(0),
         ).optional()?)
+    }
+
+    /// The role thread `topic` is Direct with: an old standing topic's, or
+    /// that of a Direct thread in no channel.
+    pub(super) fn direct_thread_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
+        match self.standing_role(topic)? {
+            Some(role) => Ok(Some(role)),
+            None => self.split_direct_role(topic),
+        }
     }
 
     /// The role whose standing topic has root `topic`, if it is one.
@@ -135,9 +146,9 @@ impl Store {
         Ok(self.standing_role(topic)?.is_some())
     }
 
-    /// Run `f` with the standing-topic rule off: a post it writes opens its
-    /// own topic. For the console's triage note, which goes to the triage
-    /// role to be triaged, not to its standing topic.
+    /// Run `f` with the Direct rule off: a topic it opens is not recorded as
+    /// Direct. For the console's triage note, which goes to the triage role to
+    /// be triaged and placed, not to talk with it.
     pub fn outside_standing<T>(&self, f: impl FnOnce() -> T) -> T {
         let was = self.no_standing.replace(true);
         let out = f();
@@ -145,60 +156,51 @@ impl Store {
         out
     }
 
-    /// The standing topic `new` lands in as a reply (D-208-1): a note from
-    /// the owner to a role with a standing topic, with no ticket, no
-    /// `reply_to`, no piece of work and no tag beyond the addressee. Any
-    /// other post opens its own topic.
-    pub(super) fn standing_for(
-        &self,
-        new: &NewPost,
-        tags: &[String],
-        work: Option<&str>,
-    ) -> Result<Option<i64>, StoreError> {
-        let plain = new.sender == OWNER
-            && new.kind == PostKind::Post
-            && new.ticket.is_none()
-            && new.reply_to.is_none()
-            && work.is_none()
-            // The CLI also tags a lone --to role; that names no extra recipient.
-            && tags.iter().all(|tag| Some(tag) == new.addressee.as_ref())
-            && !self.no_standing.get();
-        match (plain, new.addressee.as_deref()) {
-            (true, Some(role)) if role != "all" && role != OWNER => self.standing_topic(role),
-            _ => Ok(None),
+    /// Records that the thread of root `post` is Direct, when it is: a note
+    /// between the owner and one role or a role's question to the owner, with
+    /// no ticket, and any other root that the two alone make Direct in the
+    /// console (t-1928, rules 1 and 8). The thread keeps the role whoever is
+    /// tagged or subscribed later. The caller has checked that it is in no
+    /// channel.
+    pub(super) fn record_direct(&self, post: &Post) -> Result<(), StoreError> {
+        if post.topic.is_some() || self.no_standing.get() || !self.is_root(post)? {
+            return Ok(());
         }
+        let sent =
+            matches!(post.kind, PostKind::Post | PostKind::Question) && post.ticket.is_none();
+        let named = match (post.sender.as_str(), post.addressee.as_str()) {
+            (OWNER, role) | (role, OWNER) if sent => Some(role.to_string()),
+            _ => None,
+        };
+        let role = match named {
+            Some(role) => Some(role),
+            None => self
+                .conn
+                .query_row(
+                    "SELECT direct_role FROM topic_last WHERE root = ?1",
+                    [post.id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten(),
+        };
+        let Some(role) = role.filter(|role| self.is_role(role)) else {
+            return Ok(());
+        };
+        self.conn.execute(
+            "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
+            params![post.id, role],
+        )?;
+        Ok(())
     }
 
-    /// [`Store::standing_for`]'s post as the reply it is written as, when it
-    /// lands in a standing topic: it goes to the topic's subscribers.
-    pub(super) fn standing_post(
-        &self,
-        new: &NewPost,
-        tags: &[String],
-        work: Option<&str>,
-    ) -> Result<Option<NewPost>, StoreError> {
-        Ok(self.standing_for(new, tags, work)?.map(|root| NewPost {
-            addressee: None,
-            kind: PostKind::Post,
-            reply_to: Some(root),
-            ..new.clone()
-        }))
-    }
-
-    /// The role a standing topic's or unchannelled Direct split's owner post
-    /// is for, to tag so the post is
-    /// sent to it, not only reaching it as a subscriber: the
-    /// addressee of a note `rewritten` into the topic, or the topic's role
-    /// for an owner reply (the Direct composer) to a post in it with no tag.
+    /// The role an owner's reply with no tag in a Direct thread is for, to tag
+    /// so the post is sent to it, not only reaching it as a subscriber.
     pub(super) fn standing_owed(
         &self,
         new: &NewPost,
         tags: &[String],
-        rewritten: bool,
     ) -> Result<Option<String>, StoreError> {
-        if rewritten {
-            return Ok(new.addressee.clone());
-        }
         match (new.sender == OWNER, new.kind, new.reply_to, tags.is_empty()) {
             (true, PostKind::Post, Some(id), true) => match self.topic_root(id) {
                 Ok(root) => match self.standing_role(root.id)? {
@@ -244,48 +246,87 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn owner_post_with_addressee_tag_lands_in_standing_topic() {
-        let (store, _) = store();
-        let root = store.open_standing_topic("flywheel").unwrap();
-        let post = NewPost {
-            sender: OWNER.to_string(),
-            addressee: Some("flywheel".to_string()),
+    fn note(from: &str, to: &str) -> NewPost {
+        NewPost {
+            sender: from.to_string(),
+            addressee: Some(to.to_string()),
             kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "A note".to_string(),
-        };
-        // The CLI supplies the addressee as a tag for a single --to role.
-        let tags = vec!["flywheel".to_string()];
-        assert_eq!(store.standing_for(&post, &tags, None).unwrap(), Some(root));
+        }
     }
 
     #[test]
-    fn owner_tagged_posts_route_by_extra_recipient() {
+    fn a_note_between_the_owner_and_a_role_opens_its_own_direct_thread() {
         let (store, _) = store();
-        let root = store.open_standing_topic("flywheel").unwrap();
-        let post = NewPost {
-            sender: OWNER.to_string(),
-            addressee: Some("flywheel".to_string()),
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: None,
-            body: "A note".to_string(),
-        };
-        let single = store
-            .new_post_tagged(&post, &["flywheel".to_string()])
+        let old = store.open_standing_topic("flywheel").unwrap();
+        for (new, tags) in [
+            (note(OWNER, "flywheel"), vec![]),
+            // The CLI also tags a lone `--to` role.
+            (note(OWNER, "flywheel"), vec!["flywheel".to_string()]),
+            (note(OWNER, "flywheel"), vec!["surveyor".to_string()]),
+            (note("flywheel", OWNER), vec![]),
+        ] {
+            let post = store.new_post_tagged(&new, &tags).unwrap();
+            assert_eq!((post.topic, post.reply_to), (None, None), "{tags:?}");
+            let role = store.split_direct_role(post.id).unwrap();
+            assert_eq!(role.as_deref(), Some("flywheel"), "{tags:?}");
+        }
+        assert!(store.topic(old).unwrap().replies.is_empty());
+        // One between two roles, and a note to be triaged, are not Direct.
+        let roles = store.new_post(&note("flywheel", "surveyor")).unwrap();
+        assert_eq!(store.split_direct_role(roles.id).unwrap(), None);
+        let triaged = store
+            .outside_standing(|| store.new_post(&note(OWNER, "flywheel")))
             .unwrap();
-        assert_eq!(single.reply_to, Some(root));
-        assert_eq!(single.topic, Some(root));
-        assert_eq!(single.addressee, "flywheel");
+        assert_eq!(store.split_direct_role(triaged.id).unwrap(), None);
+    }
 
-        let multiple = store
-            .new_post_tagged(&post, &["flywheel".to_string(), "surveyor".to_string()])
+    #[test]
+    fn a_decision_or_ticket_root_of_the_two_alone_stays_direct_with_a_role_tagged_in() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
+        let decision = NewPost {
+            kind: PostKind::Decision,
+            ..note(OWNER, "flywheel")
+        };
+        let on_ticket = NewPost {
+            ticket: Some(ticket),
+            ..note(OWNER, "flywheel")
+        };
+        for new in [decision, on_ticket] {
+            let root = store.new_post(&new).unwrap().id;
+            let reply = NewPost {
+                addressee: None,
+                reply_to: Some(root),
+                ..note(OWNER, "flywheel")
+            };
+            store
+                .new_post_tagged(&reply, &["surveyor".to_string()])
+                .unwrap();
+            let role = store.split_direct_role(root).unwrap();
+            assert_eq!(role.as_deref(), Some("flywheel"), "{:?}", new.kind);
+            assert_eq!(store.direct_page("flywheel", None, 1).unwrap(), [root]);
+        }
+    }
+
+    #[test]
+    fn a_direct_thread_stays_direct_when_a_role_is_tagged_in_and_moves_by_a_placement() {
+        let (store, _) = store();
+        let root = store.new_post(&note(OWNER, "flywheel")).unwrap().id;
+        let reply = NewPost {
+            addressee: None,
+            reply_to: Some(root),
+            ..note(OWNER, "flywheel")
+        };
+        store
+            .new_post_tagged(&reply, &["surveyor".to_string()])
             .unwrap();
-        assert_eq!(multiple.reply_to, None);
-        assert_ne!(multiple.topic, Some(root));
-        assert_eq!(store.topic_root(multiple.id).unwrap().id, multiple.id);
+        let role = store.split_direct_role(root).unwrap();
+        assert_eq!(role.as_deref(), Some("flywheel"));
+        let error = store.place_topic(root, None, OWNER).unwrap_err();
+        assert!(error.to_string().contains("in Direct already"), "{error}");
     }
 
     #[test]

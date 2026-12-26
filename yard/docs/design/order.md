@@ -84,7 +84,7 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 
 ### A share of lanes for some milestones
 
-Milestone rank alone would leave every other milestone waiting while the top ones have ready tickets. So a repo can name a set of milestones and a share of its lanes for them, and neither side can stop the other. Two operating settings, changed with `yard set` and read at the next tick, with no release or restart (settings.md): `repos.<name>.share_milestones`, the names (for yard, `app` and `upkeep`), and `repos.<name>.share_percent`, 0 to 90 (for yard, 25). With no name, or 0, the order is as above.
+Milestone rank alone would leave every other milestone waiting while the top ones have ready tickets. So a repo can name a set of milestones and a share of its lanes for them, and neither side can stop the other. Two operating settings, changed with `yard set` by the role that owns the repo (or admin or the owner) and read at the next tick, with no release or restart (settings.md): `repos.<name>.share_milestones`, the names (for yard, `app` and `upkeep`), and `repos.<name>.share_percent`, 0 to 90 (for yard, 25). With no name, or 0, the order is as above.
 
 - The lanes a repo's tickets hold are counted as the lane cap counts them (so a ticket on checks without a lane is not), over every host, plus those let in earlier in the same tick. Every ticket counts, urgent and started ones too.
 - It is the set's turn while set lanes x 100 is less than the percentage x the repo's lanes. With no lane held it is not.

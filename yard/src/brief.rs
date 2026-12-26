@@ -16,6 +16,7 @@
 
 mod alerts;
 mod decisions;
+mod direct;
 mod headlines;
 mod lessons;
 mod owner;
@@ -1124,8 +1125,16 @@ fn subject_part(
     with_earlier: Option<Option<i64>>,
     owners: &Owners,
 ) -> Result<(Part, Option<i64>), BriefError> {
-    let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
+    // A session's first prompt on a Direct thread opens with the recent
+    // posts of the others there; the rest of the part has what is left.
+    let direct = match (with_earlier, about.ticket, about.thread, subject.kind) {
+        (Some(_), None, Some(root), SubjectKind::Post | SubjectKind::Topic) => {
+            direct::block(store, name, root, role.subject_max_bytes)?
+        }
+        _ => String::new(),
+    };
+    let budget = role.subject_max_bytes - direct.len();
     let mut shown_event = None;
     // The earlier activations are the session's: those of the role on the
     // subject's ticket when it has one, whatever their subject, which is
@@ -1375,13 +1384,14 @@ fn subject_part(
             newest.iter().rev().for_each(|entry| text.push_str(entry));
         }
     }
-    let text = format!("{}\n\n", text.trim_end());
+    let mut text = format!("{}\n\n", text.trim_end());
     debug_assert!(text.len() <= budget.max(head.len() + footer), "{text}");
+    text.insert_str(head.len(), &direct);
     Ok((
         Part {
             name: title,
             text,
-            budget,
+            budget: role.subject_max_bytes,
         },
         shown_event,
     ))

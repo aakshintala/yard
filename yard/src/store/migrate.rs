@@ -26,6 +26,9 @@ use crate::types::Timestamp;
 /// The migration whose data step is [`Store::fill_direct_shelves`].
 pub(super) const DIRECT_SHELF_FILL: &str = "202612232000_shelf_direct_fill";
 
+/// The migration whose data step is [`Store::move_direct_threads`].
+pub(super) const DIRECT_THREADS: &str = "202612251901_direct_threads";
+
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.
 const MARKER: &str = "migrating";
@@ -110,6 +113,9 @@ impl Store {
                 if *name == DIRECT_SHELF_FILL {
                     // Reads and writes through the store, in `tx`.
                     self.fill_direct_shelves()?;
+                }
+                if *name == DIRECT_THREADS {
+                    self.move_direct_threads()?;
                 }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",

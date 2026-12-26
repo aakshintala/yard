@@ -10,8 +10,8 @@ channel-list "" 0 49 390 662 bg=#000000 ink=#e0e0e0
 - "00:54" 136 392 31 12 bg=#000000 ink=#c0c0c0
 - "Thread 1" 54 412 320 22 bg=#000000 ink=#e0e0e0
 - "1 reply" 66 440 34 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 128 438 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 132 440 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 128 438 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 132 440 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:10" 150 440 81 12 bg=#000000 ink=#c0c0c0
 - "Reply" 23 535 29 12 bg=#000000 ink=#000000
 - "Coordinator" 54 470 74 20 bg=#000000 ink=#e0e0e0
@@ -19,16 +19,16 @@ mark-owner "" 128 438 16 16 bg=#000000 ink=#e0e0e0
 - "Thread 2" 54 494 320 22 bg=#000000 ink=#e0e0e0
 file-801 "" 54 521 72 72 bg=#000000 ink=#e0e080 label="Image, screen-801.png"
 - "1 reply" 66 599 34 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 128 597 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 132 599 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 128 597 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 132 599 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:10" 150 599 81 12 bg=#000000 ink=#c0c0c0
 - "Reply" 23 656 29 12 bg=#000000 ink=#000000
 - "Coordinator" 54 629 74 20 bg=#000000 ink=#e0e0e0
 - "00:56" 136 633 30 12 bg=#000000 ink=#c0c0c0
 - "Thread 3" 54 653 320 22 bg=#000000 ink=#e0e0e0
 - "1 reply" 66 681 34 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 128 679 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 132 681 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 128 679 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 132 681 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:10" 150 681 81 12 bg=#000000 ink=#c0c0c0
 new-replies "" 65 61 147 24 bg=#000000 ink=#e0e0e0 label="3 unread threads"
 - "3 unread threads" 94 63 106 20 bg=#000000 ink=#e0e0e0

@@ -818,12 +818,12 @@ fn a_builds_reason_for_no_test_stays_in_the_pr_body_after_a_fix() {
     world.reviews_approve(ticket);
     world.ends_with(JobKind::Build, ticket, "done", build.to_string());
     world.run(ticket);
-    let built = world.github.body(PR).unwrap();
+    let built = world.code_host.body(PR).unwrap();
 
     let world = World::new("why-no-test-fixed");
     let ticket = world.ticket();
     build_of_then_fix(&world, ticket, &build, || {});
-    let fixed = world.github.body(PR).unwrap();
+    let fixed = world.code_host.body(PR).unwrap();
 
     assert!(built.contains("- The build's."), "{built}");
     assert!(fixed.contains("- The fix's."), "{fixed}");

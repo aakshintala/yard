@@ -1,9 +1,9 @@
 home "" 0 28 300 772 bg=#000000 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
 home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
-side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
-- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 647 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
@@ -49,8 +49,8 @@ system-head "" 300 89 892 58 bg=#000000 ink=#e0e0e0
 - "2 machines connected" 699 130 118 12 bg=#000000 ink=#e0e0e0
 system-tab-bar "" 300 147 892 48 bg=#000000 ink=#e0e0e0
 system-tabs "" 332 147 828 48 bg=#000000 ink=#e0e0e0 label="System"
-system-tab-overview "" 332 155 70 32 bg=#000000 ink=#e0e0e0 label="Overview"
-- "Overview" 342 165 50 12 bg=#000000 ink=#e0e0e0
+system-tab-overview "" 332 155 70 32 bg=#404040 ink=#e0e0e0 label="Overview"
+- "Overview" 342 165 50 12 bg=#404040 ink=#e0e0e0
 system-tab-work "" 406 155 47 32 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 416 165 27 12 bg=#000000 ink=#e0e0e0
 system-tab-machines "" 457 155 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"

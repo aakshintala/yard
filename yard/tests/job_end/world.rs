@@ -12,7 +12,7 @@ use serde_json::json;
 use yard::conductor::{Conductor, Outcome, Report, Wait};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobRunner};
@@ -41,7 +41,7 @@ pub(crate) struct World {
     pub(crate) dir: PathBuf,
     pub(crate) clock: Arc<FakeClock>,
     pub(crate) store: Store,
-    pub(crate) github: FakeGitHub,
+    pub(crate) code_host: FakeCodeHost,
     pub(crate) jobs: FakeJobRunner,
     pub(crate) git: FakeGit,
     pub(crate) fix_window: Option<u64>,
@@ -65,7 +65,7 @@ impl World {
             store,
             dir,
             clock,
-            github: FakeGitHub::new(),
+            code_host: FakeCodeHost::new(),
             jobs: {
                 let jobs = FakeJobRunner::new();
                 jobs.through_tool();
@@ -130,7 +130,7 @@ impl World {
             hosts: None,
             others: None,
             store: &self.store,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs,
             git: &self.git,
             holder: "lane-a".to_string(),
@@ -345,8 +345,8 @@ pub(crate) fn build_of_then_fix(
             ..
         } = world.run(ticket).outcome
         {
-            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
-            world.github.set_pr(PR, snapshot).unwrap();
+            let snapshot = FakeCodeHost::snapshot(&pushed, CheckState::Passed);
+            world.code_host.set_pr(PR, snapshot).unwrap();
         }
         if world.started(JobKind::Verify) > 0 {
             break;

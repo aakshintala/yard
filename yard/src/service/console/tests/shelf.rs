@@ -288,6 +288,38 @@ fn generals_shelf_holds_threads_in_no_channel_and_an_unknown_slug_is_404() {
 }
 
 #[test]
+fn shelf_ticket_items_do_not_multiply_ready_list_work() {
+    let (world, _phone) = enrolled_with("shelf-ready-work", false);
+    for i in 0..400 {
+        crate::store::testing::ticket(&world.store, &format!("Ready {i}"), &[]);
+    }
+    for i in 0..40 {
+        let id = ticket(&world, "example/yard", &format!("Shelved {i}"), "", None);
+        world
+            .store
+            .shelve_for_test(
+                None,
+                (ShelfKind::Ticket, &id.to_string(), "Ticket"),
+                "owner",
+                false,
+            )
+            .unwrap();
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        world.store.ready_list().unwrap();
+    }
+    let one_ready = start.elapsed() / 3;
+    world.store.count_ready_reads(true);
+    let start = std::time::Instant::now();
+    let read = json_of(&world, "/api/general/shelf");
+    let elapsed = start.elapsed();
+    assert_eq!(world.store.count_ready_reads(false), 1);
+    eprintln!("40-ticket shelf read {elapsed:?}; one ready-list read {one_ready:?}");
+    assert_eq!(read["tickets"].as_array().unwrap().len(), 40);
+}
+
+#[test]
 fn a_thread_lists_its_part_of_the_shelf_and_a_ticket_its_shelves() {
     let (world, _phone) = enrolled_with("shelf-topic", false);
     open_work(&world, "kiln", "The kiln");
@@ -302,7 +334,9 @@ fn a_thread_lists_its_part_of_the_shelf_and_a_ticket_its_shelves() {
         .shelve_for_test(None, (card.0, &card.1, card.2), "owner", false)
         .unwrap();
 
+    world.store.count_ready_reads(true);
     let read = json_of(&world, &format!("/api/topics/{topic}"));
+    assert_eq!(world.store.count_ready_reads(false), 1);
     assert_eq!(refs(&read["shelf"]), [file.to_string(), filed.to_string()]);
     assert_eq!(read["shelf"][1]["state"], "ready");
     let read = json_of(&world, &format!("/api/tickets/{filed}"));

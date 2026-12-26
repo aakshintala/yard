@@ -47,7 +47,7 @@ impl Conductor<'_> {
         // no test: the pass stops and asks again (an `Err` is a retry).
         let logs = match failed.iter().any(|check| check.run.is_some()) {
             true => self
-                .github
+                .code_host
                 .for_ticket(ticket.id)
                 .failed_logs(&ticket.repo, commit)?,
             false => Vec::new(),
@@ -89,7 +89,7 @@ impl Conductor<'_> {
             return Ok(Vec::new());
         };
         let logs = self
-            .github
+            .code_host
             .for_ticket(ticket.id)
             .failed_logs(&ticket.repo, need(&facts.pushed, "a pushed commit")?)?;
         Ok(snapshot

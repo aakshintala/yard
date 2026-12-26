@@ -28,7 +28,7 @@ use super::*;
 /// The ports one pass runs with.
 pub struct Ports<'a> {
     pub store: &'a Store,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
 }
@@ -89,7 +89,7 @@ pub fn run_pass_reaching(
     let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
     let redactor = Redactor::from_config(config, Box::new(issued));
     let redacted = Redacting {
-        github: ports.github,
+        code_host: ports.code_host,
         redactor: &redactor,
     };
     // Read at the merge from the config in force then, so a reload of
@@ -103,7 +103,7 @@ pub fn run_pass_reaching(
             .is_none_or(|settings| settings.red_main_holds_merges)
     };
     let github = HoldMerges {
-        github: &redacted,
+        code_host: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
         pass: Some((ports.store, ticket)),
@@ -182,7 +182,7 @@ pub fn run_pass_reaching(
     let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
         store: ports.store,
-        github: &github,
+        code_host: &github,
         jobs: &jobs,
         git: ports.git,
         holder: held_by.clone(),

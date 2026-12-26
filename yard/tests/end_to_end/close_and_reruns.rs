@@ -6,22 +6,22 @@ fn a_pr_merged_by_hand_makes_a_close_request_a_merged_ticket() {
     let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
     let merged = PrSnapshot {
         state: PrState::Merged,
-        ..FakeGitHub::snapshot(&sha("c1"), CheckState::Passed)
+        ..FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed)
     };
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
 
     assert_eq!(world.run(ticket), done());
 
-    assert!(world.github.pr_comments().is_empty());
+    assert!(world.code_host.pr_comments().is_empty());
     assert!(
         !world
             .record(ticket)
             .contains(&"after_merge.pr_closed".to_string())
     );
     let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1.";
-    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    assert_eq!(world.code_host.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
-        world.github.closed_issues(),
+        world.code_host.closed_issues(),
         [(ISSUE, IssueClose::Completed)]
     );
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
@@ -32,8 +32,8 @@ fn an_internal_ticket_publishes_nothing_and_still_cleans_up() {
     let world = World::new();
     let ticket = world.published(true);
     assert_eq!(world.run(ticket), done());
-    assert!(world.github.comments().is_empty());
-    assert!(world.github.closed_issues().is_empty());
+    assert!(world.code_host.comments().is_empty());
+    assert!(world.code_host.closed_issues().is_empty());
     assert_eq!(world.git.removed(), [world.worktree(ticket)]);
     assert_eq!(
         after_merge(&world, ticket),
@@ -52,7 +52,7 @@ fn a_pass_that_dies_between_sub_steps_resumes_at_the_one_not_done() {
     type Fail = fn(&World);
     let cases: [(Fail, usize); 2] = [
         // Dies after the note, closing the issue.
-        (|world| world.github.fail_next_close_issue(), 1),
+        (|world| world.code_host.fail_next_close_issue(), 1),
         // Dies after the issue closed, removing the worktree.
         (|world| world.git.fail_next_remove(), 2),
     ];
@@ -67,8 +67,8 @@ fn a_pass_that_dies_between_sub_steps_resumes_at_the_one_not_done() {
 
         assert_eq!(world.run(ticket), done());
         assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
-        assert_eq!(world.github.comments().len(), 1);
-        assert_eq!(world.github.closed_issues().len(), 1);
+        assert_eq!(world.code_host.comments().len(), 1);
+        assert_eq!(world.code_host.closed_issues().len(), 1);
         assert_eq!(world.git.removed().len(), 1);
     }
 }
@@ -101,11 +101,11 @@ fn a_pass_that_dies_after_the_work_but_before_its_event_does_not_repeat_it() {
     let ticket = world.published(false);
     merged(&world, ticket);
     world
-        .github
+        .code_host
         .post_resolution(REPO, ISSUE, marker, "Resolved by #1, merged as m1.")
         .unwrap();
     assert_eq!(world.run(ticket), done());
-    assert_eq!(world.github.comments().len(), 1);
+    assert_eq!(world.code_host.comments().len(), 1);
     assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
 
     // Every sub-step but the close was recorded: only the ticket closes.
@@ -117,8 +117,8 @@ fn a_pass_that_dies_after_the_work_but_before_its_event_does_not_repeat_it() {
     let path = world.worktree(ticket).path;
     world.append(ticket, &Event::WorktreeRemoved { path });
     assert_eq!(world.run(ticket), done());
-    assert!(world.github.comments().is_empty());
-    assert!(world.github.closed_issues().is_empty());
+    assert!(world.code_host.comments().is_empty());
+    assert!(world.code_host.closed_issues().is_empty());
     assert!(world.git.removed().is_empty());
     assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
     assert_eq!(
@@ -319,7 +319,7 @@ pub(super) fn rerun_then(
     commit: &str,
     after: CheckState,
 ) {
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     let report = world.run(ticket);
     assert_eq!(
         report.outcome,
@@ -329,14 +329,14 @@ pub(super) fn rerun_then(
         }
     );
     assert_eq!(world.record(ticket).last().unwrap(), "wait_ci.rerun");
-    let snapshot = FakeGitHub::snapshot(&sha(commit), after);
-    world.github.set_pr(PrNumber(pr), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot(&sha(commit), after);
+    world.code_host.set_pr(PrNumber(pr), snapshot).unwrap();
 }
 
 /// A PR at `commit` whose one check, `ci`, failed and is not an Actions
 /// job: it has no log, so it parks `ci_failed` with no CI fix round (t-847).
 pub(super) fn failed_not_actions(commit: &str) -> yard::ports::github::PrSnapshot {
-    let mut snapshot = FakeGitHub::snapshot(&sha(commit), CheckState::Failed);
+    let mut snapshot = FakeCodeHost::snapshot(&sha(commit), CheckState::Failed);
     snapshot.checks[0].run = None;
     snapshot
 }
@@ -362,7 +362,7 @@ pub(super) fn owner_alerts(world: &World) -> Vec<String> {
 fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_parks_with_its_name() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     world.run(ticket);
     // The fake puts the rerun check back to pending.
     let pending = Outcome::Wait {
@@ -373,18 +373,18 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_park
 
     // The rerun's own attempt fails: yardd sends its own CI fix round
     // instead of parking (t-847), and the round pushes c2.
-    let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.run(ticket);
     assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     assert_eq!(world.git.pushed().last(), Some(&sha("c2")));
 
     // The round's head fails, and fails its own rerun too: that parks.
-    let snapshot = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.run(ticket);
-    let snapshot = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     for _ in 0..2 {
         let Outcome::Park(report) = world.run(ticket).outcome else {
             panic!("expected a park");
@@ -393,7 +393,7 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_park
         assert_eq!(report.reason, ParkReason::CiFailed);
         assert_eq!(report.seen, "failed checks after a rerun: ci");
     }
-    assert_eq!(world.github.reruns(), [sha("c1"), sha("c2")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c2")]);
     // The park goes to the role that takes it, and to nobody else: the
     // owner gets no card, no entry under Needs you and no notification.
     let taker = world.store.park_taker("ci_failed", ticket).unwrap();
@@ -430,7 +430,7 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_park
 fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_no_rerun() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     let mut conductor = world.conductor("lane-a");
     conductor.repo_mut().rerun_failed_checks = false;
     conductor.run(ticket).unwrap();
@@ -438,8 +438,8 @@ fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_
     conductor.run(ticket).unwrap();
     assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     assert_eq!(world.git.pushed().last(), Some(&sha("c2")));
-    let snapshot = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     for _ in 0..2 {
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
             panic!("expected a park");
@@ -451,7 +451,7 @@ fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_
             "failed checks, not rerun (rerun_failed_checks is off): ci"
         );
     }
-    assert_eq!(world.github.reruns(), Vec::<CommitSha>::new());
+    assert_eq!(world.code_host.reruns(), Vec::<CommitSha>::new());
     assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
 }
 
@@ -459,7 +459,7 @@ fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_
 fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     // Main moves on after claim and the build preflight.
     world
         .git
@@ -476,8 +476,8 @@ fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() 
         }
         // The merged head's own CI fails too.
         if record.contains(&"wait_ci.merged_main_before_rerun".to_string()) {
-            let snapshot = FakeGitHub::snapshot_at(&sha("m1"), CheckState::Failed, 1);
-            world.github.set_pr(PrNumber(1), snapshot).unwrap();
+            let snapshot = FakeCodeHost::snapshot_at(&sha("m1"), CheckState::Failed, 1);
+            world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
         }
     }
     let record = world.record(ticket);
@@ -492,7 +492,7 @@ fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() 
         .unwrap();
     assert!(merged < sent, "{record:?}");
     assert!(!record.contains(&"wait_ci.rerun".to_string()));
-    assert_eq!(world.github.reruns(), Vec::<CommitSha>::new());
+    assert_eq!(world.code_host.reruns(), Vec::<CommitSha>::new());
 }
 
 /// Every post addressed to the owner, of any kind and from anyone.
@@ -524,7 +524,7 @@ fn conductor_with<'a>(
     required: &[&str],
 ) -> Conductor<'a> {
     let mut conductor = world.conductor("lane-a");
-    conductor.github = github;
+    conductor.code_host = github;
     conductor.repo_mut().required_checks = required.iter().map(|name| name.to_string()).collect();
     conductor
 }
@@ -535,13 +535,13 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
 
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
-    conductor_with(&world, &world.github, &["ci"])
+    world.code_host.open_with(CheckState::Pending);
+    conductor_with(&world, &world.code_host, &["ci"])
         .run(ticket)
         .unwrap();
     // `ci` is green; `lint` is not required, and red again after its rerun.
     // It is no Actions job, so yardd sends no CI fix round and it parks.
-    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1);
+    let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 1);
     snapshot.checks.push(Check {
         name: "lint".to_string(),
         state: CheckState::Failed,
@@ -550,7 +550,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
         platform: None,
         conclusion: CheckState::Failed.conclusion(),
     });
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.append(
         ticket,
         &Event::RerunRequested {
@@ -560,7 +560,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
             runs: vec![RunAttempt { run: 7, attempt: 2 }],
         },
     );
-    let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
+    let Outcome::Park(report) = conductor_with(&world, &world.code_host, &["ci"])
         .run(ticket)
         .unwrap()
         .outcome
@@ -575,7 +575,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
 fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let pending = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::ChecksPending,
@@ -598,10 +598,10 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
 
     // The job starts: checks pass, and the condition clears with one note.
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 1),
         )
         .unwrap();
     world.run(ticket);
@@ -621,8 +621,8 @@ fn a_required_check_red_with_no_rerun_possible_parks_and_leaves_the_owner_no_ale
 
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
-    conductor_with(&world, &world.github, &["ci"])
+    world.code_host.open_with(CheckState::Pending);
+    conductor_with(&world, &world.code_host, &["ci"])
         .run(ticket)
         .unwrap();
     // `ci` is required and red, `lint` is not required: neither is an
@@ -637,10 +637,10 @@ fn a_required_check_red_with_no_rerun_possible_parks_and_leaves_the_owner_no_ale
         platform: None,
         conclusion: CheckState::Failed.conclusion(),
     });
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     // The park is its role's alone, however often it is read.
     for _ in 0..2 {
-        let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
+        let Outcome::Park(report) = conductor_with(&world, &world.code_host, &["ci"])
             .run(ticket)
             .unwrap()
             .outcome
@@ -656,16 +656,16 @@ fn a_required_check_red_with_no_rerun_possible_parks_and_leaves_the_owner_no_ale
 fn a_check_running_for_an_hour_is_not_a_queued_job_and_alerts_no_one() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let pending = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::ChecksPending,
     };
     assert_eq!(world.run(ticket).outcome, pending);
     // The job started: pending, but not queued.
-    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
     snapshot.checks[0].queued = false;
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.clock.advance(Duration::from_secs(90 * 60));
     assert_eq!(world.run(ticket).outcome, pending);
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
@@ -675,25 +675,25 @@ fn a_check_running_for_an_hour_is_not_a_queued_job_and_alerts_no_one() {
 fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queued() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let pending = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::ChecksPending,
     };
     assert_eq!(world.run(ticket).outcome, pending);
     // The job runs for 90 minutes: no queue, no alert.
-    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    let mut running = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
     running.checks[0].queued = false;
-    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.code_host.set_pr(PrNumber(1), running).unwrap();
     world.clock.advance(Duration::from_secs(90 * 60));
     assert_eq!(world.run(ticket).outcome, pending);
     // It is queued again (a rerun): this pass is the first sighting, 90
     // minutes after the push, and does not alert.
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1),
         )
         .unwrap();
     assert_eq!(world.run(ticket).outcome, pending);
@@ -721,7 +721,7 @@ fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
     let world = World::new();
     let a = world.ticket(TicketKind::Task, &[]);
     let b = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(a);
     world.clock.advance(Duration::from_secs(61 * 60));
     world.run(a);
@@ -733,9 +733,9 @@ fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
     world.run(b);
     // A's job starts, so A lets go. B was no holder, so the condition closes
     // with its note.
-    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    let mut running = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
     running.checks[0].queued = false;
-    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.code_host.set_pr(PrNumber(1), running).unwrap();
     world.run(a);
     assert_eq!(owner_notes(&world).len(), 1, "{:?}", owner_notes(&world));
     assert_eq!(owner_alerts(&world).len(), 1);
@@ -758,7 +758,7 @@ fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
 fn a_new_head_starts_the_queue_clock_again() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world.clock.advance(Duration::from_secs(59 * 60));
     world.run(ticket);
@@ -777,10 +777,10 @@ fn a_new_head_starts_the_queue_clock_again() {
         }
     ));
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&sha("c2"), CheckState::Pending, 1),
+            FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Pending, 1),
         )
         .unwrap();
     let pending = Outcome::Wait {
@@ -804,7 +804,7 @@ fn a_new_head_starts_the_queue_clock_again() {
 fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world.clock.advance(Duration::from_secs(61 * 60));
     world.append(
@@ -837,11 +837,11 @@ fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
 fn a_tier_set_during_the_checks_wait_does_not_postpone_its_alert() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
-    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    world.code_host.open_with(CheckState::Pending);
+    let mut running = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
     running.checks[0].queued = false;
     world.run(ticket);
-    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.code_host.set_pr(PrNumber(1), running).unwrap();
     world.clock.advance(Duration::from_secs(59 * 60));
     world.run(ticket);
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -865,10 +865,10 @@ fn a_failed_read_of_the_stuck_runs_delays_the_ci_alert_instead_of_posting_it_bar
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(0),
@@ -899,7 +899,7 @@ fn a_failed_read_of_the_stuck_runs_delays_the_ci_alert_instead_of_posting_it_bar
 fn a_push_releases_the_queued_hold_while_github_still_reports_the_old_head() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world.clock.advance(Duration::from_secs(61 * 60));
     world.run(ticket);
@@ -933,7 +933,7 @@ fn a_push_releases_the_queued_hold_while_github_still_reports_the_old_head() {
 fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world.clock.advance(Duration::from_secs(61 * 60));
     world.run(ticket);
@@ -941,7 +941,7 @@ fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once()
 
     // A pass GitHub rate limits shows nothing of the checks.
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -963,10 +963,10 @@ fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once()
 fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -1007,10 +1007,10 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
 fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -1064,7 +1064,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     use yard::store::PostKind::{Alert, Event as Resolved};
 
     let world = World::new();
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let tickets: Vec<TicketId> = (0..20)
         .map(|_| world.ticket(TicketKind::Task, &[]))
         .collect();
@@ -1072,7 +1072,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         world.run(*ticket);
     }
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -1146,7 +1146,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     use yard::store::PostKind::Event as Resolved;
 
     let world = World::new();
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let tickets: Vec<TicketId> = (0..2)
         .map(|_| world.ticket(TicketKind::Task, &[]))
         .collect();
@@ -1154,7 +1154,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
         world.run(*ticket);
     }
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -1187,10 +1187,10 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
 fn an_outage_of_ten_minutes_posts_nothing() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     let limited = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -1218,16 +1218,16 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let pending = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::ChecksPending,
     };
     assert_eq!(world.run(ticket).outcome, pending);
     // The job runs: pending, not queued, so no queued-job alert either way.
-    let mut running = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    let mut running = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
     running.checks[0].queued = false;
-    world.github.set_pr(PrNumber(1), running).unwrap();
+    world.code_host.set_pr(PrNumber(1), running).unwrap();
     world.clock.advance(Duration::from_secs(59 * 60));
     assert_eq!(world.run(ticket).outcome, pending);
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -1253,10 +1253,10 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
 
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 1),
         )
         .unwrap();
     world.run(ticket);
@@ -1278,7 +1278,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
         passes: dir,
         store: Store::open(&path, clock.clone()).unwrap(),
         clock,
-        github: FakeGitHub::new(),
+        code_host: FakeCodeHost::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
         pipelines: parking_ci_pipelines(),
@@ -1286,7 +1286,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failed_not_actions("c1"))
         .unwrap();
     // The process stops as the park is written.
@@ -1322,14 +1322,14 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failed_not_actions("c1"))
         .unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::CiFailed);
-    world.github.add_failed_log(
+    world.code_host.add_failed_log(
         &sha("c1"),
         "test (ubuntu)",
         "warming up\nerror[E0308]: mismatched types",
@@ -1378,21 +1378,21 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
     assert!(fixes[0].findings.is_empty());
     assert!(world.record(ticket).contains(&"fix.done".to_string()));
     // Only the rerun before the park: the ruling asks none.
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
 }
 
 /// A ticket whose PR at `c1` waits on a pending `ci`, then shows it failed,
 /// with main moved to `m1` since the branch was made.
 pub(super) fn ci_failed_after_main_moved(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let pending = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::ChecksPending,
     };
     assert_eq!(world.run(ticket).outcome, pending);
-    let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     ticket
 }
@@ -1435,7 +1435,7 @@ fn a_ci_failure_after_main_moved_merges_main_and_a_failing_merged_tree_goes_to_t
     assert_eq!(builds[1].brief, builds[0].brief);
     assert!(builds[1].repair.is_some());
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(record.contains(&"merge.done".to_string()));
 }
 
@@ -1464,21 +1464,21 @@ fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_re
         ]
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
 
     // CI runs on the merge, and a new failure there, with main in the
     // branch, asks for a rerun of the merge (a repeat of `ci` would go to the
     // fix: t-1104).
-    let mut failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    let mut failed = FakeCodeHost::snapshot(&sha("m1"), CheckState::Failed);
     failed.checks[0].name = "lint".to_string();
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let rerun = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
     };
     assert_eq!(world.run(ticket).outcome, rerun);
-    assert_eq!(world.github.reruns(), [sha("m1")]);
+    assert_eq!(world.code_host.reruns(), [sha("m1")]);
 }
 
 /// t-1221: a job still open when its ticket merges is stopped and ended
@@ -1525,7 +1525,7 @@ fn a_merge_ends_a_job_of_the_ticket_still_open() {
 #[test]
 fn the_merge_call_is_not_made_over_a_check_job_still_open() {
     let world = World::new();
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.run(ticket);
     // A check job started through the gate, which holds its build slot.
@@ -1559,10 +1559,10 @@ fn the_merge_call_is_not_made_over_a_check_job_still_open() {
     assert_eq!(slots.in_use(), 1, "the started check holds a slot");
     let pushed = world.git.pushed().last().unwrap().clone();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
         )
         .unwrap();
 

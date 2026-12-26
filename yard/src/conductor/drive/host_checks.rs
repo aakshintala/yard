@@ -100,7 +100,7 @@ impl Conductor<'_> {
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
                     store: self.store,
-                    github: self.github,
+                    code_host: self.code_host,
                     jobs,
                     git,
                     holder: self.holder.clone(),

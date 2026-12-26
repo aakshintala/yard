@@ -15,9 +15,9 @@ system-tab-overview "" 16 137 69 32 bg=#000000 ink=#e0e0e0 label="Overview"
 system-tab-work "" 89 137 60 32 bg=#000000 ink=#e0e0e0 label="Work 2"
 - "Work" 99 147 27 12 bg=#000000 ink=#e0e0e0
 - "2" 132 147 7 12 bg=#000000 ink=#e0e0e0
-system-tab-machines "" 153 137 84 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
-- "Machines" 163 147 51 12 bg=#000000 ink=#e0e0e0
-- "2" 220 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-machines "" 153 137 84 32 bg=#404040 ink=#e0e0e0 label="Machines 2"
+- "Machines" 163 147 51 12 bg=#404040 ink=#e0e0e0
+- "2" 220 147 7 12 bg=#404040 ink=#e0e0e0
 system-tab-fuel "" 241 137 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 - "Fuel" 251 147 22 12 bg=#000000 ink=#e0e0e0
 - "6" 279 147 7 12 bg=#000000 ink=#e0e0e0

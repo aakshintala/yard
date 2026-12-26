@@ -75,7 +75,7 @@ fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged(
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
 
     // The PR body's note names the main merged, not the one asked for.
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(
         bodies[0]
             .1
@@ -84,8 +84,8 @@ fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged(
         bodies[0].1
     );
 
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 }
 
@@ -571,7 +571,7 @@ fn a_plain_unpark_of_a_repaired_merge_that_fails_the_check_reruns_the_check() {
 fn a_repaired_merge_whose_failed_tests_the_base_shares_parks_whatever_base_ci_shows() {
     for base in [BaseCi::Green, BaseCi::Red, BaseCi::Pending] {
         let world = World::new();
-        world.github.set_base(base);
+        world.code_host.set_base(base);
         let ticket = conflicting_at_ci_wait(&world);
         conflict_in_widget(&world);
         for _ in 0..2 {
@@ -969,8 +969,8 @@ pub(super) fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId
     one_finding(world);
     // The first pass stops at the CI wait on the fix: GitHub still shows c1.
     world.run(ticket);
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green.clone()).unwrap();
     world.git.set_merge_main(merge);
 
     let started = |kind| {
@@ -979,7 +979,7 @@ pub(super) fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId
                 mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
-            world.github.set_pr(PrNumber(1), conflicting)?;
+            world.code_host.set_pr(PrNumber(1), conflicting)?;
         }
         Ok(())
     };
@@ -1014,8 +1014,8 @@ fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new
         ),
         "{report:?}"
     );
-    let green = FakeGitHub::snapshot(&sha("m1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("m1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
@@ -1044,7 +1044,7 @@ fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new
     assert_eq!(count(JobKind::Verify), 1);
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("m1")]);
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("m1"), ReviewStatus::Approved)]
     );
 }
@@ -1078,8 +1078,8 @@ fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution(
         ]
     );
 
-    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c3"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(
         from_repair(&world, ticket)[5..8],
@@ -1159,8 +1159,8 @@ fn a_repair_at_the_merge_step_that_leaves_markers_parks_and_a_resolution_in_the_
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("r1")]);
 
-    let green = FakeGitHub::snapshot(&sha("r1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("r1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(
         world
@@ -1177,7 +1177,7 @@ fn a_head_someone_else_pushed_parks_as_head_moved_and_the_pushed_head_resumes_it
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     // The PR opens on the pushed commit, c1, with its checks still running.
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let waiting = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::ChecksPending,
@@ -1187,8 +1187,8 @@ fn a_head_someone_else_pushed_parks_as_head_moved_and_the_pushed_head_resumes_it
     // Someone pushes c2 to the branch, a commit on top of c1. GitHub shows it.
     let outside = world.git.commit_from_outside();
     assert_eq!(outside, sha("c2"));
-    let shows = FakeGitHub::snapshot(&outside, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let shows = FakeCodeHost::snapshot(&outside, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), shows).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -1200,11 +1200,11 @@ fn a_head_someone_else_pushed_parks_as_head_moved_and_the_pushed_head_resumes_it
 
     // The conductor neither pushed nor merged over the outside commit.
     assert_eq!(world.git.pushed(), [sha("c1")]);
-    assert!(world.github.statuses().is_empty());
+    assert!(world.code_host.statuses().is_empty());
 
     // The head goes back to the pushed commit: the same ticket carries on.
-    let back = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), back).unwrap();
+    let back = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), back).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
@@ -1473,8 +1473,8 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
         else {
             break;
         };
-        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(pushed, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
         outcome = conductor.run(ticket).unwrap().outcome;
     }
 

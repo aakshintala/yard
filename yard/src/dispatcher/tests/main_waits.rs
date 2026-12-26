@@ -6,11 +6,11 @@ use super::*;
 use crate::conductor::MainSince;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::github::CommitCi;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::store::{PostFilter, PostKind};
 use crate::types::CommitSha;
 
-struct Main(Arc<Mutex<FakeGitHub>>);
+struct Main(Arc<Mutex<FakeCodeHost>>);
 
 impl Lanes for Main {
     fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
@@ -46,7 +46,7 @@ impl Lanes for Main {
 fn a_wait_on_main_fires_on_a_pass_at_or_after_its_commit_and_not_on_a_failure() {
     let (config, _dir) = config("main-waits");
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let github = Arc::new(Mutex::new(FakeGitHub::new()));
+    let github = Arc::new(Mutex::new(FakeCodeHost::new()));
     let lanes = Arc::new(Main(github.clone()));
     let dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
     let sha = |c: &str| CommitSha(c.repeat(40));
@@ -125,7 +125,7 @@ fn a_wait_on_main_fires_on_a_pass_at_or_after_its_commit_and_not_on_a_failure() 
 fn a_merge_hold_on_main_clears_once_main_passes_at_its_commit() {
     let (config, _dir) = config("main-holds");
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let github = Arc::new(Mutex::new(FakeGitHub::new()));
+    let github = Arc::new(Mutex::new(FakeCodeHost::new()));
     let lanes = Arc::new(Main(github.clone()));
     let dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
     let store = &dispatcher.store;

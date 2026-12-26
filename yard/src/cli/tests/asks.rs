@@ -107,8 +107,13 @@ fn one_post_asks_one_role_and_tells_another_but_not_the_same_one() {
 fn a_reply_naming_nobody_is_refused_only_when_nobody_would_read_it() {
     let world = World::new("ask-nobody");
     let reply = |root: &str| says(&world, &["--reply-to", root]);
-    // A thread a role opened to the owner, who has not posted in it.
-    let alone = says(&world, &["--to", "owner"]).unwrap().text;
+    // In a Direct thread the owner is there: the reply is to them.
+    let direct = says(&world, &["--to", "owner"]).unwrap().text;
+    let told = reply(&direct).unwrap().text;
+    let told = world.store.post(told.parse().unwrap()).unwrap();
+    assert_eq!(told.addressee, "owner");
+    // A thread a role opened to nobody, where the owner has not posted.
+    let alone = says(&world, &["--to", "all"]).unwrap().text;
     let refused = reply(&alone).unwrap_err().to_string();
     assert!(refused.contains("reach nobody"), "{refused}");
     // Naming someone is taken.
@@ -116,7 +121,7 @@ fn a_reply_naming_nobody_is_refused_only_when_nobody_would_read_it() {
     says(&world, &["--reply-to", &alone, "--fyi", "flywheel"]).unwrap();
     // Once another role is in it, or the owner has posted, so is naming nobody.
     reply(&alone).unwrap();
-    let answered = says(&world, &["--to", "owner"]).unwrap().text;
+    let answered = says(&world, &["--to", "all"]).unwrap().text;
     post(
         &world,
         &["--from", "owner", "--kind", "post", "--reply-to", &answered],

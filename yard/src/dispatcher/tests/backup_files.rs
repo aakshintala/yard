@@ -3,6 +3,51 @@
 use super::*;
 
 #[test]
+fn backup_survives_a_purge_after_its_database_snapshot() {
+    let (config, dir) = config("backup-purge-race");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let limits = crate::store::FileLimits {
+        floor_bytes: 0,
+        ..Default::default()
+    };
+    let file = dispatcher
+        .store
+        .add_file("a.txt", b"kept", "owner", &limits)
+        .unwrap();
+    let id = file.id;
+    let database = config.database.clone();
+    let pause = Box::new(move || {
+        let store = Store::open(&database, clock.clone()).unwrap();
+        store.remove_file(id, "owner").unwrap();
+        store.purge_files(true).unwrap();
+    });
+    let copy = dispatcher
+        .write_backup_pausing(Timestamp(1_000), Some(pause))
+        .unwrap();
+    let restored_db = dir.path().join("restored.db");
+    crate::store::unpack_copy(&copy, &restored_db).unwrap();
+    let restored_clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let restored = Store::open(&restored_db, restored_clock).unwrap();
+    if let Some(row) = restored.file(id).unwrap().filter(|row| !row.removed) {
+        let bytes = std::fs::read(config.service.backup_dir.join("files").join(&row.hash));
+        assert_eq!(
+            bytes.unwrap(),
+            b"kept",
+            "backup lost a referenced attachment"
+        );
+    }
+}
+
+#[test]
 fn files_are_not_synced_while_a_push_runs() {
     let (config, _dir) = config("backup-files-push");
     let clock: Arc<dyn Clock> =
@@ -127,11 +172,90 @@ fn starting_a_push_does_not_wait_for_the_file_sync() {
         flag.store(true, Ordering::SeqCst);
         drop(std::fs::OpenOptions::new().write(true).open(&pipe));
     });
-    dispatcher.start_push(Timestamp(1_000), PathBuf::from("backups/none.db.zst"));
+    dispatcher.start_push(Timestamp(1_000), no_copy());
     assert!(
         !released.load(Ordering::SeqCst),
         "start_push waited for the file sync"
     );
     writer.join().unwrap();
     dispatcher.settle();
+}
+
+/// A dispatcher pushing to `away` in its config's directory, with one
+/// attached file: the file's id and hash, and the destination.
+fn pushing(name: &str) -> (Dispatcher, TempDir, i64, String, PathBuf) {
+    let (mut config, dir) = config(name);
+    let away = dir.path().join("away");
+    config.service.backup_push = vec![away.to_string_lossy().into_owned()];
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let limits = crate::store::FileLimits {
+        floor_bytes: 0,
+        ..Default::default()
+    };
+    let file = dispatcher
+        .store
+        .add_file("a.txt", b"kept", "owner", &limits)
+        .unwrap();
+    (dispatcher, dir, file.id, file.hash, away)
+}
+
+/// Run the push of `written`: what it recorded.
+fn pushed(dispatcher: &mut Dispatcher, written: backup::Written) -> crate::store::BackupPushed {
+    dispatcher.start_push(Timestamp(1_000), written);
+    dispatcher.push.take().unwrap().join().unwrap();
+    let destinations = dispatcher.config.service.backup_push.clone();
+    let mut pushes = dispatcher.store.backup_pushes(&destinations).unwrap();
+    pushes.pop().unwrap()
+}
+
+#[test]
+fn a_push_after_a_purge_takes_the_copy_again() {
+    let (mut dispatcher, dir, id, hash, away) = pushing("backup-push-purge");
+    let written = dispatcher.write_backup(Timestamp(1_000)).unwrap();
+    dispatcher.store.remove_file(id, "owner").unwrap();
+    dispatcher.store.purge_files(true).unwrap();
+    let push = pushed(&mut dispatcher, written);
+    assert!(push.ok, "{:?}", push.error);
+    let restored = dir.path().join("restored.db");
+    crate::store::unpack_copy(&away.join("daily").join(&push.file), &restored).unwrap();
+    let used = crate::store::used_hashes(&restored).unwrap();
+    assert!(!used.contains(&hash), "the pushed copy was not taken again");
+    for hash in used {
+        assert!(away.join("files").join(hash).is_file());
+    }
+}
+
+#[test]
+fn bytes_missing_before_the_backup_do_not_fail_it() {
+    let (mut dispatcher, _dir, _, hash, _) = pushing("backup-already-missing");
+    std::fs::remove_file(dispatcher.store.files_dir().unwrap().join(&hash)).unwrap();
+    let written = dispatcher.write_backup(Timestamp(1_000)).unwrap();
+    let push = pushed(&mut dispatcher, written);
+    assert!(push.ok, "{:?}", push.error);
+    assert_eq!(dispatcher.store.missing_hashes().unwrap(), vec![hash]);
+}
+
+#[test]
+fn bytes_lost_before_the_sync_fail_the_backup() {
+    let (dispatcher, _dir, _, hash, _) = pushing("backup-lost");
+    let bytes = dispatcher.store.files_dir().unwrap().join(&hash);
+    let lose: Box<dyn Fn() + Send> = Box::new(move || std::fs::remove_file(&bytes).unwrap());
+    let error = dispatcher
+        .write_backup_pausing(Timestamp(1_000), Some(lose))
+        .unwrap_err();
+    assert!(matches!(error, DispatchError::Backup { .. }), "{error}");
+    assert!(error.to_string().contains(&hash), "{error}");
+}
+
+#[test]
+fn bytes_lost_before_the_push_fail_it() {
+    let (mut dispatcher, _dir, _, hash, _) = pushing("backup-push-lost");
+    let written = dispatcher.write_backup(Timestamp(1_000)).unwrap();
+    std::fs::remove_file(dispatcher.store.files_dir().unwrap().join(&hash)).unwrap();
+    let push = pushed(&mut dispatcher, written);
+    assert!(!push.ok);
+    assert!(push.error.unwrap().contains(&hash));
 }

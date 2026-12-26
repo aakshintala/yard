@@ -62,7 +62,7 @@ fn review_trust_on_is_refused_until_nothing_can_pass_as_the_review_worker() {
     // auto-merge, as GitHub answers, which would merge on a `yard/review`
     // posted before trust-on; once it is turned off, trust-on goes through.
     let clean = worker_world("trust-clean", "on");
-    let github = || clean.lanes.github.lock().unwrap();
+    let github = || clean.lanes.code_host.lock().unwrap();
     github().set_allows_auto_merge("example/widgets", true);
     let refused = answer(&clean, &trust_on).unwrap_err();
     assert!(

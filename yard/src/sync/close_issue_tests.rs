@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::config::CloseIssue;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::store::testing::store;
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{CommitSha, PrNumber, Tier};
@@ -54,7 +54,7 @@ fn merge(store: &Store, id: TicketId) {
 }
 
 /// One sync: write yard's side, then read GitHub's.
-fn sync(store: &Store, config: &Config, github: &FakeGitHub) {
+fn sync(store: &Store, config: &Config, github: &FakeCodeHost) {
     publish(store, config, github, REPO, &same).unwrap();
     poll(store, config, github, REPO, &same, &|| true).unwrap();
 }
@@ -93,7 +93,7 @@ fn a_closed_tickets_first_publish_closes_its_issue_as_the_key_says() {
     ];
     for (key, merged, want) in cases {
         let (store, _clock) = store();
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let id = made_in_yard(&store);
         if merged {
             merge(&store, id);
@@ -125,7 +125,7 @@ fn a_closed_ticket_under_never_keeps_its_issue_open_across_two_syncs_and_stays_c
     let config = config("never");
     for filed_first in [false, true] {
         let (store, _clock) = store();
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let id = made_in_yard(&store);
         if filed_first {
             sync(&store, &config, &github);

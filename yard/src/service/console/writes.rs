@@ -892,6 +892,11 @@ pub fn run(
             let held = std::iter::once(&topic.root)
                 .chain(&topic.replies)
                 .any(|held| held.id == post);
+            // An app that read the conversation before its messages became
+            // threads still marks its root: there is nothing left to mark.
+            if store.moved_role(root)?.is_some() {
+                return Ok((json!({ "ok": true, "text": "Seen" }), None));
+            }
             if !held {
                 return Err(Refusal::new(
                     400,
@@ -908,7 +913,7 @@ pub fn run(
             }
             let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
             let root = topic.root.id;
-            if store.is_standing_topic(root)? {
+            if store.is_standing_topic(root)? || store.moved_role(root)?.is_some() {
                 return Err(Refusal::coded(
                     409,
                     "standing",
@@ -1354,7 +1359,15 @@ fn reply_write(
             let root = scope.root.id;
             let found = match super::topics::dm::standing_of(store, &scope)? {
                 Some(_) => root == quoted || scope.replies.iter().any(|post| post.id == quoted),
-                None => in_topic(store, root, quoted)?,
+                None => {
+                    // An app that read the conversation before its messages
+                    // became threads names its old root with the post.
+                    let moved = match store.moved_role(root)? {
+                        Some(role) => store.in_direct_with(quoted, &role)?,
+                        None => false,
+                    };
+                    moved || in_topic(store, root, quoted)?
+                }
             };
             if !found {
                 return Err(Refusal::new(

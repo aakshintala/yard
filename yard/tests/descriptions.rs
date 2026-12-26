@@ -13,7 +13,7 @@ use std::time::Duration;
 use yard::conductor::{Conductor, Report};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::redact::{Redacting, Redactor};
 use yard::ports::github::{CheckState, GitHub, MergeMethod};
 use yard::ports::job_runner::fake::FakeJobRunner;
@@ -31,7 +31,7 @@ const TICKET: &str = "## Problem\n\nA full widget drops items.\n\n## After this\
 struct World {
     passes: std::path::PathBuf,
     store: Store,
-    github: FakeGitHub,
+    code_host: FakeCodeHost,
     jobs: FakeJobRunner,
     git: FakeGit,
     /// The repo's `pr_template`; the shipped `pr.md` unless a test sets it.
@@ -62,7 +62,7 @@ impl World {
         World {
             store: Store::open(&passes.join("yard.db"), clock).unwrap(),
             passes,
-            github: FakeGitHub::new(),
+            code_host: FakeCodeHost::new(),
             jobs,
             git: FakeGit::new(),
             pr_template: PrTemplate::default(),
@@ -106,7 +106,7 @@ impl World {
             hosts: None,
             others: None,
             store: &self.store,
-            github,
+            code_host: github,
             jobs: &self.jobs,
             git: &self.git,
             holder: "lane-a".to_string(),
@@ -132,7 +132,7 @@ impl World {
     }
 
     fn run(&self, ticket: TicketId) -> Report {
-        self.run_with(&self.github, ticket)
+        self.run_with(&self.code_host, ticket)
     }
 
     /// The build hands over `changed` and `check`.
@@ -142,7 +142,7 @@ impl World {
 
     /// The PR's body once the ticket has merged.
     fn body(&self) -> String {
-        self.github.body(PR).unwrap()
+        self.code_host.body(PR).unwrap()
     }
 
     /// A review that finds one thing, so a fix job runs, handing over
@@ -169,8 +169,8 @@ impl World {
     /// the fix's head, GitHub catches up, and the second merges.
     fn run_through_fix(&self, ticket: TicketId) {
         self.run(ticket);
-        let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
-        self.github.set_pr(PR, caught_up).unwrap();
+        let caught_up = FakeCodeHost::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+        self.code_host.set_pr(PR, caught_up).unwrap();
         self.run(ticket);
     }
 }
@@ -266,7 +266,7 @@ fn only_the_conductors_link_line_closes_an_issue() {
     let body = world.body();
     assert!(body.starts_with("Closes #7\n"), "{body}");
     assert_eq!(
-        world.github.closing_references(PR),
+        world.code_host.closing_references(PR),
         [IssueNumber(7)],
         "{body}"
     );
@@ -284,7 +284,7 @@ fn the_squash_commit_closes_only_through_the_link_line() {
 
     world.run(ticket);
 
-    let squashes = world.github.squashes();
+    let squashes = world.code_host.squashes();
     assert_eq!(squashes.len(), 1, "{squashes:?}");
     let (pr, squash) = &squashes[0];
     assert_eq!(*pr, PR);
@@ -316,7 +316,7 @@ fn a_merge_repo_merges_with_a_merge_commit_carrying_the_same_title_and_message()
 
     world.run(ticket);
 
-    let squashes = world.github.squashes();
+    let squashes = world.code_host.squashes();
     assert_eq!(squashes.len(), 1, "{squashes:?}");
     let (_, merge) = &squashes[0];
     assert_eq!(merge.method, MergeMethod::Merge);
@@ -364,10 +364,10 @@ fn with_no_subject_keys_the_pr_title_and_squash_subject_are_todays() {
     world.run(ticket);
 
     assert_eq!(
-        world.github.opened()[0].title,
+        world.code_host.opened()[0].title,
         "A full widget refuses a fourth item"
     );
-    let (_, squash) = &world.github.squashes()[0];
+    let (_, squash) = &world.code_host.squashes()[0];
     assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
 }
 
@@ -384,12 +384,12 @@ fn a_repos_pr_title_and_commit_message_name_the_pr_and_the_squash() {
     world.run(ticket);
 
     assert_eq!(
-        world.github.opened()[0].title,
+        world.code_host.opened()[0].title,
         "feat: A full widget refuses a fourth item (PROJ-7)"
     );
-    let (_, shown) = world.github.titles().pop().unwrap();
+    let (_, shown) = world.code_host.titles().pop().unwrap();
     assert_eq!(shown, "feat: A full widget refuses a fourth item (PROJ-7)");
-    let (_, squash) = &world.github.squashes()[0];
+    let (_, squash) = &world.code_host.squashes()[0];
     assert_eq!(
         squash.title,
         format!("feat(#7): A full widget refuses a fourth item [{ticket}]")
@@ -411,8 +411,8 @@ fn a_commit_message_naming_the_issue_parks_at_the_merge_on_a_ticket_with_none() 
     let report = world.run(ticket);
 
     // The PR opened under the default title; the merge parks.
-    assert_eq!(world.github.opened().len(), 1);
-    assert!(world.github.squashes().is_empty());
+    assert_eq!(world.code_host.opened().len(), 1);
+    assert!(world.code_host.squashes().is_empty());
     let yard::conductor::Outcome::Park(park) = report.outcome else {
         panic!("{report:?}")
     };
@@ -434,7 +434,7 @@ fn a_pr_title_naming_the_issue_parks_at_the_pr_step_on_a_ticket_with_none() {
 
     let report = world.run(ticket);
 
-    assert!(world.github.opened().is_empty());
+    assert!(world.code_host.opened().is_empty());
     let yard::conductor::Outcome::Park(park) = report.outcome else {
         panic!("{report:?}")
     };
@@ -458,7 +458,7 @@ fn a_branch_commit_saying_fixes_never_reaches_the_squash_message() {
         commits.iter().any(|message| message.contains("Fixes #12")),
         "{commits:?}"
     );
-    let squashes = world.github.squashes();
+    let squashes = world.code_host.squashes();
     let (_, squash) = &squashes[0];
     assert_eq!(squash.title, "Fixes `#12` in the widget (#1)");
     assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
@@ -471,7 +471,7 @@ fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
     let ticket = world.ticket(TICKET, Some(7));
     world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(ticket, CHANGED, CHECK);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
 
     // The first pass opens the PR and waits on the fix's head.
     world.run(ticket);
@@ -489,14 +489,14 @@ fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
             },
         )
         .unwrap();
-    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
-    world.github.set_pr(PR, caught_up).unwrap();
+    let caught_up = FakeCodeHost::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, caught_up).unwrap();
     world.run(ticket);
 
-    let squashes = world.github.squashes();
+    let squashes = world.code_host.squashes();
     let (_, squash) = &squashes[0];
     assert_eq!(squash.title, "A full widget refuses more (#1)");
-    let (_, shown) = world.github.titles().pop().unwrap();
+    let (_, shown) = world.code_host.titles().pop().unwrap();
     assert_eq!(shown, "A full widget refuses more");
 }
 
@@ -506,7 +506,7 @@ fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
     let ticket = world.ticket(TICKET, Some(7));
     world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(ticket, CHANGED, CHECK);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
 
     // The first pass opens the PR and waits on the fix's head.
     world.run(ticket);
@@ -527,13 +527,13 @@ fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
         )
         .unwrap();
     // No push follows: the merge pass alone writes the PR again.
-    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
-    world.github.set_pr(PR, caught_up).unwrap();
+    let caught_up = FakeCodeHost::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, caught_up).unwrap();
     world.run(ticket);
 
     let body = world.body();
     assert!(body.contains("- [ ] a different test"), "{body}");
-    let squashes = world.github.squashes();
+    let squashes = world.code_host.squashes();
     let (_, squash) = &squashes[0];
     assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
     assert!(squash.message.contains(CHANGED), "{squash:?}");
@@ -557,7 +557,7 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
         vec!["lane-host".to_string()],
     );
     let github = Redacting {
-        github: &world.github,
+        code_host: &world.code_host,
         redactor: &redactor,
     };
     let ticket = world.ticket(TICKET, None);
@@ -612,7 +612,7 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
     let world = World::new("byhand");
     let ticket = world.ticket(TICKET, Some(7));
     world
-        .github
+        .code_host
         .open_pr(&yard::ports::github::OpenPr {
             draft: false,
             labels: Vec::new(),

@@ -323,6 +323,7 @@ fn check_order(lane: &Path) -> Order {
         ending: None,
         every_job: None,
         system: None,
+        role_tools: None,
         auto_mode_settings: None,
         owner_messages: Vec::new(),
         token_limit: None,
@@ -548,7 +549,7 @@ struct Lane {
     store: Store,
     jobs: RemoteJobRunner,
     git: crate::ports::git::remote::RemoteGit,
-    github: crate::ports::github::fake::FakeGitHub,
+    code_host: crate::ports::github::fake::FakeCodeHost,
     /// The worker's state root.
     state: PathBuf,
     ticket: TicketId,
@@ -712,7 +713,7 @@ impl Lane {
             store,
             jobs,
             git,
-            github: crate::ports::github::fake::FakeGitHub::new(),
+            code_host: crate::ports::github::fake::FakeCodeHost::new(),
             state,
             ticket,
         }
@@ -728,7 +729,7 @@ impl Lane {
         };
         let ports = Ports {
             store: &self.store,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs: &jobs,
             git: &self.git,
         };
