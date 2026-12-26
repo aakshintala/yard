@@ -602,7 +602,7 @@ impl Store {
                 &row.role,
                 subject,
                 row.ticket,
-                false,
+                self.owner_post_uncapped(None, Some(id))?,
                 YARDD,
                 None,
                 row.standup,

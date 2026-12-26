@@ -2,6 +2,92 @@
 //! day turning.
 
 use super::*;
+use crate::store::{Declare, Ended, Exit};
+
+fn capped_harness() -> Harness {
+    let h = harness("max_tokens_per_day = 100");
+    h.jobs.use_tokens(Some(100));
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    h.jobs.hold(true);
+    h
+}
+
+#[test]
+fn owner_closing_question_with_note_starts_asker_at_cap() {
+    let h = capped_harness();
+    let question = NewPost {
+        sender: ROLE.into(), addressee: Some("owner".into()), kind: PostKind::Question,
+        ticket: None, reply_to: None,
+        body: json!({"topic":"yard", "keep_list":true, "title":"May I proceed?", "context":[], "options":[], "recommendation":"Yes."}).to_string(),
+    };
+    let id = h.store.new_post(&question).unwrap().id;
+    h.store.close_with_note(id, "Please proceed.", &[]).unwrap();
+    assert!(!h.store.topic(id).unwrap().open);
+    assert_eq!(h.tick().len(), 1, "owner note should start the asker");
+}
+
+#[test]
+fn owner_handover_starts_normal_run_at_cap() {
+    let h = harness(
+        "max_tokens_per_day = 100\nwake_models.post = { model = \"model-b-post\", effort = \"low\", family = \"family-a\" }\n",
+    );
+    h.jobs.hold(true);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.post("owner", ROLE, PostKind::Post, Some(root));
+    h.store
+        .end_activation(
+            first,
+            Exit::Job { succeeded: true },
+            &Ended {
+                tokens: Some(100),
+                ..Ended::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    assert_eq!(h.tick().len(), 1, "owner handover should start at the cap");
+}
+
+#[test]
+fn undelivered_owner_post_starts_followup_at_cap() {
+    let h = capped_harness();
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store
+        .declare_activation_end(first, &Declare::Settled, "Done.")
+        .unwrap();
+    h.post("owner", ROLE, PostKind::Post, Some(root));
+    let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+    h.store
+        .end_activation(first, Exit::Job { succeeded: true }, &Ended::default())
+        .unwrap();
+    h.store.answer_send(send.id, harness::Sent::Ended).unwrap();
+    assert_eq!(
+        h.tick().len(),
+        1,
+        "undelivered owner post should start a follow-up"
+    );
+}
+
+#[test]
+fn role_reply_does_not_gain_owner_exemption() {
+    let h = capped_harness();
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store
+        .declare_activation_end(first, &Declare::Settled, "Done.")
+        .unwrap();
+    h.store
+        .end_activation(first, Exit::Job { succeeded: true }, &Ended::default())
+        .unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, Some(root));
+    assert!(h.tick().is_empty(), "a role reply must remain capped");
+}
 
 #[test]
 fn owner_reply_to_ordinary_thread_starts_at_daily_cap() {
@@ -13,7 +99,11 @@ fn owner_reply_to_ordinary_thread_starts_at_daily_cap() {
     h.tick();
     assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
     h.post("owner", ROLE, PostKind::Post, Some(root));
-    assert_eq!(h.tick().len(), 1, "owner reply should start despite the cap");
+    assert_eq!(
+        h.tick().len(),
+        1,
+        "owner reply should start despite the cap"
+    );
 }
 
 #[test]
