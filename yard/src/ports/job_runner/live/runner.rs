@@ -381,6 +381,11 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        // An activation's limit counts all of its time (D-2137-1).
+        match kind {
+            JobKind::Activation => command.env_remove(slot_waits::ENV),
+            _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
+        };
         // Activations all run as one user, so each gets a temp dir of its
         // own, which the supervisor makes and removes (t-1691).
         if kind == JobKind::Activation {

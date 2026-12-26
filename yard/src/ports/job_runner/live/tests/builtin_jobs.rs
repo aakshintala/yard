@@ -682,3 +682,61 @@ fn the_supervisors_clock_leaves_out_a_slot_wait() {
         Some(JobState::Succeeded)
     );
 }
+
+/// A job past its limit and all the extra time a wait can give it is
+/// stopped, and says how long it waited, on the supervisor's clock.
+#[test]
+fn a_job_is_stopped_at_twice_its_limit_and_says_what_it_waited() {
+    let setup = Setup::new("wait-bound");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.job_timeout = Some(Duration::from_secs(3));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    record_wait(&setup.job_dir(key), 100);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(
+        stderr.contains(
+            "yard: the job ran past its timeout of 3 s and was cancelled; it waited 100 s \
+             for build slots, and the extra time reached its limit of 3 s"
+        ),
+        "{stderr}"
+    );
+}
+
+/// The runner's clock stops it at the bound too, with the same words.
+#[test]
+fn the_runners_clock_stops_a_job_at_twice_its_limit() {
+    let setup = Setup::new("wait-bound-runner");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.job_timeout = Some(Duration::from_secs(3600));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    record_wait(&setup.job_dir(key), 5000);
+    let lock = fs::File::options()
+        .write(true)
+        .open(setup.job_dir(key).join("lock"))
+        .unwrap();
+    lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(7300))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(
+        stderr.contains(
+            "it waited 5000 s for build slots, and the extra time reached its limit of 3600 s"
+        ),
+        "{stderr}"
+    );
+}

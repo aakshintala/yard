@@ -80,6 +80,7 @@ use super::live::{
     CHECK_ID, FIBER_MARK, ORDER, Order, Reaper, adopt_orphans, end_fiber, end_started,
     leads_session, mark_started, record_fiber_mark,
 };
+use super::slot_waits;
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -210,7 +211,13 @@ pub fn run(
         resume,
         idle: Duration::from_secs(picked.idle_secs),
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
-        deadline: job_timeout.map(|limit| Instant::now() + limit),
+        // A wait for a build slot is not the job's time (D-2137-1).
+        deadline: job_timeout.map(|limit| {
+            let waits = dir.join(slot_waits::DIR);
+            harness::Deadline::extended(Instant::now() + limit, move || {
+                slot_waits::allowed(limit, slot_waits::total(&waits)) - limit
+            })
+        }),
         grace: GRACE,
         owner_messages: order.owner_messages.clone(),
         keep_days: order.session_keep_days,
@@ -489,7 +496,10 @@ pub fn run(
             "\nyard: a tool gave no output for {} s and the harness was stopped\n",
             picked.tool_idle_secs
         )),
-        Ended::TimedOut => Some(format!("\n{}", supervise::timeout_note(limit))),
+        Ended::TimedOut => {
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            Some(format!("\n{}", supervise::timeout_note(limit, waited)))
+        }
     };
     if let Some(note) = &note {
         errors.push_str(note);
@@ -549,7 +559,8 @@ pub fn run(
         Ended::Stopped if lost => LOST.to_string(),
         Ended::Stopped => STOPPED.to_string(),
         Ended::TimedOut => {
-            let note = supervise::timeout_note(limit);
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            let note = supervise::timeout_note(limit, waited);
             supervise::write_atomic(&dir.join(TIMED_OUT), &note)?;
             TIMED_OUT.to_string()
         }
@@ -660,6 +671,10 @@ fn ending(
     // session with no environment of its own runs it from this command.
     if let Some(worktree) = var("YARD_WORKTREE") {
         set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
+    }
+    // Where `slot run` records its waits, which the job's timeout leaves out.
+    if let Some(waits) = var(slot_waits::ENV) {
+        set.push(format!("{}={}", slot_waits::ENV, quote(&waits)));
     }
     let yard_with = format!(
         "env -u YARD_CONFIG -u YARD_TOKEN {} {}",

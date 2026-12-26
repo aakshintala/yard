@@ -335,7 +335,7 @@ fn a_stop_and_a_deadline_end_the_run() {
     let clock = Fake::new();
     let mut s = spec(&dir);
     // Already due on a clock that stands still.
-    s.deadline = Some(clock.now());
+    s.deadline = Some(clock.now().into());
     let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 }
@@ -355,7 +355,7 @@ fn a_harness_with_closed_pipes_is_still_watched() {
     let dir = silent();
     let clock = Fake::new();
     let mut s = spec(&dir);
-    s.deadline = Some(clock.now());
+    s.deadline = Some(clock.now().into());
     let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 

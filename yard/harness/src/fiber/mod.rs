@@ -363,7 +363,9 @@ pub(crate) fn attempt(
             let why = if handle.stopping() {
                 Some(Ended::Stopped)
             } else {
-                crate::process::expired(clock.now(), last, spec.deadline, window)
+                let now = clock.now();
+                let deadline = spec.deadline.as_ref().map(|d| d.instant(now));
+                crate::process::expired(now, last, deadline, window)
             };
             if let Some(why) = why {
                 ended = why;

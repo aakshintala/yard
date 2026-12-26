@@ -14,6 +14,7 @@ pub mod placed;
 pub mod reading;
 pub mod remote;
 pub mod scans;
+pub mod slot_waits;
 pub mod slots;
 pub mod split;
 pub mod supervise;

@@ -47,9 +47,13 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
         .join(a.to_string());
     std::fs::create_dir_all(&lane).unwrap();
     let ran = world.dir.join("ran");
+    // Where the job records its slot waits, which its timeout leaves out.
+    let waits = world.dir.join("slot-waits");
+    let waited = || yard::ports::job_runner::slot_waits::total(&waits);
     let slot_run = |cap: &[&str], env: Option<&str>| {
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yard"));
         command
+            .env("YARD_SLOT_WAITS", &waits)
             .current_dir(&lane)
             .env("YARD_URL", &url)
             .env("YARD_TOKEN", &token)
@@ -76,6 +80,11 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     );
     assert!(took < Duration::from_secs(20), "it waited {took:?}");
     assert!(!ran.exists(), "the command ran with no slot");
+    // The wait that ended with 75 is recorded, and over.
+    let gave_up = waited();
+    assert!(gave_up >= Duration::from_millis(1500), "{gave_up:?}");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(waited(), gave_up);
     // Its place in the queue is given up, and the holder keeps the slot.
     // A take the caller stopped waiting on at the cap ends on yardd's side
     // within its own bound, so it is waited for, not read at once.
@@ -106,6 +115,44 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
         assert_eq!(output.status.code(), Some(2), "{bad}");
     }
     assert!(!ran.exists());
+
+    // A wait that ends in a slot is recorded up to the command's start, its
+    // run left out, and the command is not given the record to write to.
+    // The guard runs a command only in the lane's worktree.
+    let init = hermetic::command("git")
+        .args(["init", "-q"])
+        .current_dir(&lane)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let before = waited();
+    let (output, took) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            slots.free_key("other.slot.1-1");
+        });
+        let mut command = hermetic::command(env!("CARGO_BIN_EXE_yard"));
+        command
+            .current_dir(&lane)
+            .env("YARD_SLOT_WAITS", &waits)
+            .env("YARD_URL", &url)
+            .env("YARD_TOKEN", &token)
+            .env("YARD_JOB", &job)
+            .args(["slot", "run", "--max-wait", "60", "--", "sh", "-c"])
+            .arg("test -z \"$YARD_SLOT_WAITS\" && sleep 4")
+            .stdin(std::process::Stdio::null());
+        let started = std::time::Instant::now();
+        let output = command.output().unwrap();
+        (output, started.elapsed())
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let wait = waited() - before;
+    assert!(wait >= Duration::from_millis(1500), "{wait:?}");
+    assert!(
+        wait + Duration::from_millis(3500) <= took,
+        "{wait:?} of {took:?}"
+    );
 }
 
 /// A proxy in front of `yardd`: it answers the first take and the first claim
