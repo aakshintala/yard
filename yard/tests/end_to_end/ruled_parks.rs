@@ -342,6 +342,70 @@ fn a_placed_check_tests_the_edits_left_by_a_blocked_repair() {
     );
 }
 
+/// All unsuccessful repair outcomes take dirty work, but leave an unchanged
+/// head alone when the repair left no edits.
+#[test]
+fn placed_checks_take_unsuccessful_repair_work_only_when_dirty() {
+    for end in [Repair::Stopped, Repair::Failed, Repair::Blocked] {
+        for dirty in [false, true] {
+            let world = World::new();
+            let ticket = parked_on_a_repair(&world, end);
+            world.git.track_changes();
+            let failed = world
+                .store
+                .events(ticket)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.name == "check.failed")
+                .unwrap()
+                .payload["commit"]
+                .clone();
+            if dirty {
+                world.git.touch();
+            }
+            unpark(&world, ticket);
+            place_at_check(&world, ticket);
+            let before = world.store.events(ticket).unwrap().len();
+            run_from_here(&world, ticket);
+            let events = world.store.events(ticket).unwrap();
+            let checked = events[before..]
+                .iter()
+                .find(|e| e.name == "check.done")
+                .unwrap();
+            assert_eq!(checked.payload["commit"] != failed, dirty, "{end:?}");
+        }
+    }
+}
+
+/// A pass lost after committing but before recording the move recovers that
+/// exact head rather than committing again.
+#[test]
+fn placed_check_recovers_an_unrecorded_repair_commit() {
+    let world = World::new();
+    let ticket = parked_on_a_repair(&world, Repair::Blocked);
+    world.git.track_changes();
+    world.git.touch();
+    unpark(&world, ticket);
+    place_at_check(&world, ticket);
+    let commit = world
+        .git
+        .commit(&world.worktree(ticket), "saved repair")
+        .unwrap();
+    let before = world.store.events(ticket).unwrap().len();
+    run_from_here(&world, ticket);
+    let events = world.store.events(ticket).unwrap();
+    let moved = events[before..]
+        .iter()
+        .find(|e| e.name == "worktree.moved")
+        .unwrap();
+    let checked = events[before..]
+        .iter()
+        .find(|e| e.name == "check.done")
+        .unwrap();
+    assert_eq!(moved.payload["commit"], commit.0);
+    assert_eq!(checked.payload["commit"], commit.0);
+}
+
 /// The same after a plain unpark, and after a repair that failed or ended
 /// blocked, ruled or not.
 #[test]
@@ -380,6 +444,7 @@ fn a_placement_at_check_checks_first_however_the_repair_ended() {
 fn a_placed_check_that_fails_is_repaired_with_the_earlier_ruling_in_the_brief() {
     let world = World::new();
     let ticket = parked_on_a_repair(&world, Repair::Stopped);
+    world.git.track_changes();
     unpark_ruling(&world, ticket, "t1463 keep the widget");
     place_at_check(&world, ticket);
     let output = local_failure(&["widgets::holds_three"], &[]);

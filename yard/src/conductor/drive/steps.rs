@@ -330,6 +330,35 @@ impl Conductor<'_> {
         if self.unrecorded_head(ticket.id, worktree, commit)? {
             return Ok(());
         }
+        // Only the first check after this placement can take an unsuccessful
+        // author's dirty work. A later job (especially a check) may have
+        // left different edits, and an unfinished merge owns its worktree.
+        if facts.placed.as_deref() == Some("check") && facts.merge_repair.is_none() {
+            let after = self.placed_after(ticket.id, facts)?;
+            let jobs = self.store.jobs(ticket.id)?;
+            let events = self.store.events(ticket.id)?;
+            let moved_since = events
+                .iter()
+                .rev()
+                .take_while(|e| e.name != "ticket.placed")
+                .any(|e| e.name == "worktree.moved");
+            if !moved_since
+                && jobs.iter().all(|job| job.id <= after)
+                && let Some(job) = jobs.iter().rev().find(|job| job.id <= after)
+                && matches!(job.kind, JobKind::Build | JobKind::Fix)
+                && job.state == Some(JobState::Failed)
+                && self.git.changed(worktree)?
+            {
+                let commit = self.commit_job_work(
+                    ticket.id,
+                    job.id,
+                    worktree,
+                    "Save work before placed check",
+                )?;
+                self.append(ticket.id, &Event::WorktreeMoved { commit })?;
+                return Ok(());
+            }
+        }
         let commit = commit.clone();
         // A check job a dead pass left running is reattached to, not
         // answered by a receipt: it may be running yet. Its command
