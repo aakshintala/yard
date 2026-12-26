@@ -1260,7 +1260,7 @@ With `owner_threads` set, a role starts the owner's new threads on a cheaper mod
 - The first run on `model` after cheaper ones is given what they posted in the thread and told to say plainly what it corrects (`briefs/thread-moved.md`).
 - A session whose entry is gone from the settings, or whose role has the setting turned off, runs on `model`.
 
-Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands.
+Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands: it is recorded when the run hands up or is sent what needs `model`, not when the run ends.
 
 ### Two kinds of state
 

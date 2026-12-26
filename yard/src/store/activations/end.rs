@@ -158,12 +158,16 @@ impl Store {
             ));
         }
         self.conn.execute(
-            // The first hand-up's sign is the one stored.
-            "UPDATE activations SET hand_up = ?2,
-                 corrected = CASE WHEN hand_up IS NULL THEN ?3 ELSE corrected END
-             WHERE id = ?1",
-            params![id, why, corrected],
+            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
+            params![id, why],
         )?;
+        // In an owner's thread this is the move, unless one is recorded
+        // already: the first sign stored stands.
+        let sign = match corrected {
+            true => "corrected",
+            false => "asked",
+        };
+        self.record_run_move(id, sign)?;
         tx.commit()?;
         Ok(())
     }
@@ -491,7 +495,6 @@ impl Store {
         let hand = self.hand_over(id)?;
         if hand.moves() {
             self.move_session_to_normal(id)?;
-            self.record_run_move(id, self.move_reason(id)?)?;
         }
         // Alert and reminder runs are never restarted: what they leave
         // returns to a later sweep. Nor is a preparation run: its status note

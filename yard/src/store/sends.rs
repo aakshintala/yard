@@ -610,6 +610,8 @@ impl Store {
                             [activation.id],
                         )?;
                         self.move_session_to_normal(activation.id)?;
+                        // In an owner's thread this is the move.
+                        self.record_run_move(activation.id, "required")?;
                     } else {
                         sent.push((send, activation.id, activation.again));
                     }

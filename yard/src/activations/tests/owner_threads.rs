@@ -2,6 +2,8 @@
 //! "Owner threads"; t-1897).
 
 use super::*;
+use crate::store::second_review::SecondReviewAsk;
+use crate::store::testing::ticket;
 use crate::store::{Declare, NewReach, OWNER, ThreadMove};
 
 const NORMAL: &str = "model-a";
@@ -285,4 +287,208 @@ fn a_decision_to_ratify_takes_the_normal_model_and_moves_the_thread() {
     }
     let [moved] = moves(&h).try_into().unwrap();
     assert_eq!((moved.root, moved.reason.as_str()), (root, "required"));
+}
+
+/// The owner's note to the role as the app sends one to Direct.
+fn note(h: &Harness) -> i64 {
+    let new = NewPost {
+        sender: OWNER.into(),
+        addressee: Some(ROLE.into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "a note".into(),
+    };
+    h.store.new_post_placed(&new, &[], None, None).unwrap().id
+}
+
+/// The owner's reply with no `to` in the thread of `root`.
+fn follow_up(h: &Harness, root: i64) {
+    let new = NewPost {
+        sender: OWNER.into(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "and also".into(),
+    };
+    h.store.new_post_placed(&new, &[], None, None).unwrap();
+}
+
+#[test]
+fn new_direct_threads_take_the_entry_and_one_from_before_the_setting_does_not() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    h.jobs.hold(true);
+    let old = note(&h);
+    let first = started(&h, NORMAL);
+    settle(&h, first);
+    setting(&mut h, "sonnet");
+    let (one, two) = (note(&h), note(&h));
+    let [a, b] = h.tick().try_into().unwrap();
+    assert_ne!(h.row(a).session_id, h.row(b).session_id);
+    for id in [a, b] {
+        assert!(h.row(id).model.unwrap().starts_with(SONNET));
+    }
+    // Mid-run: sent to its own thread's run, which keeps the model.
+    follow_up(&h, one);
+    let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+    assert_eq!(send.activation, Some(a));
+    h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+    settle(&h, a);
+    settle(&h, b);
+    assert!(h.tick().is_empty(), "{:?}", h.rows());
+    // Idle: each thread's next run takes its session and model up.
+    follow_up(&h, two);
+    let next = started(&h, SONNET);
+    assert_eq!(h.row(next).session_id, h.row(b).session_id);
+    settle(&h, next);
+    follow_up(&h, old);
+    let next = started(&h, NORMAL);
+    assert_eq!(h.row(next).session_id, h.row(first).session_id);
+    assert!(moves(&h).is_empty());
+}
+
+#[test]
+fn a_move_is_on_the_audit_record() {
+    let h = threads();
+    let (root, id) = opened(&h);
+    h.store.hand_up_activation(id, "A design.").unwrap();
+    let [record] = h.store.thread_moved_records().unwrap().try_into().unwrap();
+    let [moved] = moves(&h).try_into().unwrap();
+    let expected = serde_json::json!({
+        "role": ROLE, "root": root, "activation": id, "reason": "asked",
+        "from_model": moved.from_model, "to_model": moved.to_model, "at": moved.at,
+    });
+    assert_eq!(record, expected);
+}
+
+#[test]
+fn the_next_brief_holds_only_what_was_posted_in_the_thread() {
+    let mut h = threads();
+    let (root, id) = opened(&h);
+    let said = answer(&mut h, id, root);
+    h.writing(Some(id));
+    let elsewhere = h.post(ROLE, OWNER, PostKind::Post, None);
+    h.writing(None);
+    h.store.hand_up_activation(id, "A design.").unwrap();
+    end(&h, id);
+    let next = h.tick();
+    assert!(!next.is_empty());
+    let told = brief(&h);
+    assert!(told.contains(&format!("P-{said}:")), "{told}");
+    assert!(!told.contains(&format!("P-{elsewhere}:")), "{told}");
+}
+
+/// A question inside the owner's thread, as the board stored one before a
+/// question went to the owner as a root only.
+fn inner_question(h: &mut Harness, id: i64, root: i64) -> i64 {
+    let question = answer(h, id, root);
+    h.store.rewrite_post(question, "kind", "question");
+    h.store.rewrite_post(question, "addressee", OWNER);
+    question
+}
+
+#[test]
+fn the_owners_answer_in_the_thread_moves_it_idle_or_mid_run() {
+    for mid_run in [false, true] {
+        let mut h = threads();
+        let (root, id) = opened(&h);
+        let question = inner_question(&mut h, id, root);
+        if !mid_run {
+            settle(&h, id);
+        }
+        h.post(OWNER, ROLE, PostKind::Answer, Some(question));
+        if mid_run {
+            let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+            // The hand-over line asks for a hand-up: the answer was first.
+            h.store.hand_up_activation(id, "As told.").unwrap();
+            end(&h, id);
+        }
+        // Mid-run, the run that was asked to hand up runs again beside the
+        // answer's own run.
+        let next = h.tick();
+        assert_eq!(next.len(), if mid_run { 2 } else { 1 });
+        for id in next {
+            assert!(h.row(id).model.unwrap().starts_with(NORMAL));
+            settle(&h, id);
+        }
+        let [moved] = moves(&h).try_into().unwrap();
+        assert_eq!((moved.root, moved.reason.as_str()), (root, "required"));
+        assert_eq!(h.store.thread_moved_records().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_hand_up_before_the_owners_answer_stays_the_reason() {
+    let mut h = threads();
+    let (root, id) = opened(&h);
+    let question = inner_question(&mut h, id, root);
+    h.store.hand_up_corrected(id, "It was wrong.").unwrap();
+    h.post(OWNER, ROLE, PostKind::Answer, Some(question));
+    let [moved] = moves(&h).try_into().unwrap();
+    assert_eq!(moved.reason, "corrected");
+}
+
+/// A role's question today is a root of its own, outside the owner's thread:
+/// its answer runs on the normal model and leaves the thread as it was.
+#[test]
+fn the_owners_answer_to_a_roles_question_takes_the_normal_model() {
+    for mid_run in [false, true] {
+        let mut h = threads();
+        let (root, id) = opened(&h);
+        h.writing(Some(id));
+        let question = h.post(ROLE, OWNER, PostKind::Question, None);
+        h.writing(None);
+        if !mid_run {
+            settle(&h, id);
+        }
+        h.post(OWNER, ROLE, PostKind::Answer, Some(question));
+        let ran = started(&h, NORMAL);
+        settle(&h, ran);
+        if mid_run {
+            assert!(h.store.pending_sends().unwrap().is_empty());
+            settle(&h, id);
+        }
+        h.post(OWNER, ROLE, PostKind::Post, Some(root));
+        started(&h, SONNET);
+        assert!(moves(&h).is_empty());
+    }
+}
+
+/// yardd writes a second-review alert as a root on its ticket, so it is
+/// never in the owner's thread: it takes its own run on the normal model.
+#[test]
+fn a_second_review_takes_the_normal_model_beside_a_covered_thread() {
+    for mid_run in [false, true] {
+        let h = threads();
+        let (root, id) = opened(&h);
+        if !mid_run {
+            settle(&h, id);
+        }
+        let ask = SecondReviewAsk {
+            ticket: ticket(&h.store, "one", &[]).id,
+            title: "one",
+            pr: None,
+            head: "abc123",
+            paths: &[],
+            check: &[".github/workflows/ci.yml".to_string()],
+            role: ROLE,
+        };
+        let alert = h.store.second_review_alert(&ask).unwrap().unwrap();
+        let ran = started(&h, NORMAL);
+        assert_eq!(h.row(ran).wake_reason.as_deref(), Some("second_review"));
+        h.store
+            .resolve_topic(alert.id, ROLE, Some("Read."))
+            .unwrap();
+        settle(&h, ran);
+        if mid_run {
+            assert!(h.store.pending_sends().unwrap().is_empty());
+            settle(&h, id);
+        }
+        h.post(OWNER, ROLE, PostKind::Post, Some(root));
+        started(&h, SONNET);
+        assert!(moves(&h).is_empty());
+    }
 }

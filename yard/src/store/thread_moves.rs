@@ -7,9 +7,14 @@
 //! Edit it for: What is kept of an owner thread or of its move. Which model
 //! a run takes is in `activations/wake_model.rs`.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Row, params};
+use serde_json::{Value, json};
 
+use super::commitments::YARDD;
 use super::{OWNER, PostKind, Store, StoreError};
+
+/// The audit action of one move.
+const THREAD_MOVED: &str = "thread_moved";
 
 /// One move of a thread to the role's `model`: the `thread_moved` record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,14 +110,16 @@ impl Store {
         id: i64,
         reason: &str,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO thread_moves
-                 (role, root, activation, reason, from_model, to_model, at)
-             SELECT role, owner_thread, id, ?2, model, owner_normal, ?3 FROM activations
-             WHERE id = ?1 AND owner_thread IS NOT NULL AND wake_model = 1",
-            params![id, reason, self.now().0],
-        )?;
-        Ok(())
+        self.joined(|| {
+            let moved = self.conn.execute(
+                "INSERT OR IGNORE INTO thread_moves
+                     (role, root, activation, reason, from_model, to_model, at)
+                 SELECT role, owner_thread, id, ?2, model, owner_normal, ?3 FROM activations
+                 WHERE id = ?1 AND owner_thread IS NOT NULL AND wake_model = 1",
+                params![id, reason, self.now().0],
+            )?;
+            self.record_thread_moved(moved)
+        })
     }
 
     /// Record the move that run `id` of `role` makes by starting on `normal`
@@ -125,15 +132,41 @@ impl Store {
         id: i64,
         normal: &str,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO thread_moves
-                 (role, root, activation, reason, from_model, to_model, at)
-             SELECT role, owner_thread, ?3, 'required', model, ?4, ?5 FROM activations
-             WHERE role = ?1 AND owner_thread = ?2 AND wake_model = 1 AND id <> ?3
-             ORDER BY id DESC LIMIT 1",
-            params![role, root, id, normal, self.now().0],
+        self.joined(|| {
+            let moved = self.conn.execute(
+                "INSERT OR IGNORE INTO thread_moves
+                     (role, root, activation, reason, from_model, to_model, at)
+                 SELECT role, owner_thread, ?3, 'required', model, ?4, ?5 FROM activations
+                 WHERE role = ?1 AND owner_thread = ?2 AND wake_model = 1 AND id <> ?3
+                 ORDER BY id DESC LIMIT 1",
+                params![role, root, id, normal, self.now().0],
+            )?;
+            self.record_thread_moved(moved)
+        })
+    }
+
+    /// Put the move just inserted, when `inserted` is one, on the audit
+    /// record as `thread_moved`.
+    fn record_thread_moved(&self, inserted: usize) -> Result<(), StoreError> {
+        if inserted == 0 {
+            return Ok(());
+        }
+        let moved = self.conn.query_row(
+            "SELECT role, root, activation, reason, from_model, to_model, at
+             FROM thread_moves ORDER BY seq DESC LIMIT 1",
+            [],
+            thread_move,
         )?;
-        Ok(())
+        let subject = json!({
+            "role": moved.role,
+            "root": moved.root,
+            "activation": moved.activation,
+            "reason": moved.reason,
+            "from_model": moved.from_model,
+            "to_model": moved.to_model,
+            "at": moved.at,
+        });
+        self.record(YARDD, THREAD_MOVED, &subject)
     }
 
     /// What `role`'s runs on a cheaper model posted in the thread of `root`,
@@ -157,6 +190,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT p.id, p.body FROM posts p JOIN activations a ON a.id = p.activation
              WHERE a.role = ?1 AND a.owner_thread = ?2 AND a.wake_model = 1
+               AND (p.topic = ?2 OR p.reply_to = ?2)
                AND p.sender = ?1 AND p.kind NOT IN ('event', 'closed')
              ORDER BY p.id",
         )?;
@@ -172,34 +206,32 @@ impl Store {
              FROM thread_moves ORDER BY seq",
         )?;
         Ok(statement
-            .query_map([], |row| {
-                Ok(ThreadMove {
-                    role: row.get(0)?,
-                    root: row.get(1)?,
-                    activation: row.get(2)?,
-                    reason: row.get(3)?,
-                    from_model: row.get(4)?,
-                    to_model: row.get(5)?,
-                    at: row.get(6)?,
-                })
-            })?
+            .query_map([], thread_move)?
             .collect::<Result<_, _>>()?)
     }
 
-    /// The reason run `id`'s move is for: its hand-up's, else `required`.
-    pub(in crate::store) fn move_reason(&self, id: i64) -> Result<&'static str, StoreError> {
-        let hand_up: Option<bool> = self
-            .conn
-            .query_row(
-                "SELECT corrected FROM activations WHERE id = ?1 AND hand_up IS NOT NULL",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(match hand_up {
-            Some(true) => "corrected",
-            Some(false) => "asked",
-            None => "required",
-        })
+    /// The `thread_moved` records on the audit record, oldest first.
+    pub fn thread_moved_records(&self) -> Result<Vec<Value>, StoreError> {
+        self.audit_payloads(THREAD_MOVED)
     }
+
+    /// Put `value` in `column` of post `id`: a shape that today's board
+    /// writes no more, such as a question inside a thread.
+    #[cfg(test)]
+    pub(crate) fn rewrite_post(&self, id: i64, column: &str, value: &str) {
+        let update = format!("UPDATE posts SET {column} = ?2 WHERE id = ?1");
+        self.conn.execute(&update, params![id, value]).unwrap();
+    }
+}
+
+fn thread_move(row: &Row<'_>) -> rusqlite::Result<ThreadMove> {
+    Ok(ThreadMove {
+        role: row.get(0)?,
+        root: row.get(1)?,
+        activation: row.get(2)?,
+        reason: row.get(3)?,
+        from_model: row.get(4)?,
+        to_model: row.get(5)?,
+        at: row.get(6)?,
+    })
 }
