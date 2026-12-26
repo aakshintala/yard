@@ -282,7 +282,7 @@ mod tests {
         let dir = TempDir::new("waits", "handed");
         let waits = dir.join(DIR);
         let wait = Wait::start(Some(&waits)).unwrap();
-        let mut command = Command::new("cat");
+        let mut command = crate::testing::command("cat");
         command.stdin(std::process::Stdio::piped());
         wait.hand_over(&mut command).unwrap();
         let mut receiver = command.spawn().unwrap();
