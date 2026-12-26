@@ -65,7 +65,8 @@ use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Regenerate, SessionStop, Usage,
+    JobState, LaneToken, NO_CHECK_LOG, Pick, QuotaView, Regenerate, SessionStop, UNSENT_CHECK_LOG,
+    Usage, check_log_line,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -538,6 +539,11 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 /// reads the check's settings from there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
+    /// For a job on another host: the failed check's log. Its job dir gets it
+    /// as [`CHECK_LOG`], and the prompt's [`UNSENT_CHECK_LOG`] becomes the line
+    /// naming that file. A worker before this field leaves the prompt as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_log: Option<String>,
     /// Resolved bounded helper output limits; absent unless opted in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs: Option<OutputLimits>,
@@ -877,6 +883,9 @@ impl LiveConfig {
     }
 }
 
+/// The failed check's log, in the job dir of a job another host sent it to.
+pub const CHECK_LOG: &str = "check.log";
+
 /// The name of the order file in a job dir.
 pub const ORDER: &str = "order.json";
 
@@ -1165,7 +1174,7 @@ fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> 
 }
 
 /// Write a job's inputs from its order into `temp`.
-fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
+fn fill_inputs(temp: &Path, dir: &Path, order: &Order) -> Result<(), PortError> {
     if order.kind == JobKind::Helper && order.outputs.is_some() {
         outputs::prepare(temp).map_err(io_failed(temp))?;
     }
@@ -1183,6 +1192,17 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     if order.token.is_some() {
         let marker = temp.join(TOKENED);
         fs::write(&marker, "").map_err(io_failed(&marker))?;
+    }
+    let mut order = order.clone();
+    if let Some(log) = order.check_log.take() {
+        let path = temp.join(CHECK_LOG);
+        fs::write(&path, log).map_err(io_failed(&path))?;
+        // `temp` is renamed to `dir` once every input is written.
+        let named = dir.join(CHECK_LOG);
+        let line = check_log_line(&named.to_string_lossy());
+        order.prompt = order
+            .prompt
+            .map(|prompt| prompt.replace(UNSENT_CHECK_LOG, &line));
     }
     let order = &Order {
         token: None,

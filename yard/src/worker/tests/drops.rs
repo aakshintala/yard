@@ -10,7 +10,9 @@ use super::*;
 fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     use crate::ports::job_runner::live::Model;
     use crate::ports::job_runner::remote::Connection;
-    use crate::ports::job_runner::{CheckFailure, JobKind, JobOutput, JobSpec, JobState};
+    use crate::ports::job_runner::{
+        CheckFailure, JobKind, JobOutput, JobSpec, JobState, NO_CHECK_LOG, UNSENT_CHECK_LOG,
+    };
     use protocol::Ended;
     use std::sync::mpsc;
 
@@ -66,7 +68,9 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                     ok: serde_json::Value::Null,
                 },
                 Message::Launch { id, key, order, .. } => {
-                    prompts.send(order.prompt.unwrap_or_default()).unwrap();
+                    prompts
+                        .send((order.prompt.unwrap_or_default(), order.check_log))
+                        .unwrap();
                     let handle = key.clone();
                     Message::Started {
                         id,
@@ -157,6 +161,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         family_preference: None,
         builder: None,
         tier: Tier::Normal,
+        check_log: None,
         repair: Some(CheckFailure {
             tests: vec!["x".to_string()],
             log: named,
@@ -174,9 +179,26 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         compare_base: false,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
-    let prompt = prompt.recv_timeout(wait::bound()).unwrap();
-    assert!(prompt.contains("## The local check failed"), "{prompt}");
-    assert!(!prompt.contains("SECRET"), "{prompt}");
+    let (text, sent) = prompt.recv_timeout(wait::bound()).unwrap();
+    assert!(text.contains("## The local check failed"), "{text}");
+    assert!(!text.contains("SECRET"), "{text}");
+    // A log that cannot be sent: no path, and the brief says so.
+    assert!(text.contains(NO_CHECK_LOG), "{text}");
+    assert!(!text.contains("The full log is at"), "{text}");
+    assert_eq!(sent, None);
+
+    // One of yard's own goes with the order, and yardd's path to it does not.
+    let log = dir.join("yardd-jobs/t-1-check-1000-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "why it failed\n").unwrap();
+    let path = log.to_str().unwrap().to_string();
+    let mut spec = spec;
+    spec.repair.as_mut().unwrap().log = path.clone();
+    runner.start("t-1-build-1001-3", &spec).unwrap();
+    let (text, sent) = prompt.recv_timeout(wait::bound()).unwrap();
+    assert!(text.contains(UNSENT_CHECK_LOG), "{text}");
+    assert!(!text.contains(&path), "{text}");
+    assert_eq!(sent.as_deref(), Some("why it failed\n"));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -544,6 +566,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             builder: None,
             tier: Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,

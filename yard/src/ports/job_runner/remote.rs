@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
+use super::live::{LiveJobRunner, Order, ReviewOrder, check_key, job_log};
 use super::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop,
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, NO_CHECK_LOG, Pick,
+    SessionStop, UNSENT_CHECK_LOG, check_log_line,
 };
 use crate::ports::PortError;
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, Store};
@@ -1252,6 +1253,37 @@ impl RemoteJobRunner {
         self.connection().map(|c| refused(&c)).unwrap_or_default()
     }
 
+    /// `yardd`'s paths to a failed check's log name nothing on the host. The
+    /// first log that can be read goes in the order for the host to write and
+    /// name in place of [`UNSENT_CHECK_LOG`] (`Order::check_log`), the
+    /// repair's before the group's. Any other is not available.
+    fn send_check_log(&self, order: &mut Order, spec: &JobSpec) {
+        let repair = spec.repair.as_ref().map(|failure| failure.log.as_str());
+        for path in repair.into_iter().chain(spec.check_log.as_deref()) {
+            let Some(prompt) = order.prompt.as_mut() else {
+                return;
+            };
+            if path.is_empty() || !prompt.contains(path) {
+                continue;
+            }
+            let log = match order.check_log {
+                Some(_) => None,
+                None => job_log(self.policy.state(), path)
+                    .and_then(|log| tail(&log, SENT_LOG))
+                    .ok(),
+            };
+            let named = match log {
+                Some(_) => UNSENT_CHECK_LOG,
+                None => NO_CHECK_LOG,
+            };
+            // A repo's own brief may word the path its own way.
+            *prompt = prompt
+                .replace(&check_log_line(path), named)
+                .replace(path, "(not available)");
+            order.check_log = order.check_log.take().or(log);
+        }
+    }
+
     /// The connection to launch a job on. Until yardd has read this
     /// connection's first `capacity`, the host's own ceiling is unknown: a
     /// build slot taken on the caps of a moment before (the host down, or
@@ -1289,6 +1321,26 @@ impl RemoteJobRunner {
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
     }
+}
+
+/// The most of a check's log sent to another host: its end, small enough
+/// that the `launch` line fits the link however it is escaped.
+const SENT_LOG: u64 = 2 << 20;
+
+/// The end of the file at `path`, at most `keep` bytes of it, saying so when
+/// it was cut.
+fn tail(path: &Path, keep: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(keep);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(keep).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(match start {
+        0 => text.into_owned(),
+        _ => format!("(yard: the first {start} bytes of this log are left out)\n{text}"),
+    })
 }
 
 /// The harnesses `connection`'s host refuses.
@@ -1345,6 +1397,7 @@ impl JobRunner for RemoteJobRunner {
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.pin_tools = self.workers.pinning();
         self.for_review(&mut order, spec, key)?;
+        self.send_check_log(&mut order, spec);
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {
@@ -1414,6 +1467,7 @@ impl JobRunner for RemoteJobRunner {
         }
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec, key)?;
+        self.send_check_log(&mut order, spec);
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {

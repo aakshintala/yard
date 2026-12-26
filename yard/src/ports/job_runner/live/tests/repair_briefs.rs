@@ -263,6 +263,49 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
         let prompt = order.prompt.unwrap();
         assert!(!prompt.contains("SECRET"), "{log:?}: {prompt}");
         assert!(prompt.contains("outside yard's job dirs"), "{n}: {prompt}");
+        assert!(prompt.contains(NO_CHECK_LOG), "{n}: {prompt}");
         assert!(prompt.contains("- `widgets::holds_three`\n"));
     }
+}
+
+/// The host's half of a repair on another host: the log that came with the
+/// order is written into the job's dir, and the brief names it there.
+#[test]
+fn a_repair_sent_a_check_log_reads_it_at_the_path_its_brief_gives() {
+    let setup = Setup::new("repair-sent-log");
+    let runner = setup.runner();
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.prompt = Some(format!("## The local check failed\n\n{UNSENT_CHECK_LOG}"));
+    order.check_log = Some("why it failed\n".to_string());
+    runner.write_order("t-3-build-2-2", &order).unwrap();
+
+    let dir = setup.root.join("state/t-3-build-2-2");
+    let prompt = fs::read_to_string(dir.join("prompt.md")).unwrap();
+    let path = dir.join(CHECK_LOG);
+    assert!(
+        prompt.contains(&check_log_line(path.to_str().unwrap())),
+        "{prompt}"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "why it failed\n");
+}
+
+#[test]
+fn a_repair_on_yardds_host_is_given_the_checks_own_log() {
+    let setup = Setup::new("repair-own-log");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "why it failed\n").unwrap();
+    let path = log.display().to_string();
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: Vec::new(),
+            log: path.clone(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let order = setup.runner().prepare(&spec).unwrap();
+    let prompt = order.prompt.unwrap();
+    assert!(prompt.contains(&check_log_line(&path)), "{prompt}");
+    assert_eq!(order.check_log, None);
 }

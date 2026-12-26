@@ -590,6 +590,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
                 builder: None,
                 tier,
                 repair: None,
+                check_log: None,
                 conflict: None,
                 merge_review: None,
                 activation: None,
