@@ -309,7 +309,10 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         error.contains("[harness.example-agent]: yard has no driver for harness"),
         "{error}"
     );
-    assert!(error.contains("claude, fiber"), "{error}");
+    assert!(
+        error.contains("claude, fiber, muse, grok, antigravity"),
+        "{error}"
+    );
     let via = testing::full("yard.db").replacen(
         "program = \"claude\"",
         "program = \"claude\"\nvia = \"builtin\"",
@@ -323,6 +326,17 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("unknown field `delegate`"), "{error}");
+}
+
+#[test]
+fn antigravity_harness_loads() {
+    let config = testing::full("yard.db")
+        + "\n[harness.antigravity]\nprogram = \"agy\"\nmodels = [\"gemini-\"]\n";
+    Config::parse(&config, Path::new("")).unwrap();
+    assert_eq!(
+        harness::Driver::named("antigravity"),
+        Some(harness::Driver::Antigravity)
+    );
 }
 
 /// Grok Build's harness is `grok`; `cursor`, the name it had, is refused
@@ -444,6 +458,25 @@ fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
     let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
     let error = crate::config::testing::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
+}
+
+#[test]
+fn role_tools_load_and_reject_empty_lists_and_names() {
+    let full = testing::full("yard.db");
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+    let load = |more: &str| crate::config::testing::parse(&table(more), Path::new(""));
+    assert_eq!(load("").unwrap().role("flywheel").tools, None);
+    assert_eq!(
+        load("tools = [\"Bash\", \"WebFetch\"]")
+            .unwrap()
+            .role("flywheel")
+            .tools,
+        Some(vec!["Bash".into(), "WebFetch".into()])
+    );
+    for value in ["[]", "[\"\"]", "[\"  \"]"] {
+        let error = load(&format!("tools = {value}")).unwrap_err().to_string();
+        assert!(error.contains("tools"), "{error}");
+    }
 }
 
 #[test]

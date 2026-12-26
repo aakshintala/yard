@@ -107,6 +107,8 @@ mod filing;
 mod fix_cancel;
 mod fix_ci;
 mod forms;
+mod gave_up;
+use gave_up::GAVE_UP;
 mod generated;
 mod group_check;
 mod host_checks;
@@ -180,9 +182,21 @@ pub struct Conductor<'a> {
     /// no host but its own, and a ticket a host check is due on waits there
     /// for `yardd`.
     pub others: Option<&'a dyn OtherHosts>,
+    /// Counts the ticket against its host's lanes again, when it waited on
+    /// GitHub's checks without one (worker.md section 6a). Called before the
+    /// pass goes past reading, with no store transaction open; it never
+    /// refuses, and a second call does nothing. `None` where no lanes are
+    /// counted (a direct run, most tests).
+    pub retake: Option<&'a dyn Fn() -> Result<(), StoreError>>,
 }
 
 impl Conductor<'_> {
+    /// Take the ticket's lane back, before work that reading GitHub, the
+    /// store and local git is not: a step, a fresh worktree or a host check.
+    fn takes_lane_back(&self) -> Result<(), ConductorError> {
+        self.retake.map_or(Ok(()), |retake| Ok(retake()?))
+    }
+
     /// The hosts the ticket may be marked for, as they stand now.
     pub fn host_facts(&self) -> HostFacts {
         self.hosts.map(|read| read()).unwrap_or_default()
@@ -905,6 +919,7 @@ impl Conductor<'_> {
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
                     .needs_yardd(step, ticket)
+                    .and_then(|()| self.takes_lane_back())
                     .map_err(Halt::Error)
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
@@ -992,6 +1007,8 @@ fn retry_chain_of(
     while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
         match retried[&job.id].as_str() {
             QUOTA => tried.extend(job.model),
+            // The move off a model: the next job does not stay on it.
+            GAVE_UP => {}
             _ if last => same = job.model,
             _ => {}
         }
@@ -1354,6 +1371,7 @@ fn why_said(why: &str) -> &'static str {
         "reset" => "a role reset it",
         "cut" => "its last job was cut short",
         "context" => "its last job filled its context",
+        "gave_up" => "its last job gave up with nothing changed",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

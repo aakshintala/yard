@@ -73,6 +73,12 @@ pub struct Host {
     /// cores it is promised. Default none, which sets nothing.
     #[serde(default)]
     pub test_slot_threads: Option<u32>,
+    /// The most tickets of this host that may wait on GitHub's checks (`ci`,
+    /// `ci_queued`) without a lane (worker.md section 6a). Past it a waiting
+    /// ticket keeps its lane; 0 lets none give it up. Default half the lane
+    /// cap in effect, rounded down.
+    #[serde(default)]
+    pub ci_released: Option<u32>,
 }
 
 /// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
@@ -89,6 +95,15 @@ impl Host {
             .hosts
             .get(host)
             .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
+    /// `host`'s `ci_released` while its lane cap in effect is `lanes`; 0 for
+    /// a host the config does not list.
+    pub fn ci_released_of(config: &Config, host: &str, lanes: u32) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or(0, |h| h.ci_released.unwrap_or(lanes / 2))
     }
 
     /// `host`'s `build_threads`; none for a host the config does not list.

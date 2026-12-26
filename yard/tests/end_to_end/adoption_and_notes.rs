@@ -132,6 +132,12 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
             .finish_job(job, state, &empty_report(&world), None)
             .unwrap();
     }
+    // A build job's start state names the job before it has ended.
+    let start = serde_json::json!({"job": left.id, "head": "base", "clean": true});
+    world
+        .store
+        .append_event(ticket, "build.start_state", &start)
+        .unwrap();
     world.git.set_head(sha("B"));
     world.git.leave_unchanged();
 

@@ -20,7 +20,11 @@ use crate::config::{Config, Model, Step};
 use crate::store::{SettingEvent, SettingRow, Store, StoreError};
 use crate::types::Tier;
 
+mod approval;
 mod limits;
+mod repo;
+
+pub use approval::{decision_needed, set_decided};
 
 /// The longest `--why`, in bytes.
 pub const WHY_MAX: usize = 200;
@@ -89,11 +93,27 @@ const CONSOLE: [(&str, Bound); 7] = [
 ];
 
 /// The keys of a `[repos.<name>]` table an operating setting may set.
-const REPO_KEYS: [(&str, Bound); 4] = [
+///
+/// These are the own-repo operating keys; approval depends on the change
+/// (`approval`, settings.md, Repo settings).
+const REPO_KEYS: [(&str, Bound); 17] = [
+    ("pr_title", Bound::Template),
+    ("commit_message", Bound::Template),
+    ("overlap_wait_minutes", Bound::AtLeast(0)),
+    ("failure_group_hours", Bound::AtLeast(0)),
     ("ci_start_minutes", Bound::AtLeast(1)),
     ("fix_cancel_after_secs", Bound::AtLeast(1)),
     ("share_milestones", Bound::Names),
     ("share_percent", Bound::Range(0, 90)),
+    ("pull_requests.labels", Bound::Names),
+    ("pull_requests.draft", Bound::RepoValue),
+    ("pull_requests.draft_checks", Bound::Names),
+    ("split_lines", Bound::RepoValue),
+    ("merge_method", Bound::RepoValue),
+    ("close_issue", Bound::RepoValue),
+    ("file_flake_tickets", Bound::RepoValue),
+    ("alert_workflows", Bound::RepoValue),
+    ("deep_paths", Bound::Names),
 ];
 
 /// The list of keys a refusal names.
@@ -102,7 +122,13 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
-     repos.<name>.share_milestones, repos.<name>.share_percent, alerts.host, alerts.github_repo, \
+     repos.<name>.share_milestones, repos.<name>.share_percent, repos.<name>.pr_title, \
+     repos.<name>.commit_message, repos.<name>.overlap_wait_minutes, \
+     repos.<name>.failure_group_hours, repos.<name>.pull_requests.labels, \
+     repos.<name>.pull_requests.draft, repos.<name>.pull_requests.draft_checks, \
+     repos.<name>.split_lines, repos.<name>.merge_method, repos.<name>.close_issue, \
+     repos.<name>.file_flake_tickets, repos.<name>.alert_workflows, repos.<name>.deep_paths, \
+     alerts.host, alerts.github_repo, \
      alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.yardd, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
@@ -131,12 +157,17 @@ enum Bound {
     Kinds,
     /// A list of names, each once; it may be empty.
     Names,
+    /// A PR title or commit subject template with no CI skip marker.
+    Template,
+    /// Checked by config load, including nested workflow tables.
+    RepoValue,
 }
 
 impl Bound {
     /// The bound in words, as the console's Settings rows show it.
     fn words(self) -> String {
         match self {
+            Bound::RepoValue => "as config load checks it".to_string(),
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
@@ -145,6 +176,10 @@ impl Bound {
             Bound::OneRole => "a configured role's name".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
             Bound::Names => "a list of names, or []".to_string(),
+            Bound::Template => {
+                "a one-line template over {id}, {title} and {issue}, with no CI skip marker"
+                    .to_string()
+            }
         }
     }
 }
@@ -227,17 +262,17 @@ impl Key {
             }
             return Ok(key(vec!["roles", role, "model"], Bound::Models, None));
         }
-        for (field, bound) in REPO_KEYS {
-            let Some(repo) = name
-                .strip_prefix("repos.")
-                .and_then(|rest| rest.strip_suffix(&format!(".{field}")))
-            else {
-                continue;
+        if let Some((repo, field)) = repo::split(file, name) {
+            let Some((_, bound)) = REPO_KEYS.iter().find(|(known, _)| *known == field) else {
+                return Err(repo::refusal(name, field));
             };
-            if !file.repos.contains_key(repo) {
-                return Err(format!("{name}: repo {repo} is not in the file's [repos]"));
-            }
-            return Ok(key(vec!["repos", repo, field], bound, None));
+            return Ok(key(vec!["repos", repo, field], *bound, None));
+        }
+        if let Some((repo, _)) = name
+            .strip_prefix("repos.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        {
+            return Err(format!("{name}: repo {repo} is not in the file's [repos]"));
         }
         Err(not_one())
     }
@@ -289,6 +324,7 @@ impl Key {
         let name = &self.name;
         let value = parse_value(text).map_err(|error| format!("{name}: {error}"))?;
         match self.bound {
+            Bound::RepoValue => Ok(value),
             Bound::Models => {
                 // A role may have no model: `[]` takes its list away
                 // (console-api.md, Settings, `model`'s "None").
@@ -362,6 +398,7 @@ impl Key {
                 }
             }
             Bound::Names => {
+                repo::file_entries(file, &self.path, &value)?;
                 let names = value
                     .as_array()
                     .and_then(|list| {
@@ -381,6 +418,7 @@ impl Key {
                     None => Ok(value),
                 }
             }
+            Bound::Template => repo::template(name, &value).map(|()| value),
             Bound::Kinds => {
                 let words = value
                     .as_array()
@@ -451,6 +489,8 @@ impl Key {
             // No control of the app's edits a list of names, and an app
             // shows a row without one as it is.
             Bound::Names => return Value::Null,
+            // Nor a template.
+            Bound::Template | Bound::RepoValue => return Value::Null,
             Bound::Kinds => {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});
@@ -478,6 +518,7 @@ impl Key {
             ("_secs", "seconds"),
             ("_minutes", "minutes"),
             ("_days", "days"),
+            ("_hours", "hours"),
             ("_pct", "percent"),
             ("_percent", "percent"),
         ]
@@ -586,16 +627,33 @@ fn parse_value(text: &str) -> Result<toml::Value, String> {
     }
 }
 
-/// A number, a string or a list of them as TOML writes it; `None` for
-/// anything else.
+/// A supported TOML value, canonically written on one line; `None` for
+/// values operating settings do not take.
 fn written(value: &toml::Value) -> Option<String> {
     match value {
         toml::Value::Integer(n) => Some(n.to_string()),
-        // A JSON string is a TOML basic string.
-        toml::Value::String(text) => serde_json::to_string(text).ok(),
+        // A JSON string is a TOML basic string, but for DEL, which JSON
+        // leaves raw and TOML does not take.
+        toml::Value::String(text) => serde_json::to_string(text)
+            .ok()
+            .map(|text| text.replace('\u{7f}', "\\u007f")),
         toml::Value::Array(list) => {
             let items: Option<Vec<String>> = list.iter().map(written).collect();
             Some(format!("[{}]", items?.join(", ")))
+        }
+        toml::Value::Boolean(b) => Some(b.to_string()),
+        toml::Value::Table(table) => {
+            let items: Option<Vec<String>> = table
+                .iter()
+                .map(|(name, value)| {
+                    Some(format!(
+                        "{} = {}",
+                        crate::config::live::key_name(name),
+                        written(value)?
+                    ))
+                })
+                .collect();
+            Some(format!("{{ {} }}", items?.join(", ")))
         }
         _ => None,
     }
@@ -708,7 +766,13 @@ fn sets_of(file: &Config, rows: &[&SettingRow]) -> Result<Vec<Set>, (String, Str
         {
             models.insert(key.path[1].clone(), value.clone());
         }
-        sets.push((key.path, value));
+        let mut path = key.path;
+        if path[0] == "repos"
+            && let Some(field) = path.pop()
+        {
+            path.extend(field.split('.').map(str::to_string));
+        }
+        sets.push((path, value));
     }
     Ok(sets)
 }
@@ -898,39 +962,123 @@ pub fn set(
     by: &str,
     why: &str,
 ) -> Result<SettingEvent, StoreError> {
+    set_decided(file, store, name, text, (by, why), None)
+}
+
+/// `yard set --dry-run` for a repo's key: every check [`set`] makes but
+/// `--why` and decision approval, writing nothing. The two lines are the state now and
+/// the state asked for, each written from the value as yard parsed it.
+pub fn dry_run(
+    file: &Config,
+    store: &Store,
+    name: &str,
+    text: Option<&str>,
+    by: &str,
+) -> Result<(String, String), StoreError> {
     let refused = StoreError::SettingRefused;
-    let why = why.trim();
-    if why.is_empty() {
-        return Err(refused(
-            "--why is required: say why the value changes".into(),
-        ));
-    }
-    if why.len() > WHY_MAX {
+    let (key, value) = asked(file, name, text, by).map_err(refused)?;
+    let [table, named, field] = &key.path[..] else {
         return Err(refused(format!(
-            "--why is at most {WHY_MAX} bytes; this one is {}",
-            why.len()
+            "{name}: --dry-run is for the repos.<name>.* keys"
+        )));
+    };
+    if table != "repos" {
+        return Err(refused(format!(
+            "{name}: --dry-run is for the repos.<name>.* keys"
         )));
     }
-    let key = Key::of(file, name).map_err(refused)?;
+    store.try_setting(name, value.as_deref(), by, file.chief(), |rows| {
+        loads(file, name, rows)
+    })?;
+    let line = repo::toml_name(named, field);
+    let old = shown(&in_force(file, store)?, &key);
+    let old = match old.as_str() {
+        "unset" => format!("{line} is unset"),
+        old => format!("{line} = {old}"),
+    };
+    let new = match value {
+        Some(value) => format!("{line} = {value}"),
+        None => format!("clear {line}"),
+    };
+    Ok((old, new))
+}
+
+/// The key `by` asks to set and the value as it is stored: `None` to clear.
+fn asked(
+    file: &Config,
+    name: &str,
+    text: Option<&str>,
+    by: &str,
+) -> Result<(Key, Option<String>), String> {
+    let key = Key::of(file, name)?;
+    if let ("repos", Some(named)) = (key.path[0].as_str(), key.path.get(1)) {
+        repo::owned(file, name, named, by)?;
+    }
     // Stored as TOML writes it, so `from` and `to` read alike.
     let value = match text {
         Some(text) => {
-            let held = key.value(file, text).map_err(refused)?;
-            limits::one_way(file, name, &held, by).map_err(refused)?;
-            let value = parse_value(text).map_err(refused)?;
+            let held = key.value(file, text)?;
+            limits::one_way(file, name, &held, by)?;
+            let value = parse_value(text)?;
             Some(written(&value).unwrap_or_else(|| text.trim().to_string()))
         }
         None => None,
     };
-    store.set_setting_with_chief(name, value.as_deref(), by, why, file.chief(), |rows| {
-        let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
-        merged(file, &used)
-            .map(|_| ())
-            .map_err(|(key, why)| match key {
-                Some(key) if key != name => format!("the set value of {key}: {why}"),
-                _ => format!("the config with this value does not load: {why}"),
-            })
-    })
+    Ok((key, value))
+}
+
+/// The file with the rows as they would be after `name` changes, loaded.
+fn loads(file: &Config, name: &str, rows: &[SettingRow]) -> Result<(), String> {
+    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
+    merged(file, &used)
+        .map(|_| ())
+        .map_err(|(key, why)| match key {
+            Some(key) if key != name => format!("the set value of {key}: {why}"),
+            _ => format!("the config with this value does not load: {why}"),
+        })
+}
+
+/// The set values that still win over keys of the file that `changed`
+/// (dotted names, as [`crate::config::live::changed_keys`] gives them):
+/// each key and who set it.
+pub fn shadowed(
+    file: &Config,
+    store: &Store,
+    changed: &[String],
+) -> Result<Vec<(String, String)>, StoreError> {
+    let under = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    Ok(store
+        .settings()?
+        .into_iter()
+        .filter(|row| row.ignored.is_none())
+        .filter(|row| {
+            let Ok(key) = Key::of(file, &row.key) else {
+                return false;
+            };
+            let mut path: Vec<String> = key
+                .path
+                .iter()
+                .enumerate()
+                .flat_map(|(index, part)| {
+                    if key.path[0] == "repos" && index == 2 {
+                        part.split('.').collect::<Vec<_>>()
+                    } else {
+                        vec![part.as_str()]
+                    }
+                })
+                .map(crate::config::live::key_name)
+                .collect();
+            path.extend(key.tier.map(|tier| tier.to_string()));
+            let path = path.join(".");
+            changed
+                .iter()
+                .any(|changed| under(changed, &path) || under(&path, changed))
+        })
+        .map(|row| (row.key, row.by))
+        .collect())
 }
 
 /// `yard settings`: each operating key with the value in force, the file's,
@@ -988,6 +1136,18 @@ pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
         })
         .collect();
     listed.extend(gone);
+    let events = store.setting_events()?;
+    for row in &mut listed {
+        if row["set"].is_object() {
+            let decision = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "setting.changed" && event.payload["key"] == row["key"])
+                .map(|event| event.payload["decision"].clone())
+                .unwrap_or(Value::Null);
+            row["set"]["decision"] = decision;
+        }
+    }
     Ok(listed)
 }
 
@@ -1039,6 +1199,7 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
                     .or_else(|| console_key(key))
                     .map(|key| key.input(file, &config)),
                 "set_by": set["by"],
+                "decision": set["decision"],
                 "why": set["why"],
                 "at": set["at"],
                 "ignored": set["ignored"],
@@ -1073,6 +1234,11 @@ pub fn toml_text(value: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A subject template as TOML text.
+fn template(subject: &crate::subjects::Subject) -> String {
+    written(&toml::Value::String(subject.to_string())).unwrap_or_default()
 }
 
 /// `key`'s value in `config`, as TOML text: a model list by its names.
@@ -1110,13 +1276,56 @@ fn shown(config: &Config, key: &Key) -> String {
             .repos
             .get(repo)
             .map(|repo| match field {
+                "pull_requests.labels" => written(&toml::Value::Array(
+                    repo.pull_requests
+                        .labels
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect(),
+                ))
+                .unwrap_or_default(),
+                "pull_requests.draft" => repo.pull_requests.draft.to_string(),
+                "pull_requests.draft_checks" => written(&toml::Value::Array(
+                    repo.pull_requests
+                        .draft_checks
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect(),
+                ))
+                .unwrap_or_default(),
+                "deep_paths" => written(&toml::Value::Array(
+                    repo.deep_paths.iter().cloned().map(Into::into).collect(),
+                ))
+                .unwrap_or_default(),
+                "split_lines" => repo.split_lines.to_string(),
+                "merge_method" => written(&toml::Value::String(
+                    match repo.merge_method {
+                        crate::ports::github::MergeMethod::Squash => "squash",
+                        crate::ports::github::MergeMethod::Merge => "merge",
+                    }
+                    .into(),
+                ))
+                .unwrap_or_default(),
+                "close_issue" => serde_json::to_string(&repo.close_issue).unwrap_or_default(),
+                "file_flake_tickets" => repo.file_flake_tickets.to_string(),
+                "alert_workflows" => repo::workflows(repo),
                 "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
                 "share_percent" => repo.share_percent.to_string(),
                 "share_milestones" => {
                     let names = repo.share_milestones.iter().cloned().map(Into::into);
                     written(&toml::Value::Array(names.collect())).unwrap_or_default()
                 }
-                _ => repo.ci_start_minutes.to_string(),
+                "ci_start_minutes" => repo.ci_start_minutes.to_string(),
+                "overlap_wait_minutes" => repo.overlap_wait_minutes.to_string(),
+                "failure_group_hours" => repo.failure_group_hours.to_string(),
+                "pr_title" => template(&repo.pr_title.clone().unwrap_or_default()),
+                "commit_message" => repo
+                    .commit_message
+                    .as_ref()
+                    .map_or_else(|| "unset".to_string(), template),
+                _ => String::new(),
             })
             .unwrap_or_default(),
         ["jobs", "job_timeout_secs"] => config.jobs.job_timeout_secs.to_string(),
@@ -1210,6 +1419,9 @@ pub fn text(rows: &[Value], now: crate::types::Timestamp) -> String {
                 crate::store::cards::when_words(at, now),
                 set["why"].as_str().unwrap_or_default()
             );
+            if let Some(decision) = set["decision"].as_i64() {
+                line.push_str(&format!("; decision P-{decision}"));
+            }
             match set["ignored"].as_str() {
                 Some(why) => line.push_str(&format!(
                     "\tignored: {} ({who}); {why}",
@@ -1713,7 +1925,7 @@ mod tests {
         assert_eq!(
             event.payload,
             json!({"key": "models.fix", "from": null, "to": "[\"model-a-large\", \"model-a\"]",
-                   "by": "flywheel", "why": "claude weekly at 9%"})
+                   "by": "flywheel", "why": "claude weekly at 9%", "decision": null})
         );
         let next = in_force(&file, &store).unwrap();
         assert_eq!(
@@ -2533,6 +2745,21 @@ mod tests {
         assert_eq!(ignored, ["models.build", "models.review"]);
     }
 
+    const NO_CONTROL: [&str; 12] = [
+        "share_milestones",
+        "pr_title",
+        "commit_message",
+        "pull_requests.labels",
+        "pull_requests.draft",
+        "pull_requests.draft_checks",
+        "split_lines",
+        "merge_method",
+        "close_issue",
+        "file_flake_tickets",
+        "alert_workflows",
+        "deep_paths",
+    ];
+
     /// The keys of settings.md's operating table, each of its rows' first
     /// cell, with `<step>` and `<name>` filled in from `file`.
     fn table_keys(file: &Config) -> BTreeSet<String> {
@@ -2560,11 +2787,8 @@ mod tests {
                                 .map(|(role, _)| format!("roles.{role}.model")),
                         );
                     }
-                    "repos.<name>.ci_start_minutes"
-                    | "repos.<name>.fix_cancel_after_secs"
-                    | "repos.<name>.share_milestones"
-                    | "repos.<name>.share_percent" => {
-                        let field = key.rsplit('.').next().unwrap();
+                    key if key.starts_with("repos.<name>.") => {
+                        let field = key.strip_prefix("repos.<name>.").unwrap();
                         keys.extend(
                             file.repos
                                 .keys()
@@ -2665,11 +2889,28 @@ mod tests {
         for name in &shares {
             want.push((name, int(0, Some(90), "percent")));
         }
-        // A list of milestone names has no control: `yard set` changes it.
+        let waits: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.overlap_wait_minutes"))
+            .collect();
+        for name in &waits {
+            want.push((name, int(0, None, "minutes")));
+        }
+        let groups: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.failure_group_hours"))
+            .collect();
+        for name in &groups {
+            want.push((name, int(0, None, "hours")));
+        }
+        // A list of milestone names and a subject template have no control:
+        // `yard set` changes them.
         let names: Vec<String> = with
             .repos
             .keys()
-            .map(|repo| format!("repos.{repo}.share_milestones"))
+            .flat_map(|repo| NO_CONTROL.map(|field| format!("repos.{repo}.{field}")))
             .collect();
         for name in &names {
             want.push((name, Value::Null));
@@ -2750,10 +2991,13 @@ mod tests {
         assert_eq!(model["kind"], "model");
         assert_eq!(model["choices"], choices["choices"]);
         // Every key the read lists has one.
-        // A list of milestone names has no control: `yard set` changes it.
+        // A list of milestone names and a subject template have no control:
+        // `yard set` changes them.
+        let no_control = NO_CONTROL;
         for key in Key::all(file) {
             let input = key.input(file, file);
-            let has_input = input["kind"].is_string() || key.name.ends_with(".share_milestones");
+            let has_input = input["kind"].is_string()
+                || no_control.iter().any(|field| key.name.ends_with(field));
             assert!(
                 has_input || names.contains(&key.name.as_str()),
                 "{}: {input}",
@@ -2783,8 +3027,11 @@ mod tests {
             .find(|row| row["key"] == "console.files_max_total_bytes")
             .unwrap();
         assert_eq!(total["input"]["min"], 50_000_000);
-        assert!(rows.iter().all(|row| row["input"]["kind"].is_string()
-            || row["key"].as_str().unwrap().ends_with(".share_milestones")));
+        let no_control = NO_CONTROL;
+        assert!(rows.iter().all(|row| {
+            let key = row["key"].as_str().unwrap();
+            row["input"]["kind"].is_string() || no_control.iter().any(|end| key.ends_with(end))
+        }));
     }
 
     /// The nine keys settings.md lists that `yard set` did not take: each

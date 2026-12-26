@@ -24,8 +24,7 @@ impl Dispatcher {
     /// or more of its tickets (`docs/design/pipeline.md`, "One failure on
     /// many tickets").
     pub(super) fn group_failures(&self) {
-        let config = self.live.get();
-        for (name, repo) in &config.repos {
+        for (name, repo) in &self.config.repos {
             let window = i64::try_from(repo.failure_group_hours)
                 .unwrap_or(i64::MAX / 3_600_000)
                 .saturating_mul(3_600_000);

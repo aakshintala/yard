@@ -160,6 +160,7 @@ impl World {
                 }
                 config
             }),
+            retake: None,
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
     }

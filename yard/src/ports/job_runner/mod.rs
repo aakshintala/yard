@@ -104,6 +104,8 @@ pub struct ActivationJob {
     /// sets `FORCE_PROMPT_CACHING_5M` in the job's environment (roles.md
     /// section 1). `None` on another harness.
     pub prompt_cache: Option<String>,
+    /// Claude Code tool names configured for this role, if any.
+    pub role_tools: Option<Vec<String>>,
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
     /// The Claude Code settings an activation is launched with, JSON: the
@@ -335,6 +337,10 @@ pub struct QuotaView {
     /// Boxed: `JobSpec` holds a `QuotaView`, and `run_job`'s frame sits near
     /// the stack lint.
     pub pin: Option<Box<crate::store::ModelPin>>,
+    /// The entry whose build job quit with nothing changed: a build pick of
+    /// the ticket passes it over unless the pin names it (models.md, section
+    /// 3). It is no quota reason, so it opens no quota wait by itself.
+    pub gave_up: Option<String>,
 }
 
 impl QuotaView {

@@ -70,6 +70,7 @@ impl LiveJobRunner {
             ending: None,
             every_job: None,
             system: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
             token_limit: spec.token_limit,
@@ -118,6 +119,7 @@ impl LiveJobRunner {
             let (system, prompt) = split_fixed(&spec.brief);
             order.system = system;
             order.prompt = Some(prompt);
+            order.role_tools = job.role_tools.clone();
             order.auto_mode_settings = job.auto_mode_settings.clone();
             order.owner_messages = job.owner_messages.clone();
             order.job_timeout_ms = Some(job.timeout_ms);

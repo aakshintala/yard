@@ -61,6 +61,57 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// A question pass on a runner whose jobs cannot run `yard job end` (a
+    /// `--direct` run) has no way to give its questions: it reads as none,
+    /// with a warning, so such a run can still build.
+    #[inline(never)]
+    fn read_no_questions(&self, kind: JobKind, state: JobState, result: &mut JobResult) {
+        if kind == JobKind::Questions
+            && !self.jobs.ends_through_tool(kind)
+            && state == JobState::Succeeded
+            && result.output == JobOutput::None
+        {
+            result.output = JobOutput::Questions {
+                questions: Vec::new(),
+                description: Description::Ok,
+                warning: Some(
+                    "this runner's jobs cannot run `yard job end`: no questions read".to_string(),
+                ),
+                estimate: None,
+                split: Vec::new(),
+            };
+        }
+    }
+
+    /// The park of a job `yard job stop` stopped, its end set to land in the
+    /// park's write.
+    #[inline(never)]
+    fn park_stopped(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        result: JobResult,
+        by: &str,
+    ) -> Result<Halt, Halt> {
+        let went_on = reached_model(&result);
+        let spent = (result.tokens, result.usage);
+        self.store
+            .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+        // A job stopped after a model turn ends the run of instant failures;
+        // one stopped before it neither counts nor resets.
+        if went_on {
+            self.dispatch_went_on(spec, job, true)?;
+        }
+        Ok(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::Stopped,
+            seen: format!("the {} job was stopped by {by}", spec.kind),
+            logs: vec![result.log],
+        }))
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -251,6 +302,7 @@ impl Conductor<'_> {
             let handle = match started {
                 Some(handle) => handle,
                 None => {
+                    self.record_start_state(step, spec, job.id)?;
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would
@@ -352,24 +404,7 @@ impl Conductor<'_> {
         // An author's job that recorded its result with `yard job end` ends
         // by that result: nothing is read from its text.
         let (state, mut result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
-        // A question pass on a runner whose jobs cannot run `yard job end`
-        // (a `--direct` run) has no way to give its questions: it reads as
-        // none, with a warning, so such a run can still build.
-        if kind == JobKind::Questions
-            && !self.jobs.ends_through_tool(kind)
-            && state == JobState::Succeeded
-            && result.output == JobOutput::None
-        {
-            result.output = JobOutput::Questions {
-                questions: Vec::new(),
-                description: Description::Ok,
-                warning: Some(
-                    "this runner's jobs cannot run `yard job end`: no questions read".to_string(),
-                ),
-                estimate: None,
-                split: Vec::new(),
-            };
-        }
+        self.read_no_questions(kind, state, &mut result);
         // An author's job whose turn the harness ended well, with no result
         // recorded through the tool, whatever its text says: it did not
         // finish. A final `STATUS: DONE` does not make it done: such a job
@@ -428,21 +463,7 @@ impl Conductor<'_> {
             self.save_wip(spec.ticket, job)?;
         }
         if let Some((_, by)) = stopped {
-            let went_on = reached_model(&result);
-            let spent = (result.tokens, result.usage);
-            self.store
-                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
-            // A job stopped after a model turn ends the run of instant
-            // failures; one stopped before it neither counts nor resets.
-            if went_on {
-                self.dispatch_went_on(spec, job, true)?;
-            }
-            return Err(Halt::Park(ParkReport {
-                step,
-                reason: ParkReason::Stopped,
-                seen: format!("the {kind} job was stopped by {by}"),
-                logs: vec![result.log],
-            }));
+            return Err(self.park_stopped(step, spec, job, state, result, &by)?);
         }
         // A job that recorded a result went past a model turn: the run of
         // instant failures ends, however it ended.
@@ -450,10 +471,8 @@ impl Conductor<'_> {
             self.dispatch_went_on(spec, job, true)?;
         }
         if let Some(report) = handoff_park {
-            let spent = (result.tokens, result.usage);
-            self.store
-                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
-            return Err(Halt::Park(report));
+            self.park_by_handoff(step, spec, job, state, &result, report, retry)?;
+            return Ok(Some((job, JobState::Failed, result, true)));
         }
         // A job that says the host, a tool or a guard stopped it parks for
         // switchyard: no retry, no fix round and no check.
@@ -949,6 +968,9 @@ impl Conductor<'_> {
                 rule: QUOTA.to_string(),
                 commit: facts.head,
                 may_still_run: None,
+                model: None,
+                text: None,
+                next: None,
             }));
         }
         let rule = match (no_result, cut) {
@@ -1020,6 +1042,9 @@ impl Conductor<'_> {
             rule: rule.to_string(),
             commit: facts.head,
             may_still_run: None,
+            model: None,
+            text: None,
+            next: None,
         }))
     }
 

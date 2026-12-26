@@ -23,7 +23,7 @@ fn failing(head: &str, failed: &[&str], attempt: u32) -> yard::ports::github::Pr
 
 /// A ticket whose PR at `c1` failed `ci`, was rerun by wait_ci, and failed
 /// `ci` again.
-fn failed_after_rerun(world: &World) -> TicketId {
+pub(super) fn failed_after_rerun(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.code_host.open_with(CheckState::Failed);
     let rerun = Outcome::Wait {

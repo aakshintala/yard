@@ -14,6 +14,7 @@
 //!
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod fiber;
@@ -101,6 +102,36 @@ pub enum Event {
         input: String,
         result: String,
         failed: bool,
+        /// The harness's id of the call, which ties it to its `Permission`
+        /// and `ReviewerUsage`; only Fiber gives one.
+        action: Option<String>,
+    },
+    /// How the call `action` was allowed or denied; `reviewer_model` and
+    /// `stage` are set when the harness's reviewer decided.
+    Permission {
+        action: Option<String>,
+        decision: String,
+        decided_by: String,
+        /// Empty when none was given.
+        reason: String,
+        reviewer_model: Option<String>,
+        stage: Option<u64>,
+    },
+    /// One model call of the reviewer. Its tokens are also in `Usage`, so
+    /// the two are never added. A `generation` seen again replaces itself.
+    ReviewerUsage {
+        generation: String,
+        purpose: String,
+        /// The call under review; none on a compaction.
+        action: Option<String>,
+        model: String,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        /// In US dollars; `None` when unknown.
+        cost: Option<f64>,
+        subscription: bool,
     },
 }
 
@@ -186,6 +217,8 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
+    /// Antigravity lane driver; role launch is not yet supported.
+    Antigravity,
 }
 
 impl Driver {
@@ -196,11 +229,12 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
             "grok" => Some(Driver::Grok),
+            "antigravity" => Some(Driver::Antigravity),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "grok"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "grok", "antigravity"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -209,19 +243,21 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Grok => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds: Claude Code's `-p` writes an hour's
     /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's
+    /// Grok Build one are taken at half an hour, codex's. Antigravity's
+    /// unmeasured cache uses the five-minute default
     /// (`docs/design/roles.md`, section 4).
     pub fn cache_ttl_secs(self) -> u64 {
         match self {
             Driver::Claude => 60 * 60,
             Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
+            Driver::Antigravity => 5 * 60,
         }
     }
 
@@ -237,7 +273,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Grok => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
@@ -351,6 +387,8 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
+    /// Tool names to pass to Claude Code, or its defaults when unset.
+    pub tools: Option<Vec<String>>,
     /// The settings file passed with `--settings`: the owner's auto-mode
     /// rules with the authority file, and any other setting of this run
     /// (`cleanupPeriodDays`) merged in, since Claude Code takes only the

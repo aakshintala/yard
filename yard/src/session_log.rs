@@ -17,6 +17,8 @@
 //! The home directory of the job's user becomes `~`. That is a path made
 //! portable, not a secret: it leaves no marker and is not counted.
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,6 +66,17 @@ impl Default for LogRules {
     }
 }
 
+/// A GitHub token. The second alternative is the current shape: digits, then
+/// three parts joined by dots.
+const GITHUB_SHAPE: &str = r"(?:gh[pousr]_[A-Za-z0-9]{36,}|gh[pousr]_[0-9]+_[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){2}|github_pat_[A-Za-z0-9_]{22,})";
+
+/// [`GITHUB_SHAPE`] compiled, for the session log and for
+/// [`crate::ports::github::redact`].
+pub(crate) static GITHUB_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)] // a fixed pattern, compiled by the tests
+    Regex::new(GITHUB_SHAPE).expect("the GitHub token pattern compiles")
+});
+
 /// The built-in shapes: a kind, its pattern, and whether only the pattern's
 /// first group is removed (a `Bearer` header keeps its name). A configured
 /// pattern always has its whole match removed. A prefix that names a token is looked for even inside a word, so
@@ -75,13 +88,7 @@ const SHAPES: &[(&str, &str, bool)] = &[
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)",
         false,
     ),
-    (
-        "github",
-        // The second is the current shape: digits, then three parts
-        // joined by dots.
-        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|gh[pousr]_[0-9]+_[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){2}|github_pat_[A-Za-z0-9_]{22,})",
-        false,
-    ),
+    ("github", GITHUB_SHAPE, false),
     (
         "api_key",
         r"(?:sk-ant-[A-Za-z0-9_\-]{20,}|\bsk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z_\-]{35}|xox[abprs]-[A-Za-z0-9\-]{10,})",
@@ -112,7 +119,11 @@ impl Redactor {
     ) -> Result<Redactor, regex::Error> {
         let mut patterns = Vec::new();
         for (kind, pattern, by_group) in SHAPES {
-            patterns.push((kind.to_string(), Regex::new(pattern)?, *by_group));
+            let regex = match *kind {
+                "github" => GITHUB_TOKEN.clone(),
+                _ => Regex::new(pattern)?,
+            };
+            patterns.push((kind.to_string(), regex, *by_group));
         }
         for pattern in &rules.remove {
             patterns.push(("pattern".to_string(), Regex::new(pattern)?, false));
@@ -350,6 +361,7 @@ impl Writer {
                 input,
                 result,
                 failed,
+                action,
             } => {
                 let name = self.clean(name, &mut removed);
                 let input = self.clean(input, &mut removed);
@@ -367,8 +379,52 @@ impl Writer {
                 let cut_markers = input[kept_input.len()..].matches("[removed:").count()
                     + result[kept_result.len()..].matches("[removed:").count();
                 removed = removed.saturating_sub(cut_markers as u32);
-                json!({"kind": "tool", "at": at, "name": name, "text": kept_input,
-                    "result": kept_result, "failed": failed, "left_out": left_out})
+                let mut line = json!({"kind": "tool", "at": at, "name": name, "text": kept_input,
+                    "result": kept_result, "failed": failed, "left_out": left_out});
+                if let Some(action) = action {
+                    line["action"] = action.as_str().into();
+                }
+                line
+            }
+            harness::Event::Permission {
+                action,
+                decision,
+                decided_by,
+                reason,
+                reviewer_model,
+                stage,
+            } => {
+                let reason = self.clean(reason, &mut removed);
+                let mut line = json!({"kind": "permission", "at": at, "text": reason,
+                    "action": action, "decision": decision, "decided_by": decided_by});
+                if let Some(model) = reviewer_model {
+                    line["reviewer_model"] = model.as_str().into();
+                }
+                if let Some(stage) = stage {
+                    line["stage"] = (*stage).into();
+                }
+                line
+            }
+            harness::Event::ReviewerUsage {
+                generation,
+                purpose,
+                action,
+                model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                cost,
+                subscription,
+            } => {
+                let mut line = json!({"kind": "reviewer_usage", "at": at,
+                    "generation": generation, "purpose": purpose, "model": model,
+                    "input": input, "output": output, "cache_read": cache_read,
+                    "cache_write": cache_write, "cost": cost, "subscription": subscription});
+                if let Some(action) = action {
+                    line["action"] = action.as_str().into();
+                }
+                line
             }
         };
         Some(self.counted(line, removed))
@@ -434,6 +490,28 @@ mod tests {
         assert_eq!(line["cache_write"], 0);
     }
 
+    #[test]
+    fn a_secret_in_a_reviewers_reason_is_removed() {
+        let mut log = writer(LogRules::default(), &[], None);
+        let token = github();
+        let line = log
+            .line(
+                &harness::Event::Permission {
+                    action: Some("a1".into()),
+                    decision: "deny".into(),
+                    decided_by: "reviewer".into(),
+                    reason: format!("sends {token} out"),
+                    reviewer_model: Some("p/judge".into()),
+                    stage: Some(2),
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(line["text"], "sends [removed:github] out");
+        assert_eq!(line["removed"], 1);
+        assert_eq!(line["stage"], 2);
+    }
+
     /// Every kind is removed from a tool's input, a tool's result and the
     /// model's text, and each removal is counted.
     #[test]
@@ -463,6 +541,7 @@ mod tests {
                 input,
                 result: format!("ok\n{token}\n"),
                 failed: false,
+                action: None,
             };
             let said = harness::Event::Said(format!("I used {token} there"));
             let tool = log.line(&tool, 1).unwrap();
@@ -522,6 +601,7 @@ mod tests {
                     input,
                     result,
                     failed: false,
+                    action: None,
                 },
                 1,
             )
@@ -568,6 +648,7 @@ mod tests {
                         input,
                         result,
                         failed: false,
+                        action: None,
                     },
                     1,
                 )
@@ -598,6 +679,7 @@ mod tests {
                     input: String::new(),
                     result: result.into(),
                     failed: false,
+                    action: None,
                 },
                 1,
             )
@@ -642,6 +724,7 @@ mod tests {
                     input,
                     result: format!("{tricky}\nhunter2"),
                     failed: false,
+                    action: None,
                 },
                 1,
             )
@@ -695,6 +778,7 @@ mod tests {
                     input,
                     result,
                     failed: false,
+                    action: None,
                 },
                 1,
             )

@@ -371,7 +371,10 @@ pub fn status(
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
-        let taking = host_lanes(&store, config, shared, name)?.taking;
+        let here = host_lanes(&store, config, shared, name)?;
+        // On GitHub's checks with no lane (worker.md section 6a).
+        let released = here.released.len();
+        let taking = here.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
         // The lanes held for a repo here, each with the lanes its tickets
@@ -421,7 +424,10 @@ pub fn status(
             })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
-            "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
+            "lanes": {
+                "in_use": in_use, "cap": caps.lanes, "waiting": waiting_here,
+                "released": released,
+            },
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
             })).collect::<Vec<_>>(),
@@ -461,6 +467,7 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        host_lines.push(format!("; on checks without a lane {released}"));
         if !reserve.is_empty() {
             let holds: Vec<String> = reserve
                 .iter()
@@ -605,6 +612,7 @@ pub fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let outage = store.outage()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -656,7 +664,11 @@ pub fn status(
             "alerted": open.alerted,
             "detail": open.detail,
         })).collect::<Vec<_>>(),
-        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap, "waiting": waiting(&lanes.taking, &slots)},
+        "lanes": {
+            "in_use": lanes.taking.len(), "cap": lane_cap,
+            "waiting": waiting(&lanes.taking, &slots),
+            "released": lanes.released.len(),
+        },
         "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "hosts": hosts,
@@ -678,6 +690,11 @@ pub fn status(
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
+        "outage": outage.map(|outage| json!({
+            "from": outage.from.0,
+            "to": outage.to.0,
+            "text": outage.text(),
+        })),
         "long_tick": long_tick.map(|tick| json!({
             "running_secs": tick.ran.as_secs(),
             "step": tick.step,
@@ -688,6 +705,11 @@ pub fn status(
         (true, None) => "launching: paused".to_string(),
         (false, _) => "launching: on".to_string(),
     };
+    // The last gap yardd ran nothing through, for 24 hours after it came back
+    // (identities.md section 3, "Sleep and restarts").
+    if let Some(outage) = &outage {
+        text += &format!("\n{}", outage.text());
+    }
     let list = |items: Vec<String>| match items.is_empty() {
         true => "none".to_string(),
         false => items.join(", "),
@@ -778,6 +800,7 @@ pub fn status(
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+    text += &format!("\non checks without a lane: {}", lanes.released.len());
     if let Some(line) = crate::conductor::event_read::status_line() {
         text += &format!("\n{line}");
     }

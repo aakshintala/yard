@@ -16,7 +16,8 @@ home-settings "" 839 30 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Release notes" 48 302 835 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 330 899 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 384 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 371 835 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 371 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 375 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 422 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 409 835 20 bg=#e0e0e0 ink=#202020
 working-flywheel "" 30 460 11 11 bg=#e0e0e0 ink=#008020

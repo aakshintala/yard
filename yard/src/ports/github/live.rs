@@ -178,10 +178,24 @@ struct Caches {
     /// Installation ids by App and repo; they do not change.
     installations: HashMap<(App, String), Installation>,
     tokens: HashMap<(App, String), Token>,
-    /// Scoped tokens `yard gh-token` handed out. They are never used again,
-    /// but a job may put one in text yard sends, so they are held until they
-    /// have expired, for [`GitHub::held_tokens`].
+    /// Tokens never used for a request again: those `yard gh-token` handed
+    /// out, and those renewed or dropped from `tokens`. Text yard sends may
+    /// still hold one, so each is held until it has expired, for
+    /// [`GitHub::held_tokens`].
     scoped: Vec<Token>,
+}
+
+impl Caches {
+    /// Hold `old`, taken out of `tokens`, until [`SCOPED_HELD`] after it was
+    /// made, and let go of every held token past its time.
+    fn retire(&mut self, old: Token, now: Timestamp) {
+        self.scoped.push(Token {
+            value: old.value,
+            // `renew_at` is `TOKEN_LIFE` after it was made.
+            renew_at: old.renew_at.plus(SCOPED_HELD - TOKEN_LIFE),
+        });
+        self.scoped.retain(|held| now < held.renew_at);
+    }
 }
 
 /// The installation ids and tokens, kept by App and repo. One cache is shared
@@ -201,9 +215,8 @@ impl TokenCache {
         });
     }
 
-    /// Every token the cache holds that has not run out at `now`, and every
-    /// scoped token `yard gh-token` handed out: the values redaction must
-    /// remove from any text.
+    /// Every cached token, and every scoped, renewed or dropped one still
+    /// held at `now`: the values redaction must remove from any text.
     pub fn held(&self, now: Timestamp) -> Vec<String> {
         let caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
         let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);

@@ -154,6 +154,7 @@ fn spec(kind: JobKind, worktree: PathBuf) -> JobSpec {
             compact_window_tokens: 0,
             prompt_cache: None,
             auto_mode_settings: session.then(|| "{\"rules\": 1}".to_string()),
+            role_tools: None,
             owner_messages: Vec::new(),
         }),
         build_only: false,

@@ -8,6 +8,23 @@ use crate::store::second_review::SecondReviewAsk;
 use crate::store::{NewPost, OWNER};
 
 #[test]
+fn a_start_carries_the_roles_tools_to_its_job() {
+    for (setting, expected) in [
+        ("", None),
+        (
+            "tools = [\"Bash\", \"WebFetch\"]\n",
+            Some(vec!["Bash".to_string(), "WebFetch".to_string()]),
+        ),
+    ] {
+        let h = harness(setting);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        let [_] = h.tick().try_into().unwrap();
+        let [spec] = h.jobs.started().try_into().unwrap();
+        assert_eq!(spec.activation.unwrap().role_tools, expected);
+    }
+}
+
+#[test]
 fn wake_cache_applies_without_wake_models_and_records_reason() {
     let mut h = harness("");
     let parsed = crate::config::testing::parse(

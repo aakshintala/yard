@@ -1,7 +1,8 @@
 //! The one redaction pass every free-text field yard sends to GitHub goes
 //! through (descriptions.md, section 4): PR titles and bodies, issue
 //! comments, resolution notes and close reasons, whoever wrote them. It
-//! works on values yardd knows, and on the shape of a home path.
+//! works on values yardd knows, and on the shapes of a GitHub token and a
+//! home path.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::ports::PortError;
+use crate::session_log::GITHUB_TOKEN;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// What [`Redactor::redact`] removes.
@@ -55,8 +57,8 @@ impl<'a> Redactor<'a> {
         }
     }
 
-    /// `text` with every secret, worktree root, home path and host name
-    /// replaced.
+    /// `text` with every secret, GitHub token, worktree root, home path and
+    /// host name replaced.
     pub fn redact(&self, text: &str) -> String {
         self.redact_with(text, &[])
     }
@@ -70,13 +72,11 @@ impl<'a> Redactor<'a> {
 
 impl Known {
     pub fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
-        let mut secrets: Vec<String> = secrets
+        let secrets = secrets
             .into_iter()
             .map(|secret| secret.trim().to_string())
             .filter(|secret| secret.len() >= 8)
             .collect();
-        // The longest first, so a key's whole text goes before its lines.
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         let hosts = hosts
             .into_iter()
             .map(|host| host.to_ascii_lowercase())
@@ -128,8 +128,9 @@ impl Known {
         Known::new(secrets, Some(&config.worktrees), hosts)
     }
 
-    /// `text` with every secret, every value in `held`, each yard token
-    /// `issued` accepts, worktree root, home path and host name replaced.
+    /// `text` with every secret, every value in `held`, every GitHub token
+    /// by its shape, each yard token `issued` accepts, worktree root, home
+    /// path and host name replaced.
     pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
         self.redact_hosts(text, held, issued, true)
     }
@@ -144,12 +145,8 @@ impl Known {
         issued: &dyn Fn(&str) -> bool,
         mask: bool,
     ) -> String {
-        let mut text = text.to_string();
-        let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
-        held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        for secret in held.into_iter().chain(&self.secrets) {
-            text = text.replace(secret.as_str(), "[redacted]");
-        }
+        let held = held.iter().filter(|secret| secret.len() >= 8);
+        let text = secrets_removed(text, held.chain(&self.secrets));
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
@@ -173,6 +170,39 @@ impl Known {
                 .then(|| format!("[host]{}", &word[name.len()..]))
         })
     }
+}
+
+/// `text` with every value in `values` and every GitHub token replaced. All
+/// are looked for in `text` as it came, and matches that overlap are removed
+/// as one, so a value inside a token cannot leave the rest of it behind.
+fn secrets_removed<'v>(text: &str, values: impl Iterator<Item = &'v String>) -> String {
+    let mut found: Vec<(usize, usize)> = GITHUB_TOKEN
+        .find_iter(text)
+        .map(|token| (token.start(), token.end()))
+        .collect();
+    for value in values {
+        found.extend(
+            text.match_indices(value.as_str())
+                .map(|(at, value)| (at, at + value.len())),
+        );
+    }
+    found.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in found {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in merged {
+        out.push_str(&text[at..start]);
+        out.push_str("[redacted]");
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `word` with each yard token `issued` accepts replaced: a token may sit
@@ -842,6 +872,42 @@ mod tests {
             "Token [redacted] and [redacted]. Edited src/a.rs and ~/notes.txt; ran on \
              [host]. and [host]."
         );
+    }
+
+    #[test]
+    fn github_tokens_are_removed_by_shape_as_well_as_by_value() {
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        let part = "Ab1-_".repeat(8);
+        let tokens = [
+            format!("ghs_{}", "a1B2".repeat(9)),
+            format!("ghs_1234567_{part}.{part}.{part}"),
+            format!("github_pat_{}", "Ab1_".repeat(10)),
+        ];
+        for token in &tokens {
+            for (before, after) in [
+                ("", ""),
+                (r#"{"token":""#, r#""}"#),
+                ("https://x-access-token:", "@github.com/acme/app.git"),
+                ("The job saw ", "."),
+            ] {
+                assert_eq!(
+                    redactor.redact(&format!("{before}{token}{after}")),
+                    format!("{before}[redacted]{after}")
+                );
+            }
+        }
+        assert_eq!(redactor.redact("ghs_x stays"), "ghs_x stays");
+    }
+
+    #[test]
+    fn a_github_token_is_removed_whole_when_a_value_matches_part_of_it() {
+        let token = format!("ghs_{}", "a1B2".repeat(9));
+        let loaded = token[12..24].to_string();
+        let redactor = Redactor::new(vec![loaded], Box::new(|_| false), None, Vec::new());
+        let text = format!("saw {token}.");
+        assert_eq!(redactor.redact(&text), "saw [redacted].");
+        let held = [token[..12].to_string(), token[8..20].to_string()];
+        assert_eq!(redactor.redact_with(&text, &held), "saw [redacted].");
     }
 
     #[test]

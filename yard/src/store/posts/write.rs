@@ -543,6 +543,16 @@ impl Store {
                     {
                         String::new()
                     }
+                    // A minor `repo` decision is to nobody too (roles.md
+                    // section 2b).
+                    None if new.kind == PostKind::Decision
+                        && !major
+                        && asked.is_some_and(|asked| {
+                            asked.reach == Some(super::super::ReachKind::Repo)
+                        }) =>
+                    {
+                        String::new()
+                    }
                     None => return Err(StoreError::NoAddressee),
                 };
                 (addressee, None)

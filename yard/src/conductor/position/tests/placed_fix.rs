@@ -3,6 +3,28 @@
 
 use super::*;
 
+#[test]
+fn placed_check_without_recorded_commit_runs_check() {
+    let events = vec![
+        Event::TicketPlaced {
+            after_job: None,
+            node: "check".to_string(),
+            by: "coordinator".to_string(),
+            decision: "D-1-1".to_string(),
+        },
+        claimed(),
+    ];
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.placed.as_deref(), Some("check"));
+    assert!(facts.worktree.is_some());
+    assert_eq!(facts.head, None);
+    assert_eq!(facts.checked, None);
+    let mut with_head = events.clone();
+    with_head.push(built("c1"));
+    assert_eq!(at(&with_head, None), Position::Run(Step::Check));
+    assert_eq!(at(&events, None), Position::Run(Step::Check));
+}
+
 fn placed_at_fix() -> Vec<Event> {
     vec![
         claimed(),

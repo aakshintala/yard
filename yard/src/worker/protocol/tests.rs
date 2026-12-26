@@ -318,6 +318,7 @@ fn launch_round_trips() {
         ending: None,
         every_job: None,
         system: None,
+        role_tools: None,
         auto_mode_settings: None,
         owner_messages: Vec::new(),
         token_limit: None,
