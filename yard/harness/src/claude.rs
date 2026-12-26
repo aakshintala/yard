@@ -57,6 +57,18 @@ pub fn keep_args(days: u64) -> Vec<String> {
     ]
 }
 
+/// Role capabilities of the existing stripped Claude Code launch.
+pub const ROLE_CAPABILITIES: crate::RoleCapabilities = crate::RoleCapabilities {
+    reviewer: true,
+    compaction: crate::Compaction::Hooks,
+    resume_by_id: true,
+    clean_start: true,
+    environment: true,
+    system_text: true,
+    rules: true,
+    hooks: true,
+};
+
 /// The arguments an activation is started with ([`crate::Startup`]): no
 /// skills listing (`--disable-slash-commands`), no MCP server but those
 /// `--mcp-config` names (`--strict-mcp-config`), the fixed part of its
@@ -68,6 +80,9 @@ pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
         "--disable-slash-commands".to_string(),
         "--strict-mcp-config".to_string(),
     ];
+    if let Some(tools) = &startup.tools {
+        args.extend(["--tools".into(), tools.join(",")]);
+    }
     if let Some(file) = &startup.system_file {
         args.push("--append-system-prompt-file".into());
         args.push(file.to_string_lossy().into_owned());
@@ -81,7 +96,8 @@ pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
 
 /// The environment an activation is started with ([`crate::Startup`]): no
 /// `CLAUDE.md` file, the user's own included, and no claude.ai connector.
-pub const STARTUP_ENV: [(&str, &str); 2] = [
+pub const STARTUP_ENV: [(&str, &str); 3] = [
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
 ];
@@ -369,6 +385,7 @@ impl Parser {
                                     result: result_text(item.get("content")),
                                     failed: item.get("is_error").and_then(Value::as_bool)
                                         == Some(true),
+                                    action: None,
                                 });
                             }
                         }
@@ -419,6 +436,7 @@ impl Parser {
                 input,
                 result: String::new(),
                 failed: false,
+                action: None,
             })
             .collect()
     }
@@ -747,6 +765,7 @@ mod tests {
                     input: r#"{"command":"ls"}"#.into(),
                     result: "a\nb".into(),
                     failed: true,
+                    action: None,
                 },
                 Event::Said("done".into()),
                 Event::Tool {
@@ -754,6 +773,7 @@ mod tests {
                     input: "{}".into(),
                     result: String::new(),
                     failed: false,
+                    action: None,
                 },
             ]
         );
@@ -769,6 +789,7 @@ mod tests {
     #[test]
     fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
         let fresh = crate::Startup {
+            tools: Some(vec!["Bash".into(), "WebFetch".into()]),
             system_file: Some("/jobs/A-1/system.md".into()),
             settings_file: Some("/jobs/A-1/settings.json".into()),
         };
@@ -777,6 +798,8 @@ mod tests {
             [
                 "--disable-slash-commands",
                 "--strict-mcp-config",
+                "--tools",
+                "Bash,WebFetch",
                 "--append-system-prompt-file",
                 "/jobs/A-1/system.md",
                 "--settings",
@@ -787,6 +810,7 @@ mod tests {
         // A resume keeps the system prompt its session started with, and
         // is given its settings again.
         let resumed = crate::Startup {
+            tools: Some(vec!["Bash".into()]),
             system_file: None,
             settings_file: Some("/jobs/A-2/settings.json".into()),
         };
@@ -795,6 +819,8 @@ mod tests {
             [
                 "--disable-slash-commands",
                 "--strict-mcp-config",
+                "--tools",
+                "Bash",
                 "--settings",
                 "/jobs/A-2/settings.json",
             ]
@@ -804,6 +830,7 @@ mod tests {
             startup_args(&crate::Startup::default()),
             ["--disable-slash-commands", "--strict-mcp-config"].map(String::from)
         );
+        assert!(STARTUP_ENV.contains(&("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")));
         assert!(STARTUP_ENV.contains(&("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")));
         assert!(STARTUP_ENV.contains(&("ENABLE_CLAUDEAI_MCP_SERVERS", "false")));
     }

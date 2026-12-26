@@ -14,6 +14,7 @@
 //!
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod fiber;
@@ -101,6 +102,36 @@ pub enum Event {
         input: String,
         result: String,
         failed: bool,
+        /// The harness's id of the call, which ties it to its `Permission`
+        /// and `ReviewerUsage`; only Fiber gives one.
+        action: Option<String>,
+    },
+    /// How the call `action` was allowed or denied; `reviewer_model` and
+    /// `stage` are set when the harness's reviewer decided.
+    Permission {
+        action: Option<String>,
+        decision: String,
+        decided_by: String,
+        /// Empty when none was given.
+        reason: String,
+        reviewer_model: Option<String>,
+        stage: Option<u64>,
+    },
+    /// One model call of the reviewer. Its tokens are also in `Usage`, so
+    /// the two are never added. A `generation` seen again replaces itself.
+    ReviewerUsage {
+        generation: String,
+        purpose: String,
+        /// The call under review; none on a compaction.
+        action: Option<String>,
+        model: String,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        /// In US dollars; `None` when unknown.
+        cost: Option<f64>,
+        subscription: bool,
     },
 }
 
@@ -186,9 +217,97 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
+    /// Antigravity lane driver; role launch is not yet supported.
+    Antigravity,
+}
+
+/// How a tool reports compaction in an activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compaction {
+    Hooks,
+    Reported,
+    Unseen,
+}
+
+/// Role capabilities established by yard's tests, not a tool's claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleCapabilities {
+    pub reviewer: bool,
+    pub compaction: Compaction,
+    pub resume_by_id: bool,
+    pub clean_start: bool,
+    pub environment: bool,
+    /// The driver accepts the fixed text, either as a system prompt or
+    /// as the first part of the ordinary prompt.
+    pub system_text: bool,
+    pub rules: bool,
+    pub hooks: bool,
+}
+
+/// Material supplied to an activation's driver.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoleMaterial {
+    pub system_text: bool,
+    pub rules: bool,
+    pub hooks: bool,
+    pub environment: bool,
+}
+
+impl RoleCapabilities {
+    /// Refuse to discard activation material, naming the tool and input.
+    pub fn check(self, tool: &str, material: RoleMaterial) -> Result<(), String> {
+        for (supplied, supported, name) in [
+            (material.system_text, self.system_text, "system text"),
+            (material.rules, self.rules, "rules"),
+            (material.hooks, self.hooks, "hooks"),
+            (material.environment, self.environment, "environment"),
+        ] {
+            if supplied && !supported {
+                return Err(format!("{tool} cannot take activation {name}"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Driver {
+    /// Each driver must explicitly declare its tested role capabilities.
+    pub fn role_capabilities(self) -> RoleCapabilities {
+        match self {
+            Driver::Claude => claude::ROLE_CAPABILITIES,
+            Driver::Fiber => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Reported,
+                resume_by_id: true,
+                clean_start: false,
+                environment: false,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+            Driver::Muse => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Reported,
+                resume_by_id: true,
+                clean_start: false,
+                environment: false,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+            Driver::Grok | Driver::Antigravity => RoleCapabilities {
+                reviewer: false,
+                compaction: Compaction::Unseen,
+                resume_by_id: true,
+                clean_start: false,
+                environment: false,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+        }
+    }
+
     /// The driver for a configured harness name; None when there is none.
     pub fn named(name: &str) -> Option<Driver> {
         match name {
@@ -196,11 +315,12 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
             "grok" => Some(Driver::Grok),
+            "antigravity" => Some(Driver::Antigravity),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "grok"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "grok", "antigravity"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -209,19 +329,21 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Grok => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds: Claude Code's `-p` writes an hour's
     /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's
+    /// Grok Build one are taken at half an hour, codex's. Antigravity's
+    /// unmeasured cache uses the five-minute default
     /// (`docs/design/roles.md`, section 4).
     pub fn cache_ttl_secs(self) -> u64 {
         match self {
             Driver::Claude => 60 * 60,
             Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
+            Driver::Antigravity => 5 * 60,
         }
     }
 
@@ -237,7 +359,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Grok => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
@@ -344,6 +466,115 @@ impl Spec {
     }
 }
 
+#[cfg(test)]
+mod role_capability_tests {
+    use super::*;
+
+    #[test]
+    fn every_named_driver_declares_role_capabilities() {
+        for name in Driver::NAMES {
+            let driver = Driver::named(name).expect("named driver");
+            let _ = driver.role_capabilities();
+        }
+        assert!(Driver::Claude.role_capabilities().reviewer);
+        assert_eq!(
+            Driver::Fiber.role_capabilities().compaction,
+            Compaction::Reported
+        );
+        assert_eq!(
+            Driver::Muse.role_capabilities().compaction,
+            Compaction::Reported
+        );
+        for driver in [Driver::Grok, Driver::Antigravity] {
+            let capabilities = driver.role_capabilities();
+            assert_eq!(capabilities.compaction, Compaction::Unseen);
+            assert!(capabilities.resume_by_id);
+            assert!(capabilities.system_text);
+            assert!(!capabilities.reviewer);
+            assert!(!capabilities.clean_start);
+            assert!(!capabilities.environment);
+            assert!(!capabilities.rules);
+            assert!(!capabilities.hooks);
+        }
+    }
+
+    #[test]
+    fn one_message_keeps_yards_text_before_the_owners_words() {
+        let spec = Spec {
+            driver: Driver::Grok,
+            program: "grok".into(),
+            cwd: PathBuf::from("."),
+            model: "example".into(),
+            effort: None,
+            prompt: "Yard's text.".into(),
+            owner_messages: vec!["first owner message".into(), "second owner message".into()],
+            status: false,
+            env: Vec::new(),
+            resume: None,
+            idle: Duration::from_secs(30),
+            tool_idle: Duration::from_secs(30),
+            deadline: None,
+            grace: Duration::from_secs(2),
+            keep_days: None,
+            compact_tokens: None,
+            startup: None,
+            resume_same_level: false,
+        };
+        assert_eq!(
+            spec.one_message(),
+            "Yard's text.\n\nfirst owner message\n\nsecond owner message"
+        );
+    }
+
+    #[test]
+    fn unsupported_material_is_refused_by_name() {
+        let capable = Driver::Claude.role_capabilities();
+        let all = RoleMaterial {
+            system_text: true,
+            rules: true,
+            hooks: true,
+            environment: true,
+        };
+        assert!(capable.check("test-tool", all).is_ok());
+        for (capabilities, thing) in [
+            (
+                RoleCapabilities {
+                    system_text: false,
+                    ..capable
+                },
+                "system text",
+            ),
+            (
+                RoleCapabilities {
+                    rules: false,
+                    ..capable
+                },
+                "rules",
+            ),
+            (
+                RoleCapabilities {
+                    hooks: false,
+                    ..capable
+                },
+                "hooks",
+            ),
+            (
+                RoleCapabilities {
+                    environment: false,
+                    ..capable
+                },
+                "environment",
+            ),
+        ] {
+            let error = capabilities.check("test-tool", all).unwrap_err();
+            assert!(
+                error.contains("test-tool") && error.contains(thing),
+                "{error}"
+            );
+        }
+    }
+}
+
 /// How Claude Code starts an activation ([`Spec::startup`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
@@ -351,6 +582,8 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
+    /// Tool names to pass to Claude Code, or its defaults when unset.
+    pub tools: Option<Vec<String>>,
     /// The settings file passed with `--settings`: the owner's auto-mode
     /// rules with the authority file, and any other setting of this run
     /// (`cleanupPeriodDays`) merged in, since Claude Code takes only the

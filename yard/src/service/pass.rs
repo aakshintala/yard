@@ -179,6 +179,7 @@ pub fn run_pass_reaching(
     let started = Arc::new(config.clone());
     let now = Fresh::new(live, ports.store, started.clone());
     let fresh = || now.get();
+    let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
         store: ports.store,
         code_host: &github,
@@ -194,6 +195,7 @@ pub fn run_pass_reaching(
         others: others
             .as_ref()
             .map(|others| others as &dyn crate::conductor::OtherHosts),
+        retake: Some(&retake),
     };
     conductor.run(ticket)
 }
@@ -893,7 +895,7 @@ pub(super) fn stop_listed(
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
                 // A job sent to the review worker counts under its slots.
-                review_slots.free_key(&job.key);
+                review_slots.free_key_reason(&job.key, "stop");
                 shared.stopped(&job.key);
             }
             // A job `yard job stop` already recorded stopped was stopped

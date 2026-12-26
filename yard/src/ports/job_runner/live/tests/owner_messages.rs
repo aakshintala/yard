@@ -20,6 +20,7 @@ fn activation(setup: &Setup, owner_messages: &[&str]) -> JobSpec {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: owner_messages.iter().map(ToString::to_string).collect(),
         }),
@@ -117,10 +118,11 @@ fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let runner = LiveJobRunner::new(config);
     let spec = activation(&setup, &[ONE, TWO]);
     let job = runner.start("t-0-activation-1-9", &spec).unwrap();
-    runner.wait_for(&job, wait::bound()).unwrap();
-    let sent = fs::read_to_string(&stdin).unwrap();
-    assert!(sent.contains("Yard's text."), "{sent}");
-    assert!(sent.ends_with(&format!("\n\n{ONE}\n\n{TWO}")), "{sent}");
-    // It does not say what it read.
-    assert_eq!(runner.result(&job).unwrap().usage.owner_unread, None);
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    let error = fs::read_to_string(setup.job_dir("t-0-activation-1-9").join("stderr")).unwrap();
+    assert!(
+        error.contains("grok") && error.contains("environment"),
+        "{error}"
+    );
+    assert!(!stdin.exists(), "the refused driver must not start");
 }

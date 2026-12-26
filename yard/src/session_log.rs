@@ -361,6 +361,7 @@ impl Writer {
                 input,
                 result,
                 failed,
+                action,
             } => {
                 let name = self.clean(name, &mut removed);
                 let input = self.clean(input, &mut removed);
@@ -378,8 +379,52 @@ impl Writer {
                 let cut_markers = input[kept_input.len()..].matches("[removed:").count()
                     + result[kept_result.len()..].matches("[removed:").count();
                 removed = removed.saturating_sub(cut_markers as u32);
-                json!({"kind": "tool", "at": at, "name": name, "text": kept_input,
-                    "result": kept_result, "failed": failed, "left_out": left_out})
+                let mut line = json!({"kind": "tool", "at": at, "name": name, "text": kept_input,
+                    "result": kept_result, "failed": failed, "left_out": left_out});
+                if let Some(action) = action {
+                    line["action"] = action.as_str().into();
+                }
+                line
+            }
+            harness::Event::Permission {
+                action,
+                decision,
+                decided_by,
+                reason,
+                reviewer_model,
+                stage,
+            } => {
+                let reason = self.clean(reason, &mut removed);
+                let mut line = json!({"kind": "permission", "at": at, "text": reason,
+                    "action": action, "decision": decision, "decided_by": decided_by});
+                if let Some(model) = reviewer_model {
+                    line["reviewer_model"] = model.as_str().into();
+                }
+                if let Some(stage) = stage {
+                    line["stage"] = (*stage).into();
+                }
+                line
+            }
+            harness::Event::ReviewerUsage {
+                generation,
+                purpose,
+                action,
+                model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                cost,
+                subscription,
+            } => {
+                let mut line = json!({"kind": "reviewer_usage", "at": at,
+                    "generation": generation, "purpose": purpose, "model": model,
+                    "input": input, "output": output, "cache_read": cache_read,
+                    "cache_write": cache_write, "cost": cost, "subscription": subscription});
+                if let Some(action) = action {
+                    line["action"] = action.as_str().into();
+                }
+                line
             }
         };
         Some(self.counted(line, removed))
@@ -445,6 +490,28 @@ mod tests {
         assert_eq!(line["cache_write"], 0);
     }
 
+    #[test]
+    fn a_secret_in_a_reviewers_reason_is_removed() {
+        let mut log = writer(LogRules::default(), &[], None);
+        let token = github();
+        let line = log
+            .line(
+                &harness::Event::Permission {
+                    action: Some("a1".into()),
+                    decision: "deny".into(),
+                    decided_by: "reviewer".into(),
+                    reason: format!("sends {token} out"),
+                    reviewer_model: Some("p/judge".into()),
+                    stage: Some(2),
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(line["text"], "sends [removed:github] out");
+        assert_eq!(line["removed"], 1);
+        assert_eq!(line["stage"], 2);
+    }
+
     /// Every kind is removed from a tool's input, a tool's result and the
     /// model's text, and each removal is counted.
     #[test]
@@ -474,6 +541,7 @@ mod tests {
                 input,
                 result: format!("ok\n{token}\n"),
                 failed: false,
+                action: None,
             };
             let said = harness::Event::Said(format!("I used {token} there"));
             let tool = log.line(&tool, 1).unwrap();
@@ -533,6 +601,7 @@ mod tests {
                     input,
                     result,
                     failed: false,
+                    action: None,
                 },
                 1,
             )
@@ -579,6 +648,7 @@ mod tests {
                         input,
                         result,
                         failed: false,
+                        action: None,
                     },
                     1,
                 )
@@ -609,6 +679,7 @@ mod tests {
                     input: String::new(),
                     result: result.into(),
                     failed: false,
+                    action: None,
                 },
                 1,
             )
@@ -653,6 +724,7 @@ mod tests {
                     input,
                     result: format!("{tricky}\nhunter2"),
                     failed: false,
+                    action: None,
                 },
                 1,
             )
@@ -706,6 +778,7 @@ mod tests {
                     input,
                     result,
                     failed: false,
+                    action: None,
                 },
                 1,
             )

@@ -418,16 +418,29 @@ pub fn settings_command(
             value,
             clear,
             dry_run,
+            decision,
             why,
         }) => {
             let value = (!clear).then_some(value.as_deref()).flatten();
             if *dry_run {
                 let (old, new) = crate::settings::dry_run(config, store, key, value, by)?;
-                let text = format!("{old}\n{new}");
-                return Output::new(serde_json::json!({"old": old, "new": new}), text);
+                let needed = crate::settings::decision_needed(config, store, key, value, by)?;
+                let text = format!(
+                    "{old}\n{new}{}",
+                    if needed {
+                        "\nthis change will need --decision"
+                    } else {
+                        ""
+                    }
+                );
+                return Output::new(
+                    serde_json::json!({"old": old, "new": new, "decision_required": needed}),
+                    text,
+                );
             }
             let why = why.as_deref().unwrap_or_default();
-            let event = crate::settings::set(config, store, key, value, by, why)?;
+            let event =
+                crate::settings::set_decided(config, store, key, value, (by, why), *decision)?;
             let text = match value {
                 Some(_) => format!(
                     "{key} = {}: the next use takes it",

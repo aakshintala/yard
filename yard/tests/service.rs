@@ -349,7 +349,10 @@ impl World {
         let example = include_str!("../yard.example.toml")
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
-            .replace("sweep_minutes = 15\n", "");
+            .replace("sweep_minutes = 15\n", "")
+            // These worlds fill a host with tickets waiting on CI, so each
+            // keeps its lane; the tests of `ci_released` take this line out.
+            .replacen("lanes = 2\n", "lanes = 2\nci_released = 0\n", 1);
         let config_path = dir.join("yard.toml");
         std::fs::write(&config_path, own_roles(edit(example))).unwrap();
         let config = Config::load(&config_path).unwrap();

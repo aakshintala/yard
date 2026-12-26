@@ -12,7 +12,12 @@ fn serve_logs(yardd: &mut FakeYardd, store: &Store, mut done: impl FnMut(&Store)
                 false => store.log_append(&job, from, &events).unwrap(),
             };
             let closed = store.job_ticket_closed(&job).unwrap();
-            yardd.send(&Message::LogNext { job, next, closed });
+            yardd.send(&Message::LogNext {
+                job,
+                next,
+                closed,
+                refused: false,
+            });
         }
     }
 }
@@ -145,6 +150,14 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
             JobKind::Fix,
         )
         .unwrap();
+    let moved = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap();
+    store.set_job_host(moved.id, "lane-host").unwrap();
     let (mut stream, registered) = register(&dir, &addr);
     assert!(
         matches!(registered, Message::Registered { .. }),
@@ -162,36 +175,278 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
             stream.write_all(append.line().as_bytes()).unwrap();
             loop {
                 match read(&mut reader).unwrap().unwrap() {
-                    Message::LogNext { job: got, next, .. } => break (got, next),
+                    Message::LogNext {
+                        job: got,
+                        next,
+                        refused,
+                        ..
+                    } => break (got, next, refused),
                     _ => continue,
                 }
             }
         };
     let event = |n: u64| serde_json::from_str::<serde_json::Value>(&said(n)).unwrap();
-    // The other host's batch gets no answer: the next answer is this one's.
-    let refused = Message::LogAppend {
-        job: theirs.key.clone(),
-        from: 0,
-        events: vec![event(0)],
-    };
-    stream.write_all(refused.line().as_bytes()).unwrap();
+    assert_eq!(
+        next_for(&mut stream, &theirs.key, 0, vec![event(0)]),
+        (theirs.key.clone(), 0, true)
+    );
+    assert_eq!(
+        next_for(&mut stream, &moved.key, 0, Vec::new()),
+        (moved.key.clone(), 0, false)
+    );
     assert_eq!(
         next_for(&mut stream, &ours.key, 0, Vec::new()),
-        (ours.key.clone(), 0)
+        (ours.key.clone(), 0, false)
     );
     assert_eq!(
         next_for(&mut stream, &ours.key, 0, vec![event(0), event(1)]),
-        (ours.key.clone(), 2)
+        (ours.key.clone(), 2, false)
     );
     assert_eq!(
         next_for(&mut stream, &ours.key, 0, vec![event(0)]),
-        (ours.key.clone(), 2)
+        (ours.key.clone(), 2, false)
     );
     assert_eq!(store.log_next(&ours.key).unwrap(), 2);
     assert_eq!(store.session_run(&theirs.key).unwrap(), None);
     let run = store.session_run(&ours.key).unwrap().unwrap();
     assert_eq!(run.side.as_deref(), Some("author"));
     assert_eq!(run.ticket, Some(ticket.id));
+}
+
+/// A foreign job's refused log must not be requested again.
+#[test]
+fn foreign_check_log_is_not_retried() {
+    let dir = temp_dir("foreign-check-log");
+    let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "t".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            tier: Tier::Normal,
+            blocked_by: Vec::new(),
+        })
+        .unwrap();
+    let job = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap();
+    let hop = Hop::new(&addr);
+    let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let path = dir.join("worker-jobs").join(&job.key);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("kind"), "check").unwrap();
+    fs::write(path.join("exit"), "0").unwrap();
+    let serving = worker.clone();
+    let thread = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
+    wait::wait_until("the foreign log refusal to be processed", || {
+        worker
+            .lock_logs()
+            .get(&job.key)
+            .is_some_and(|cursor| cursor.refused)
+    });
+    worker.lock_logs().get_mut(&job.key).unwrap().asked =
+        Some(std::time::Instant::now() - super::super::LOG_ANSWER);
+    let looks = worker.log_looks.load(Ordering::SeqCst);
+    wait::wait_until("another completed log look", || {
+        worker.log_looks.load(Ordering::SeqCst) >= looks + 2
+    });
+    let asks = hop.asks();
+    hop.cut();
+    thread.join().unwrap();
+    assert_eq!(asks, 1, "the foreign check log was requested again");
+}
+
+/// Both refused kinds stay on disk and are not sent after a worker restart.
+#[test]
+fn refused_logs_survive_worker_restart() {
+    let dir = temp_dir("refused-log-restart");
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let mut config = yard_config(&dir, &addr);
+    config.service.host = "service-host".into();
+    let listener = Listener {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        shared: Arc::new(Shared::new(1)),
+        silence: crate::service::workers::SILENCE,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
+    };
+    std::thread::spawn(move || listener.serve(tcp));
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".into(),
+            title: "t".into(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            tier: Tier::Normal,
+            blocked_by: Vec::new(),
+        })
+        .unwrap();
+    let check = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap()
+        .key;
+    store.close_ticket(ticket.id).unwrap();
+    let activation = "t-0-activation-1000-1".to_string();
+    let hop = Hop::new(&addr);
+    let state = dir.join("worker-jobs");
+    for (key, kind) in [(&check, "check"), (&activation, "activation")] {
+        let path = state.join(key);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("kind"), kind).unwrap();
+        fs::write(path.join("exit"), "0").unwrap();
+        fs::write(path.join("events.jsonl"), said(0)).unwrap();
+    }
+    let start = || {
+        let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
+        worker.log_every = Duration::from_millis(20);
+        let worker = Arc::new(worker);
+        let serving = worker.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = serving.connect_once();
+        });
+        (worker, thread)
+    };
+    let (worker, first) = start();
+    wait::wait_until("both refusals to be persisted", || {
+        state.join(&check).join("log-refused").exists()
+            && state.join(&activation).join("log-refused").exists()
+    });
+    assert_eq!(hop.asks(), 2);
+    {
+        let mut logs = worker.lock_logs();
+        let cursor = logs.get_mut(&check).unwrap();
+        cursor.done = true;
+        cursor.closed = true;
+    }
+    let looks = worker.log_looks.load(Ordering::SeqCst);
+    wait::wait_until("a log look of the closed refused check", || {
+        worker.log_looks.load(Ordering::SeqCst) >= looks + 2
+    });
+    assert!(state.join(&check).join("log-refused").exists());
+    hop.cut();
+    first.join().unwrap();
+    drop(worker);
+    let (worker, second) = start();
+    wait::wait_until("both persisted refusals to be read after restart", || {
+        let logs = worker.lock_logs();
+        [&check, &activation]
+            .iter()
+            .all(|key| logs.get(*key).is_some_and(|cursor| cursor.refused))
+    });
+    {
+        let mut logs = worker.lock_logs();
+        let cursor = logs.get_mut(&check).unwrap();
+        cursor.done = true;
+        cursor.closed = true;
+    }
+    let looks = worker.log_looks.load(Ordering::SeqCst);
+    wait::wait_until("another completed log look after restart", || {
+        worker.log_looks.load(Ordering::SeqCst) >= looks + 2
+    });
+    assert_eq!(hop.asks(), 2);
+    assert!(state.join(&check).is_dir());
+    assert!(state.join(&check).join("log-refused").exists());
+    assert!(state.join(&activation).is_dir());
+    hop.cut();
+    second.join().unwrap();
+}
+
+/// An unanswered append is retried, unlike an explicit ownership refusal.
+#[test]
+fn unanswered_log_retries_but_refused_log_does_not() {
+    let dir = temp_dir("log-unanswered");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut worker = Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let unanswered = "t-1-check-1000-1";
+    let refused = "t-2-check-1000-2";
+    for key in [unanswered, refused] {
+        let path = worker.config.state.join(key);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("kind"), "check").unwrap();
+        fs::write(path.join("exit"), "0").unwrap();
+    }
+    let serving = worker.clone();
+    let thread = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
+    let mut yardd = FakeYardd::accept(&listener);
+    let mut seen = std::collections::HashSet::new();
+    while seen.len() < 2 {
+        if let Message::LogAppend { job, .. } = yardd.recv("both initial log requests") {
+            assert!(seen.insert(job.clone()), "unexpected early retry of {job}");
+            if job == refused {
+                yardd.send(&Message::LogNext {
+                    job,
+                    next: 0,
+                    closed: false,
+                    refused: true,
+                });
+            }
+        }
+    }
+    wait::wait_until("the explicit refusal to be processed", || {
+        worker
+            .lock_logs()
+            .get(refused)
+            .is_some_and(|cursor| cursor.refused)
+    });
+    {
+        let mut logs = worker.lock_logs();
+        for key in [unanswered, refused] {
+            logs.get_mut(key).unwrap().asked = Some(Instant::now() - super::super::LOG_ANSWER);
+        }
+    }
+    loop {
+        if let Message::LogAppend { job, .. } = yardd.recv("the unanswered request to retry") {
+            assert_eq!(job, unanswered, "the refused job was retried");
+            break;
+        }
+    }
+    let looks = worker.log_looks.load(Ordering::SeqCst);
+    wait::wait_until("another log scan after retry", || {
+        worker.log_looks.load(Ordering::SeqCst) >= looks + 2
+    });
+    // The sentinel is written after the completed scans on the same stream,
+    // so reading it drains every request those scans could have sent.
+    worker.send(&Message::LogAppend {
+        job: "barrier".into(),
+        from: 0,
+        events: Vec::new(),
+    });
+    loop {
+        if let Message::LogAppend { job, .. } = yardd.recv("the post-scan barrier") {
+            if job == "barrier" {
+                break;
+            }
+            assert_ne!(job, refused, "the refused job was retried");
+        }
+    }
+    assert!(worker.lock_logs().get(refused).unwrap().refused);
+    yardd.drop_connection();
+    thread.join().unwrap();
 }
 
 /// A running activation of `flywheel` in `config`'s store and a helper job
@@ -257,6 +512,13 @@ fn yardd_stores_the_log_of_a_helper_job_from_the_service_host() {
         events: vec![event(0)],
     };
     stream.write_all(unknown.line().as_bytes()).unwrap();
+    loop {
+        if let Message::LogNext { job, refused, .. } = read(&mut reader).unwrap().unwrap() {
+            assert_eq!(job, "t-0-helper-1000-99");
+            assert!(refused);
+            break;
+        }
+    }
     for (from, events, next) in [
         (0, Vec::new(), 0),
         (0, vec![event(0), event(1)], 2),
@@ -270,8 +532,6 @@ fn yardd_stores_the_log_of_a_helper_job_from_the_service_host() {
         stream.write_all(ask.line().as_bytes()).unwrap();
         loop {
             match read(&mut reader).unwrap().unwrap() {
-                // The unknown key's batch got no answer: the first answer is
-                // this helper's.
                 Message::LogNext { job, next: got, .. } => {
                     assert_eq!((job, got), (helper.clone(), next));
                     break;

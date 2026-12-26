@@ -35,14 +35,52 @@ fn a_placed_helpers_log_is_accepted_from_a_remote_build_host() {
         listener
             .log_append(&mut store, "build-host", &helper.key, 0, &events)
             .unwrap(),
-        (1, false)
+        Some((1, false))
     );
     assert_eq!(store.as_ref().unwrap().log_next(&helper.key).unwrap(), 1);
     assert_eq!(
         listener
             .log_append(&mut store, &service_host, &helper.key, 1, &[])
             .unwrap(),
-        (1, false)
+        Some((1, false))
+    );
+}
+
+#[test]
+fn check_log_uses_the_job_host_instead_of_the_lane_host() {
+    let (store, _) = crate::store::testing::store();
+    let ticket = store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".into(),
+            title: "t".into(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            tier: crate::types::Tier::Normal,
+            blocked_by: Vec::new(),
+        })
+        .unwrap();
+    let run = store.start_run(ticket.id, "lane-host").unwrap();
+    let check = store.new_job(run, ticket.id, JobKind::Check).unwrap();
+    store.set_job_host(check.id, "check-host").unwrap();
+    let dir = crate::testing::TempDir::new("worker-log", "check-host");
+    let listener = serving(
+        config(dir.path(), "127.0.0.1:0", TOKEN).into(),
+        Arc::new(Shared::new(1)),
+    );
+    let mut store = Some(store);
+    assert_eq!(
+        listener
+            .log_append(&mut store, "check-host", &check.key, 0, &[])
+            .unwrap(),
+        Some((0, false))
+    );
+    assert_eq!(
+        listener
+            .log_append(&mut store, "lane-host", &check.key, 0, &[])
+            .unwrap(),
+        None
     );
 }
 

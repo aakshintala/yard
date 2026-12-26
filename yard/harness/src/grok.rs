@@ -194,6 +194,7 @@ impl Parser {
             result: result_of(v),
             // A shell command that exits non-zero is still `completed`.
             failed: status == "failed" || raw["exit_code"].as_i64().is_some_and(|c| c != 0),
+            action: None,
         })
     }
 
@@ -206,6 +207,7 @@ impl Parser {
             input: c.input,
             result: String::new(),
             failed: false,
+            action: None,
         }));
         events
     }

@@ -177,6 +177,9 @@ mod stale_parks;
 mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
+#[cfg(test)]
+pub(crate) use standing_migration::legacy_standing_topic;
+mod standing_migration;
 mod standing_reports;
 mod standup;
 mod stop_notice;
@@ -311,8 +314,8 @@ pub use pictures::{
     check_picture, too_large as picture_too_large,
 };
 pub use posts::{
-    BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
-    NewPost, OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
+    BETWEEN_PAGE, BetweenPage, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost,
+    OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
     QuestionBody, QuestionDiff, QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS,
     TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES, Topic, Unstarted,
     check_question_title, check_title, first_line, fit_headline, fit_template, fit_text, headed,
@@ -388,7 +391,7 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
-    /// Whether the post being written keeps out of the standing topics
+    /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
     /// The asker, while the reply being written is the owner's typed answer

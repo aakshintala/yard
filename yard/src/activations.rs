@@ -1263,6 +1263,7 @@ fn start(
             token,
             compact_window_tokens: role.compact_window_tokens,
             prompt_cache: prompt_cache.clone(),
+            role_tools: role.tools.clone(),
             auto_mode_settings: Some(auto_mode_settings),
             owner_messages,
         },

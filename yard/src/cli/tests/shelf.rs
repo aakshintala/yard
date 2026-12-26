@@ -271,7 +271,8 @@ fn ls_and_put_take_a_roles_direct_shelf() {
     assert_eq!(direct.role.as_deref(), Some("lead"));
 
     // A retired role's shelf is read and unpinned, never put on.
-    world.store.open_standing_topic("glazer").unwrap();
+    crate::store::legacy_standing_topic(&world.store, "glazer");
+    world.store.move_direct_threads().unwrap();
     assert_eq!(
         yard(&["shelf", "ls", "--direct", "glazer"]).unwrap(),
         "the shelf is empty"

@@ -5,6 +5,7 @@
       "lanes": 4,
       "lanes_busy": 3,
       "lanes_held_parked": 2,
+      "lanes_released": 0,
       "builds": 2,
       "builds_busy": 1,
       "gauges": null,
@@ -33,6 +34,7 @@
       "lanes": 2,
       "lanes_busy": 1,
       "lanes_held_parked": 0,
+      "lanes_released": 0,
       "builds": 1,
       "builds_busy": 0,
       "gauges": {

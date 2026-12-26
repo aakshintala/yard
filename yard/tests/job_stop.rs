@@ -186,6 +186,7 @@ impl World {
                 repo.receipt_days = 0;
                 config
             }),
+            retake: None,
         };
         conductor.run(ticket).unwrap().outcome
     }

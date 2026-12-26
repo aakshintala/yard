@@ -129,10 +129,9 @@ fn mixed() -> Store {
             body: "A question".into(),
         })
         .unwrap();
-    let standing = store.open_standing_topic("flywheel").unwrap();
     let top = post(&store, OWNER, "flywheel", None);
     post(&store, "flywheel", "", Some(top));
-    store.rename_topic(standing, OWNER, "Conversation").unwrap();
+    store.rename_topic(top, OWNER, "Conversation").unwrap();
     store
 }
 
@@ -178,7 +177,7 @@ fn lists_match_full_scan_with_channel_facts_and_two_pages() {
 }
 
 #[test]
-fn direct_matches_full_scan_with_closed_working_and_standing_threads() {
+fn direct_matches_full_scan_with_closed_working_and_direct_threads() {
     let store = mixed();
     for role in ROLES {
         let mut before = None;

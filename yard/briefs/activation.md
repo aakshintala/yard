@@ -16,7 +16,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself, with no run.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`.
-- `yard activation hand-up --why <s>`: only when told you are on a cheaper model. Then, if the subject needs a ruling, major decision, design choice or question to the owner, hand up, don't decide. In a sweep batch, `--only C-<n>` or `P-<n>` (alert, or one repeat's match) hands up it alone; do the rest.
+- `yard activation hand-up --why <s>`: only when told you are on a cheaper model, for a major decision, owner question, rule beyond the ticket, or choice nothing settles. If the ticket, docs, code or a past decision answer it, settle it.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
@@ -97,7 +97,8 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 
 ## Looking things up
 
-- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
+- Tickets: `yard ticket show <ticket> --short` omits the body; omit `--short` for all.
+- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"` (add `--full` for uncut results).
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 
