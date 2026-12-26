@@ -275,6 +275,45 @@ impl Store {
         })
     }
 
+    /// Reopen a merge-closed ticket on a newly imported GitHub sighting.
+    /// The issue's reopening is the sighting producer's indication that its
+    /// failing head contains the fix.
+    pub fn reopen_merged_sighting(
+        &self,
+        ticket: TicketId,
+        at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            if self.ticket(ticket)?.state != TicketState::Closed {
+                return Ok(false);
+            }
+            let events = self.events(ticket)?;
+            let run = events
+                .rsplit(|event| event.name == TICKET_REOPENED)
+                .next()
+                .unwrap_or(&[]);
+            let Some(merge) = run.iter().find(|event| event.name == "merge.done") else {
+                return Ok(false);
+            };
+            if at <= merge.at
+                || run
+                    .iter()
+                    .position(|event| event.name == "close.requested")
+                    .is_some_and(|close| {
+                        close
+                            < run
+                                .iter()
+                                .position(|event| event.name == "merge.done")
+                                .unwrap()
+                    })
+            {
+                return Ok(false);
+            }
+            self.reopen(ticket, &json!({ "by": super::commitments::YARDD }))?;
+            Ok(true)
+        })
+    }
+
     /// Open closed `ticket` again with `reopened` as its `ticket.reopened`:
     /// state `open`, no hold of any kind, in the caller's transaction.
     fn reopen(&self, ticket: TicketId, reopened: &Value) -> Result<(), StoreError> {
