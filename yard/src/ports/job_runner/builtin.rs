@@ -37,6 +37,9 @@
 //!   (`carries_env = false`), the lane's token, mode 0600, from the start
 //!   of the run to its end. The session is told its path, never its value
 //!   ([`ending`]).
+//! - `fiber-session-env`: on Fiber, the path the session reaches its job's
+//!   files through (see `fiber_env.rs`); absent for a session started
+//!   without it.
 //! - `session-tmpdir`: on such a harness, the `TMPDIR` an activation's
 //!   session was started with (see [`super::activation_tmp`]).
 //! - `fiber-session-mark`: on Fiber, the mark of the session the job runs,
@@ -76,6 +79,7 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::activation_tmp;
+use super::fiber_env;
 use super::live::{
     CHECK_ID, FIBER_MARK, ORDER, Order, Reaper, adopt_orphans, end_fiber, end_started,
     leads_session, mark_started, record_fiber_mark,
@@ -383,7 +387,20 @@ pub fn run(
         // and `job end` is a command of the `yard` CLI beside it.
         let yard = crate::ports::git::live::cli_binary(&std::env::current_exe()?);
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        if let Some((rules, job)) = ending(dir, &var, &yard, order.ending.as_deref())? {
+        // A new Fiber session is given what its `yard` needs when it
+        // starts; a resumed one has it only when its record says so.
+        let session = match driver == harness::Driver::Fiber && var("YARD_JOB").is_some() {
+            true => {
+                let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+                fiber_env::lead_to(dir, from.as_deref())?
+            }
+            false => None,
+        };
+        let template = order.ending.as_deref();
+        if let Some(Ending { rules, job, env }) =
+            ending(dir, &var, &yard, template, session.as_deref())?
+        {
+            spec.env.extend(env);
             // The static rules go before the brief, so they share its
             // prefix across tickets; the job's own facts and commands go
             // last (t-1079).
@@ -471,6 +488,11 @@ pub fn run(
     // its `fail` and its restart each retry the removal before taking the
     // job as ended.
     let kept = remove_token(dir).err();
+    // The path leads to a dir with no token now: a failure is only noted.
+    if let Err(error) = fiber_env::release(dir) {
+        let note = format!("yard: could not remove the Fiber session's path: {error}\n");
+        let _ = supervise::append(&dir.join("stderr"), &note);
+    }
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
     }
@@ -624,23 +646,37 @@ fn reports_status(kind: super::JobKind, var: &dyn Fn(&str) -> Option<String>) ->
     !(token && crate::conductor::ends_by_form(kind))
 }
 
+/// The ending of a job whose session does not get its environment.
+#[derive(Debug, PartialEq)]
+struct Ending {
+    /// The template's text that goes before the brief.
+    rules: String,
+    /// The job's own text, which goes after it.
+    job: String,
+    /// What the session's environment is given when it starts.
+    env: Vec<(String, String)>,
+}
+
 /// What a session that does not get the job's environment is told so it
 /// can end its job (`docs/design/harness.md`, section 1): the `yard`
-/// program, the job's key (`YARD_JOB`), how to reach `yardd` (`YARD_URL`,
-/// else `YARD_CONFIG`) and the file the lane's token (`YARD_TOKEN`) is
-/// written to here, mode 0600, with the one command that ends the job and
-/// the one that runs a build in a slot (`yard slot run`), which needs the
-/// same four. `var` reads the supervisor's environment. The token's value is never in
-/// the text. `template` is the order's `ending` brief (`briefs/ending.md`)
-/// with `{{facts}}`, `{{command}}` and `{{build}}` filled in, as the rules
-/// that go before the brief and the job text that goes after it. `None` for a
-/// job with no key, such as an activation.
+/// program, the job's key (`YARD_JOB`), the one command that ends the job
+/// and the one that runs a build in a slot (`yard slot run`). Both need how
+/// to reach `yardd` (`YARD_URL`, else `YARD_CONFIG`), the file the lane's
+/// token (`YARD_TOKEN`) is written to here, mode 0600, the job's worktree
+/// and its slot waits. With `session`, the conversation path of a session
+/// that was started with those (`fiber_env.rs`), they are its environment
+/// and the commands are plain; without it, the commands set them. `var`
+/// reads the supervisor's environment. The token's value is never in the
+/// text or the pairs. `template` is the order's `ending` brief
+/// (`briefs/ending.md`) with `{{facts}}`, `{{command}}` and `{{build}}`
+/// filled in. `None` for a job with no key, such as an activation.
 fn ending(
     dir: &Path,
     var: &dyn Fn(&str) -> Option<String>,
     yard: &Path,
     template: Option<&str>,
-) -> io::Result<Option<(String, String)>> {
+    session: Option<&Path>,
+) -> io::Result<Option<Ending>> {
     let Some(key) = var("YARD_JOB") else {
         return Ok(None);
     };
@@ -654,40 +690,72 @@ fn ending(
         format!("- the `yard` program: `{}`", yard.display()),
         format!("- this job's key: `{key}`"),
     ];
-    let mut set = Vec::new();
+    // What the commands need, and the facts that name it.
+    let mut set: Vec<(&str, String)> = Vec::new();
+    let mut named = Vec::new();
     let url = var("YARD_URL");
     let socket = url.as_deref() == Some(super::live::SOCKET_URL);
     if let Some(url) = url.filter(|_| !socket) {
-        facts.push(format!("- yardd's address: `{url}`"));
-        set.push(format!("YARD_URL={}", quote(&url)));
+        named.push(format!("- yardd's address: `{url}`"));
+        set.push(("YARD_URL", url));
     } else if let Some(config) = var("YARD_CONFIG") {
-        facts.push(format!("- yard's config, which names yardd: `{config}`"));
-        set.push(format!("YARD_CONFIG={}", quote(&config)));
+        named.push(format!("- yard's config, which names yardd: `{config}`"));
+        set.push(("YARD_CONFIG", config));
         if socket {
-            set.push(format!("YARD_URL={}", super::live::SOCKET_URL));
+            set.push(("YARD_URL", super::live::SOCKET_URL.to_string()));
         }
     }
     if let Some(token) = var("YARD_TOKEN") {
-        let path = dir.join(TOKEN_FILE);
-        write_private(&path, &token)?;
-        let shown = path.display().to_string();
-        facts.push(format!("- the file that holds this job's token: `{shown}`"));
-        set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
+        write_private(&dir.join(TOKEN_FILE), &token)?;
+        let file = session.unwrap_or(dir).join(TOKEN_FILE);
+        let shown = file.display().to_string();
+        named.push(format!("- the file that holds this job's token: `{shown}`"));
+        set.push(("YARD_TOKEN_FILE", shown));
     }
-    // The form check of `yard job end` needs the job's worktree, and a
-    // session with no environment of its own runs it from this command.
+    // The form check of `yard job end` needs the job's worktree.
     if let Some(worktree) = var("YARD_WORKTREE") {
-        set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
+        set.push(("YARD_WORKTREE", worktree));
     }
     // Where `slot run` records its waits, which the job's timeout leaves out.
     if let Some(waits) = var(slot_waits::ENV) {
-        set.push(format!("{}={}", slot_waits::ENV, quote(&waits)));
+        let waits = match session {
+            Some(session) => session.join(slot_waits::DIR).display().to_string(),
+            None => waits,
+        };
+        set.push((slot_waits::ENV, waits));
     }
-    let yard_with = format!(
-        "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
-        set.join(" "),
-        quote(&yard.display().to_string()),
-    );
+    let program = quote(&yard.display().to_string());
+    let (yard_with, env) = match session {
+        Some(_) => {
+            // Empty, so a token the hub's own environment holds is unset.
+            set.push(("YARD_TOKEN", String::new()));
+            let env = set.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            (program, env)
+        }
+        None => {
+            facts.extend(named);
+            let pairs: Vec<String> = set
+                .iter()
+                .map(|(name, value)| match value.as_str() {
+                    super::live::SOCKET_URL => format!("{name}={value}"),
+                    _ => format!("{name}={}", quote(value)),
+                })
+                .collect();
+            let with = format!(
+                "env -u YARD_CONFIG -u YARD_TOKEN {} {program}",
+                pairs.join(" ")
+            );
+            (with, Vec::new())
+        }
+    };
+    // Which of the template's two wordings holds for this session.
+    let about = match session {
+        Some(_) => "",
+        None => {
+            "This session does not get the job's environment, so `yard job end` and \
+             `yard slot run` cannot find the job or its token by itself. "
+        }
+    };
     let command = format!(
         "{yard_with} job end <outcome> --job {} --form - <<'EOF'",
         quote(&key)
@@ -706,12 +774,17 @@ fn ending(
                 ("facts", &facts.join("\n")),
                 ("command", &command),
                 ("build", &build),
+                ("about", about),
             ],
         )
         .trim_end()
         .to_string()
     };
-    Ok(Some((fill(rules), fill(job))))
+    Ok(Some(Ending {
+        rules: fill(rules),
+        job: fill(job),
+        env,
+    }))
 }
 
 /// Remove the token file from the job dir `dir`; there being none is not an
@@ -1403,7 +1476,14 @@ mod tests {
         };
         let yard = Path::new("/bin/yard");
         // A template with no `## Ending this job` heading is all job text.
-        let (rules, text) = ending(&dir, &env, yard, Some(template)).unwrap().unwrap();
+        let Ending {
+            rules,
+            job: text,
+            env: pairs,
+        } = ending(&dir, &env, yard, Some(template), None)
+            .unwrap()
+            .unwrap();
+        assert!(pairs.is_empty(), "{pairs:?}");
         assert_eq!(rules, "");
         assert!(
             text.starts_with("FACTS\n- the `yard` program: `/bin/yard`\n"),
@@ -1430,14 +1510,58 @@ mod tests {
         // The text before the heading is rules, filled but job-free, and
         // the heading starts the job text.
         let split = "STATIC\n\n## Ending this job\nEND {{command}}\n";
-        let (rules, job) = ending(&dir, &env, yard, Some(split)).unwrap().unwrap();
+        let Ending { rules, job, .. } = ending(&dir, &env, yard, Some(split), None)
+            .unwrap()
+            .unwrap();
         assert_eq!(rules, "STATIC");
         assert!(job.starts_with("## Ending this job\nEND env -u"), "{job}");
         // No key: no section, whatever the order carries.
-        assert_eq!(ending(&dir, &|_| None, yard, None).unwrap(), None);
+        assert_eq!(ending(&dir, &|_| None, yard, None, None).unwrap(), None);
         // A key and no brief in the order is an error, not a silent gap.
-        let error = ending(&dir, &env, yard, None).unwrap_err();
+        let error = ending(&dir, &env, yard, None, None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+
+        // A session that has the pairs: plain commands, and the pairs name
+        // the job's files through the conversation path.
+        let conversation = Path::new("/state/.sessions/first");
+        let brief = include_str!("../../../briefs/ending.md");
+        let Ending { rules, job, env } = ending(&dir, &env, yard, Some(brief), Some(conversation))
+            .unwrap()
+            .unwrap();
+        for command in [
+            "\n'/bin/yard' job end <outcome> --job 't-1-build-1' --form - <<'EOF'",
+            "\n'/bin/yard' slot run --job 't-1-build-1' -- <command>",
+        ] {
+            assert!(job.contains(command), "{job}");
+        }
+        for text in [&rules, &job] {
+            assert!(
+                !text.contains("YARD_") && !text.contains("env -u"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("/token") && !text.contains("yardd'"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("does not get") && !text.contains("{{"),
+                "{text}"
+            );
+        }
+        assert!(
+            rules.contains("asks you to end this job yourself"),
+            "{rules}"
+        );
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(
+            env,
+            [
+                pair("YARD_URL", "http://yardd"),
+                pair("YARD_TOKEN_FILE", "/state/.sessions/first/token"),
+                pair("YARD_WORKTREE", "/lane/tree"),
+                pair("YARD_TOKEN", ""),
+            ]
+        );
     }
 
     /// t-1165: a resume at its session's last model and effort sends Fiber

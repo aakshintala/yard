@@ -78,8 +78,8 @@ pub(super) fn resumed_brief(
 }
 
 /// What a session that does not get the job's environment is told so it
-/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
-/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+/// can end its job, in the briefs dir: `{{about}}`, `{{facts}}`, `{{command}}`
+/// and `{{build}}` are filled in by the supervisor (`builtin.rs`).
 pub const ENDING_BRIEF: &str = "ending.md";
 
 /// What every model session's prompt ends with, in the briefs dir, on every

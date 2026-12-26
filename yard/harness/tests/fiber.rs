@@ -894,8 +894,10 @@ fn a_new_fiber_session_receives_the_yard_connection_environment() {
     let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
     let mut s = spec(&h);
     s.env.push(("YARD_URL".into(), "http://yardd".into()));
-    s.env.push(("YARD_TOKEN_FILE".into(), "conversation/token".into()));
-    s.env.push(("YARD_TOKEN".into(), "test-secret-not-for-start".into()));
+    s.env
+        .push(("YARD_TOKEN_FILE".into(), "conversation/token".into()));
+    s.env
+        .push(("YARD_TOKEN".into(), "test-secret-not-for-start".into()));
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "DONE", "{:?}", done.last);
     let cmds = commands(&h);

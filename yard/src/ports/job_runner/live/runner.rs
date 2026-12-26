@@ -716,6 +716,10 @@ impl LiveJobRunner {
     fn remove_left(&self, key: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
         builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
+        // It leads to a dir with no token now: a failure is only logged.
+        if let Err(error) = fiber_env::release(&dir) {
+            eprintln!("yard: {key}: could not remove the Fiber session's path: {error}");
+        }
         let check_tmp = &self.config.check_tmp;
         match self.kind(key)? {
             JobKind::Check => {
