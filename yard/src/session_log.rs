@@ -17,6 +17,8 @@
 //! The home directory of the job's user becomes `~`. That is a path made
 //! portable, not a secret: it leaves no marker and is not counted.
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,6 +66,17 @@ impl Default for LogRules {
     }
 }
 
+/// A GitHub token. The second alternative is the current shape: digits, then
+/// three parts joined by dots.
+const GITHUB_SHAPE: &str = r"(?:gh[pousr]_[A-Za-z0-9]{36,}|gh[pousr]_[0-9]+_[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){2}|github_pat_[A-Za-z0-9_]{22,})";
+
+/// [`GITHUB_SHAPE`] compiled, for the session log and for
+/// [`crate::ports::github::redact`].
+pub(crate) static GITHUB_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)] // a fixed pattern, compiled by the tests
+    Regex::new(GITHUB_SHAPE).expect("the GitHub token pattern compiles")
+});
+
 /// The built-in shapes: a kind, its pattern, and whether only the pattern's
 /// first group is removed (a `Bearer` header keeps its name). A configured
 /// pattern always has its whole match removed. A prefix that names a token is looked for even inside a word, so
@@ -75,13 +88,7 @@ const SHAPES: &[(&str, &str, bool)] = &[
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)",
         false,
     ),
-    (
-        "github",
-        // The second is the current shape: digits, then three parts
-        // joined by dots.
-        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|gh[pousr]_[0-9]+_[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){2}|github_pat_[A-Za-z0-9_]{22,})",
-        false,
-    ),
+    ("github", GITHUB_SHAPE, false),
     (
         "api_key",
         r"(?:sk-ant-[A-Za-z0-9_\-]{20,}|\bsk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z_\-]{35}|xox[abprs]-[A-Za-z0-9\-]{10,})",
@@ -112,7 +119,11 @@ impl Redactor {
     ) -> Result<Redactor, regex::Error> {
         let mut patterns = Vec::new();
         for (kind, pattern, by_group) in SHAPES {
-            patterns.push((kind.to_string(), Regex::new(pattern)?, *by_group));
+            let regex = match *kind {
+                "github" => GITHUB_TOKEN.clone(),
+                _ => Regex::new(pattern)?,
+            };
+            patterns.push((kind.to_string(), regex, *by_group));
         }
         for pattern in &rules.remove {
             patterns.push(("pattern".to_string(), Regex::new(pattern)?, false));
