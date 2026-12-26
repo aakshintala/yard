@@ -85,7 +85,7 @@ impl Conductor<'_> {
             // Recovery may have ended a later attempt while no pass was
             // waiting to count it. The earlier loss supplies this step's
             // identity; do not count its own job again after one reboot.
-            if let Some((commit, Some(counted))) = self.lost_check(ticket.id, step, &check.host)?
+            if let Some((commit, counted)) = self.lost_check(ticket.id, step, &check.host)?
                 && commit == *pushed
                 && let Some(job) = self
                     .store
@@ -93,7 +93,7 @@ impl Conductor<'_> {
                     .into_iter()
                     .rev()
                     .find(|job| job.kind == JobKind::Check)
-                && job.id.0 > counted.0
+                && counted.is_none_or(|counted| job.id.0 > counted.0)
                 && job.commit.as_ref() == Some(pushed)
                 && matches!(
                     job.log.as_deref(),
