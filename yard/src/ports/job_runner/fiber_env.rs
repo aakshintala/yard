@@ -8,12 +8,16 @@
 //! and leads to the running job's dir. The job dir's [`RECORD`] names that
 //! path and says the session has those pairs; a resume copies it.
 //!
-//! Holds: the record, the symlink, and its removal.
+//! A job's end can run beside the resume of its session in another process,
+//! so the symlink is read, removed and made only under [`lock`].
+//!
+//! Holds: the record, the symlink, its lock and its removal.
 //!
 //! Edit it for: how a resumed Fiber session finds its job's files.
 
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use super::supervise::write_atomic;
@@ -34,6 +38,22 @@ fn session_path(dir: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
+/// Hold the lock of the conversation paths beside `path` until the file that
+/// comes back is dropped. A job key holds no `.`, so no path takes its name.
+fn lock(path: &Path) -> io::Result<fs::File> {
+    let parent = path.parent().unwrap_or(path);
+    fs::create_dir_all(parent)?;
+    let file = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(parent.join(".lock"))?;
+    // SAFETY: flock takes a descriptor this function holds open.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
 /// Lead the conversation path of the session the job in `dir` runs to `dir`,
 /// record it there and return it: a path of its own for a new session, and
 /// for one that goes on from the job in `from`, that job's. `None` when
@@ -51,9 +71,7 @@ pub(super) fn lead_to(dir: &Path, from: Option<&Path>) -> io::Result<Option<Path
         return Ok(None);
     };
     write_atomic(&dir.join(RECORD), &path.to_string_lossy())?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    let _held = lock(&path)?;
     match fs::remove_file(&path) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
@@ -69,6 +87,9 @@ pub(super) fn release(dir: &Path) -> io::Result<()> {
     let Some(path) = session_path(&dir)? else {
         return Ok(());
     };
+    // Or a resume could lead the path elsewhere between the read and the
+    // removal, and its link would be the one removed.
+    let _held = lock(&path)?;
     match fs::read_link(&path) {
         Ok(target) if target == dir => fs::remove_file(&path),
         Ok(_) => Ok(()),
@@ -109,6 +130,27 @@ mod tests {
         assert_eq!(fs::read_link(&path).unwrap(), second);
         release(&second).unwrap();
         assert!(fs::symlink_metadata(&path).is_err());
+    }
+
+    #[test]
+    fn an_end_and_a_resume_wait_while_the_path_is_being_changed() {
+        let root = crate::testing::TempDir::new("fiber-env", "lock");
+        let (first, second) = (root.join("job1"), root.join("job2"));
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let path = lead_to(&first, None).unwrap().unwrap();
+        let held = lock(&path).unwrap();
+        std::thread::scope(|scope| {
+            let end = scope.spawn(|| release(&first).unwrap());
+            let resume = scope.spawn(|| lead_to(&second, Some(&first)).unwrap());
+            // Long enough for either to finish if it did not wait.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!end.is_finished() && !resume.is_finished());
+            assert_eq!(fs::read_link(&path).unwrap(), first);
+            drop(held);
+        });
+        // Whichever went first, the resumed job's link stands.
+        assert_eq!(fs::read_link(&path).unwrap(), second);
     }
 
     #[test]
