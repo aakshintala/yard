@@ -131,6 +131,31 @@ fn without_tomllib(dir: &Path) -> std::ffi::OsString {
         .unwrap()
 }
 
+/// A `PATH` whose `python3` is the newest `python3.N` (N >= 11) the host
+/// has, or None when it has none.
+fn newer_python(dir: &Path) -> Option<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let real = (11..=20)
+        .rev()
+        .find_map(|minor| hermetic::find_tool(&format!("python3.{minor}")))?;
+    let bin = dir.join("newer-python");
+    std::fs::create_dir_all(&bin).unwrap();
+    let shim = bin.join("python3");
+    std::fs::write(
+        &shim,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Some(
+        std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(hermetic::SYSTEM_PATH)),
+        )
+        .unwrap(),
+    )
+}
+
 fn check(yard: &str, dir: &Path, given: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -280,19 +305,29 @@ fn the_live_store_is_refused_by_path_by_link_and_by_its_lock() {
     std::fs::write(&config, format!("database = \"{given}\"\n")).unwrap();
     let link = dir.join("link.db");
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    // Once with the host's python3 and once with one that has no tomllib
-    // (Python before 3.11), which must refuse the same way.
-    let old = without_tomllib(&dir);
-    for path_var in [None, Some(old.as_os_str())] {
-        let mut env = vec![("YARD_CONFIG", config.to_str().unwrap())];
-        if let Some(path_var) = path_var {
-            env.push(("PATH", path_var.to_str().unwrap()));
-        }
-        for name in [given, link.to_str().unwrap()] {
+    let link = link.to_str().unwrap();
+    // With a newer Python the config's store is refused by path. Without
+    // tomllib the run is refused for want of Python 3.11, and that is checked
+    // every time.
+    if let Some(path_var) = newer_python(&dir) {
+        let path_var = path_var.to_str().unwrap();
+        let env = [
+            ("YARD_CONFIG", config.to_str().unwrap()),
+            ("PATH", path_var),
+        ];
+        for name in [given, link] {
             let (code, text) = check(YARD, &dir, name, &env);
             assert_eq!(code, Some(2), "{text}");
             assert!(text.contains("that is the live store"), "{text}");
         }
+    }
+    let blocked = without_tomllib(&dir);
+    let blocked = blocked.to_str().unwrap();
+    let env = [("YARD_CONFIG", config.to_str().unwrap()), ("PATH", blocked)];
+    for name in [given, link] {
+        let (code, text) = check(YARD, &dir, name, &env);
+        assert_eq!(code, Some(2), "{text}");
+        assert!(text.contains("needs Python 3.11"), "{text}");
     }
 
     let lock = std::fs::File::create(dir.join("copy.db.lock")).unwrap();
@@ -300,4 +335,40 @@ fn the_live_store_is_refused_by_path_by_link_and_by_its_lock() {
     let (code, text) = check(YARD, &dir, given, &[]);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("a running yardd holds"), "{text}");
+}
+
+#[test]
+fn an_unreadable_config_is_refused_with_or_without_tomllib() {
+    let dir = dir("check-direct-config");
+    let path = store(&dir);
+    let given = path.to_str().unwrap();
+    let other = dir.join("elsewhere.db");
+    let other = other.to_str().unwrap();
+    // The first `database` points elsewhere, so a reader that stops at the
+    // first one would go on to check the given copy.
+    let configs = [
+        format!("database = \"{other}\"\nnot valid TOML\n"),
+        format!("database = \"{other}\"\ndatabase = \"{given}\"\n"),
+    ];
+    let blocked = without_tomllib(&dir);
+    let blocked = blocked.to_str().unwrap();
+    for (index, text) in configs.iter().enumerate() {
+        let config = dir.join(format!("bad-{index}.toml"));
+        std::fs::write(&config, text).unwrap();
+        let config = config.to_str().unwrap();
+        if let Some(path_var) = newer_python(&dir) {
+            let path_var = path_var.to_str().unwrap();
+            let env = [("YARD_CONFIG", config), ("PATH", path_var)];
+            let (code, text) = check(YARD, &dir, given, &env);
+            assert_eq!(code, Some(2), "{index}: {text}");
+            assert!(
+                text.contains("cannot read the store's path"),
+                "{index}: {text}"
+            );
+        }
+        let env = [("YARD_CONFIG", config), ("PATH", blocked)];
+        let (code, text) = check(YARD, &dir, given, &env);
+        assert_eq!(code, Some(2), "{index}: {text}");
+        assert!(text.contains("needs Python 3.11"), "{index}: {text}");
+    }
 }

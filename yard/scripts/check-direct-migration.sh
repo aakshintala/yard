@@ -48,7 +48,6 @@ python3 -I - "$1" "$work" "$crate" <<'PY'
 import fcntl
 import json
 import os
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -64,33 +63,19 @@ def stop(why):
     sys.exit(2)
 
 
-def config_store(config):
-    """The `database` key of the TOML file `config`. Raises OSError,
-    ValueError or KeyError when it cannot read that key exactly."""
-    try:
-        import tomllib
-    except ImportError:
-        # Python before 3.11 has no tomllib. Take the one top-level line that
-        # sets `database` as a plain basic string; anything else is refused.
-        with open(config, encoding="utf-8") as file:
-            for line in file:
-                if line.lstrip().startswith("["):
-                    break
-                found = re.fullmatch(r'\s*database\s*=\s*"([^"\\]*)"\s*(#.*)?', line.rstrip("\r\n"))
-                if found:
-                    return found.group(1)
-        raise KeyError("database")
-    with open(config, "rb") as file:
-        return tomllib.load(file)["database"]
-
-
 def live_stores():
     stores = [LIVE]
     config = os.environ.get("YARD_CONFIG")
     if config:
         try:
-            stores.append(config_store(config))
-        except (OSError, ValueError, KeyError) as error:
+            import tomllib
+        except ImportError:
+            # Python before 3.11 has no tomllib: refuse rather than guess the path.
+            stop("$YARD_CONFIG needs Python 3.11 or newer to read the store's path")
+        try:
+            with open(config, "rb") as file:
+                stores.append(tomllib.load(file)["database"])
+        except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
             stop(f"cannot read the store's path from $YARD_CONFIG: {type(error).__name__}")
     return stores
 
