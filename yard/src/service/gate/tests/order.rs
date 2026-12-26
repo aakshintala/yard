@@ -268,6 +268,26 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
 }
 
 #[test]
+fn a_ticket_resuming_in_a_new_job_keeps_its_first_unserved_slot_wait() {
+    let (slots, clock) = timed(1);
+    slots.reserve("holder", None);
+    let older = Need {
+        ticket: Some(TicketId(1)),
+        ..run()
+    };
+    let later = Need {
+        ticket: Some(TicketId(2)),
+        ..check()
+    };
+    assert_eq!(ask(&slots, "old-job.slot.1", &older), Err(HeldBack::Full));
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(ask(&slots, "later-check", &later), Err(HeldBack::Full));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("holder");
+    assert_eq!(ask(&slots, "new-job.slot.1", &older), Ok(1));
+}
+
+#[test]
 fn a_jobs_place_ends_five_minutes_after_its_last_ask() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);
