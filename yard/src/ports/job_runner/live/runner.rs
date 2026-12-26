@@ -181,6 +181,11 @@ impl LiveJobRunner {
         &self.config.state
     }
 
+    /// The config file this runner's own process was started with.
+    pub(crate) fn config_file(&self) -> Option<&Path> {
+        self.config.credential_config.as_deref()
+    }
+
     /// The `PATH` model jobs and the check run with.
     pub fn path(&self) -> &std::ffi::OsStr {
         &self.config.path

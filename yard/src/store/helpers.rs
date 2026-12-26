@@ -430,14 +430,16 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The running helper jobs started without `--slot`, kept ones too,
-    /// oldest first, each with the role it is of: its activation's, or its
-    /// caller. These run in the role's account (roles.md section 7).
+    /// The running helper jobs started without `--slot` or `--edit`, kept
+    /// ones too, oldest first, each with the role it is of: its
+    /// activation's, or its caller. These run in the role's account
+    /// (roles.md section 7).
     pub fn running_plain_helpers(&self) -> Result<Vec<(JobId, String)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT j.id, COALESCE(a.role, j.caller, '') FROM jobs j
              LEFT JOIN activations a ON a.id = j.parent
              WHERE j.kind = ?1 AND j.state IS NULL AND j.slot_repo IS NULL
+               AND j.edit IS NULL
              ORDER BY j.id",
         )?;
         let rows = statement.query_map([text(&JobKind::Helper)?], |row| {
@@ -448,12 +450,13 @@ impl Store {
 
     /// The role whose activation or helper the job keyed `key` is, or the
     /// caller of a helper run outside any activation; `None` for a key that
-    /// is neither's.
+    /// is neither's, and for an edit job, which runs in `yardd`'s own runner
+    /// whatever its caller's account (harness.md, Edit mode).
     pub fn role_of_job(&self, key: &str) -> Result<Option<String>, StoreError> {
         let helper: Option<Option<String>> = self
             .conn
             .query_row(
-                "SELECT COALESCE(a.role, j.caller) FROM jobs j
+                "SELECT CASE WHEN j.edit IS NULL THEN COALESCE(a.role, j.caller) END FROM jobs j
                  LEFT JOIN activations a ON a.id = j.parent
                  WHERE j.key = ?1 AND j.kind = ?2",
                 params![key, text(&JobKind::Helper)?],
@@ -622,5 +625,26 @@ mod tests {
         for key in ["t-0-activation-1-99", "t-5-build-1-0", "none"] {
             assert_eq!(of(key), None, "{key}");
         }
+    }
+
+    /// An edit job runs in `yardd`'s own runner, so no role is named for its
+    /// key and it holds no account (harness.md, Edit mode).
+    #[test]
+    fn an_edit_job_of_a_role_is_not_that_roles_to_run() {
+        let store = store().0;
+        let edit = store.new_caller_helper("chief", "model-a").unwrap();
+        store
+            .set_job_edit(
+                edit.id,
+                &crate::store::EditJob {
+                    repo: "example/widgets".to_string(),
+                    base: "main".to_string(),
+                    gate: None,
+                    worktree: "/tmp/edit".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(store.running_plain_helpers().unwrap(), []);
+        assert_eq!(store.role_of_job(&edit.key).unwrap(), None);
     }
 }

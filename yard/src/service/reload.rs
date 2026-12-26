@@ -75,6 +75,8 @@ pub(super) fn reload_held(
             fixed.join(", ")
         ));
     }
+    // No session or plain helper starts between this look and the replace.
+    let _accounts = shared.change_accounts();
     accounts_free(&old, &new, store).map_err(|why| format!("{} {why}", path.display()))?;
     let keys = checked(&new, store)?;
     // The stored `yard set` values are checked against the new file as a
@@ -417,6 +419,67 @@ pub(crate) mod tests {
             live.get().role("surveyor").account.as_deref(),
             Some("yard-surveyor")
         );
+    }
+
+    /// A reload waits for a start admitted before it, and then sees the work
+    /// that start recorded; a start read from the replaced config is not
+    /// admitted (roles.md section 7).
+    #[test]
+    fn a_reload_during_a_pending_start_waits_for_it_and_then_refuses() {
+        let dir = TempDir::new("reload", "pending-start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&live.get(), clock).unwrap();
+        let old = live.get();
+        let pending = server.shared.admit_accounts(&old, &live).unwrap();
+        write(&dir, |text| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        });
+        std::thread::scope(|scope| {
+            let reloading = scope.spawn(|| reload(&server));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!reloading.is_finished(), "the reload did not wait");
+            crate::store::testing::as_running_activation(store, "surveyor");
+            drop(pending);
+            match reloading.join().unwrap() {
+                Response::Error(error) => {
+                    assert!(error.to_string().contains("of surveyor"), "{error}")
+                }
+                Response::Ok(output) => panic!("{}", output.text),
+            }
+        });
+        assert_eq!(live.get().role("surveyor").account, None);
+    }
+
+    /// The other order: a start holding the config from before an account
+    /// change is turned away.
+    #[test]
+    fn a_start_read_before_an_account_change_is_not_admitted() {
+        let dir = TempDir::new("reload", "stale-start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let old = live.get();
+        write(&dir, |text| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        });
+        assert!(server.shared.admit_accounts(&old, &live).is_some());
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(server.shared.admit_accounts(&old, &live).is_none());
+        assert!(server.shared.admit_accounts(&live.get(), &live).is_some());
     }
 
     /// Order O10: `red_main_holds_merges` changes on a reload, no restart.

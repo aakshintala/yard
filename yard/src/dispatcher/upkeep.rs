@@ -66,6 +66,12 @@ impl Dispatcher {
         if !(activating || callers()) {
             return;
         }
+        // A reload may have moved a role since this tick took its config: the
+        // jobs would go to one account and their tokens to another.
+        let Some(_accounts) = self.shared.admit_accounts(&self.config, &self.live) else {
+            self.shared.wake.raise();
+            return;
+        };
         let result = self
             .lanes
             .activation_jobs()

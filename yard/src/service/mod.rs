@@ -37,13 +37,13 @@ pub mod workers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::conductor::{ConductorError, MainSince, Report};
-use crate::config::Config;
+use crate::config::{Config, Live};
 use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
 use crate::ports::git::Git;
@@ -85,6 +85,11 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
+    /// Which account each role runs in, held still: read from choosing the
+    /// config a session or plain helper starts under until its job is
+    /// recorded running, written by a reload from its look for running work
+    /// until the new config is in force.
+    accounts: RwLock<()>,
     /// The fence between each ticket's job starts and the owner's Stop.
     pub starts: Starts,
     /// One `BuildSlots` per host, made on first use with the cap
@@ -421,10 +426,38 @@ impl State {
 }
 
 impl Shared {
+    /// Holds every role's account still for a start: take it before reading
+    /// the config the start goes by.
+    pub(crate) fn hold_accounts(&self) -> RwLockReadGuard<'_, ()> {
+        self.accounts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// [`Shared::hold_accounts`] for a start that already holds `config`:
+    /// `None` when a reload has since changed a role's account or runner.
+    pub(crate) fn admit_accounts(
+        &self,
+        config: &Config,
+        live: &Live,
+    ) -> Option<RwLockReadGuard<'_, ()>> {
+        use crate::ports::job_runner::role::accounts;
+        let held = self.hold_accounts();
+        (accounts(config) == accounts(&live.get())).then_some(held)
+    }
+
+    /// The reload's side of [`Shared::hold_accounts`].
+    pub(crate) fn change_accounts(&self) -> RwLockWriteGuard<'_, ()> {
+        self.accounts
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn new(build_cap: u32) -> Shared {
         Shared {
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
+            accounts: RwLock::new(()),
             starts: Starts::default(),
             slots: Mutex::new(HashMap::new()),
             holds: Mutex::new(None),

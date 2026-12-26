@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::role::{Serving, own_uid, role_config};
 use super::*;
-use crate::ports::job_runner::live::Harnesses;
+use crate::ports::job_runner::live::{Harnesses, LiveConfig};
 use crate::ports::job_runner::role::{RoleAccount, RoleRouter};
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobRunner, JobSpec, JobState};
 
@@ -34,12 +34,14 @@ impl Hosts {
             fs::create_dir_all(dir.join(made)).unwrap();
         }
         let starts = dir.join("starts");
+        let config = dir.join("seen-config");
         let program = dir.join("harness.sh");
         // Replays each message, and ends well on one that holds `finish`.
         fs::write(
             &program,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$PWD $YARD_URL $*\" >> {starts:?}\nIFS= read -r prompt\n\
+                "#!/bin/sh\nprintf '%s\\n' \"$PWD $YARD_URL $*\" >> {starts:?}\n\
+                 printf '%s\\n' \"$YARD_CONFIG\" > {config:?}\nIFS= read -r prompt\n\
                  printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}'\n\
                  while IFS= read -r m; do\n\
                  printf '%s\\n' \"$m\" | sed 's/^{{/{{\"isReplay\":true,/'\n\
@@ -57,6 +59,11 @@ impl Hosts {
 
     /// `yardd`'s runner of activations, as one start of `yardd` builds it.
     fn router(&self) -> RoleRouter {
+        self.router_with(|_| {})
+    }
+
+    /// As `router`, with `yardd`'s own runner changed by `change`.
+    fn router_with(&self, change: impl FnOnce(&mut LiveConfig)) -> RoleRouter {
         let mut home = worker_config(&self.dir.join("yardd"), "127.0.0.1:1", RIGHT).live();
         let harness = crate::config::Harness {
             program: self.dir.join("harness.sh").display().to_string(),
@@ -71,6 +78,7 @@ impl Hosts {
             ..Harnesses::default()
         };
         home.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into();
+        change(&mut home);
         let account = RoleAccount {
             account: crate::accounts::user_name(own_uid()).unwrap(),
             socket: self.role.runner.clone(),
@@ -317,6 +325,90 @@ fn a_session_from_before_the_switch_is_resumed_by_its_saved_id() {
     let started = hosts.started();
     assert!(started.contains("--resume saved-id"), "{started}");
     assert!(hosts.at_role(SESSION).join("order.json").exists());
+    jobs.stop(SESSION).unwrap();
+    jobs.wait(&job).unwrap();
+    serving.stop();
+}
+
+/// A harness whose sessions get no environment builds its job commands from
+/// the job's: they name the config that holds the role socket's path.
+#[test]
+fn a_job_in_a_roles_runner_is_told_the_config_that_names_its_socket() {
+    let hosts = Hosts::new("role-config");
+    let serving = Serving::start(&hosts.role);
+    let config = hosts.dir.join("yard.toml");
+    let jobs = hosts.router_with(|home| home.credential_config = Some(config.clone()));
+    let job = jobs
+        .start(HELPER, &spec(JobKind::Helper, PathBuf::new()))
+        .unwrap();
+    let seen = hosts.dir.join("seen-config");
+    wait_until("the harness", || {
+        fs::read_to_string(&seen).is_ok_and(|text| text.ends_with('\n'))
+    });
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap().trim_end(),
+        config.display().to_string()
+    );
+    jobs.stop(HELPER).unwrap();
+    jobs.wait(&job).unwrap();
+    serving.stop();
+}
+
+/// An edit job's worktree is `yardd`'s, so it runs there though its caller
+/// has an account (harness.md, Edit mode).
+#[test]
+fn an_edit_job_of_a_caller_with_an_account_runs_in_yardds_own_runner() {
+    let hosts = Hosts::new("role-edit");
+    let serving = Serving::start(&hosts.role);
+    let mut jobs = hosts.router();
+    let store = crate::store::testing::store().0;
+    let edit = store.new_caller_helper("surveyor", "model-a").unwrap();
+    let worktree = hosts.dir.join("yardd/edit-worktree");
+    fs::create_dir_all(&worktree).unwrap();
+    store
+        .set_job_edit(
+            edit.id,
+            &crate::store::EditJob {
+                repo: "example/widgets".to_string(),
+                base: "main".to_string(),
+                gate: None,
+                worktree: worktree.display().to_string(),
+            },
+        )
+        .unwrap();
+    let store = std::sync::Mutex::new(store);
+    jobs.role_of = Box::new(move |key| Ok(store.lock().unwrap().role_of_job(key).unwrap()));
+    let mut order = spec(JobKind::Helper, worktree.clone());
+    order.edit = true;
+    let job = jobs.start(&edit.key, &order).unwrap();
+    assert!(hosts.at_home(&edit.key).join("order.json").exists());
+    assert!(!hosts.at_role(&edit.key).join("order.json").exists());
+    jobs.stop(&edit.key).unwrap();
+    jobs.wait(&job).unwrap();
+    serving.stop();
+}
+
+/// A harness whose sessions get no environment has no conversation the other
+/// account could hold: the resume fails at launch, leaving the key free for
+/// the fresh start that follows (roles.md section 7).
+#[test]
+fn a_refused_resume_across_accounts_leaves_the_key_for_a_fresh_start() {
+    let hosts = Hosts::new("role-resume-bare");
+    let from = "t-0-activation-900-9";
+    let before = hosts.at_home(from);
+    fs::create_dir_all(&before).unwrap();
+    fs::write(before.join("order.json"), "{}").unwrap();
+    fs::write(before.join("session"), "saved-id\n").unwrap();
+    let serving = Serving::start(&hosts.role);
+    let jobs =
+        hosts.router_with(|home| home.harness.table.get_mut("claude").unwrap().carries_env = false);
+    let session = spec(JobKind::Activation, hosts.charter());
+    jobs.resume(SESSION, &JobHandle(from.to_string()), &session, "Go on.")
+        .unwrap_err();
+    assert_eq!(jobs.find(SESSION).unwrap(), None);
+    let job = jobs.start(SESSION, &session).unwrap();
+    let order = fs::read_to_string(hosts.at_role(SESSION).join("order.json")).unwrap();
+    assert!(order.contains("\"resume\":null"), "{order}");
     jobs.stop(SESSION).unwrap();
     jobs.wait(&job).unwrap();
     serving.stop();

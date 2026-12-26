@@ -227,6 +227,16 @@ impl RoleJobRunner<'_> {
             mark.policy = policy_files(&spec.worktree, key, &mut order)?;
             order.worktree = PathBuf::new();
         }
+        // The job reaches `yardd` by the socket this config names, whether or
+        // not the role's runner was started with one.
+        if let Some(config) = self.policy.config_file() {
+            let config = std::path::absolute(config)
+                .map_err(|error| failed(format!("{}: {error}", config.display())))?;
+            order.env.retain(|(name, _)| name != "YARD_CONFIG");
+            order
+                .env
+                .push(("YARD_CONFIG".to_string(), config.display().to_string()));
+        }
         let path = self.mark_path(key);
         let text = serde_json::to_string(&mark).map_err(|error| failed(error.to_string()))?;
         fs::create_dir_all(path.parent().unwrap_or(&path))
