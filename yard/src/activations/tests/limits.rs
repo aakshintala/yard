@@ -4,6 +4,19 @@
 use super::*;
 
 #[test]
+fn owner_reply_to_ordinary_thread_starts_at_daily_cap() {
+    let h = harness("max_tokens_per_day = 100");
+    h.jobs.use_tokens(Some(100));
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    h.post("owner", ROLE, PostKind::Post, Some(root));
+    assert_eq!(h.tick().len(), 1, "owner reply should start despite the cap");
+}
+
+#[test]
 fn the_cap_holds_at_the_sum_counting_no_usage_as_zero() {
     let h = harness("max_tokens_per_day = 100");
     h.jobs.use_tokens(None);
