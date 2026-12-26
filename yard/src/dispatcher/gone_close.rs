@@ -66,10 +66,11 @@ impl Dispatcher {
         let recorded = self.store.stopped_job_ids(id)?;
         let mut stopping = Vec::new();
         for job in self.store.unfinished_jobs(id)? {
-            let Some((_, _, host)) = self.store.job_placed(job.id)? else {
+            let review = self.store.job_to_review_worker(job.id)?;
+            let Some(host) = self.store.job_host(&job.key)? else {
                 continue;
             };
-            if !self.config.hosts.contains_key(&host) {
+            if !review && !self.config.hosts.contains_key(&host) {
                 // Nothing can reach the host, so nothing can stop the job:
                 // it ends lost, or the ticket could never close.
                 let log = format!("lost: host {host} is not in [hosts]; the ticket closed");
