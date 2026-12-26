@@ -57,6 +57,44 @@ pub const QUERY_TABLES: &[&str] = &[
     "jobs",
 ];
 
+/// Query-only aliases: (table, accepted name, source expression).
+const QUERY_ALIASES: &[(&str, &str, &str)] = &[
+    ("posts", "text", "body"),
+    ("posts", "ticket_id", "ticket"),
+    ("posts", "created_at", "at"),
+    ("posts", "author", "sender"),
+    ("posts", "from_role", "sender"),
+    ("posts", "recipient", "addressee"),
+    ("posts", "topic_id", "topic"),
+    ("events", "id", "seq"),
+    ("events", "ticket", "ticket_id"),
+    ("events", "kind", "name"),
+    ("events", "type", "name"),
+    ("events", "data", "payload"),
+    ("events", "ts", "at"),
+    ("events", "created_at", "at"),
+    (
+        "jobs",
+        "ticket",
+        "CASE WHEN key GLOB 't-[0-9]*-*' AND substr(key, 3, instr(substr(key, 3), '-') - 1) NOT GLOB '*[^0-9]*' THEN CAST(substr(key, 3, instr(substr(key, 3), '-') - 1) AS INTEGER) END",
+    ),
+    (
+        "jobs",
+        "ticket_id",
+        "CASE WHEN key GLOB 't-[0-9]*-*' AND substr(key, 3, instr(substr(key, 3), '-') - 1) NOT GLOB '*[^0-9]*' THEN CAST(substr(key, 3, instr(substr(key, 3), '-') - 1) AS INTEGER) END",
+    ),
+    ("jobs", "status", "state"),
+    ("jobs", "finished_at", "ended_at"),
+    ("tickets", "status", "state"),
+    ("tickets", "issue", "github_issue"),
+    ("decisions", "ticket", "ticket_id"),
+    ("decisions", "body", "text"),
+    ("findings", "text", "body"),
+    ("findings", "status", "state"),
+    ("reviews", "ticket", "ticket_id"),
+    ("journal_own", "ticket_id", "ticket"),
+];
+
 /// Columns of a listed table that `yard query` reads as NULL: the review
 /// worker's launch nonce, which proves a review's answer came from its
 /// order (`docs/design/identities.md`), is not for a reader to copy.
@@ -287,7 +325,9 @@ fn refused(
             let db = context.database_name;
             // The views of the guarded tables, which the connection defined.
             let view = GUARDED.iter().any(|(_, view)| table == *view) || hidden.contains(&table);
-            if view && db.is_none_or(|db| db == "temp") {
+            if (view && db.is_none_or(|db| db == "temp"))
+                || (db == Some("temp") && QUERY_ALIASES.iter().any(|(name, _, _)| *name == table))
+            {
                 return None;
             }
             if let Some(db) = db.filter(|db| *db != "main") {
@@ -548,6 +588,20 @@ fn schema_on(conn: &Connection, reader: Option<&str>) -> Result<Vec<QueryTable>,
             (Some((_, view)), Some(_)) => view,
             _ => table,
         };
+        let mut columns = columns;
+        for (_, alias, source) in QUERY_ALIASES.iter().filter(|(table, _, _)| *table == *name) {
+            let description = if source.starts_with("CASE ") {
+                "key"
+            } else {
+                source
+            };
+            if let Some(at) = columns
+                .iter()
+                .position(|c| c == description || c.starts_with(&format!("{description} (")))
+            {
+                columns[at].push_str(&format!(" ({alias})"));
+            }
+        }
         tables.push(QueryTable {
             name: name.to_string(),
             columns,
@@ -563,8 +617,19 @@ fn run_query(
     sql: &str,
     time: Duration,
 ) -> Result<QueryRows, StoreError> {
+    run_query_try(path, reader, sql, time, Instant::now(), None)
+}
+
+fn run_query_try(
+    path: &str,
+    reader: Option<String>,
+    sql: &str,
+    time: Duration,
+    started: Instant,
+    first_error: Option<StoreError>,
+) -> Result<QueryRows, StoreError> {
+    let aliases = first_error.is_some();
     {
-        let started = Instant::now();
         let expired = move || started.elapsed() > time;
         let mut conn = Connection::open_with_flags(
             path,
@@ -614,8 +679,38 @@ fn run_query(
              CREATE TEMP VIEW {events} AS SELECT e.* FROM main.session_events e
                  WHERE e.run IN (SELECT id FROM {runs});
              CREATE TEMP VIEW {SESSION_EVENTS_VIEW} AS SELECT * FROM {events};
-             PRAGMA query_only = 1;"
+             "
         ))?;
+        if aliases {
+            for table in [
+                "posts",
+                "events",
+                "jobs",
+                "tickets",
+                "decisions",
+                "findings",
+                "reviews",
+                "journal_own",
+            ] {
+                let source = match table {
+                    "decisions" if reader.is_some() => decisions.to_string(),
+                    "journal_own" => journal.to_string(),
+                    _ => format!("main.{table}"),
+                };
+                if table == "journal_own" || (table == "decisions" && reader.is_some()) {
+                    conn.execute_batch(&format!("DROP VIEW temp.{table}"))?;
+                }
+                let extra = QUERY_ALIASES
+                    .iter()
+                    .filter(|(name, _, _)| *name == table)
+                    .map(|(_, alias, expression)| format!(", {expression} AS \"{alias}\""))
+                    .collect::<String>();
+                conn.execute_batch(&format!(
+                    "CREATE TEMP VIEW {table} AS SELECT *{extra} FROM {source}"
+                ))?;
+            }
+        }
+        conn.execute_batch("PRAGMA query_only = 1;")?;
         let stored: HashSet<String> = conn
             .prepare(
                 "SELECT lower(name) FROM main.sqlite_schema
@@ -674,7 +769,33 @@ fn run_query(
                 }),
             }
         };
-        let mut statement = conn.prepare(sql).map_err(refusal)?;
+        let mut statement = match conn.prepare(sql) {
+            Ok(statement) => statement,
+            Err(error) => {
+                let missing = matches!(&error, rusqlite::Error::SqlInputError { msg, .. } if msg.starts_with("no such column: "))
+                    || matches!(&error, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.starts_with("no such column: "));
+                if let Some(first) = first_error {
+                    return Err(first);
+                }
+                let first = refusal(error);
+                if missing
+                    && matches!(&first, StoreError::Lookup(msg) if msg.starts_with("the query failed: no such column:"))
+                {
+                    return run_query_try(path, reader.clone(), sql, time, started, Some(first));
+                }
+                return Err(first);
+            }
+        };
+        if aliases {
+            let literal = regex::Regex::new(r"'t-([0-9]+)'")
+                .map_err(|error| StoreError::Lookup(format!("ticket ID pattern: {error}")))?;
+            if let Some(found) = literal.captures(sql) {
+                return Err(StoreError::Lookup(format!(
+                    "ticket ids are integers; write {} instead of {}",
+                    &found[1], &found[0]
+                )));
+            }
+        }
         if statement.is_explain() != 0 || !statement.readonly() || !starts_a_select(sql) {
             return Err(StoreError::Lookup(
                 "refused: yard query runs one SELECT and nothing else".to_string(),
@@ -756,6 +877,122 @@ mod tests {
             Err(StoreError::Lookup(why)) => why,
             other => panic!("{sql}: expected a refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn query_aliases_preserve_existing_reads_and_refusals() {
+        let (store, _files) = on_disk("aliases");
+        let t = ticket(&store, "a", &[]);
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("flywheel".into()),
+                kind: PostKind::Post,
+                ticket: Some(t.id),
+                reply_to: None,
+                body: "hello".into(),
+            })
+            .unwrap();
+        let store = two_journals(store, "flywheel");
+        let mut store = store;
+        for caller in ["flywheel", "owner"] {
+            store = store.with_caller(caller);
+            for (table, alias, source) in QUERY_ALIASES {
+                let schema = store.query_schema().unwrap();
+                if let Some(table_schema) = schema.iter().find(|t| t.name == *table) {
+                    let line = table_schema.line();
+                    assert!(line.contains(&format!("({alias})")), "{line}");
+                } else {
+                    assert_eq!((caller, *table), ("owner", "journal_own"));
+                }
+                let sql = format!("SELECT {alias} FROM {table} LIMIT 1");
+                let rows = store.query(&sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+                if !source.starts_with("CASE ") {
+                    let real = store
+                        .query(&format!("SELECT {source} FROM {table} LIMIT 1"))
+                        .unwrap();
+                    assert_eq!(rows.rows, real.rows, "{sql}");
+                }
+            }
+            for (table, names) in [
+                ("tickets", "step pr host reason closed_at"),
+                ("jobs", "step outcome at created_at"),
+                ("activations", "at kind reason"),
+                ("commitments", "at kind"),
+                ("posts", "state resolved_at"),
+                ("decisions", "state"),
+                ("lessons", "scope"),
+                ("findings", "ticket"),
+            ] {
+                for name in names.split_whitespace() {
+                    let sql = format!("SELECT {name} FROM {table}");
+                    let why = refusal(&store, &sql);
+                    assert!(
+                        why.contains("no such column:") && why.contains(&format!("{table}:")),
+                        "{sql}: {why}"
+                    );
+                }
+            }
+            assert!(
+                store
+                    .query("SELECT id FROM tickets JOIN events ON tickets.id = events.ticket_id")
+                    .is_ok()
+            );
+            let star = store.query("SELECT * FROM posts").unwrap();
+            assert!(!star.columns.iter().any(|c| c == "text"));
+            assert!(
+                refusal(&store, "SELECT text FROM posts WHERE ticket_id = 't-1815'")
+                    .contains("write 1815")
+            );
+            assert!(
+                store
+                    .query("SELECT text FROM posts WHERE body LIKE 't-1815-%'")
+                    .is_ok()
+            );
+            assert!(refusal(&store, "SELECT text FROM posts, tokens").contains("no such column"));
+        }
+    }
+
+    #[test]
+    fn alias_retry_preserves_runtime_errors_and_checks_ids_before_running() {
+        let (store, _files) = on_disk("alias-retry-errors");
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("flywheel".into()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "hello".into(),
+            })
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO jobs (kind, key, started_at, caller) VALUES ('build', 'other-key', 0, 'flywheel')",
+                [],
+            )
+            .unwrap();
+        let store = store.with_caller("flywheel");
+        let recursive = store.query("WITH RECURSIVE journal_own(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM journal_own WHERE n < 3) SELECT count(*) FROM journal_own").unwrap();
+        assert_eq!(recursive.rows, [[serde_json::json!(3)]]);
+        let error = refusal(&store, "SELECT json_extract(text, '$') FROM posts");
+        assert!(
+            error.contains("malformed JSON") && !error.contains("no such column"),
+            "{error}"
+        );
+        let error = refusal(
+            &store,
+            "SELECT json_extract(text, '$') FROM posts WHERE ticket_id = 't-1815' OR 1",
+        );
+        assert!(error.contains("write 1815"), "{error}");
+        let rows = store
+            .query("SELECT ticket, ticket_id FROM jobs WHERE key = 'other-key'")
+            .unwrap();
+        assert_eq!(
+            rows.rows,
+            [[serde_json::Value::Null, serde_json::Value::Null]]
+        );
     }
 
     #[test]
@@ -903,7 +1140,7 @@ mod tests {
     #[test]
     fn an_unknown_column_error_lists_the_tables_columns() {
         let (store, _files) = on_disk("unknown-column");
-        let why = refusal(&store, "SELECT text FROM posts");
+        let why = refusal(&store, "SELECT nonsense FROM posts");
         assert!(
             why.lines()
                 .any(|line| line.starts_with("posts: ") && line.contains("body")),
@@ -1131,6 +1368,14 @@ mod tests {
             assert_eq!(found, [[serde_json::json!(i64::from(whole))]], "{caller}");
         }
         let store = store.with_caller("flywheel");
+        let aliased = store
+            .query("SELECT body FROM decisions WHERE ticket IS NOT NULL")
+            .unwrap();
+        assert!(!format!("{:?}", aliased.rows).contains("zebra"));
+        let journal = store
+            .query("SELECT ticket_id, text FROM journal_own")
+            .unwrap();
+        assert!(!format!("{:?}", journal.rows).contains("surveyor secret plan"));
         let rows = store
             .query("SELECT id, ticket_id, recorded_by, text, asked, at FROM decisions ORDER BY id")
             .unwrap()
@@ -1369,6 +1614,19 @@ mod tests {
             .conn
             .execute("UPDATE jobs SET review_nonce = 'secret'", [])
             .unwrap();
+        let alias_rows = store
+            .query("select ticket, ticket_id, review_nonce from jobs")
+            .unwrap();
+        for row in alias_rows.rows {
+            assert_eq!(
+                row,
+                [
+                    serde_json::json!(id.0),
+                    serde_json::json!(id.0),
+                    serde_json::Value::Null
+                ]
+            );
+        }
         let rows = store
             .query("select count(*), max(review_nonce) from jobs")
             .unwrap();
