@@ -662,27 +662,6 @@ fn the_runners_clock_leaves_out_a_slot_wait() {
     );
 }
 
-/// The supervisor's clock does too, for a wait recorded after the launch.
-#[test]
-fn the_supervisors_clock_leaves_out_a_slot_wait() {
-    let setup = Setup::new("wait-supervisor");
-    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
-    fs::write(setup.bin("claude.hold"), "").unwrap();
-    let mut config = setup.harnessed(&[]);
-    config.job_timeout = Some(Duration::from_secs(4));
-    let runner = LiveJobRunner::new(config);
-    let key = "t-3-build-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    record_wait(&setup.job_dir(key), 100);
-    // Past the plain limit, within the limit and the wait.
-    std::thread::sleep(Duration::from_secs(5));
-    fs::remove_file(setup.bin("claude.hold")).unwrap();
-    assert_eq!(
-        runner.wait_for(&job, wait::bound()).unwrap(),
-        Some(JobState::Succeeded)
-    );
-}
-
 /// A job past its limit and all the extra time a wait can give it is
 /// stopped, and says how long it waited, on the supervisor's clock.
 #[test]

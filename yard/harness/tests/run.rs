@@ -133,6 +133,22 @@ fn a_run_with_no_status_line_gets_no_instruction_and_its_line_is_ignored() {
     assert_eq!(done.status, "BLOCKED");
 }
 
+/// The deadline is read again as the run goes: one whose plain time has
+/// passed, with extra time still to come, does not stop it.
+#[test]
+fn a_run_reads_its_deadlines_extra_time() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    let mut s = spec(&dir);
+    s.deadline = Some(harness::Deadline::extended(
+        std::time::Instant::now(),
+        || Duration::from_secs(3600),
+    ));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+}
+
 /// A run that reported no usage has no cost: its zero counts are not priced
 /// into an estimate of $0, though its model has a price.
 #[test]

@@ -407,7 +407,7 @@ impl Deadline {
     }
 
     /// The instant the job is stopped at, as it stands at `now`.
-    pub(crate) fn instant(&self, now: Instant) -> Instant {
+    pub fn instant(&self, now: Instant) -> Instant {
         match &self.extra {
             Some(extra) if now >= self.at => self.at + extra(),
             _ => self.at,

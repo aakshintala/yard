@@ -285,7 +285,18 @@ fn run_with(
         .arg(config.map_or_else(PathBuf::new, Path::to_path_buf))
         .arg(taken.to_string())
         .args(command)
-        .stdin(Stdio::inherit());
+        .stdin(Stdio::inherit())
+        .env_remove(slot_waits::HANDED);
+    // The guard takes the wait over open: it has no gap while it starts.
+    let handed = waiting
+        .as_ref()
+        .is_some_and(|wait| match wait.hand_over(&mut guard) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("yard: could not hand the slot wait to the guard: {error}");
+                false
+            }
+        });
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
@@ -313,8 +324,10 @@ fn run_with(
             )));
         }
     };
-    // The guard records the rest of the wait itself.
-    drop(waiting);
+    match waiting {
+        Some(wait) if handed => wait.handed(),
+        ended => drop(ended),
+    }
     // Held open until this process ends: the guard reads its end of file as
     // the caller gone.
     let _caller = caller;
@@ -1137,7 +1150,12 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         return 2;
     };
     // The claim and the slot's directory are still the job's wait.
-    let waiting = std::cell::RefCell::new(Wait::start(slot_waits_dir().as_deref()));
+    let handed = std::env::var(slot_waits::HANDED).ok();
+    let waiting = std::cell::RefCell::new(match handed.and_then(|fd| fd.parse().ok()) {
+        // SAFETY: `run` named the descriptor it passed for this alone.
+        Some(fd) => unsafe { Wait::adopt(fd) },
+        None => Wait::start(slot_waits_dir().as_deref()),
+    });
     let key = key.to_string_lossy().into_owned();
     let pid = vec!["--pid".to_string(), std::process::id().to_string()];
     let (gone, caller_gone) = mpsc::channel();
@@ -1438,6 +1456,7 @@ fn run_guarded(
     for name in SLOT_RUN_DROPPED_ENV {
         command.env_remove(name);
     }
+    command.env_remove(slot_waits::HANDED);
     match guard_with(
         command,
         timeout,

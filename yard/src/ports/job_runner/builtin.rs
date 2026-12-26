@@ -211,13 +211,7 @@ pub fn run(
         resume,
         idle: Duration::from_secs(picked.idle_secs),
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
-        // A wait for a build slot is not the job's time (D-2137-1).
-        deadline: job_timeout.map(|limit| {
-            let waits = dir.join(slot_waits::DIR);
-            harness::Deadline::extended(Instant::now() + limit, move || {
-                slot_waits::allowed(limit, slot_waits::total(&waits)) - limit
-            })
-        }),
+        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
         grace: GRACE,
         owner_messages: order.owner_messages.clone(),
         keep_days: order.session_keep_days,
@@ -1202,9 +1196,35 @@ pub fn session(dir: &Path) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
+/// When the job in `dir` that started at `start` is stopped: a wait for a
+/// build slot is not the job's time (D-2137-1).
+fn job_deadline(start: Instant, limit: Duration, dir: &Path) -> harness::Deadline {
+    let waits = dir.join(slot_waits::DIR);
+    harness::Deadline::extended(start + limit, move || {
+        slot_waits::allowed(limit, slot_waits::total(&waits)) - limit
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The supervisor's clock, read with no job and no time passing: a wait
+    /// recorded after the launch moves it, by at most the limit.
+    #[test]
+    fn the_supervisors_deadline_leaves_out_slot_waits_up_to_the_limit() {
+        let dir = crate::testing::TempDir::new("builtin", "deadline");
+        let (start, limit) = (Instant::now(), Duration::from_secs(3600));
+        let deadline = job_deadline(start, limit, &dir);
+        let plain = start + limit;
+        assert_eq!(deadline.instant(plain), plain);
+        let waits = dir.join(slot_waits::DIR);
+        std::fs::create_dir(&waits).unwrap();
+        std::fs::write(waits.join("one"), "1000\n601000\n").unwrap();
+        assert_eq!(deadline.instant(plain), plain + Duration::from_secs(600));
+        std::fs::write(waits.join("two"), "1000000\n9000000\n").unwrap();
+        assert_eq!(deadline.instant(plain), plain + limit);
+    }
 
     /// Three users: the supervisor's own, the one a role runner named and
     /// another role's. `ctl` and the send socket both ask this.

@@ -10,8 +10,10 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -22,6 +24,10 @@ pub const DIR: &str = "slot-waits";
 
 /// The environment name that gives a job's `yard slot run` that directory.
 pub const ENV: &str = "YARD_SLOT_WAITS";
+
+/// The environment name that tells a `yard slot-guard` the descriptor of the
+/// wait [`Wait::hand_over`] gave it.
+pub const HANDED: &str = "YARD_SLOT_WAIT_FD";
 
 /// How often an open wait's modification time is moved on.
 const BEAT: Duration = Duration::from_secs(1);
@@ -36,6 +42,8 @@ pub fn allowed(limit: Duration, waited: Duration) -> Duration {
 pub struct Wait {
     beat: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
     file: File,
+    /// Another process holds the wait now: it is not this one's to end.
+    handed: bool,
 }
 
 impl Wait {
@@ -74,6 +82,11 @@ impl Wait {
             return Err(io::Error::last_os_error());
         }
         file.write_all(format!("{start}\n").as_bytes())?;
+        Wait::beating(file)
+    }
+
+    /// The open wait recorded in `file`, its modification time moved on.
+    fn beating(file: File) -> io::Result<Wait> {
         let beating = file.try_clone()?;
         let (stop, stopped) = mpsc::channel();
         let thread = std::thread::spawn(move || {
@@ -84,15 +97,69 @@ impl Wait {
         Ok(Wait {
             beat: Some((stop, thread)),
             file,
+            handed: false,
         })
+    }
+
+    /// Give the process `command` starts this wait, still open: it holds the
+    /// record's lock from its start, so the wait has no gap while it gets
+    /// going. It takes it up with [`Wait::adopt`]; once it has started, call
+    /// [`Wait::handed`].
+    pub fn hand_over(&self, command: &mut Command) -> io::Result<()> {
+        // Above the standard streams and the guard's liveness pipe.
+        // SAFETY: fcntl duplicates a descriptor this file holds open.
+        let fd = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor is new and owned by nothing else.
+        let kept = unsafe { OwnedFd::from_raw_fd(fd) };
+        command.env(HANDED, fd.to_string());
+        // SAFETY: fcntl takes plain integers and is async-signal-safe.
+        unsafe {
+            command.pre_exec(
+                move || match libc::fcntl(kept.as_raw_fd(), libc::F_SETFD, 0) {
+                    -1 => Err(io::Error::last_os_error()),
+                    _ => Ok(()),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Leave the wait to the process it was handed to: no end is written.
+    pub fn handed(mut self) {
+        self.handed = true;
+    }
+
+    /// Take up the wait handed to this process as `fd`, kept from the
+    /// processes it starts.
+    ///
+    /// # Safety
+    /// `fd` is the descriptor [`Wait::hand_over`] named, owned by nothing
+    /// else in this process.
+    pub unsafe fn adopt(fd: RawFd) -> Option<Wait> {
+        // SAFETY: fcntl takes plain integers; it fails on a closed one.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return None;
+        }
+        // SAFETY: the caller's promise.
+        Wait::beating(unsafe { File::from_raw_fd(fd) }).ok()
+    }
+
+    fn stop_beating(&mut self) {
+        if let Some((stop, thread)) = self.beat.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
     }
 }
 
 impl Drop for Wait {
     fn drop(&mut self) {
-        if let Some((stop, thread)) = self.beat.take() {
-            drop(stop);
-            let _ = thread.join();
+        self.stop_beating();
+        if self.handed {
+            return;
         }
         let end = format!("{}\n", millis(SystemTime::now()));
         if let Err(error) = self.file.write_all(end.as_bytes()) {
@@ -175,19 +242,60 @@ mod tests {
         assert_eq!(total(&waits), secs(8));
     }
 
+    /// Wait for the waits under `dir` to cover more than `than`.
+    fn grows_past(dir: &Path, than: Duration) -> Duration {
+        let until = std::time::Instant::now() + secs(60);
+        loop {
+            let now = total(dir);
+            if now > than {
+                return now;
+            }
+            assert!(std::time::Instant::now() < until, "stuck at {now:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The lines of the one record under `dir`: two once it is over.
+    fn lines(dir: &Path) -> usize {
+        let mut entries = fs::read_dir(dir).unwrap();
+        let path = entries.next().unwrap().unwrap().path();
+        assert!(entries.next().is_none(), "more than one record");
+        fs::read_to_string(path).unwrap().lines().count()
+    }
+
     #[test]
     fn an_open_wait_counts_up_to_now_until_it_ends() {
         let dir = TempDir::new("waits", "open");
         let waits = dir.join(DIR);
         assert_eq!(total(&waits), Duration::ZERO);
         let wait = Wait::start(Some(&waits)).unwrap();
-        std::thread::sleep(Duration::from_millis(30));
-        let open = total(&waits);
-        assert!(open >= Duration::from_millis(30), "{open:?}");
+        grows_past(&waits, grows_past(&waits, Duration::ZERO));
+        assert_eq!(lines(&waits), 1);
         drop(wait);
+        assert_eq!(lines(&waits), 2);
+    }
+
+    /// The receiver has not touched the wait yet, as a guard not yet
+    /// scheduled: it is open all the same, until the receiver is gone.
+    #[test]
+    fn a_handed_wait_stays_open_while_its_receiver_lives() {
+        let dir = TempDir::new("waits", "handed");
+        let waits = dir.join(DIR);
+        let wait = Wait::start(Some(&waits)).unwrap();
+        let mut command = Command::new("cat");
+        command.stdin(std::process::Stdio::piped());
+        wait.hand_over(&mut command).unwrap();
+        let mut receiver = command.spawn().unwrap();
+        drop(command);
+        wait.handed();
+        grows_past(&waits, total(&waits));
+        assert_eq!(lines(&waits), 1);
+        drop(receiver.stdin.take());
+        receiver.wait().unwrap();
+        // No lock and no end: it stops at the last beat.
         let over = total(&waits);
-        std::thread::sleep(Duration::from_millis(30));
         assert_eq!(total(&waits), over);
+        assert_eq!(lines(&waits), 1);
     }
 
     /// A record with no end and no lock is one whose writer died.
