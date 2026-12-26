@@ -1363,7 +1363,7 @@ A decision is one kind of headline.
 
 ### The posts that did not start the role
 
-The list of section 3, "For your information", has one line a post, newest first: `- P-<id> in thread P-<root> from <sender>: <headline>`, the headline cut at 150 bytes. Whole lines fill its room (section 6, the 7a row), then `<n> more; `yard read --for <role> --after <id>``, with the id just below the oldest post left out.
+The list of section 3, "For your information", has one line a post, newest first: `- P-<id> in thread P-<root> from <sender>: <headline>`, the headline cut at 150 bytes. A threadless reaction item omits ` in thread P-<root>`. Whole lines fill its room (section 6, the 7a row), then `<n> more; `yard read --for <role> --after <id>``, with the id just below the oldest post left out.
 
 A post is listed while it was written after every `shown_seq` of the role's sessions and no session of the role was given it, in a prompt or mid-run; the sessions of status notes and self-improvement runs are not counted. A post written after the prompt being built took its `shown_seq` is left to the next prompt, so one that lands while a brief is built is not listed twice. So a post is listed once, in the next run on any subject, the restart of a stopped or `unsettled` one included (section 3, How an activation ends): the posts counted as left out are shown too, and only once the prompt was delivered, when `shown_seq` is stored. A run that never started shows nothing. A post the same prompt already gives whole or as one line of its subject (Boundaries, above) is not listed again. When the role's own `wake_on` match or `post:` commitment starts it on such a post, the post is in that run's subject (a commitment's names it by id) and counts as shown.
 

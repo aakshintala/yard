@@ -83,12 +83,18 @@ fn reactions_wait_for_the_next_brief_without_restarting_a_running_session() {
 
     let brief = next_brief(&h, "next");
     let listed = section(&brief, UNSTARTED_PART);
-    assert_eq!(
-        listed.matches(&format!("P-{}", item.id)).count(),
-        2,
+    assert!(
+        listed.contains(&format!(
+            "- P-{} from yardd: owner reacted +1 to your post {}: hello",
+            item.id, root
+        )),
         "{brief}"
     );
-    assert!(listed.contains("reacted +1"), "{brief}");
+    assert_eq!(
+        listed.matches(&format!("- P-{} ", item.id)).count(),
+        1,
+        "{brief}"
+    );
     let after = next_brief(&h, "after");
     assert!(
         !section(&after, UNSTARTED_PART).contains(&format!("P-{}", item.id)),
