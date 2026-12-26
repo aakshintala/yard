@@ -82,10 +82,8 @@ fn worker_messages_do_not_reopen_the_store() {
     assert!(reply(&mut reader, "heartbeat ack").contains("heartbeat_ack"));
     stream.write_all(beat(100).as_bytes()).unwrap();
     assert!(reply(&mut reader, "heartbeat barrier").contains("heartbeat_ack"));
-    eprintln!(
-        "heartbeat: {} store opens",
-        crate::store::open_counts::count(&config.database) - before
-    );
+    let heartbeat_first = crate::store::open_counts::count(&config.database) - before;
+    eprintln!("heartbeat and barrier: {heartbeat_first} store opens");
     let mut seq = 101;
     let mut measure = |name: &str, message: &Message, expects_log: bool| {
         let before = crate::store::open_counts::count(&config.database);
@@ -96,8 +94,7 @@ fn worker_messages_do_not_reopen_the_store() {
         stream.write_all(beat(seq).as_bytes()).unwrap();
         seq += 1;
         assert!(reply(&mut reader, "barrier ack").contains("heartbeat_ack"));
-        // The barrier checks whether a token superseded the file token.
-        let opens = crate::store::open_counts::count(&config.database) - before - 1;
+        let opens = crate::store::open_counts::count(&config.database) - before;
         eprintln!("{name}: {opens} store opens");
         opens
     };
@@ -141,6 +138,7 @@ fn worker_messages_do_not_reopen_the_store() {
     let ended: Message = serde_json::from_str(&finished(&job_key)).unwrap();
     let finished_first = measure("finished first", &ended, false);
     let finished_again = measure("finished again", &ended, false);
+    assert_eq!(heartbeat_first, 0);
     assert_eq!((log_first, log_again), (0, 0));
     assert_eq!(
         (
@@ -158,6 +156,40 @@ fn worker_messages_do_not_reopen_the_store() {
         capacity_again, 0,
         "a repeated capacity must reuse the connection's store"
     );
+}
+
+/// Issued-token checks continue to read the token on every line without
+/// reopening the store; a revoke still closes the link in the other tests.
+#[test]
+fn issued_worker_reuses_stores_after_the_first_message() {
+    let (_dir, addr, shared, config) = issued_listener("issued-open-count", true);
+    issue(&config, "worker:lane-host", ISSUED, None);
+    let (mut stream, mut reader, line) = link(&addr, ISSUED);
+    assert!(line.contains("registered"));
+    held(&shared);
+    stream.write_all(beat(0).as_bytes()).unwrap();
+    assert!(reply(&mut reader, "initial ack").contains("heartbeat_ack"));
+    crate::store::open_counts::watch(&config.database);
+    let capacity = Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: Some(2),
+        os: None,
+        split: false,
+    };
+    for seq in 1..=2 {
+        let before = crate::store::open_counts::count(&config.database);
+        stream.write_all(capacity.line().as_bytes()).unwrap();
+        stream.write_all(beat(seq).as_bytes()).unwrap();
+        assert!(reply(&mut reader, "capacity barrier").contains("heartbeat_ack"));
+        let opened = crate::store::open_counts::count(&config.database) - before;
+        assert_eq!(opened, usize::from(seq == 1));
+    }
 }
 
 /// A listener on `config` and `shared`, with the production timeouts.
