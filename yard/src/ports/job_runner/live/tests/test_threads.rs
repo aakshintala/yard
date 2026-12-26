@@ -63,6 +63,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 150_000,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),

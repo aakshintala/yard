@@ -343,12 +343,26 @@ Every activation of ours runs on Claude Code today, with a stripped launch (t-11
 |---|---|
 | `--disable-slash-commands` | The skill listing |
 | `--strict-mcp-config` | Every MCP server: none is named |
+| `--tools <names>` | All tools not named by the role's optional `tools` list; unset keeps defaults |
+| `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | Claude Code's automatic memory block |
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
 | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
 | `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
 | `--settings <job dir>/settings.json` | Nothing: it gives the auto-mode reviewer the owner's rules and the authority file (roles.md section 1, t-1207), and holds `cleanupPeriodDays` |
 
-All of these are launch flags and environment of the one process. None changes `~/.claude/settings.json`, a credential or a permission. Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions. The agent listing stays, parked for the owner: OPEN whether to take out the Agent tool (`--tools`, `--disallowedTools`). It is a permission change, which t-1164 may not make, and roles.md section 7 lets a role use subagents. The option is to drop the Agent tool from every activation and let a role that needs a subagent ask for it; until the owner decides, the listing is paid on every activation.
+All of these are launch flags and environment of the one process. None changes `~/.claude/settings.json`, a credential or a permission. Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions. The Agent tool is unnecessary for roles: helper jobs run through `yard job run` (roles.md section 7). With Bash only, a session under the auto-mode rules read a public documentation page using curl with a timeout and output limited to 3000 bytes, without denial (D-2097-1).
+
+On 2026-12-25, one run each as the service user with Claude Code 2.1.354, Opus 5.6 low, live flags and an 18,816-byte brief gave these total first-call token counts (D-2097-1):
+
+| Launch | With brief | Without brief |
+|---|---:|---:|
+| Default, 24 tools | 29,438 | 22,575 |
+| Bash | 12,142 | 5,279 |
+| Bash, WebFetch | 12,552 | not measured |
+| Bash, auto memory disabled | 11,259 | not measured |
+| Default, auto memory disabled | 28,555 | not measured |
+
+The default tool set and accompanying text cost 17,296 tokens over Bash; the empty automatic memory block costs another 883. These are single-run measurements, not a growth guarantee.
 
 One settings file. Checked against the installed CLI (2.1.347): with two `--settings` flags only the last one is in force, the other's `autoMode` entries missing from `claude auto-mode config`; so an activation gets one file. `yardd` sends the built `autoMode` as the order's `auto_mode_settings`, and the worker writes it with `cleanupPeriodDays` (from `[session_log] keep_days`) as `settings.json` and passes no other `--settings`. A resume carries the same settings, since its reviewer needs them too. Every other job keeps the `--settings` that holds `cleanupPeriodDays` alone. With no user-scope `autoMode`, a `--settings` list replaces Claude Code's default list of that name rather than adding to it; the rules file's text, which is the owner's, decides what is kept.
 

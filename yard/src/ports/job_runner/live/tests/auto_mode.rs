@@ -34,6 +34,7 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
             },
             compact_window_tokens: 0,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: settings,
             owner_messages: Vec::new(),
         }),
@@ -58,10 +59,12 @@ fn an_activation_launches_with_the_rules_and_the_authority_file_as_its_settings(
     let runner = setup.runner();
     setup.record("DONE", "Settled.");
     let text = built("- Credentials.\n");
-    let spec = activation(&setup, JobKind::Activation, Some(text.clone()));
+    let mut spec = activation(&setup, JobKind::Activation, Some(text.clone()));
+    spec.activation.as_mut().unwrap().role_tools = Some(vec!["Bash".into()]);
     let job = runner.start("t-0-activation-1-9", &spec).unwrap();
     runner.wait_for(&job, wait::bound()).unwrap();
-    let (settings, _) = launched(&setup, "t-0-activation-1-9", 1);
+    let (settings, argv) = launched(&setup, "t-0-activation-1-9", 1);
+    assert!(argv.contains("--tools\nBash\n"), "{argv}");
     let expected: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(settings, expected);
     // A resume keeps its system prompt, and is given its settings again.
@@ -71,6 +74,7 @@ fn an_activation_launches_with_the_rules_and_the_authority_file_as_its_settings(
     runner.wait_for(&next, wait::bound()).unwrap();
     let (settings, argv) = launched(&setup, "t-0-activation-2-9", 2);
     assert!(argv.contains("--resume\n"), "{argv}");
+    assert!(argv.contains("--tools\nBash\n"), "{argv}");
     assert_eq!(settings, expected);
 }
 
