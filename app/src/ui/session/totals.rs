@@ -193,6 +193,13 @@ mod tests {
     }
 
     #[test]
+    fn the_reviewers_calls_add_nothing() {
+        let counts = json!({"input": 100, "output": 10, "cache_read": 300, "cache_write": 0, "cost": 0.5});
+        let events = vec![usage(counts.clone()), json!({"kind": "reviewer_usage", "meta": counts})];
+        assert_eq!(tokens(&log(json!({}), events).events).unwrap(), "410 tokens, 75% read from cache");
+    }
+
+    #[test]
     fn numbers_are_grouped() {
         assert_eq!([0, 999, 1000, 1_234_567].map(grouped), ["0", "999", "1,000", "1,234,567"]);
     }
