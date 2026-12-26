@@ -370,6 +370,19 @@ fn verify_with_mixed_findings_does_not_wait_for_slot() {
 }
 
 #[test]
+fn repeated_full_slot_timeouts_keep_waiting() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..3 {
+        let outcome = blocked(&world, ticket, Some("full")).outcome;
+        assert!(
+            matches!(outcome, Outcome::Wait { on: Wait::BuildSlot(_), .. }),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
 fn third_verify_full_slot_timeout_parks() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
