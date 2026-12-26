@@ -414,7 +414,7 @@ pub fn run(
     let began = Instant::now();
     let reaper = ends_all.then(|| {
         let handle = handle.clone();
-        Reaper::start(dir.to_path_buf(), move || handle.harness_pid())
+        Reaper::start(dir.to_path_buf(), handle)
     });
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not
