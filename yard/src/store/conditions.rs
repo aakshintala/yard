@@ -1184,9 +1184,11 @@ impl Store {
                 None,
             )?;
             // A red run's alert waits for no sweep (roles.md, "Alert
-            // sweeps").
+            // sweeps"), and a red main's for no shared one.
             if kind == PostKind::Alert
-                && (name.starts_with("release:") || name.starts_with("workflow:"))
+                && (name.starts_with("release:")
+                    || name.starts_with("workflow:")
+                    || (self.routing.sweep.minutes > 0 && name.starts_with("main:")))
             {
                 self.immediate_alert(&post)?;
             }

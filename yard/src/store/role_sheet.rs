@@ -5,6 +5,7 @@
 //!
 //! Edit it for: a new cause of being stuck, or what a job's subject reads as.
 
+use crate::store::SweepItem;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -201,6 +202,16 @@ impl Store {
                     [one] => Words::bare(first_line(&one.text)),
                     [] => Words::bare("Its reminders"),
                     many => Words::bare(&format!("{} reminders", many.len())),
+                }
+            }
+            (SubjectKind::Due, Some(batch), Some(Wake::Sweep)) => {
+                match self.current_sweep_items(batch)?.as_slice() {
+                    [SweepItem::Reminder(one) | SweepItem::Fire(_, one)] => {
+                        Words::bare(first_line(&one.text))
+                    }
+                    [SweepItem::Alert(post)] => self.post_words(*post)?,
+                    [] => Words::bare("Its sweep"),
+                    many => Words::bare(&format!("{} reminders and alerts", many.len())),
                 }
             }
             (SubjectKind::Alerts, Some(batch), _) => self.sweep_words(batch)?,

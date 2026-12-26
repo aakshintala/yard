@@ -87,6 +87,40 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
     assert!(error.contains("standup_wait_minutes"), "{error}");
 }
 
+/// `[roles] sweep_minutes` and `sweep_max_members` sit beside the roles'
+/// tables, reach the store, and are off with no key; the example config
+/// ships 15 minutes (roles.md section 2a, t-2202).
+#[test]
+fn the_sweep_keys_load_and_the_example_ships_fifteen_minutes() {
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
+    let load = |roles: &str| {
+        let roles = format!("[roles]\n{roles}\n[roles.surveyor]\nmax_parallel = 3\n");
+        Config::parse(
+            &format!("{}\n{roles}", testing::only("yard.db", "surveyor")),
+            dir,
+        )
+    };
+    let unset = load("").unwrap();
+    assert_eq!((unset.sweep.minutes, unset.sweep.max_members), (0, 10));
+    let set = load("sweep_minutes = 15\nsweep_max_members = 4").unwrap();
+    assert_eq!((set.sweep.minutes, set.sweep.max_members), (15, 4));
+    assert_eq!(set.park_routing().sweep, set.sweep);
+    assert_eq!(set.role_order, ["surveyor"]);
+    assert_eq!(load("sweep_minutes = 0").unwrap().sweep.minutes, 0);
+    for bad in [
+        "sweep_minutes = -1",
+        "sweep_minutes = 1441",
+        "sweep_minutes = \"15\"",
+        "sweep_max_members = 0",
+    ] {
+        let error = load(bad).unwrap_err().to_string();
+        assert!(error.contains(bad.split(' ').next().unwrap()), "{error}");
+    }
+    let example = Config::load(Path::new("yard.example.toml")).unwrap();
+    assert_eq!(example.sweep.minutes, 15);
+}
+
 /// The feed's keys load with their defaults, and a provider's floor
 /// loads; a refresh of 0 seconds fails config load.
 #[test]

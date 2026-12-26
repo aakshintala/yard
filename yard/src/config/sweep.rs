@@ -1,0 +1,74 @@
+//! `[roles] sweep_minutes` and `sweep_max_members`: how often a role's
+//! waiting reminders and alerts go to one shared run, and how many one run
+//! takes (`docs/design/roles.md`, section 3, "The shared sweep").
+//!
+//! Holds: the two keys, their defaults and limits.
+//!
+//! Edit it for: a setting of the shared sweep.
+
+use serde::de::Error as _;
+
+/// The keys of `[roles]` this module reads out of it.
+pub const SWEEP_KEYS: [&str; 2] = ["sweep_minutes", "sweep_max_members"];
+
+/// The default `[roles] sweep_max_members`.
+pub const DEFAULT_SWEEP_MAX_MEMBERS: usize = 10;
+
+/// The longest `[roles] sweep_minutes`: a day.
+const MAX_SWEEP_MINUTES: i64 = 24 * 60;
+
+/// `[roles] sweep_minutes` and `sweep_max_members`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sweep {
+    /// Minutes between boundaries, counted on the clock. 0, the value of a
+    /// config without the key, is no shared sweep: alerts and timed
+    /// reminders keep a ten-minute sweep each, and an event reminder starts
+    /// its run at once.
+    pub minutes: u64,
+    /// The most members one run takes; the rest go to more runs at the same
+    /// boundary.
+    pub max_members: usize,
+}
+
+impl Default for Sweep {
+    fn default() -> Sweep {
+        Sweep {
+            minutes: 0,
+            max_members: DEFAULT_SWEEP_MAX_MEMBERS,
+        }
+    }
+}
+
+/// Take the two keys out of the file's `[roles]` table, so the rest
+/// deserializes as the roles' tables; with whether it had either.
+pub(super) fn take(table: &mut toml::Table) -> Result<(Sweep, bool), toml::de::Error> {
+    let mut sweep = Sweep::default();
+    let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
+        return Ok((sweep, false));
+    };
+    let given = SWEEP_KEYS.iter().any(|key| roles.contains_key(*key));
+    match roles.remove("sweep_minutes") {
+        Some(toml::Value::Integer(minutes)) if (0..=MAX_SWEEP_MINUTES).contains(&minutes) => {
+            sweep.minutes = minutes as u64;
+        }
+        Some(_) => {
+            return Err(toml::de::Error::custom(format!(
+                "[roles] sweep_minutes is a whole number of minutes, 0 to {MAX_SWEEP_MINUTES}; \
+                 0 turns the shared sweep off"
+            )));
+        }
+        None => {}
+    }
+    match roles.remove("sweep_max_members") {
+        Some(toml::Value::Integer(members)) if members >= 1 => {
+            sweep.max_members = members as usize;
+        }
+        Some(_) => {
+            return Err(toml::de::Error::custom(
+                "[roles] sweep_max_members is a whole number of members, at least 1",
+            ));
+        }
+        None => {}
+    }
+    Ok((sweep, given))
+}

@@ -15,6 +15,9 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
         }
         SubjectKind::Post => format!("P-{id} was answered"),
         SubjectKind::Topic => format!("the thread P-{id} was settled"),
+        SubjectKind::Due if subject.wake == Some(Wake::Sweep) => {
+            "each listed reminder and alert was handled".to_string()
+        }
         SubjectKind::Due if subject.wake.is_some() => {
             format!("what woke you ({subject}) was handled")
         }
