@@ -9,8 +9,8 @@ use super::*;
 /// rules, and happens once per ticket: a build step is the only one it has.
 pub(super) const GAVE_UP: &str = "gave_up";
 
-/// The record of the worktree as a build job found it, one per start:
-/// `{job, head, clean}`.
+/// The record of the worktree as a build job found it, `{job, head, clean}`:
+/// the job's last one holds.
 pub(super) const START_STATE: &str = "build.start_state";
 
 /// The move a ticket's record holds.
@@ -45,14 +45,30 @@ impl Conductor<'_> {
         let repo = self.store.ticket(spec.ticket)?.repo;
         let state = self.git.state(&repo, spec.ticket).ok().flatten();
         let clean = state.as_ref().is_some_and(|s| s.uncommitted.is_empty());
-        self.append(
-            spec.ticket,
-            &Event::Other {
-                name: START_STATE.to_string(),
-                payload: json!({"job": job, "head": state.map(|s| s.head), "clean": clean}),
-            },
-        )?;
+        let payload = json!({"job": job, "head": state.map(|s| s.head), "clean": clean});
+        // A held job is sent again each pass: the same record repeated would
+        // read as a ticket making no progress.
+        if self.start_state(spec.ticket, job)?.as_ref() != Some(&payload) {
+            self.append(
+                spec.ticket,
+                &Event::Other {
+                    name: START_STATE.to_string(),
+                    payload,
+                },
+            )?;
+        }
         Ok(())
+    }
+
+    /// The last [`START_STATE`] record of `job`.
+    fn start_state(&self, ticket: TicketId, job: JobId) -> Result<Option<serde_json::Value>, Halt> {
+        Ok(self
+            .store
+            .events(ticket)?
+            .into_iter()
+            .rev()
+            .find(|row| row.name == START_STATE && row.payload["job"] == json!(job))
+            .map(|row| row.payload))
     }
 
     fn moved(&self, ticket: TicketId) -> Result<Option<Moved>, Halt> {
@@ -210,22 +226,16 @@ impl Conductor<'_> {
     /// Whether the worktree was clean when `job` started, is clean now and is
     /// at the same head. No record, or a worktree that cannot be read, is no.
     fn left_unchanged(&self, spec: &JobSpec, job: JobId) -> Result<bool, Halt> {
-        let start = self
-            .store
-            .events(spec.ticket)?
-            .into_iter()
-            .rev()
-            .find(|row| row.name == START_STATE && row.payload["job"] == json!(job));
-        let Some(start) = start else {
+        let Some(start) = self.start_state(spec.ticket, job)? else {
             return Ok(false);
         };
         let repo = self.store.ticket(spec.ticket)?.repo;
         let Some(end) = self.git.state(&repo, spec.ticket).ok().flatten() else {
             return Ok(false);
         };
-        Ok(start.payload["clean"] == json!(true)
+        Ok(start["clean"] == json!(true)
             && end.uncommitted.is_empty()
-            && start.payload["head"] == json!(end.head))
+            && start["head"] == json!(end.head))
     }
 
     /// The pick of the list without the entry `quit`: `None` when no other
