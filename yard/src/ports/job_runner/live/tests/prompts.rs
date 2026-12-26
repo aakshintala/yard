@@ -29,6 +29,7 @@ fn an_activation_gets_no_prompt_tool() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),

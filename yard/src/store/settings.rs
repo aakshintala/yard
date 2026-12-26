@@ -95,57 +95,7 @@ impl Store {
         check: impl FnOnce(&[SettingRow]) -> Result<(), String>,
     ) -> Result<SettingEvent, StoreError> {
         self.joined(|| {
-            let mut rows = self.settings()?;
-            let before = rows.iter().position(|row| row.key == key);
-            let from = before.map(|at| rows[at].clone());
-            // A value admin or the owner set locks its key, the tier keys
-            // under it and the key above it: `models.build` and
-            // `models.build.normal` overlap, so neither is a way round the
-            // other. The owner sets a value as one admin set
-            // (console-api.md, Amendment 13): either may change the other's.
-            let overlaps = |other: &str| {
-                other == key
-                    || other
-                        .strip_prefix(key)
-                        .is_some_and(|rest| rest.starts_with('.'))
-                    || key
-                        .strip_prefix(other)
-                        .is_some_and(|rest| rest.starts_with('.'))
-            };
-            if !holds(by)
-                && let Some(locked) = rows.iter().find(|row| {
-                    (holds(&row.by) || chief == Some(row.by.as_str())) && overlaps(&row.key)
-                })
-            {
-                let when = super::cards::when_words(locked.at, self.now());
-                return Err(StoreError::SettingRefused(match locked.key == key {
-                    true => format!(
-                        "{key} was set by {} at {when}: only the owner or admin changes it; \
-                         ask the owner",
-                        locked.by
-                    ),
-                    false => format!(
-                        "{key} overlaps {}, which was set by {} at {when}: only the owner or \
-                         admin changes it; ask the owner",
-                        locked.key, locked.by
-                    ),
-                }));
-            }
-            let now = self.now();
-            if let Some(at) = before {
-                rows.remove(at);
-            }
-            if let Some(value) = value {
-                rows.push(SettingRow {
-                    key: key.to_string(),
-                    value: value.to_string(),
-                    by: by.to_string(),
-                    why: why.to_string(),
-                    at: now,
-                    ignored: None,
-                });
-            }
-            check(&rows).map_err(StoreError::SettingRefused)?;
+            let (from, now) = self.try_setting(key, value, by, chief, check)?;
             match value {
                 Some(value) => self.conn.execute(
                     "INSERT INTO settings (key, value, by, why, at, ignored)
@@ -174,6 +124,71 @@ impl Store {
                 }),
             )
         })
+    }
+
+    /// The checks of [`Store::set_setting_with_chief`], writing nothing:
+    /// the lock, then `check` on the rows as they would be. Gives the row
+    /// as it is now and the time the change would be at.
+    pub fn try_setting(
+        &self,
+        key: &str,
+        value: Option<&str>,
+        by: &str,
+        chief: Option<&str>,
+        check: impl FnOnce(&[SettingRow]) -> Result<(), String>,
+    ) -> Result<(Option<SettingRow>, Timestamp), StoreError> {
+        let mut rows = self.settings()?;
+        let before = rows.iter().position(|row| row.key == key);
+        let from = before.map(|at| rows[at].clone());
+        // A value admin or the owner set locks its key, the tier keys
+        // under it and the key above it: `models.build` and
+        // `models.build.normal` overlap, so neither is a way round the
+        // other. The owner sets a value as one admin set
+        // (console-api.md, Amendment 13): either may change the other's.
+        let overlaps = |other: &str| {
+            other == key
+                || other
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || key
+                    .strip_prefix(other)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        };
+        if !holds(by)
+            && let Some(locked) = rows.iter().find(|row| {
+                (holds(&row.by) || chief == Some(row.by.as_str())) && overlaps(&row.key)
+            })
+        {
+            let when = super::cards::when_words(locked.at, self.now());
+            return Err(StoreError::SettingRefused(match locked.key == key {
+                true => format!(
+                    "{key} was set by {} at {when}: only the owner or admin changes it; \
+                     ask the owner",
+                    locked.by
+                ),
+                false => format!(
+                    "{key} overlaps {}, which was set by {} at {when}: only the owner or \
+                     admin changes it; ask the owner",
+                    locked.key, locked.by
+                ),
+            }));
+        }
+        let now = self.now();
+        if let Some(at) = before {
+            rows.remove(at);
+        }
+        if let Some(value) = value {
+            rows.push(SettingRow {
+                key: key.to_string(),
+                value: value.to_string(),
+                by: by.to_string(),
+                why: String::new(),
+                at: now,
+                ignored: None,
+            });
+        }
+        check(&rows).map_err(StoreError::SettingRefused)?;
+        Ok((from, now))
     }
 
     /// Mark `key`'s value as not used, for `reason`, and append

@@ -444,6 +444,7 @@ fn launch_with_token(
             command_output_max_chars: None,
             prompt_cache: None,
             // Nor does it ratify: no auto-mode rules.
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),

@@ -139,6 +139,9 @@ pub struct Role {
     /// prints after the subject header.
     #[serde(default = "default_restore_posts_max_bytes")]
     pub restore_posts_max_bytes: usize,
+    /// The Claude Code tools exposed to this role; unset keeps its defaults.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
     /// The prompt cache lifetime of a Claude Code activation, `"5m"` or `"1h"`
     /// (roles.md section 1). Unset is `1h`, which sets nothing. Config load
     /// refuses it when no model of the role runs on Claude Code.
@@ -312,6 +315,7 @@ impl Default for Role {
             command_output_max_chars: None,
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
+            tools: None,
             prompt_cache: None,
             wake_models: WakeModels::default(),
             wake_cache: WakeCache::default(),
@@ -551,6 +555,13 @@ impl Role {
             return Err(format!(
                 "[roles.{name}] command_output_max_chars is {chars}: it is \
                  {MIN_COMMAND_OUTPUT_CHARS} to {MAX_COMMAND_OUTPUT_CHARS}"
+            ));
+        }
+        if self.tools.as_ref().is_some_and(|tools| {
+            tools.is_empty() || tools.iter().any(|tool| tool.trim().is_empty())
+        }) {
+            return Err(format!(
+                "[roles.{name}] tools must be a nonempty list of nonblank names"
             ));
         }
         if let Some(value) = &self.prompt_cache

@@ -447,6 +447,25 @@ fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
 }
 
 #[test]
+fn role_tools_load_and_reject_empty_lists_and_names() {
+    let full = testing::full("yard.db");
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+    let load = |more: &str| crate::config::testing::parse(&table(more), Path::new(""));
+    assert_eq!(load("").unwrap().role("flywheel").tools, None);
+    assert_eq!(
+        load("tools = [\"Bash\", \"WebFetch\"]")
+            .unwrap()
+            .role("flywheel")
+            .tools,
+        Some(vec!["Bash".into(), "WebFetch".into()])
+    );
+    for value in ["[]", "[\"\"]", "[\"  \"]"] {
+        let error = load(&format!("tools = {value}")).unwrap_err().to_string();
+        assert!(error.contains("tools"), "{error}");
+    }
+}
+
+#[test]
 fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
     let full = testing::full("yard.db");
     let role = Role::default();

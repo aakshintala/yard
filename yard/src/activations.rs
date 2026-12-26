@@ -1247,6 +1247,7 @@ fn start(
             compact_window_tokens: role.compact_window_tokens,
             command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
+            role_tools: role.tools.clone(),
             auto_mode_settings: Some(auto_mode_settings),
             owner_messages,
         },

@@ -328,6 +328,8 @@ pub struct State {
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
+    /// Card notes on their way, kept across leaving and reopening a thread.
+    card_writes: HashMap<(String, u64, u64), String>,
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
     ticket_tabs: HashMap<String, ticket::Tab>,
     /// System's open tab and fold.
@@ -525,6 +527,7 @@ impl State {
             spare_date: rune_kit::DateFieldState::empty(),
             spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
+            card_writes: HashMap::new(),
             ticket_tabs: HashMap::new(),
             system_kept: system_tabs::Kept::default(),
             sends: 0,

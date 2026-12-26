@@ -877,6 +877,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .into_iter()
         .map(|root| pointer(store, root))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut ready = super::tickets::ReadyList::default();
     let fields = json!({
         // The number of its newest mark, for the view's `/seen`; 0 unmarked.
         "mark": thread.marks.values().max().copied().unwrap_or(0),
@@ -898,9 +899,9 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "direct_split": thread.split_role.is_some(),
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
-        "refs": super::refs::of(store, &topic)?,
+        "refs": super::refs::of(store, &topic, &mut ready)?,
         // Its part of its channel's shelf (console-api.md, The channel's shelf).
-        "shelf": super::shelf::of_topic(store, topic.root.id)?,
+        "shelf": super::shelf::of_topic(store, topic.root.id, &mut ready)?,
         "ci_failed": ci_failed(store, &topic)?,
         "ticket_repo": match topic.root.ticket {
             Some(ticket) => json!(store.ticket(ticket)?.repo),

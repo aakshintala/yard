@@ -11,7 +11,11 @@ use crate::types::{IssueNumber, TicketId};
 /// filed from it that no post names, by id. A ticket is filed from the thread
 /// when the activation that filed it was started by the thread: its subject
 /// is a post in it, or, in a park thread, the park.
-pub fn of(store: &Store, topic: &Topic) -> Result<Vec<Value>, StoreError> {
+pub(super) fn of(
+    store: &Store,
+    topic: &Topic,
+    ready: &mut super::tickets::ReadyList,
+) -> Result<Vec<Value>, StoreError> {
     let posts: Vec<_> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .filter(|post| post.kind != PostKind::Event && !post.turn)
@@ -64,7 +68,7 @@ pub fn of(store: &Store, topic: &Topic) -> Result<Vec<Value>, StoreError> {
             Ok(json!({
                 "id": id.to_string(),
                 "title": ticket.title,
-                "state": super::tickets::state_of(store, ticket.clone())?,
+                "state": super::tickets::state_with_ready(store, ticket.clone(), ready)?,
                 "made_here": made.contains(&id),
                 "waits_on_owner": waits,
                 "ref": ticket.github_issue.map_or(id.to_string(), |n| format!("#{}", n.0)),

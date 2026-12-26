@@ -21,6 +21,7 @@ fn activation(setup: &Setup, owner_messages: &[&str]) -> JobSpec {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: owner_messages.iter().map(ToString::to_string).collect(),
         }),

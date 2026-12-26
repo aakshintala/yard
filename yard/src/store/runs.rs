@@ -463,11 +463,16 @@ impl Store {
     }
 
     /// The families recorded on the ticket's build and fix jobs: the models
-    /// that wrote its change. Sorted, each once.
+    /// that wrote its change. A job that gave up with nothing changed
+    /// (`job.retried`, rule `gave_up`) wrote none. Sorted, each once.
     pub fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT family FROM jobs JOIN runs ON runs.id = jobs.run_id
              WHERE runs.ticket_id = ?1 AND kind IN (?2, ?3) AND family IS NOT NULL
+               AND jobs.id NOT IN (
+                   SELECT json_extract(payload, '$.job') FROM events
+                   WHERE ticket_id = ?1 AND name = 'job.retried'
+                     AND json_extract(payload, '$.rule') = 'gave_up')
              ORDER BY family",
         )?;
         let build = text(&JobKind::Build)?;
