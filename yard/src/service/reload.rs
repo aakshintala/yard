@@ -149,12 +149,19 @@ fn fixed_changed(old: &Config, new: &Config) -> Vec<&'static str> {
     .collect()
 }
 
-/// What `yard config reload` prints.
-pub fn reloaded_text(changed: &[String]) -> String {
-    match changed.is_empty() {
+/// What `yard config reload` prints: the file's changed keys, then each
+/// set value that still wins over one of them, with its setter.
+pub fn reloaded_text(changed: &[String], shadowed: &[(String, String)]) -> String {
+    let mut text = match changed.is_empty() {
         true => "config reloaded: no key changed".to_string(),
         false => format!("config reloaded: {} changed", changed.join(", ")),
+    };
+    for (key, by) in shadowed {
+        text.push_str(&format!(
+            "\n{key}: the file changed, but the value set by {by} is still in force"
+        ));
     }
+    text
 }
 
 #[cfg(test)]

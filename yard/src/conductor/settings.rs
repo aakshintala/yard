@@ -289,7 +289,8 @@ impl<'a> Settings<'a> {
     /// overlapping ticket ahead before it repairs anyway. A repo the config
     /// does not name waits 240 minutes.
     pub fn overlap_wait(&self) -> Duration {
-        Duration::from_secs(60 * self.repo().map_or(240, |repo| repo.overlap_wait_minutes))
+        let minutes = self.repo().map_or(240, |repo| repo.overlap_wait_minutes);
+        Duration::from_secs(minutes.saturating_mul(60))
     }
 
     /// The repo's `close_issue`: which closes of a ticket close its issue
