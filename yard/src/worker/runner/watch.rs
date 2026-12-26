@@ -197,8 +197,8 @@ impl Runner {
 
     /// The end of a check whose shell ended but whose wait then failed with
     /// `error`, as its rerun or base run could not be started or waited on:
-    /// it failed. The error is added to its log, and its `base-wait`
-    /// file goes, so the worker no longer lists it as running. Its result
+    /// it failed. The error is added to its log, and both the check's and
+    /// its split test's `base-wait` files go, so they can be removed. Its result
     /// is what the runner can still read, else an empty one.
     fn failed_after_exit(&self, key: &str, error: &PortError) -> Ended {
         eprintln!("yard runner: waiting on {key} after it ended: {error}; it failed");
@@ -239,6 +239,7 @@ impl Runner {
             );
         }
         let _ = fs::remove_file(dir.join(BASE_WAIT));
+        let _ = fs::remove_file(self.config.state.join(split::test_key(key)).join(BASE_WAIT));
         self.ended_with(key, JobState::Failed, log_name, result)
     }
 

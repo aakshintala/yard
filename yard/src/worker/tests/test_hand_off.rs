@@ -115,3 +115,61 @@ fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
     assert!(!test_dir.exists());
     let _ = fs::remove_file(&go);
 }
+
+/// An ended test half with a failed post-exit wait still releases both
+/// markers, so the worker can remove the split check.
+#[test]
+fn a_split_check_whose_post_exit_wait_fails_can_be_removed() {
+    let dir = temp_dir("split-wait-failed");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let parent = config.state.join(KEY);
+    let test = config.state.join(format!("{KEY}-test"));
+    for job in [&parent, &test] {
+        fs::create_dir_all(job).unwrap();
+        fs::write(job.join("kind"), "check").unwrap();
+        fs::write(job.join("lock"), "1").unwrap();
+        fs::write(job.join("base-wait"), "").unwrap();
+    }
+    fs::write(parent.join("exit"), "0").unwrap();
+    fs::write(test.join("exit"), "exit 1").unwrap();
+    fs::write(test.join("stdout"), "failed\n").unwrap();
+    // A non-directory at the rerun path prevents its setup after the test exits.
+    fs::write(config.state.join(format!("{KEY}-test-rerun")), "blocked").unwrap();
+    let runner = runner::Runner::new(config);
+    let runner::Answer::Value(result) = runner.result(KEY).unwrap() else {
+        panic!("result failed");
+    };
+    assert_eq!(result["state"], "failed");
+    assert!(
+        fs::read_to_string(test.join("stdout"))
+            .unwrap()
+            .contains("waiting on it after failed")
+    );
+    assert!(!parent.join("base-wait").exists());
+    assert!(!test.join("base-wait").exists());
+    runner.remove(KEY).unwrap();
+    assert!(!parent.exists() && !test.exists());
+}
+
+/// On restart, an ended test half's marker alone causes the parent to be
+/// watched again and both directories become removable.
+#[test]
+fn a_restarted_runner_finishes_a_split_checks_leftover_test_wait() {
+    let dir = temp_dir("split-wait-restart");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let parent = config.state.join(KEY);
+    let test = config.state.join(format!("{KEY}-test"));
+    for job in [&parent, &test] {
+        fs::create_dir_all(job).unwrap();
+        fs::write(job.join("kind"), "check").unwrap();
+        fs::write(job.join("lock"), "1").unwrap();
+        fs::write(job.join("exit"), "0").unwrap();
+    }
+    fs::write(test.join("base-wait"), "").unwrap();
+    let runner = runner_for(&config);
+    wait_until("the restarted check wait to finish", || {
+        !test.join("base-wait").exists() && runner.lock_watching().is_empty()
+    });
+    runner.remove(KEY).unwrap();
+    assert!(!parent.exists() && !test.exists());
+}
