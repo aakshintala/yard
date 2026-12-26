@@ -349,6 +349,37 @@ fn a_job_on_a_host_other_than_the_tickets_is_stopped_through_that_host() {
 }
 
 #[test]
+fn a_review_worker_job_is_stopped_before_closing_a_removed_lane() {
+    let (mut config, _dir) = config("gone-repo-review-worker");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    store.trust_reviews("owner").unwrap();
+    let (id, _) = gone_repo_close(&mut config, &store, None);
+    let run = store.start_run(id, "gone-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Review).unwrap();
+    store
+        .order_review(&job.key, &crate::types::CommitSha("head".to_string()))
+        .unwrap();
+    let lanes = Stopping::new(&config, &clock, false);
+    let mut dispatcher =
+        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+
+    ticks(&mut dispatcher, 1);
+
+    assert_eq!(
+        lanes.stops.lock().unwrap().len(),
+        1,
+        "the review worker must receive a stop before its ticket closes"
+    );
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Closed
+    );
+}
+
+#[test]
 fn a_ticket_whose_repo_is_configured_is_not_closed_here() {
     let (config, _dir) = config("gone-repo-configured");
     let host = config.service.host.clone();
