@@ -1,6 +1,7 @@
 //! The System cards' fields on `GET /api/system` (t-131): `launching.since`,
 //! `merging`, `stuck` and `waiting`, read through a socket.
 
+use super::passkey::{enrolled_in, json_body, request};
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
@@ -1577,4 +1578,56 @@ fn a_ticket_shows_paused_until_both_pauses_are_lifted() {
     shows("tick", Value::Null);
     // The stored row is the dispatcher's to change.
     assert_eq!(world.store.open_wait(id).unwrap().unwrap().reason, "paused");
+}
+
+/// `yard status` and `GET /api/status` (one payload) give the outage's line
+/// in the console's zone, from the last sight to the first after the gap;
+/// `outage` is null with no gap (identities.md section 3, "Sleep and
+/// restarts").
+#[test]
+fn the_status_gives_the_outage_line_in_the_console_zone() {
+    let (world, phone) = enrolled_in(world_with_passkeys("system-outage-line"));
+    world.clock.set_los_angeles();
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let shown = |answer: crate::service::server::Response| match answer {
+        crate::service::server::Response::Ok(shown) => shown,
+        other => panic!("{other:?}"),
+    };
+    // `GET /api/status` is the same payload, read by the signed-in owner.
+    let over_http = || {
+        let answer = request(
+            world.addr,
+            Some(&phone.session),
+            "GET",
+            "/api/status",
+            "",
+            None,
+        );
+        assert_eq!(status(&answer), "200", "{answer}");
+        json_body(&answer)
+    };
+    let none = shown(yard(&world, &["status"]));
+    assert_eq!(none.value["outage"], Value::Null, "{}", none.value);
+    assert!(!none.text.contains("Nothing ran"), "{}", none.text);
+    assert_eq!(over_http()["outage"], Value::Null);
+
+    let from = world.store.now().0;
+    world.clock.advance(Duration::from_secs(61 * 60));
+    world.store.yardd_ticked().unwrap();
+    let to = world.store.now().0;
+    let text = format!(
+        "Nothing ran from {} to {}.",
+        crate::store::shown_at(crate::types::Timestamp(from)),
+        crate::store::shown_at(crate::types::Timestamp(to)),
+    );
+    let gap = shown(yard(&world, &["status"]));
+    assert_eq!(gap.value["outage"]["from"], from, "{}", gap.value);
+    assert_eq!(gap.value["outage"]["to"], to, "{}", gap.value);
+    assert_eq!(gap.value["outage"]["text"], text, "{}", gap.value);
+    assert!(gap.text.lines().any(|line| line == text), "{}", gap.text);
+    let api = over_http();
+    assert_eq!(api["outage"]["from"], from, "{api}");
+    assert_eq!(api["outage"]["to"], to, "{api}");
+    assert_eq!(api["outage"]["text"], text, "{api}");
 }

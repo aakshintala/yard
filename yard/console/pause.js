@@ -4,10 +4,13 @@
    as the file viewer does. Signed in, it shows launching's state in one line from GET /api/system, Pause with an
    optional one-line reason and Resume. Both are one-use writes (identities.md section 4): each takes a challenge for
    its method, path and body, signed by the passkey when yardd asks for the assertion. A resume yardd answers 409
-   confirm lists why; it is sent again with "confirm": true only once the owner has read that and said yes. */
+   confirm lists why; it is sent again with "confirm": true only once the owner has read that and said yes.
+   Under the state line it shows the outage line of GET /api/status, as yardd gives it, once a minute: hidden when
+   there is none or that read fails. */
 const $ = s => document.querySelector(s);
 const REASON_MAX = 200;   // bytes, as POST /api/actions/pause takes it
 const REFRESH_MS = 5000;  // how often the open page reads the state again
+const OUTAGE_MS = 60000; // how often it reads the outage line again
 const why =(j, r) => j.detail || j.error || `HTTP ${r.status}`;
 async function postJSON(path, body, headers = {}) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
@@ -42,6 +45,18 @@ async function load() {
     $("#pause").hidden = $("#why").hidden = !j.launching.on;
     $("#resume").hidden = j.launching.on;
   } catch (e) { $("#state").textContent = `Could not read Yard: ${e.message}`; }
+}
+
+/* The outage line (identities.md section 3, "Sleep and restarts"), as yardd's text gives it. */
+async function outage() {
+  let text = null;
+  try {
+    const r = await fetch("/api/status", { headers: { Accept: "application/json" } });
+    const j = await r.json().catch(() => ({}));
+    text = r.ok && j.outage ? j.outage.text : null;
+  } catch (e) { text = null; }
+  $("#outage").textContent = text || "";
+  $("#outage").hidden = !text;
 }
 
 /* Sends one press; true when yardd took it. */
@@ -103,4 +118,6 @@ if (signin) {
   // Launching can be paused or resumed elsewhere while this page is open: read it again, so the state is never stale.
   load();
   setInterval(() => { if (!$("#pause").disabled && !$("#resume").disabled) load(); }, REFRESH_MS);
+  outage();
+  setInterval(outage, OUTAGE_MS);
 }

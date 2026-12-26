@@ -498,9 +498,9 @@ fn an_owner_reply_to_all_with_no_tags_counts_the_roles_an_earlier_post_tagged() 
     assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
 }
 #[test]
-fn nav_keeps_tagged_standing_topic_in_direct_not_general() {
+fn nav_keeps_tagged_direct_thread_in_direct_not_general() {
     let (store, clock) = store();
-    let root = store.open_standing_topic("flywheel").unwrap();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
     clock.advance(Duration::from_secs(1));
     let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]);
     let nav = nav(&store, &ROLES, &ROLES, false).unwrap();
@@ -514,9 +514,9 @@ fn nav_keeps_tagged_standing_topic_in_direct_not_general() {
     assert!(nav["general"]["last_at"].is_null());
 }
 #[test]
-fn nav_general_last_excludes_standing_topic_of_removed_role() {
+fn nav_general_last_excludes_direct_thread_of_removed_role() {
     let (store, clock) = store();
-    let root = store.open_standing_topic("flywheel").unwrap();
+    let root = post(&store, OWNER, "flywheel", None, &[]).id;
     clock.advance(Duration::from_secs(1));
     post(&store, OWNER, "all", Some(root), &[]);
     assert!(

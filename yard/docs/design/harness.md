@@ -395,7 +395,7 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 A role may run on any of seven tools: Claude Code, Fiber, Muse, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
-Decided, not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
+The driver declarations and activation start checks are built (t-1817); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
 
 ### What an activation uses today
 
@@ -579,6 +579,8 @@ A failure alerts the operator and names the tool, the old and new versions, and 
 A held role shows its reason like any other hold. The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
 ### The tickets
+
+**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged and other role launches remain closed. Config and doctor checks, the unseen-compaction rule and other tools' role launches remain to be built.
 
 Shared work first:
 

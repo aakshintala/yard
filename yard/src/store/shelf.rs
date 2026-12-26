@@ -253,8 +253,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The items that came from the thread of root `root`, oldest first. A
-    /// standing topic's are those of each thread inside it too.
+    /// The items that came from the thread of root `root`, oldest first.
     pub fn shelf_of_topic(&self, root: i64) -> Result<Vec<ShelfItem>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM shelf_items

@@ -7,15 +7,49 @@ use serde_json::{Value, json};
 use super::World;
 use super::passkey::{Authenticator, enrolled_with};
 use super::seen::open_work;
-use super::standing::{Subjects, two_subjects};
 use super::threads::{ok, post, refused};
 use super::tickets::json_of;
-use crate::store::{NewPost, PostKind};
+use crate::store::{NewPost, PostKind, legacy_standing_topic};
+
+/// The old conversation's root, and each subject's message by the owner with
+/// the role's answer.
+struct Subjects {
+    standing: i64,
+    first: i64,
+    first_answer: i64,
+    second: i64,
+    second_answer: i64,
+}
 
 /// Two subjects of one old conversation, each its own thread after the move.
 fn moved(name: &str) -> (World, Authenticator, Subjects) {
     let (world, phone) = enrolled_with(name, false);
-    let subjects = two_subjects(&world);
+    let standing = legacy_standing_topic(&world.store, "flywheel");
+    let say = |sender: &str, reply_to: i64| {
+        world
+            .store
+            .new_post(&NewPost {
+                sender: sender.to_string(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(reply_to),
+                body: "A historical message.".to_string(),
+            })
+            .unwrap()
+            .id
+    };
+    let first = say("owner", standing);
+    let first_answer = say("flywheel", first);
+    let second = say("owner", standing);
+    let second_answer = say("flywheel", second);
+    let subjects = Subjects {
+        standing,
+        first,
+        first_answer,
+        second,
+        second_answer,
+    };
     world.store.move_direct_threads().unwrap();
     (world, phone, subjects)
 }
@@ -51,6 +85,9 @@ fn a_moved_conversation_lists_its_messages_as_threads_and_not_its_old_root() {
     assert!(listed.iter().all(|row| row["id"] != json!(s.standing)));
     assert_eq!(listed.len(), 2, "{inbox}");
     let read = json_of(&world, &format!("/api/topics/{}", s.first));
+    assert_eq!(read["direct_in"], Value::Null, "{read}");
+    let posts = read["posts"].as_array().unwrap();
+    assert!(posts.iter().all(|post| post["thread"] == Value::Null));
     // An installed app takes a thread with a role and no split for the old
     // conversation, and hides its actions.
     assert_eq!(read["direct_role"], "flywheel", "{read}");
@@ -69,7 +106,10 @@ fn a_moved_thread_is_read_marked_unread_and_answered_apart_from_the_others() {
         "seen",
         json!({"post": s.first_answer}),
     );
-    assert_eq!(count(), 1);
+    assert_eq!(
+        direct(&world)["unread"],
+        json!({"count": 1, "oldest": s.second})
+    );
     write(&world, &phone, s.first, "unread", json!({}));
     assert_eq!(count(), 2);
     write(
@@ -197,4 +237,106 @@ fn a_new_direct_thread_stays_direct_with_a_third_role_tagged_in() {
     let read = json_of(&world, &format!("/api/topics/{root}"));
     assert_eq!(read["place"], "flywheel", "{read}");
     assert_eq!(direct(&world)["unread"]["count"], 1);
+}
+
+/// A reply names a post of its own thread: one in another thread is refused,
+/// and nothing is written.
+#[test]
+fn a_reply_quoting_a_post_in_another_thread_is_refused() {
+    let (world, phone, s) = moved("direct-moved-scope");
+    for reply_to in [s.second_answer, s.second] {
+        refused(
+            &world,
+            &phone,
+            &format!("/api/topics/{}/reply", s.first),
+            json!({"text": "Wrong thread.", "reply_to": reply_to}),
+            "400",
+        );
+    }
+    assert_eq!(world.store.topic(s.first).unwrap().replies.len(), 1);
+    for reply_to in [s.first_answer, s.first] {
+        write(
+            &world,
+            &phone,
+            s.first,
+            "reply",
+            json!({"text": "In its own thread.", "reply_to": reply_to}),
+        );
+    }
+    assert_eq!(world.store.topic(s.first).unwrap().replies.len(), 3);
+}
+
+/// Whether `id` is in a list read's `topics`.
+fn listed(list: &Value, id: i64) -> bool {
+    ids(list).contains(&id)
+}
+
+#[test]
+fn a_direct_thread_with_three_subscribers_stays_direct_until_channelled() {
+    let (world, _) = enrolled_with("direct-three-channelled", false);
+    let message = world
+        .store
+        .new_post(&post(
+            "owner",
+            "flywheel",
+            PostKind::Post,
+            None,
+            "A subject",
+        ))
+        .unwrap()
+        .id;
+    world.clock.advance(std::time::Duration::from_secs(1));
+    let reply = world
+        .store
+        .new_post(&NewPost {
+            addressee: None,
+            ..post(
+                "switchyard",
+                "all",
+                PostKind::Post,
+                Some(message),
+                "A reply",
+            )
+        })
+        .unwrap();
+    assert_eq!(world.store.topic(message).unwrap().subscribers.len(), 3);
+    // `in:<role>` finds the thread only while it has no channel.
+    let searched = |place: &str| {
+        let answer = json_of(&world, &format!("/api/search?q=subject&in={place}"));
+        let results = answer["results"].as_array().unwrap();
+        results
+            .iter()
+            .map(|result| result["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let general = || json_of(&world, "/api/topics?general=1&state=any");
+    assert_eq!(searched("role:flywheel"), [message]);
+    let read = json_of(&world, &format!("/api/topics/{message}"));
+    assert_eq!(read["place"], "flywheel", "{read}");
+    assert_eq!(read["direct_role"], "flywheel", "{read}");
+    assert_eq!(read["direct_split"], true, "{read}");
+    assert!(listed(&direct(&world), message));
+    assert!(!listed(&general(), message));
+    let nav = json_of(&world, "/api/nav");
+    let role = nav["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["role"] == "flywheel")
+        .unwrap();
+    assert!(role["unread"].as_u64().unwrap() >= 1, "{nav}");
+    assert_eq!(role["last_at"], reply.at.0, "{nav}");
+    assert_eq!(nav["general"]["last_at"], Value::Null, "{nav}");
+    assert_eq!(nav["general"]["unread"], 0, "{nav}");
+    open_work(&world, "work");
+    world
+        .store
+        .place_topic(message, Some("work"), "owner")
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{message}"));
+    assert_eq!(read["place"], "#work", "{read}");
+    assert!(searched("role:flywheel").is_empty());
+    assert_eq!(searched("work"), [message]);
+    assert!(!listed(&direct(&world), message));
+    assert!(!listed(&general(), message));
 }

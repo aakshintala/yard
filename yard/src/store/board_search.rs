@@ -61,68 +61,39 @@ pub enum BoardHit {
 
 /// The one statement that matches, places, orders and pages a search.
 ///
-/// `hit` is each post holding a word, but no standing topic's root: it is
-/// `yardd`'s note, never shown (t-1947). A post of a standing topic is in the
-/// message thread its `reply_to` reaches, as the Direct read has it: `up`
-/// walks there from each hit, and `down` walks a thread's replies for its
-/// latest time, so no other post of the standing topic is read; D-1324-2
-/// records that walk as an exception (console-api.md). The latest time of
-/// any other thread is its root's or one seek in `posts_topic_at`, and a
-/// ticket's one seek in `events_ticket_at`, so neither's history is read to
-/// rank it. It is the greatest time, not that of the last one written, which
-/// a clock set back makes earlier. `id > 0` and `seq > 0` are always true:
-/// the two indexes ask for them, so that no other read picks them up.
+/// `hit` is each post holding a word. The latest time of a thread is its
+/// root's or one seek in `posts_topic_at`, and a ticket's one seek in
+/// `events_ticket_at`, so neither's history is read to rank it. It is the
+/// greatest time, not that of the last one written, which a clock set back
+/// makes earlier. `id > 0` and `seq > 0` are always true: the two indexes ask
+/// for them, so that no other read picks them up.
 const PAGE_SQL: &str = "
-WITH RECURSIVE
+WITH
 w(i, text_q, title_q) AS (
     SELECT key, value ->> 0, value ->> 1 FROM json_each(:words)),
 hit(i, post, sender, topic) AS MATERIALIZED (
     SELECT w.i, p.id, p.sender, p.topic
     FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
     WHERE :topics AND board_text MATCH w.text_q AND board_text.rowid % 2 = 0
-      AND p.turn = 0
-      AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = p.id)),
-up(post, at_id) AS (
-    SELECT DISTINCT h.post, h.post
-    FROM hit h JOIN standing_topics s ON s.topic = h.topic
-    UNION ALL
-    SELECT u.post, q.id
-    FROM up u CROSS JOIN posts c ON c.id = u.at_id CROSS JOIN posts q ON q.id = c.reply_to
-    WHERE q.topic = c.topic AND q.kind <> 'closed' AND c.kind <> 'closed'),
-top(post, thread) AS (SELECT post, min(at_id) FROM up GROUP BY post),
+      AND p.turn = 0),
 mine(i, post, thread) AS MATERIALIZED (
-    SELECT h.i, h.post, coalesce(t.thread, h.topic, h.post)
-    FROM hit h LEFT JOIN top t ON t.post = h.post
+    SELECT h.i, h.post, coalesce(h.topic, h.post)
+    FROM hit h
     WHERE :from IS NULL OR h.sender = :from),
 -- A title belongs to the root's row; a reply's title column is never its
 -- thread's title, and is dropped with the non-roots. The first line of a turn
--- message or of a standing topic's root titles nothing; the title a rename
--- stored does.
+-- message titles nothing; the title a rename stored does.
 title(i, post) AS (
     SELECT w.i, p.id
     FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
     WHERE :topics AND :from IS NULL
       AND board_text MATCH w.title_q AND board_text.rowid % 2 = 0
-      AND (p.title IS NOT NULL
-           OR (p.turn = 0
-               AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = p.id)))),
+      AND (p.title IS NOT NULL OR p.turn = 0)),
 matched(thread, in_title) AS MATERIALIZED (
     SELECT thread, count(DISTINCT CASE WHEN titled THEN i END) = json_array_length(:words)
     FROM (SELECT i, thread, 0 AS titled FROM mine UNION ALL SELECT i, post, 1 FROM title)
     GROUP BY thread
     HAVING count(DISTINCT i) = json_array_length(:words)),
--- The matched top-level messages of standing topics, and their replies.
-down(top, topic, id) AS (
-    SELECT r.id, r.topic, r.id
-    FROM matched m CROSS JOIN posts r ON r.id = m.thread
-    CROSS JOIN standing_topics s ON s.topic = r.topic
-    WHERE r.kind <> 'closed' AND NOT EXISTS (
-        SELECT 1 FROM posts q
-        WHERE q.id = r.reply_to AND q.topic = r.topic AND q.kind <> 'closed')
-    UNION ALL
-    SELECT d.top, d.topic, c.id
-    FROM down d CROSS JOIN posts c ON c.reply_to = d.id
-    WHERE +c.topic = d.topic AND c.kind <> 'closed'),
 dated(thread, in_title, last_at) AS (
     SELECT m.thread, m.in_title,
            (SELECT max(at) FROM (
@@ -132,25 +103,19 @@ dated(thread, in_title, last_at) AS (
                         WHERE p.topic = r.id AND p.kind NOT IN ('event', 'closed')
                           AND p.turn = 0 AND p.id > 0)))
     FROM matched m CROSS JOIN posts r ON r.id = m.thread
-    WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
-    UNION ALL
-    SELECT d.top, m.in_title, max(p.at)
-    FROM down d CROSS JOIN posts p ON p.id = d.id JOIN matched m ON m.thread = d.top
-    WHERE p.kind <> 'event' AND p.turn = 0
-    GROUP BY d.top),
+    WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)),
 found(ticket, id, in_title, last_at) AS (
     SELECT 0, d.thread, d.in_title, d.last_at
     FROM dated d
     CROSS JOIN posts r ON r.id = d.thread
-    LEFT JOIN standing_topics s ON s.topic = coalesce(r.topic, r.id)
     LEFT JOIN topic_last tl ON tl.root = r.id
     WHERE d.last_at IS NOT NULL
       AND CASE :place
             WHEN 'work' THEN r.work = (SELECT id FROM works WHERE slug = :place_of)
-            WHEN 'general' THEN r.work IS NULL AND s.role IS NULL
+            WHEN 'general' THEN r.work IS NULL
                  AND (tl.direct_role IS NULL
                       OR tl.direct_role NOT IN (SELECT value FROM json_each(:roles)))
-            WHEN 'role' THEN coalesce(s.role, tl.direct_role) IS :place_of
+            WHEN 'role' THEN tl.direct_role IS :place_of
             ELSE 1
           END
     UNION ALL
