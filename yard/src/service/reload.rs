@@ -1167,6 +1167,22 @@ pub(crate) mod tests {
         assert!(reloads(&live).is_empty());
     }
 
+    #[test]
+    fn reload_reports_a_newly_ignored_set_value() {
+        let dir = TempDir::new("reload", "ignored-output");
+        let pool = |text: String| text + "\n[[models.pool]]\nmodel = \"model-a\"\nfamily = \"family-a\"\n";
+        let path = write(&dir, pool);
+        let live = live(&path);
+        let server = server(&live);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        store.set_setting("models.fix", Some(r#"["model-a-large", "model-a"]"#), "admin", "t", |_| Ok(())).unwrap();
+        write(&dir, |text| pool(text).replace("model-a-large", "model-a"));
+        match reload(&server) {
+            Response::Ok(output) => assert!(output.text.contains("model-a-large"), "reload output: {}", output.text),
+            Response::Error(error) => panic!("{error}"),
+        }
+    }
+
     /// settings.md ticket 3: a stored model list naming a model the new file
     /// drops is not used, `setting.ignored` says so once, and the reload
     /// applies.
