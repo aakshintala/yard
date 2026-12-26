@@ -33,6 +33,7 @@ mod resume;
 mod role_alerts;
 mod role_names;
 mod sessions;
+mod settlement;
 mod standing;
 mod standup;
 mod standup_console;
