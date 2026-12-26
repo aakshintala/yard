@@ -525,6 +525,10 @@ pub enum Event {
         /// (t-1720).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<String>,
+        /// Test identities whose captured output reports a failed build;
+        /// retained in `new` or `tests` for the fix, but never counted as flakes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        build_failed: Vec<String>,
         /// For a repo without `ci_verdict`: each test the logs of the failed
         /// `checks` name, each match of `fix_first_pattern` in them, and
         /// `job:<workflow>/<job>` for a check whose log names none. Only the failure groups read it (t-1213); `new` is
@@ -1840,6 +1844,7 @@ mod tests {
             rerun_failed: true,
             new: vec!["t::a".to_string()],
             jobs: Vec::new(),
+            build_failed: Vec::new(),
             tests: Vec::new(),
         };
         let (name, payload) = failed.to_row().unwrap();
@@ -1855,6 +1860,7 @@ mod tests {
             rerun_failed: false,
             new: Vec::new(),
             jobs: Vec::new(),
+            build_failed: Vec::new(),
             tests: vec!["t::a".to_string(), "job:ci/lint".to_string()],
         };
         let (_, payload) = logged.to_row().unwrap();
