@@ -82,7 +82,7 @@ pub fn read_main_run(
     if filed(&key) {
         return Ok(None);
     }
-    let logs = github.failed_logs(repo, &head)?;
+    let logs = github.ended_failed_logs(repo, &head)?;
     // The range is the ticket's help, not its trigger: a read that fails
     // leaves it unknown.
     let range = match last_green(github, repo, &head, counted) {

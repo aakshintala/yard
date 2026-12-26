@@ -504,6 +504,7 @@ fn first_diagnosis_on(world: &mut World, first: &[(&str, Option<&str>)]) {
             family: "family-a".to_string(),
             provider: entry.provider(),
             quota_key: entry.quota_key.clone(),
+            equal: false,
         })
         .collect();
     world.jobs.use_list(JobKind::Diagnose, Tier::Normal, list);

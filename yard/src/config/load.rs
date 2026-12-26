@@ -1000,6 +1000,9 @@ impl Config {
             if let Some(path) = &mut role.charter {
                 resolve(path);
             }
+            if let Some(path) = &mut role.runner {
+                resolve(path);
+            }
             role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
         }
@@ -1017,6 +1020,13 @@ impl Config {
         let planned = config.pipelines.plan_family_refusals(&config.models);
         if !planned.is_empty() {
             return Err(serde::de::Error::custom(planned.join("\n")));
+        }
+        if let Some(row) = config.models.pool.iter().find(|entry| entry.equal) {
+            return Err(serde::de::Error::custom(format!(
+                "[[models.pool]] marks model {:?} equal: a pool row has no entry before it, \
+                 so mark it on the list",
+                row.model
+            )));
         }
         let mut pooled = BTreeSet::new();
         if let Some(twice) = config

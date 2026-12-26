@@ -143,6 +143,7 @@ fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
         quota_key: None,
         display: None,
         harness: harness.map(str::to_string),
+        equal: false,
     };
     let list = vec![
         entry("marked", "p-free", Some("claude")),
@@ -232,6 +233,7 @@ impl Lanes for HostRefuses {
     ) -> Option<crate::ports::job_runner::Pick> {
         let out = quota.held["p-out"].clone();
         Some(crate::ports::job_runner::Pick {
+            paces: Vec::new(),
             chosen: None,
             skipped: vec![
                 (
@@ -261,6 +263,7 @@ fn an_entry_the_host_refuses_does_not_count_as_one_that_may_run() {
         quota_key: None,
         display: None,
         harness: None,
+        equal: false,
     };
     let list = vec![entry("free", "p-free"), entry("out", "p-out")];
     config.models.build = crate::config::Step(crate::config::Tiers {

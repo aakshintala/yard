@@ -123,7 +123,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
-| `owner_threads` | absent | A reserved table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`. This slice validates the setting only: it does not yet change thread runs |
+| `owner_threads` | absent | A table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`, which does not apply to the threads this covers (section 10, "Owner threads") |
 | `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
@@ -147,6 +147,8 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `journal_session_max_bytes` | `2000` | Budget for the journal lines written on the brief's own session (section 10) |
 | `improve_every_hours` | `24` | The self-improvement run (section 4); `0` turns it off |
 | `brief_max_bytes` | `98304` | Hard cap on a brief (section 6) |
+| `account` | none | The Unix account the role's sessions and plain helper jobs run in, such as `yard-role-coordinator`, through that account's own runner (section 7). Unset, they run as `yardd`'s user. A reload that changes it while one of them runs is refused, naming what runs |
+| `runner` | `/run/<account>/runner.sock` | The socket of that account's runner, relative to `yard.toml`. Refused without `account` |
 | `chief` | `false` | The chief of staff: the one role that runs `yard job run` outside an activation (harness.md section 1). Needs `activations = false`; config load refuses two roles with it |
 | `improve_brief_max_bytes` | `147456` | Hard cap on a self-improvement run's brief (section 4) |
 
@@ -582,7 +584,7 @@ Sweeps run at fixed 10-minute clock boundaries (:00, :10, :20, :30, :40, :50),
 not ten minutes after an alert. At a sweep, recheck pending alerts, resolve those
 whose causes cleared (including an undelivered alert whose ticket closed), and
 queue one `alerts` activation per role with any left. Its frozen membership
-lists each alert's ticket, kind and post id. Alerts arriving while a batch is
+lists each alert's ticket, kind and post id. A shared CI failure-group alert also lists every grouped test in its entry, including names moved to the post's detail by the board's display budget (pipeline.md, "One failure on many tickets"). Alerts arriving while a batch is
 queued or running never join it; they wait for the next sweep.
 
 Immediately before launch recheck only those members: omit cleared or answered
@@ -867,6 +869,8 @@ Passing a question on. A role that cannot settle a park's question, because it i
 
 Reason: the role keeps its train of thought across a wait, whether the reply takes ten minutes or five hours.
 
+An activation whose start failed before it had a job, such as one whose role's runner could not be reached (section 7), says nothing about the session: the next start on the subject looks past it to the run before and resumes that one by the same rules (t-2000).
+
 ### Only writes outlive an activation
 
 What an activation learns survives only as: posts, decisions, commitments, lessons, and ticket actions (`unpark`, `answer`, `settle`, `ticket new`, `ticket close`). It has no file of its own. It also leaves journal lines, which wake nobody (section 10). Its final text is kept as the job's `log`. The self-improvement run reads the first 600 bytes of a retried one, an immediate restart includes it, and a returning subject's brief includes the newest one's first 1,500 bytes.
@@ -1093,13 +1097,28 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 ## 7. How an activation runs
 
 - A new job kind `activation`, through the local job runner. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
-- It always runs locally on `[service] host`, as yardd's owner-side user, with that user's harness login and role folders. A role whose own account is set runs in that account instead, through its own runner; every role does on a Mac that is yardd's host (decided, not built: identities.md section 3). A `worker_token` on that same host sends lanes, checks and lane git through the confined worker, never role activations. No separate `activation_host` setting is needed (t-1292).
+- It always runs locally on `[service] host`, as yardd's owner-side user, with that user's harness login and role folders. A role whose `account` is set runs in that account instead, through its own runner ("In the role's own account", below); every role does on a Mac that is yardd's host (the Mac part is decided, not built: identities.md section 3). A `worker_token` on that same host sends lanes, checks and lane git through the confined worker, never role activations. No separate `activation_host` setting is needed (t-1292).
 - It runs with `TMPDIR` set to a new directory of its own, `a<id>` under `[jobs] check_tmp`, mode 0700, with a name short enough for a Unix socket inside it. Every activation runs as one user, so in a shared `/tmp` one role's file could stand where another's write failed, or be overwritten with no error, and the wrong text was posted (t-1691). The supervisor makes it before the harness starts, and an activation whose directory cannot be made fails rather than run in `/tmp`. It is removed when the activation ends; for one that died or was stopped, the runner removes it as it records the end. While it cannot be removed the activation is not taken as ended, however it ended: it reads as still running, a stop of it fails, and the removal is tried again, after a restart of yardd too. A Fiber session keeps the `TMPDIR` it was started with, on every resume (harness.md section 1). So the job dir's `session-tmpdir` names that path, and an activation that resumes the session makes the path a symlink to its own directory and removes both at its end; a Fiber session with no such record is not resumed, and the activation starts fresh. The briefs say to write a post's text under `$TMPDIR` and to join the write and the post with `&&`.
-- It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`.
-- Role activations never run as the confined lane user. Until roles have accounts of their own (identities.md section 3), yardd must run as the owner-side user that can access the harness login and role folders.
+- It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`. A role with an account gets a token bound to that account's uid, which only the local socket takes, and only from that uid.
+- Role activations never run as the confined lane user. While any role has no account of its own, yardd must run as the owner-side user that can access the harness login and role folders.
 - Jobs outlive a `yardd` restart (worker.md section 5), so an activation that rebuilds and restarts `yardd` is found again by key and its end is recorded.
 - Which harness runs it is set by `model`, through `[harness.<name>]` (harness.md section 1).
 - An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
+
+### In the role's own account
+
+Built by t-2000 (D-1729-1). `account` on `[roles.<name>]` names the account; its runner is set up by INSTALL.md, "A role's own runner".
+
+| Rule | Detail |
+|---|---|
+| What goes through the runner | Start, stop, wait, result and re-find of the role's sessions and of its plain helpers (`yard job run`, with or without `--keep`). A message is written straight to the session's socket in the runner's send directory (worker.md section 7). A `--slot` helper goes to its lane host as before. A helper of the chief or the owner runs as before while that role has no account. A `--edit` job runs as before, account or none (harness.md, Edit mode) |
+| Which runner has a job | Before it asks for the start, `yardd` writes the runner's account and socket to the file `runner` in the job's folder of its own state. Every later call about the job goes where that file says, so a job is found after a restart of either side whatever the config says by then. A job with an order and no such file ran in `yardd`'s own runner and stays there |
+| A runner that cannot be reached | The start fails, naming the account and the socket. `yardd` never runs the job itself. For a session it asks before it records the start, so no token is issued and nothing is marked as running. The connection is refused, too, when the process behind the socket is not the account's. A stop, result or re-find that cannot reach the runner is an error and is tried again: the job is never taken as ended |
+| What the role may read and not change | The charter, the authority file, and the session's settings and system prompt. `yardd` writes those two for each session as `policy/<job key>/settings.json` and `system.md` in the role's folder beside its charter (`.activations/<role>/`), directory 0755 and files 0644, and removes them when the session has ended |
+| What is in the role's home | Job folders, temp, saved conversations and clones. Its sessions start in `session`, beside the runner's `state` folder; a plain helper that names no folder starts there too |
+| How its `yard` reaches `yardd` | `YARD_URL=socket`, which is the config's socket even where `[client] url` is set, because a bound token is refused over the network. The runner's unit names the config in `YARD_CONFIG`, and `yardd` names its own config in each job it sends there, so that a command built from the job's environment finds the socket |
+| Changing `account` or `runner` | A reload that changes either is refused while a session or a plain helper of the role runs, naming each. A kept helper outlives its activation and counts until `yardd` has recorded its end. A `--slot` helper does not count, and neither does a `--edit` job. A start and a reload wait for each other, and a start read before an account change is not made |
+| The first session after the switch | The usual resume rules (section 3, Resume). `yardd` gives the runner the saved session's id, since the earlier run's job folder is not in the role's home, and the copied conversation resumes. When that resume fails the subject starts fresh with a full brief, once. A session saved on Fiber is not copied and starts fresh |
 
 ### Startup-failure hold (t-1292, D-1292-1)
 
@@ -1225,7 +1244,7 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 ### The model of a session
 
-A role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
+The owner's own threads have their own setting ("Owner threads", below). Elsewhere, a role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
 
 | Wake | Key |
 |---|---|
@@ -1245,6 +1264,22 @@ Three rules say when a session moves up and which owner posts count (D-1795-1):
 3. A commitment or `wake_on` match fired by the owner's own answer or decision takes `model`, and one such member puts its whole batch there. The same trigger fired by a role's answer or decision keeps its `reminder` or `wake_on` key.
 
 A run already going keeps its model. A cheaper one hands its subject to `model`, by itself or because of what arrives while it runs (Boundaries, below).
+
+#### Owner threads
+
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+
+- A thread new to the role takes the entry `start` names, and its session holds the key `owner.<entry>`. `start = "opus"` is `model`.
+- A thread that already had a session of the role before the setting was turned on keeps that session and `model`. A Direct message from before threads had sessions of their own has none, so it is new when the owner next replies.
+- The owner's posts do not move a thread up by themselves, whether they wake it or arrive mid-run: rules 2 and 3 above do not apply. A mid-run one is sent as any other post, without the hand-over line, and starts no further run.
+- Other wakes of the thread keep its model. `wake_models` does not apply to it.
+- The owner's answer or decision, a decision to ratify and a second review still take `model`, idle or mid-run.
+- The thread moves up once and never back. The new run starts fresh, as any hand-up's does.
+- A run on a cheaper model is told to run `yard activation hand-up --corrected --why <line>` before answering when the owner's new post says an earlier answer was wrong (`briefs/owner-thread-run.md`). `yardd` does not judge the owner's words. Any other hand-up is for what `briefs/activation.md` names.
+- The first run on `model` after cheaper ones is given what they posted in the thread and told to say plainly what it corrects (`briefs/thread-moved.md`).
+- A session whose entry is gone from the settings, or whose role has the setting turned off, runs on `model`.
+
+Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands: it is recorded when the run hands up or is sent what needs `model`, not when the run ends.
 
 ### Two kinds of state
 
@@ -1273,9 +1308,9 @@ State reaches a live session at a boundary, with one exception: the posts of an 
 | A later activation | The boundary prompt: the pieces of the fixed part that changed; what is new on its subject (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
 | After a compaction | The brief again with a short subject header in place of part 6 (After a compaction, below) |
 
-**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with no `wake_models`. On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once. The queued run starts even when its batch, or its one timed reminder, has nothing left open: the line is still owed an answer. When it ends `timeout` or `failed`, its restart resumes it as any run's does. A resumed cheaper run, and one restored after a compaction, is told again that it is on a cheaper model.
+**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with neither `wake_models` nor `owner_threads`. `--corrected` says it is for an earlier answer the owner said was wrong ("Owner threads", above). On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once. The queued run starts even when its batch, or its one timed reminder, has nothing left open: the line is still owed an answer. When it ends `timeout` or `failed`, its restart resumes it as any run's does. A resumed cheaper run, and one restored after a compaction, is told again that it is on a cheaper model.
 
-**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above):
+**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above; in an owner thread, of the owner's posts only an answer or a decision):
 
 1. It is sent as any other post (harness.md section 2).
 2. With it goes one line from yard, outside the sender's text (`briefs/hand-over-message.md`): `model` takes this from here; do not answer or act on it and start nothing new; finish or leave the step in hand, and end with `yard activation hand-up`, saying what is done and what is half done.

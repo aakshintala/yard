@@ -530,14 +530,14 @@ The dot is 8pt, ringed 1.5pt in the row's background so it reads on any picture.
 
 ## Inbox rows
 
-An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut at two lines and one quiet line of its newest post, "<Name>: <its first line>"; a press opens the thread. A row for a post in a role's standing topic with the owner, or in a thread inside it, is the Direct conversation's, not a thread's (t-1169):
+An Unread row in Inbox (`GET /api/inbox`) leads with the newest post's writer and their 36-point picture or mark, name, place and time, then the post's text and, for a reply, "Replying to: <title>". The owner's name is "You". A divider begins at the text edge between rows. A press, including on the picture, opens the thread. A row for a post in a role's standing topic with the owner, or in a thread inside it, is the Direct conversation's, not a thread's (t-1169):
 
-- Label: "Direct", never the channel the topic is stored under nor the read's `place`.
-- Title: the role's name ("Design"); for a thread inside the conversation, the headline of the thread's top-level message (`direct_thread.title`).
-- Line: the newest unread post, its sender and headline, as for any row.
+- Label: "Direct", never the channel the topic is stored under nor the read's `place`; otherwise "in <place>".
+- Title: the thread's title appears after "Replying to:" only for a reply, using `direct_thread.title` inside a Direct conversation; a top-level Direct message has no reply line.
+- Line: the newest post's text, at most two lines, or the full `root_text` when the newest post is the thread's root and that text is not empty. The standing topic's root is never shown.
 - A press opens the Direct conversation scrolled to that post (`last_id`) when it is a top-level message, even if newer messages have come since; for a thread inside it, that thread's screen.
 
-The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, is drawn the same way: "Direct"'s title, the role's name or the thread's headline, never the root. `yardd` names a standing topic once, by its role, with place "Direct", and a thread inside it by its own headline with place "Direct · <role>" (console-api.md, the thread read); its root comes as an empty `root_text`. The app draws what `yardd` sends and matches no root text: every live server sends these fields (t-1257). The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
+The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, names the role or the thread's headline, never the root. `yardd` names a standing topic once, by its role, with place "Direct", and a thread inside it by its own headline with place "Direct · <role>" (console-api.md, the thread read); its root comes as an empty `root_text`. The app draws what `yardd` sends and matches no root text: every live server sends these fields (t-1257). The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
 
 A Needs you row's second line is "<asker> in <place>". Every row whose thread is in a Direct conversation reads "<asker> in Direct", the standing topic and any other Direct thread alike, for example "Flywheel in Direct" (D-1485-1): a row with `direct_role`, or with no `work` and a `place` other than `General`. "in General" is only for a thread really in General.
 

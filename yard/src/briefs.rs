@@ -67,6 +67,10 @@ pub const ROLE_NAMES_FILE: &str = "role_names.md";
 pub const ROLE_NAMES_MAX_BYTES: usize = 1000;
 /// What a run on a cheaper model is told (roles.md section 10).
 pub const CHEAPER_RUN_FILE: &str = "cheaper-run.md";
+/// Added for one in an owner's thread.
+pub const OWNER_THREAD_RUN_FILE: &str = "owner-thread-run.md";
+/// What the normal model is told of answers a cheaper one posted.
+pub const THREAD_MOVED_FILE: &str = "thread-moved.md";
 /// The line sent with a message such a run is not to act on.
 pub const HAND_OVER_MESSAGE_FILE: &str = "hand-over-message.md";
 /// The heading of what a run is told of the one that handed to it.

@@ -17,6 +17,8 @@ Group=yard-role-%i
 # Its jobs reach yardd's socket (0660, group yard-clients).
 SupplementaryGroups=yard-clients
 Environment=YARD_WORKER_CONFIG=/etc/yard/role-%i.toml
+# yardd's config, which names the socket its jobs' `yard` uses.
+Environment=YARD_CONFIG=/etc/yard/yard.toml
 Environment=PATH=/var/lib/yard-role-%i/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
 # /run/yard-role-<name> holds runner.sock and runner.send. Preserved across a
 # stop, or a restart removes the send sockets of the sessions still running.

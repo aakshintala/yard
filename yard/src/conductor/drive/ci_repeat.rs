@@ -12,19 +12,25 @@
 use super::*;
 use crate::ports::github::{FailedTestPattern, log_failed_tests};
 
+/// Failed names, fix-first names, and names caused by a failed build.
+type CiFailures = (Vec<String>, Vec<String>, Vec<String>);
+
 impl Conductor<'_> {
     /// What failed in CI on the pushed head: each test a failed check's log
     /// names, and `job:<check>` for a failed check whose log names none or
     /// could not be had. Empty with no failed check. With `only`, just the
     /// failed checks of those names. The second list is those of them that
-    /// `fix_first_pattern` names (t-1770).
+    /// `fix_first_pattern` names (t-1770). With that key set, a failed job
+    /// of a run still going whose log matches, or cannot be read yet (the
+    /// job may not be listed or finished), ends the pass in a wait for the
+    /// run (t-2105).
     pub(super) fn ci_failures(
         &self,
         ticket: &Ticket,
         facts: &Facts,
         pr: Option<&PrRead>,
         only: Option<&[String]>,
-    ) -> Result<(Vec<String>, Vec<String>), Halt> {
+    ) -> Result<CiFailures, Halt> {
         let failed: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) => snapshot
                 .checks
@@ -45,12 +51,31 @@ impl Conductor<'_> {
             .and_then(|patterns| patterns.compile().ok());
         // A log GitHub cannot give now is no proof that the failure names
         // no test: the pass stops and asks again (an `Err` is a retry).
-        let logs = match failed.iter().any(|check| check.run.is_some()) {
-            true => self
-                .code_host
-                .for_ticket(ticket.id)
-                .failed_logs(&ticket.repo, commit)?,
-            false => Vec::new(),
+        let fix_first = self.fix_first();
+        let github = self.code_host.for_ticket(ticket.id);
+        let logs = match (failed.iter().any(|check| check.run.is_some()), &fix_first) {
+            (false, _) => Vec::new(),
+            (true, None) => github.ended_failed_logs(&ticket.repo, commit)?,
+            (true, Some(pattern)) => {
+                // Asked before the logs: a run ended by now has every
+                // failed job in the read that follows.
+                let runs: Vec<_> = failed.iter().filter_map(|check| check.run).collect();
+                let ended = github.ended_runs(&ticket.repo, commit, &runs)?;
+                let mut logs = github.failed_logs(&ticket.repo, commit)?;
+                // A job not listed, or not finished, in a run still going
+                // has a log nobody has read.
+                let unread = failed.iter().any(|check| {
+                    check.run.is_some_and(|run| !ended.contains(&run))
+                        && !logs.iter().any(|log| is_log_of(log, check))
+                });
+                if unread || logs.iter().any(|log| holds_the_wait(pattern, &failed, log)) {
+                    return Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone));
+                }
+                // Read, with no match: what failed is named as before the
+                // run ends.
+                logs.retain(|log| !log.run_unfinished);
+                logs
+            }
         };
         let verdict = if self.settings().ci_verdict().is_some()
             && failed
@@ -61,7 +86,6 @@ impl Conductor<'_> {
         } else {
             None
         };
-        let fix_first = self.fix_first();
         let named = fix_first_names(
             fix_first.as_ref(),
             logs.iter()
@@ -74,7 +98,15 @@ impl Conductor<'_> {
             fix_first.as_ref(),
             verdict.as_ref(),
         );
-        Ok((failures, named))
+        let mut build_failed = build_failed_names(&failed, &logs, pattern.as_ref());
+        if let Some(verdict) = &verdict {
+            for test in &verdict.failures.build_failed {
+                if !build_failed.contains(&test.test) {
+                    build_failed.push(test.test.clone());
+                }
+            }
+        }
+        Ok((failures, named, build_failed))
     }
 
     /// The names of the failed checks on the pushed head whose log
@@ -91,7 +123,7 @@ impl Conductor<'_> {
         let logs = self
             .code_host
             .for_ticket(ticket.id)
-            .failed_logs(&ticket.repo, need(&facts.pushed, "a pushed commit")?)?;
+            .ended_failed_logs(&ticket.repo, need(&facts.pushed, "a pushed commit")?)?;
         Ok(snapshot
             .checks
             .iter()
@@ -111,6 +143,40 @@ impl Conductor<'_> {
             .compile_for("fix_first_pattern")
             .ok()
     }
+}
+
+/// Whether `log`, of a failed Actions check's job in a run still going,
+/// keeps wait_ci waiting for that run: it matches `fix_first`, so the fix is
+/// to be told every match of the run, or it cannot be read yet, so nothing
+/// shows that a merge or rerun can help.
+fn holds_the_wait(fix_first: &FailedTestPattern, failed: &[&Check], log: &FailedLog) -> bool {
+    log.run_unfinished
+        && failed
+            .iter()
+            .any(|check| check.run.is_some() && is_log_of(log, check))
+        && (log.log.trim().is_empty() || !fix_first_names(Some(fix_first), [log]).is_empty())
+}
+
+/// Test names from failed checks whose logs explicitly report a build failure.
+fn build_failed_names(
+    failed: &[&Check],
+    logs: &[FailedLog],
+    pattern: Option<&FailedTestPattern>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for log in logs
+        .iter()
+        .filter(|log| failed.iter().any(|check| is_log_of(log, check)))
+    {
+        if crate::ports::job_runner::test_report::build_failed_output(&log.log) {
+            for name in log_failed_tests(pattern, &log.log) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
 }
 
 /// Each name `fix_first` gives in `logs`, once, in the order met. Empty with
@@ -346,11 +412,35 @@ mod tests {
 
     fn log(run: i64, workflow: &str, job: &str, log: &str) -> FailedLog {
         FailedLog {
+            run_unfinished: false,
             run,
             workflow: workflow.to_string(),
             job: job.to_string(),
             log: log.to_string(),
         }
+    }
+
+    #[test]
+    fn build_failure_excludes_only_names_from_its_failed_check() {
+        let build = failed_check("build", 1);
+        let test = failed_check("test", 2);
+        let logs = [
+            log(
+                1,
+                "ci",
+                "build",
+                "error: could not compile widget\ntest widgets::build ... FAILED",
+            ),
+            log(2, "ci", "test", "test widgets::other ... FAILED"),
+        ];
+        assert_eq!(
+            build_failed_names(&[&build, &test], &logs, None),
+            ["widgets::build"]
+        );
+        assert_eq!(
+            failure_ids(&[&build, &test], &logs, None, None, None),
+            ["widgets::build", "widgets::other"]
+        );
     }
 
     /// A failure naming no test is the same failure on the same

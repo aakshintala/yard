@@ -36,19 +36,28 @@ owed-about-215 "About t-38: Split the panes" 50 468 728 12 bg=#e0e0e0 ink=#60606
 inbox-unread "Unread" 0 502 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 786 496 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 798 498 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 0 520 899 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 528 867 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 542 867 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 584 867 12 bg=#e0e0e0 ink=#606060
-- "General" 16 612 867 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 16 626 867 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 16 648 867 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 16 676 867 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 16 690 867 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 16 712 867 12 bg=#e0e0e0 ink=#606060
-- "Direct" 16 740 867 12 under the bar
-- "Design" 16 754 867 20 under the bar
-- "Design: Filed t-1166: the Inbox row." 16 776 867 12 under the bar
+unread-50 "" 0 520 899 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 62 532 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 122 532 695 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 821 532 62 20 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 62 554 821 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 62 576 821 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 62 613 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 135 613 682 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:26" 822 613 62 20 bg=#e0e0e0 ink=#808080
+- "The queue runs on the box from tonight." 62 635 821 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Moving the merge queue to the box" 62 657 821 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 694 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 706 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 694 24 20 bg=#e0e0e0 ink=#202020
+- "Direct" 90 694 730 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:10" 824 694 59 20 bg=#e0e0e0 ink=#808080
+- "Only for the signed writes." 62 716 821 20 under the bar
+- "Replying to: Touch ID on every answer" 62 738 821 12 under the bar
+- "Design" 62 775 43 20 under the bar
+- "Direct" 109 775 709 20 under the bar
+- "2 Dec 12:53" 822 775 61 20 under the bar
+- "Filed t-1166: the Inbox row." 62 797 821 20 under the bar
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#606060

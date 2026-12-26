@@ -358,6 +358,8 @@ impl Listener {
         let version = sent.version.clone();
         self.shared.workers.note_sent(&host, sent);
         self.keep_worker(|store| store.worker_registered(&host, &version));
+        // Stores are kept only for this connection, including early lines.
+        let mut stores: Stores = (None, None, named);
         drop(registering);
         // Lines read during the cleanup are taken now, each while the token
         // is live.
@@ -366,7 +368,9 @@ impl Listener {
                 .gated(|| {
                     if let Message::Capacity { test_threads, .. } = &message {
                         self.shared.workers.heard(&host, &message);
-                        self.keep_worker(|store| store.worker_threads(&host, *test_threads));
+                        self.keep_worker_on(&mut stores.0, |store| {
+                            store.worker_threads(&host, *test_threads)
+                        });
                     }
                     let finished = matches!(message, Message::Finished { .. });
                     connection.receive(message);
@@ -407,11 +411,6 @@ impl Listener {
             }
             self.reserve(&host, connection.clone(), jobs, guards);
         }
-        // Opened at the first `log.append` or heartbeat that names guards, and
-        // kept for the connection. Opened at the review worker's first answer,
-        // and kept for the connection: what its receipts are written to. Then
-        // the guards the worker last named on this connection.
-        let mut stores: Stores = (None, None, named);
         // Each way out says why in yardd's log (t-719): a line it cannot
         // read, silence, the worker's own close, or its token.
         loop {
@@ -428,7 +427,7 @@ impl Listener {
             };
             // A worker registered with the file is closed at its first
             // heartbeat once a `worker:<host>` token is issued.
-            if self.superseded(&proof, &host, &message) {
+            if self.superseded_on(&proof, &host, &message, &mut stores.0) {
                 refuse("a worker token was issued for this host: register with it".to_string());
                 break;
             }
@@ -453,6 +452,44 @@ impl Listener {
         if let Err(error) = result {
             eprintln!("yardd: keeping a worker's state: {error}");
         }
+    }
+
+    /// Keep worker state using the connection's store, opening it on demand.
+    fn keep_worker_on(
+        &self,
+        store: &mut Option<Store>,
+        write: impl FnOnce(&Store) -> Result<(), StoreError>,
+    ) {
+        let result = self.connection_store(store).and_then(write);
+        if let Err(error) = result {
+            eprintln!("yardd: keeping a worker's state: {error}");
+        }
+    }
+
+    fn connection_store<'a>(&self, store: &'a mut Option<Store>) -> Result<&'a Store, StoreError> {
+        match store {
+            Some(opened) => Ok(opened),
+            empty @ None => Ok(empty.insert(Store::open_configured(
+                &self.config.get(),
+                Arc::new(SystemClock),
+            )?)),
+        }
+    }
+
+    /// Check a file token at each heartbeat without reopening the store.
+    fn superseded_on(
+        &self,
+        proof: &Proof,
+        host: &str,
+        message: &Message,
+        store: &mut Option<Store>,
+    ) -> bool {
+        *proof == Proof::File
+            && matches!(message, Message::Heartbeat { .. })
+            && self
+                .connection_store(store)
+                .and_then(|store| store.tokens_of(&format!("worker:{host}")))
+                .is_ok_and(|rows| !rows.is_empty())
     }
 
     /// Drop `connection` from the registry and note when the worker went,
@@ -530,7 +567,9 @@ impl Listener {
                 let capacity = matches!(message, Message::Capacity { .. });
                 if let Message::Capacity { test_threads, .. } = &message {
                     self.shared.workers.heard(host, &message);
-                    self.keep_worker(|store| store.worker_threads(host, *test_threads));
+                    self.keep_worker_on(log_store, |store| {
+                        store.worker_threads(host, *test_threads)
+                    });
                 }
                 // Before the answer reaches the call that waits on it, so a
                 // start that returns has its receipt written.
@@ -545,7 +584,12 @@ impl Listener {
                     self.shared.wake.raise();
                 }
                 if capacity && !review {
-                    self.apply_ceiling(host);
+                    let applied = self.connection_store(log_store).and_then(|store| {
+                        dispatcher::apply_caps(store, &self.config.get(), &self.shared, host)
+                    });
+                    if let Err(error) = applied {
+                        eprintln!("yardd: reading {host}'s caps: {error}");
+                    }
                 }
                 // The review worker's job cap is known now.
                 if capacity && review {
@@ -831,7 +875,7 @@ impl Listener {
                     None => return Err("the worker closed the connection".to_string()),
                     Some(message) => message,
                 };
-                if self.superseded(proof, host, &message) {
+                if self.superseded_on(proof, host, &message, &mut beats_store) {
                     return Err("a worker token was issued for this host: register with it".into());
                 }
                 let step = connection
