@@ -1920,6 +1920,52 @@ mod tests {
         assert!(matches!(early, Err(CliError::Service(_))));
     }
 
+    #[test]
+    fn late_granted_slot_keeps_command_after_directory_preparation() {
+        let now_ms = std::cell::Cell::new(539_000_u64);
+        let taken = std::ffi::OsString::from(
+            serde_json::json!({"max_wait": {"secs": 540, "until_ms": 540_000}}).to_string(),
+        );
+        let started = std::cell::Cell::new(false);
+        let (_alive, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("true");
+        let code = run_guarded(
+            &mut command,
+            None,
+            &caller_gone,
+            &Steps {
+                record: &|| true,
+                claim: &|| {
+                    assert!(now_ms.get() < 540_000);
+                    Claimed::Taken
+                },
+                env: &|| {
+                    // Two seconds of preparation after a grant with one second left.
+                    now_ms.set(now_ms.get() + 2_000);
+                    Ok(vec![])
+                },
+                started: &|_| {
+                    started.set(true);
+                    true
+                },
+                ended: &|| {},
+                built: &|| {},
+                free: &|| {},
+                late: &|| out_of_time_at(
+                    &taken,
+                    "the slot's directory was not ready in time",
+                    now_ms.get(),
+                ),
+                dir: &|| None,
+            },
+        );
+        assert_eq!(
+            code, 0,
+            "a granted slot must survive preparation past the wait deadline"
+        );
+        assert!(started.get());
+    }
+
     /// A setup that took the rest of the cap runs nothing: the slot is freed
     /// and the guard exits 75.
     #[test]
