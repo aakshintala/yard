@@ -90,6 +90,50 @@ fn store(dir: &Path) -> PathBuf {
     path
 }
 
+/// A `PATH` whose `python3` is the host's, but with `tomllib` made
+/// unimportable, as on Python before 3.11. Checked here, so the test means
+/// what it says.
+fn without_tomllib(dir: &Path) -> std::ffi::OsString {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let real = hermetic::find_tool("python3").expect("python3 is on PATH");
+    let bin = dir.join("no-tomllib");
+    std::fs::create_dir_all(&bin).unwrap();
+    let shim = bin.join("python3");
+    let script = format!(
+        "#!/bin/sh\nwhile [ \"$1\" = -I ]; do shift; done\n[ \"$1\" = - ] && shift\n\
+         exec '{}' -I -c 'import sys\nsys.modules[\"tomllib\"] = None\n\
+         exec(compile(sys.stdin.read(), \"<stdin>\", \"exec\"), {{\"__name__\": \"__main__\"}})' \"$@\"\n",
+        real.display()
+    );
+    std::fs::write(&shim, script).unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut probe = hermetic::command(&shim)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    probe
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"import tomllib\n")
+        .unwrap();
+    let probed = probe.wait_with_output().unwrap();
+    assert!(!probed.status.success(), "tomllib imports under the shim");
+
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(hermetic::SYSTEM_PATH)),
+    )
+    .unwrap();
+    path
+}
+
 fn check(yard: &str, dir: &Path, given: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -237,13 +281,21 @@ fn the_live_store_is_refused_by_path_by_link_and_by_its_lock() {
 
     let config = dir.join("yard.toml");
     std::fs::write(&config, format!("database = \"{given}\"\n")).unwrap();
-    let env = [("YARD_CONFIG", config.to_str().unwrap())];
     let link = dir.join("link.db");
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    for name in [given, link.to_str().unwrap()] {
-        let (code, text) = check(YARD, &dir, name, &env);
-        assert_eq!(code, Some(2), "{text}");
-        assert!(text.contains("that is the live store"), "{text}");
+    // Once with the host's python3 and once with one that has no tomllib
+    // (Python before 3.11), which must refuse the same way.
+    let old = without_tomllib(&dir);
+    for path_var in [None, Some(old.as_os_str())] {
+        let mut env = vec![("YARD_CONFIG", config.to_str().unwrap())];
+        if let Some(path_var) = path_var {
+            env.push(("PATH", path_var.to_str().unwrap()));
+        }
+        for name in [given, link.to_str().unwrap()] {
+            let (code, text) = check(YARD, &dir, name, &env);
+            assert_eq!(code, Some(2), "{text}");
+            assert!(text.contains("that is the live store"), "{text}");
+        }
     }
 
     let lock = std::fs::File::create(dir.join("copy.db.lock")).unwrap();
