@@ -80,6 +80,90 @@ fn a_fix_ci_job_receives_the_failed_job_log_before_its_run_ends() {
 }
 
 #[test]
+fn an_unlisted_failed_job_waits_for_its_log_or_its_run_to_end() {
+    for becomes_readable in [true, false] {
+        let world = World::new();
+        let ticket = failed_after_rerun(&world);
+        world.code_host.set_run_going(&sha("c1"), 1);
+        assert_eq!(
+            world.run(ticket).outcome,
+            Outcome::Wait {
+                step: Step::Fix,
+                on: Wait::FailedRunNotDone,
+            }
+        );
+        assert!(jobs_of(&world, JobKind::Fix).is_empty());
+        if becomes_readable {
+            world
+                .code_host
+                .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "failure details");
+        } else {
+            world.code_host.end_run(&sha("c1"), 1);
+        }
+        world.run(ticket);
+        let fixes = jobs_of(&world, JobKind::Fix);
+        assert_eq!(fixes.len(), 1);
+        let expected = if becomes_readable {
+            "failure details"
+        } else {
+            "GitHub gave no log"
+        };
+        assert!(fixes[0].brief.contains(expected), "{}", fixes[0].brief);
+    }
+}
+
+#[test]
+fn an_unlisted_failed_job_waits_even_when_another_log_is_readable() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci", "lint"], 2))
+        .unwrap();
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "ci failed");
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "lint", "lint failed");
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("ci failed"));
+    assert!(fixes[0].brief.contains("lint failed"));
+}
+
+#[test]
+fn whitespace_only_log_waits_until_the_run_ends() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", " \n ");
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world.code_host.end_run(&sha("c1"), 1);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("GitHub no longer has this log"));
+}
+
+#[test]
 fn an_unreadable_log_waits_until_it_is_readable() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
