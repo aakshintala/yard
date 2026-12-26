@@ -47,6 +47,12 @@ fn an_attempt_before_the_one_cancelled_still_waits() {
 }
 
 #[test]
+fn a_dependency_failure_in_the_attempt_cancelled_for_a_fix_has_no_verdict() {
+    let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
+    assert_eq!(at_published(&events, Some(&failed(1, "failure"))), WAITS);
+}
+
+#[test]
 fn a_failure_at_or_after_the_attempt_cancelled_is_judged() {
     let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
     for attempt in [1, 2] {
