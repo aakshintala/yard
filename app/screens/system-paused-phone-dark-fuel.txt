@@ -31,7 +31,7 @@ system-panel "" 0 219 390 229 bg=#000000 ink=#e0e0e0 label="Fuel"
 - "Weekly" 16 292 46 20 bg=#000000 ink=#e0e0e0
 - "resets Mon 09:00" 72 296 92 12 bg=#000000 ink=#e0e0e0
 - "58% left" 16 328 44 12 bg=#000000 ink=#e0e0e0
-- "lasts, 17% to spare" 70 328 97 12 bg=#000000 ink=#e0e0e0
+- "lasts, 18% to spare" 70 328 98 12 bg=#000000 ink=#e0e0e0
 - "Codex" 16 352 358 12 bg=#000000 ink=#e0e0e0
 - "Weekly" 16 376 46 20 bg=#000000 ink=#e0e0e0
 - "resets Fri 00:00" 72 380 82 12 bg=#000000 ink=#e0e0e0

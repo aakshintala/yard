@@ -796,10 +796,12 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     let mut unset = config.harness["claude"].clone();
     unset.cache_ttl_minutes = None;
     assert_eq!(unset.cache_ttl("claude"), min(60));
-    assert_eq!(unset.cache_ttl("codex"), min(30));
-    assert_eq!(unset.cache_ttl("pi"), min(5));
+    assert_eq!(unset.cache_ttl("fiber"), min(30));
+    assert_eq!(unset.cache_ttl("muse"), min(30));
+    assert_eq!(unset.cache_ttl("grok"), min(30));
+    assert_eq!(unset.cache_ttl("antigravity"), min(5));
     unset.cache_ttl_minutes = Some(7);
-    assert_eq!(unset.cache_ttl("codex"), min(7));
+    assert_eq!(unset.cache_ttl("fiber"), min(7));
 
     let text = testing::full("yard.db");
     let omitted: String = text
