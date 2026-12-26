@@ -53,6 +53,10 @@ fn set_read(settings: &Settings<'_>, facts: &Facts, mut snapshot: PrSnapshot) ->
                 reruns
                     .iter()
                     .any(|asked| asked.run == shown.run && shown.attempt < asked.attempt)
+                    || facts
+                        .cancelled_runs
+                        .iter()
+                        .any(|cancelled| cancelled.hides(shown, check.conclusion.as_deref()))
             })
     };
     SetRead {
