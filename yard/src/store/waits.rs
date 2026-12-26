@@ -319,11 +319,15 @@ impl Store {
     }
 
     /// The newest run was seen now: its recorded time reaches now. A gap
-    /// since its last sight is kept first, before that sight is written.
+    /// since its last sight is kept first, before that sight is written, but
+    /// only once the run has ticked: a run's first tick is what ends a start's
+    /// gap, so a run that never ticks keeps none.
     fn seen_now(&self) -> Result<(), StoreError> {
         self.joined(|| {
             let now = self.now().0;
-            self.keep_outage(now)?;
+            if self.run_ticked()? {
+                self.keep_outage(now)?;
+            }
             self.conn.execute(
                 "UPDATE yardd_runs SET last_seen_at = MAX(last_seen_at, ?1)
                  WHERE id = (SELECT MAX(id) FROM yardd_runs)",

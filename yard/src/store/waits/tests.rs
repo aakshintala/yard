@@ -507,6 +507,63 @@ fn a_short_gap_does_not_replace_a_long_one_and_a_later_long_one_does() {
 }
 
 #[test]
+fn a_restart_59_minutes_after_the_last_sight_is_no_outage() {
+    let (store, clock) = running();
+    clock.advance(59 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+}
+
+#[test]
+fn a_restart_61_minutes_after_the_last_sight_is_the_outage() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+}
+
+#[test]
+fn a_restart_outage_is_shown_until_24_hours_after_yardd_came_back() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    let back = 61 * 60_000 + 1_000;
+    clock.step(Timestamp(back + 24 * 3_600_000 - 1));
+    assert!(store.outage().unwrap().is_some());
+    clock.step(Timestamp(back + 24 * 3_600_000));
+    assert_eq!(store.outage().unwrap(), None);
+}
+
+#[test]
+fn a_restart_with_the_clock_set_back_makes_no_gap() {
+    let (store, clock) = running();
+    clock.advance(10 * MINUTE);
+    store.yardd_ticked().unwrap();
+    clock.step(Timestamp(0));
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+}
+
+#[test]
+fn a_run_that_has_not_ticked_keeps_no_gap_until_its_first_tick() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.start_yardd_run().unwrap();
+    // A write before the tick ends no gap: the first tick does.
+    store.seen_now().unwrap();
+    assert_eq!(outage_ms(&store), None);
+    // A crash before that tick leaves the next run to find the gap.
+    store.start_yardd_run().unwrap();
+    assert_eq!(outage_ms(&store), None);
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+}
+
+#[test]
 fn runs_that_never_ticked_do_not_hide_a_gap() {
     let (store, clock) = running();
     clock.advance(120 * MINUTE);
