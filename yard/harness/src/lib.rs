@@ -905,11 +905,12 @@ pub fn version(driver: Driver, program: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::muse::hermetic;
 
     #[test]
     fn a_reaper_pass_excludes_spawning_the_next_attempt() {
         let handle = Handle::default();
-        let dir = std::env::temp_dir().join(format!("harness-spawn-{}", process::random_uuid()));
+        let dir = hermetic::temp_path("harness-spawn");
         std::fs::create_dir(&dir).unwrap();
         let marker = dir.join("started");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -927,7 +928,7 @@ mod tests {
                 .unwrap();
                 let mut child = next
                     .spawn(
-                        std::process::Command::new("sh")
+                        hermetic::command("sh")
                             .args(["-c", "touch \"$1\"", "sh"])
                             .arg(child_marker),
                     )
