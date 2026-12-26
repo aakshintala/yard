@@ -77,6 +77,86 @@ impl Rig {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tick_reads_a_large_ticket_history_at_most_once() {
+    fn read_bytes() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("rchar: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let (mut config, _dir) = config("tick-history-read-cost");
+    config.roles = None;
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().paused = true;
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+    dispatcher.backup_write = Some(Arc::new(|_: &backup::Copier, _: Timestamp| Ok(no_copy())));
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let before = read_bytes();
+    dispatcher.tick().unwrap();
+    let empty_bytes = read_bytes() - before;
+
+    let ticket = ticket(&dispatcher.store, "history read cost", &[]);
+    let payload = serde_json::json!({"padding": "x".repeat(64 * 1024)});
+    for _ in 0..128 {
+        dispatcher
+            .store
+            .append_event(ticket.id, "diagnostic_padding", &payload)
+            .unwrap();
+    }
+    let before = read_bytes();
+    let history = dispatcher.store.events(ticket.id).unwrap();
+    let once_bytes = read_bytes() - before;
+    drop(history);
+    let work = crate::store::testing::count_work(&mut dispatcher.store);
+    macro_rules! measure {
+        ($name:literal, $step:expr) => {{
+            let before = read_bytes();
+            let started = std::time::Instant::now();
+            let _ = $step;
+            eprintln!(
+                "{}: {} bytes, {:?}",
+                $name,
+                read_bytes() - before,
+                started.elapsed()
+            );
+        }};
+    }
+    measure!("ticket list", dispatcher.store.list_tickets());
+    measure!("conditions", dispatcher.store.open_conditions());
+    measure!("harness waits", dispatcher.end_harness_waits());
+    measure!("host fit parks", dispatcher.end_fit_parks());
+    measure!("hosts", dispatcher.read_hosts());
+    measure!("ticket PRs", dispatcher.refresh_ticket_prs());
+    measure!("watch now", dispatcher.watch_now());
+    measure!("watch idle", dispatcher.watch_idle());
+    measure!("end evictions", dispatcher.end_evictions());
+    measure!("evict for fixes", dispatcher.evict_for_fixes());
+    measure!("session logs", dispatcher.keep_session_log());
+    let before = read_bytes();
+    dispatcher.tick().unwrap();
+    let tick_bytes = read_bytes() - before;
+    eprintln!(
+        "empty tick={empty_bytes} bytes; one history={once_bytes} bytes; seeded tick={tick_bytes} bytes; SQL work={:?}",
+        work.taken()
+    );
+    assert!(
+        once_bytes > 4 * 1024 * 1024,
+        "fixture must exceed SQLite's page cache"
+    );
+    assert!(
+        tick_bytes <= empty_bytes + once_bytes + 1024 * 1024,
+        "tick rereads history: {tick_bytes} bytes, versus {once_bytes} for one load and {empty_bytes} empty-tick bytes"
+    );
+}
+
 #[test]
 fn a_tick_over_a_second_logs_the_step_that_took_the_time() {
     let mut rig = rig("tick-timing-slow", false);
