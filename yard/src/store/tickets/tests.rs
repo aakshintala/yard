@@ -10,6 +10,30 @@ use crate::store::testing::{new_ticket, store, ticket};
 use std::time::Duration;
 
 #[test]
+fn a_held_close_is_requested_again_after_its_workflow_park_is_released() {
+    let (store, _) = store();
+    let id = ticket(&store, "held close", &[]).id;
+    store
+        .append_event(id, "close.requested", &serde_json::json!({"reason": "abandon", "by": "owner"}))
+        .unwrap();
+    assert!(store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "close.held", &serde_json::json!({}))
+        .unwrap();
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "workflow_edit", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(
+        store.close_requested().unwrap().contains(&id),
+        "a released workflow save must keep its close request"
+    );
+}
+
+#[test]
 fn a_new_ticket_gets_the_next_id_and_reads_back() {
     let (store, _) = store();
     let first = ticket(&store, "first", &[]);
