@@ -86,6 +86,10 @@ fn two_jobs_of_one_kind_for_different_tickets_share_every_static_instruction() {
     ];
     for (name, spec) in jobs {
         let mut template = briefs.read(name).unwrap();
+        if name == "build.md" || name == "fix.md" {
+            let rules = briefs.read("tests.md").unwrap();
+            template = format!("{}\n\n{template}", rules.trim_end());
+        }
         // A first review leads with the code-review method (t-1210).
         if name == "review.md" {
             let method = briefs.read(CODE_REVIEW_BRIEF).unwrap();
