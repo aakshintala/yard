@@ -10,6 +10,25 @@ use crate::store::testing::{new_ticket, store, ticket};
 use std::time::Duration;
 
 #[test]
+fn closing_a_merged_ticket_without_its_repo_keeps_its_owner_question() {
+    use crate::store::{NewPost, PostKind};
+    let (store, _) = store();
+    let id = ticket(&store, "merged", &[]).id;
+    store.append_event(id, "merge.done", &serde_json::json!({})).unwrap();
+    let question = store.new_post(&NewPost {
+        sender: "yardd".to_string(), addressee: Some("owner".to_string()),
+        kind: PostKind::Question, ticket: Some(id), reply_to: None,
+        body: serde_json::json!({"topic": "yard", "title": "Check it", "context": [],
+            "options": [{"key": "A", "label": "Fine", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"}).to_string(),
+    }).unwrap().id;
+    assert!(store.topic(question).unwrap().open);
+    store.append_event(id, "close.requested", &serde_json::json!({"reason": "done"})).unwrap();
+    store.close_without_repo(id).unwrap();
+    assert!(store.topic(question).unwrap().open, "merged ticket's question was withdrawn");
+}
+
+#[test]
 fn a_new_ticket_gets_the_next_id_and_reads_back() {
     let (store, _) = store();
     let first = ticket(&store, "first", &[]);
