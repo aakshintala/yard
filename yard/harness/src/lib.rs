@@ -265,10 +265,10 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
-            Driver::Cursor => RoleCapabilities {
+            Driver::Grok | Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
-                resume_by_id: false,
+                resume_by_id: true,
                 clean_start: false,
                 environment: false,
                 system_text: true,
@@ -454,17 +454,24 @@ mod role_capability_tests {
             Driver::Muse.role_capabilities().compaction,
             Compaction::Reported
         );
-        assert_eq!(
-            Driver::Cursor.role_capabilities().compaction,
-            Compaction::Unseen
-        );
+        for driver in [Driver::Grok, Driver::Antigravity] {
+            let capabilities = driver.role_capabilities();
+            assert_eq!(capabilities.compaction, Compaction::Unseen);
+            assert!(capabilities.resume_by_id);
+            assert!(capabilities.system_text);
+            assert!(!capabilities.reviewer);
+            assert!(!capabilities.clean_start);
+            assert!(!capabilities.environment);
+            assert!(!capabilities.rules);
+            assert!(!capabilities.hooks);
+        }
     }
 
     #[test]
     fn one_message_keeps_yards_text_before_the_owners_words() {
         let spec = Spec {
-            driver: Driver::Cursor,
-            program: "cursor-agent".into(),
+            driver: Driver::Grok,
+            program: "grok".into(),
             cwd: PathBuf::from("."),
             model: "example".into(),
             effort: None,

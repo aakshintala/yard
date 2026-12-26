@@ -121,7 +121,7 @@ fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     let error = fs::read_to_string(setup.job_dir("t-0-activation-1-9").join("stderr")).unwrap();
     assert!(
-        error.contains("cursor") && error.contains("environment"),
+        error.contains("grok") && error.contains("environment"),
         "{error}"
     );
     assert!(!stdin.exists(), "the refused driver must not start");
