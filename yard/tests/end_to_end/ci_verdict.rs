@@ -987,8 +987,18 @@ fn a_reclosed_fix_keeps_its_merged_fix_for_a_branchs_repeated_failure() {
     let world = World::new();
     main_at(&world, "m-green", 9, &[]);
     let fixed = closed_fix(&world);
-    world.store.reopen_sighted(fixed, "widget::holds_four", fixed).unwrap();
-    world.store.append_event(fixed, "close.requested", &serde_json::json!({"reason": "fixed"})).unwrap();
+    world
+        .store
+        .reopen_sighted(fixed, "widget::holds_four", fixed)
+        .unwrap();
+    world
+        .store
+        .append_event(
+            fixed,
+            "close.requested",
+            &serde_json::json!({"reason": "fixed"}),
+        )
+        .unwrap();
     world.store.close_ticket(fixed).unwrap();
     let ticket = pr_failing(&world, &["widget::holds_four"]);
     world.git.add_commit("c1", "fix-commit");
@@ -997,11 +1007,26 @@ fn a_reclosed_fix_keeps_its_merged_fix_for_a_branchs_repeated_failure() {
     let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
     world.code_host.set_pr(PrNumber(1), again).unwrap();
-    put_run_at(&world.code_host, "c1", RunAttempt { run: 1, attempt: 2 }, "pull_request", &["widget::holds_four"], &[]);
+    put_run_at(
+        &world.code_host,
+        "c1",
+        RunAttempt { run: 1, attempt: 2 },
+        "pull_request",
+        &["widget::holds_four"],
+        &[],
+    );
     conductor.run(ticket).unwrap();
     assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
-    assert_eq!(world.store.ticket(fixed).unwrap().state, TicketState::Closed);
-    assert_eq!(excepted(&world, fixed), [serde_json::json!({"test": "widget::holds_four", "on": ticket, "commit": "c1", "excepted": true})]);
+    assert_eq!(
+        world.store.ticket(fixed).unwrap().state,
+        TicketState::Closed
+    );
+    assert_eq!(
+        excepted(&world, fixed),
+        [
+            serde_json::json!({"test": "widget::holds_four", "on": ticket, "commit": "c1", "excepted": true})
+        ]
+    );
 }
 
 #[test]
