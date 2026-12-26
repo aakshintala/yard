@@ -456,6 +456,9 @@ impl Git for LiveGit {
             let _clone = self.lock_clone_of(worktree)?;
             self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
         }
+        if let Some((work, before)) = self.unfinished_over_work(path)? {
+            return self.finish_over_work(worktree, &work, &before);
+        }
         match self.merge_fetched(path) {
             Err(blocked @ PortError::MergeBlocked { .. }) => {
                 self.merge_over_work(worktree, blocked)

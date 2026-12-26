@@ -59,6 +59,51 @@ fn saved_work_that_conflicts_with_main_is_a_merge_conflict_over_its_commit() {
     assert_eq!(sandbox.run(&worktree.path, &["show", "HEAD:new"]), "new");
 }
 
+/// The worktree as a merge over its saved work leaves it when the process
+/// stops after `done`, its git commands.
+fn stopped_over_work(sandbox: &Sandbox, worktree: &Worktree, done: &[&[&str]]) {
+    let path = &worktree.path;
+    let work = sandbox.git.save_wip(worktree).unwrap().0;
+    let before = sandbox.git.head(path).unwrap().0;
+    let dir = PathBuf::from(sandbox.run(path, &["rev-parse", "--absolute-git-dir"]));
+    fs::write(dir.join("yard-merging-work"), format!("{work} {before}\n")).unwrap();
+    fs::write(dir.join("yard-kept-save"), format!("{work}\n")).unwrap();
+    sandbox.run(path, &["fetch", "--quiet", "origin", "main"]);
+    for args in done {
+        sandbox.run(path, args);
+    }
+}
+
+const RESET: &[&str] = &["reset", "--quiet", "--hard"];
+const CLEAN: &[&str] = &["clean", "--quiet", "-fd"];
+const MERGE: &[&str] = &["merge", "--quiet", "--no-edit", "origin/main"];
+
+#[test]
+fn a_stop_after_main_merged_still_ends_in_the_conflict() {
+    let (sandbox, worktree) = saved_work_under_moved_main("work\nmiddle\nbottom\n");
+    stopped_over_work(&sandbox, &worktree, &[RESET, CLEAN, MERGE]);
+    let result = sandbox.git.merge_main(&worktree);
+    let Ok(MergeMain::Conflict { paths, .. }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(paths, ["one", "two"]);
+    assert_eq!(sandbox.run(&worktree.path, &["show", "HEAD:new"]), "new");
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_none());
+}
+
+#[test]
+fn a_stop_between_reset_and_clean_finishes_the_merge_over_the_work() {
+    let (sandbox, worktree) = saved_work_under_moved_main("top\nmiddle\nwork\n");
+    // Main adds the file the work left untracked, with the same text.
+    sandbox.push_to_main("main-new", "new", "new\n");
+    stopped_over_work(&sandbox, &worktree, &[RESET]);
+    let result = sandbox.git.merge_main(&worktree);
+    assert!(matches!(result, Ok(MergeMain::Merged(_))), "{result:?}");
+    let text = fs::read_to_string(worktree.path.join("one")).unwrap();
+    assert_eq!(text, "main\nmiddle\nwork\n");
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_none());
+}
+
 #[test]
 fn merge_main_is_up_to_date_when_main_has_not_moved() {
     let sandbox = Sandbox::new();
