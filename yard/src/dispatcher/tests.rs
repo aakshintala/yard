@@ -48,6 +48,15 @@ use error_counts::reasons;
 use host_fit::{Gap, two_hosts};
 use main_red::MainFailing;
 
+/// A copy that is not there and uses no files.
+fn no_copy() -> backup::Written {
+    backup::Written {
+        path: PathBuf::from("backups/none.db.zst"),
+        used: Default::default(),
+        already_missing: Default::default(),
+    }
+}
+
 /// Every pass ends in an error before reaching the conductor.
 struct Failing;
 
@@ -134,7 +143,7 @@ fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
                 path: PathBuf::from("backups"),
                 source: std::io::Error::other("never released"),
             })?;
-        Ok(PathBuf::from("backups/first.db.zst"))
+        Ok(no_copy())
     }));
 
     // The copy is blocked until released, so this returning shows the tick
