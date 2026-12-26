@@ -361,6 +361,24 @@ fn verify_environment_without_matching_timeout_parks() {
 }
 
 #[test]
+fn verify_recorded_full_slot_wait_with_open_code_finding_waits() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = verify_slot_case(&world, ticket, true, true);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "expected build-slot wait with open code finding, got {:?}",
+        report.outcome
+    );
+}
+
+#[test]
 fn verify_with_mixed_findings_does_not_wait_for_slot() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
