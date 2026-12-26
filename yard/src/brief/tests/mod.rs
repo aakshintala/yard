@@ -647,16 +647,13 @@ fn the_preamble_lets_a_cheaper_run_settle_its_own_ruling() {
         .find(|line| line.contains("`yard activation hand-up --why <s>`"))
         .expect("the hand-up line");
     for said in [
-        "only when told you are on a cheaper model, for a major decision, owner question, rule beyond the ticket, or choice nothing settles.",
-        "If the ticket, docs, code or a past decision answer it, settle it.",
+        "only when told you are on a cheaper model.",
+        "Then settle a ticket's own question or ruling yourself when the ticket, a doc, the code or an earlier decision points to the answer.",
+        "Hand up, don't decide: a major decision, a question to the owner, a rule beyond the ticket, or a choice nothing settles.",
     ] {
         assert!(line.contains(said), "{said}\n{line}");
     }
     assert!(!line.contains("if the subject needs a ruling"), "{line}");
-    assert!(
-        !line.contains("Then settle a ticket's own question"),
-        "{line}"
-    );
 }
 
 /// t-1417: what the owner's words bind, and that only yard's own frame

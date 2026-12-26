@@ -7,13 +7,40 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::Role;
+use super::{CHARTER_WRAP_BYTES, PREAMBLE_MAX_BYTES, Role};
 
 /// The keys of `[roles]` this module reads out of it.
 pub const AUTHORITY_KEYS: [&str; 3] = ["authority", "authority_max_bytes", "auto_mode_rules"];
 
 /// The default `[roles] authority_max_bytes`.
 pub const DEFAULT_AUTHORITY_MAX_BYTES: usize = 6000;
+
+/// The most characters the part of a brief every session of a role shares
+/// may have: `briefs/activation.md`, the authority file and the charter.
+pub const FIXED_PART_MAX_CHARS: usize = 10_000;
+
+/// The fixed part's size for these two files, `briefs/activation.md` counted
+/// at its own limit.
+pub fn fixed_part_chars(authority: &str, charter: &str) -> usize {
+    PREAMBLE_MAX_BYTES
+        + authority.chars().count()
+        + AUTHORITY_WRAP_BYTES
+        + charter.chars().count()
+        + CHARTER_WRAP_BYTES
+}
+
+/// Why `charter` is too long beside `authority` for role `name`, if it is.
+pub fn fixed_part_fault(name: &str, authority: &str, charter: &str) -> Option<String> {
+    let chars = fixed_part_chars(authority, charter);
+    (chars > FIXED_PART_MAX_CHARS).then(|| {
+        format!(
+            "[roles.{name}]: the authority file and the charter leave the fixed part of its \
+             brief at {chars} characters, more than {FIXED_PART_MAX_CHARS}: the two may have \
+             {} between them",
+            FIXED_PART_MAX_CHARS - fixed_part_chars("", "")
+        )
+    })
+}
 
 /// The serde default of a role's `authority_max_bytes`.
 pub(super) fn default_max_bytes() -> usize {
@@ -159,6 +186,16 @@ impl Authority {
             .find(|(_, role)| role.activations && role.charter.is_some())
             .map(|(name, _)| name.as_str());
         self.check(activating)?;
+        for (name, role) in roles.iter().flatten() {
+            let Some(path) = role.charter.as_deref().filter(|_| role.activations) else {
+                continue;
+            };
+            let charter = std::fs::read_to_string(path)
+                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?;
+            if let Some(fault) = fixed_part_fault(name, &self.read()?, &charter) {
+                return Err(fault);
+            }
+        }
         match charters
             .iter()
             .find_map(|(name, path)| self.clash(name, path))
@@ -301,6 +338,24 @@ mod tests {
         let error = load(dir.path(), &charter, &past).unwrap_err();
         assert!(error.contains("authority_max_bytes 20000"), "{error}");
         assert!(error.contains("more than brief_max_bytes"), "{error}");
+    }
+
+    #[test]
+    fn a_configured_roles_fixed_part_over_10_000_characters_fails_load() {
+        let dir = crate::testing::TempDir::new("authority", "fixed-part");
+        let file = testing::authority_file(dir.path());
+        let authority = std::fs::read_to_string(&file).unwrap();
+        let room = super::FIXED_PART_MAX_CHARS - super::fixed_part_chars(&authority, "");
+        // Two bytes a character: the limit counts characters.
+        let pad = room - testing::MAY_DECIDE.chars().count();
+        let charter = "é".repeat(100) + &"c".repeat(pad - 100) + testing::MAY_DECIDE;
+        let named = "authority = \"authority.md\"\n";
+        load(dir.path(), &charter, named).unwrap();
+        let error = load(dir.path(), &format!("x{charter}"), named).unwrap_err();
+        assert!(
+            error.contains("[roles.coordinator]") && error.contains("10001 characters"),
+            "{error}"
+        );
     }
 
     #[test]

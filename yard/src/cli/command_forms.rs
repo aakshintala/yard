@@ -9,7 +9,7 @@ use super::Cli;
 
 /// How many of [`FORMS`], from the first, the activation preamble always has.
 /// The rest are added while its limit has room.
-pub(crate) const ALWAYS: usize = 10;
+pub(crate) const ALWAYS: usize = 11;
 
 /// A command's path and the arguments its form names, by clap id. `a|b` is one
 /// of several, `[a]` optional, `a=x` shows `x` as the value.
@@ -18,10 +18,12 @@ type Form = (&'static str, &'static [&'static str]);
 /// Most used first.
 const FORMS: &[Form] = &[
     ("unpark", &["ticket", "why|ruling"]),
+    // Two forms: only a new title or body takes `--at`, and must.
     (
         "ticket edit",
-        &["ticket", "title|summary|body_file=f|work|labels|visible="],
+        &["ticket", "title|body_file=f", "at=revision"],
     ),
+    ("ticket edit", &["ticket", "summary|work|labels|visible="]),
     ("ticket place", &["ticket", "node", "decision=id"]),
     ("answer", &["ticket", "text|text_file=f"]),
     (
@@ -125,6 +127,21 @@ fn word(arg: &clap::Arg, value: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    /// `Store::edit_ticket` refuses a new title or body with no `--at`,
+    /// which the parser does not.
+    #[test]
+    fn a_form_that_changes_ticket_text_names_the_revision() {
+        let lines = lines().unwrap();
+        let text: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("--title <s>|") || line.contains("--body-file"))
+            .filter(|line| line.starts_with("- `ticket edit "))
+            .collect();
+        assert_eq!(text.len(), 1, "{lines:?}");
+        assert!(text[0].contains("--at <revision>"), "{}", text[0]);
+        assert!(!text[0].contains("[--at"), "{}", text[0]);
+    }
+
     #[test]
     fn every_form_is_short_has_the_required_flags_and_parses() {
         let lines = lines().unwrap();
@@ -149,7 +166,7 @@ mod tests {
             for word in text.split_whitespace() {
                 args.push(match word {
                     "<ticket>" => "t-1".to_string(),
-                    "<id>" | "<post>" | "<finding>" => "1".to_string(),
+                    "<id>" | "<post>" | "<finding>" | "<revision>" => "1".to_string(),
                     "<kind>" => "post".to_string(),
                     word if word.starts_with('<') => "x".to_string(),
                     word => word.to_string(),
