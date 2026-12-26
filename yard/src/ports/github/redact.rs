@@ -572,6 +572,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.rerun_failed_jobs(repo, commit, runs)
     }
 
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.code_host.ended_failed_logs(repo, commit)
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.code_host.failed_logs(repo, commit)
     }

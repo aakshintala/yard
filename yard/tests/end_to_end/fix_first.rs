@@ -223,3 +223,130 @@ fn with_the_key_unset_a_missed_mutant_is_merged_or_rerun_as_before() {
     assert!(has(&record, "wait_ci.rerun"), "{record:?}");
     assert!(ci_fix_briefs(&still).is_empty(), "{record:?}");
 }
+
+const SECOND: &str = "src/b.rs:7:1: replace h with 1";
+
+fn shard_check(name: &str) -> Check {
+    let failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    Check {
+        name: name.to_string(),
+        ..failed.checks[0].clone()
+    }
+}
+
+/// `checks` failed on `c1` so far.
+fn set_failed(world: &World, checks: &[&str]) {
+    let mut failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    failed.checks = checks.iter().map(|name| shard_check(name)).collect();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+}
+
+/// The run of the snapshot's failed check.
+fn run_id() -> i64 {
+    shard_check("shard 0").run.unwrap().run
+}
+
+/// One shard failed with `log` in a run still going.
+fn shard_failed(world: &World, moved: bool, log: &str) -> TicketId {
+    let ticket = if moved {
+        ci_failed_after_main_moved(world)
+    } else {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.code_host.open_with(CheckState::Pending);
+        world.run(ticket);
+        ticket
+    };
+    set_failed(world, &["shard 0"]);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", run_id(), "shard 0", log);
+    ticket
+}
+
+fn assert_waits(world: &World, ticket: TicketId, report: Report) {
+    let waiting = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::FailedRunNotDone,
+    };
+    let record = world.record(ticket);
+    assert_eq!(report.outcome, waiting, "{record:?}");
+    assert!(
+        !has(&record, "wait_ci.merged_main_before_rerun"),
+        "{record:?}"
+    );
+    assert!(!has(&record, "wait_ci.rerun"), "{record:?}");
+    assert!(ci_fix_briefs(world).is_empty(), "{record:?}");
+}
+
+#[test]
+fn a_match_in_a_run_still_going_waits_and_the_fix_is_told_every_shard() {
+    for moved in [true, false] {
+        let world = World::new().parking_ci();
+        let ticket = shard_failed(&world, moved, &format!("MISSED   {MUTANT}\n"));
+
+        let report = run_keyed(&world, ticket);
+        assert_waits(&world, ticket, report);
+
+        set_failed(&world, &["shard 0", "shard 2"]);
+        world.code_host.add_failed_log_in(
+            &sha("c1"),
+            "CI",
+            run_id(),
+            "shard 2",
+            &format!("MISSED   {SECOND}\n"),
+        );
+        world.code_host.end_run(&sha("c1"), run_id());
+        run_keyed(&world, ticket);
+
+        assert_fixed_first(&world, ticket);
+        let briefs = ci_fix_briefs(&world);
+        assert!(briefs[0].contains(SECOND), "{}", briefs[0]);
+    }
+}
+
+/// GitHub refuses the log, which the adapter gives as empty.
+#[test]
+fn a_log_that_cannot_be_read_yet_waits_and_then_goes_to_the_fix() {
+    let world = World::new().parking_ci();
+    let ticket = shard_failed(&world, true, "");
+
+    let report = run_keyed(&world, ticket);
+    assert_waits(&world, ticket, report);
+
+    // The run ends and GitHub gives the log.
+    world
+        .code_host
+        .set_failed_log(&sha("c1"), "shard 0", &format!("MISSED   {MUTANT}\n"));
+    world.code_host.end_run(&sha("c1"), run_id());
+    run_keyed(&world, ticket);
+
+    assert_fixed_first(&world, ticket);
+}
+
+#[test]
+fn a_timeout_in_a_run_still_going_merges_main_at_once() {
+    let world = World::new().parking_ci();
+    let ticket = shard_failed(&world, true, TIMEOUT);
+
+    run_keyed(&world, ticket);
+
+    let record = world.record(ticket);
+    assert!(
+        has(&record, "wait_ci.merged_main_before_rerun"),
+        "{record:?}"
+    );
+}
+
+#[test]
+fn with_the_key_unset_a_run_still_going_merges_main_at_once() {
+    let world = World::new().parking_ci();
+    let ticket = shard_failed(&world, true, &format!("MISSED   {MUTANT}\n"));
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(
+        has(&record, "wait_ci.merged_main_before_rerun"),
+        "{record:?}"
+    );
+}

@@ -517,6 +517,14 @@ impl GitHub for Limited<'_> {
         self.inner.past_reruns(repo, commit)
     }
 
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<yard::ports::github::FailedLog>, PortError> {
+        self.inner.ended_failed_logs(repo, commit)
+    }
+
     fn failed_logs(
         &self,
         repo: &str,

@@ -2539,6 +2539,14 @@ then = { park = "owner" }
         fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
             self.0.past_reruns(repo, commit)
         }
+        fn ended_failed_logs(
+            &self,
+            repo: &str,
+            commit: &CommitSha,
+        ) -> Result<Vec<FailedLog>, PortError> {
+            self.0.ended_failed_logs(repo, commit)
+        }
+
         fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
             self.0.failed_logs(repo, commit)
         }

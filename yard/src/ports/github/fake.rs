@@ -853,8 +853,43 @@ impl FakeCodeHost {
             workflow: workflow.to_string(),
             job: job.to_string(),
             log: log.to_string(),
+            run_unfinished: false,
         };
         self.failed_logs.borrow_mut().push((commit.clone(), log));
+    }
+
+    /// A finished failed job's log in `workflow`'s run `run`, which is
+    /// still going until [`Self::end_run`].
+    pub fn add_unfinished_log(
+        &self,
+        commit: &CommitSha,
+        workflow: &str,
+        run: i64,
+        job: &str,
+        log: &str,
+    ) {
+        self.add_failed_log_in(commit, workflow, run, job, log);
+        if let Some((_, added)) = self.failed_logs.borrow_mut().last_mut() {
+            added.run_unfinished = true;
+        }
+    }
+
+    /// GitHub now gives `job`'s log on `commit` as `text`.
+    pub fn set_failed_log(&self, commit: &CommitSha, job: &str, text: &str) {
+        for (on, log) in self.failed_logs.borrow_mut().iter_mut() {
+            if on == commit && log.job == job {
+                log.log = text.to_string();
+            }
+        }
+    }
+
+    /// Run `run` on `commit` has ended: its logs are a finished run's.
+    pub fn end_run(&self, commit: &CommitSha, run: i64) {
+        for (on, log) in self.failed_logs.borrow_mut().iter_mut() {
+            if on == commit && log.run == run {
+                log.run_unfinished = false;
+            }
+        }
     }
 
     /// Every commit whose failed jobs were rerun, oldest first.
@@ -1496,6 +1531,16 @@ impl GitHub for FakeCodeHost {
         let logs = self.failed_logs.borrow();
         let on = logs.iter().filter(|(on, _)| on == commit);
         Ok(on.map(|(_, log)| log.clone()).collect())
+    }
+
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = self.failed_logs(repo, commit)?;
+        logs.retain(|log| !log.run_unfinished);
+        Ok(logs)
     }
 
     fn workflow_runs(

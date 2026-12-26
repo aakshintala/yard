@@ -17,7 +17,9 @@ impl Conductor<'_> {
     /// names, and `job:<check>` for a failed check whose log names none or
     /// could not be had. Empty with no failed check. With `only`, just the
     /// failed checks of those names. The second list is those of them that
-    /// `fix_first_pattern` names (t-1770).
+    /// `fix_first_pattern` names (t-1770). With that key set, a failed job
+    /// of a run still going whose log matches, or cannot be read yet, ends
+    /// the pass in a wait for the run (t-2105).
     pub(super) fn ci_failures(
         &self,
         ticket: &Ticket,
@@ -45,12 +47,21 @@ impl Conductor<'_> {
             .and_then(|patterns| patterns.compile().ok());
         // A log GitHub cannot give now is no proof that the failure names
         // no test: the pass stops and asks again (an `Err` is a retry).
-        let logs = match failed.iter().any(|check| check.run.is_some()) {
-            true => self
-                .code_host
-                .for_ticket(ticket.id)
-                .failed_logs(&ticket.repo, commit)?,
-            false => Vec::new(),
+        let fix_first = self.fix_first();
+        let github = self.code_host.for_ticket(ticket.id);
+        let logs = match (failed.iter().any(|check| check.run.is_some()), &fix_first) {
+            (false, _) => Vec::new(),
+            (true, None) => github.ended_failed_logs(&ticket.repo, commit)?,
+            (true, Some(pattern)) => {
+                let mut logs = github.failed_logs(&ticket.repo, commit)?;
+                if logs.iter().any(|log| holds_the_wait(pattern, &failed, log)) {
+                    return Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone));
+                }
+                // Read, with no match: what failed is named as before the
+                // run ends.
+                logs.retain(|log| !log.run_unfinished);
+                logs
+            }
         };
         let verdict = if self.settings().ci_verdict().is_some()
             && failed
@@ -61,7 +72,6 @@ impl Conductor<'_> {
         } else {
             None
         };
-        let fix_first = self.fix_first();
         let named = fix_first_names(
             fix_first.as_ref(),
             logs.iter()
@@ -91,7 +101,7 @@ impl Conductor<'_> {
         let logs = self
             .code_host
             .for_ticket(ticket.id)
-            .failed_logs(&ticket.repo, need(&facts.pushed, "a pushed commit")?)?;
+            .ended_failed_logs(&ticket.repo, need(&facts.pushed, "a pushed commit")?)?;
         Ok(snapshot
             .checks
             .iter()
@@ -111,6 +121,18 @@ impl Conductor<'_> {
             .compile_for("fix_first_pattern")
             .ok()
     }
+}
+
+/// Whether `log`, of a failed Actions check's job in a run still going,
+/// keeps wait_ci waiting for that run: it matches `fix_first`, so the fix is
+/// to be told every match of the run, or it cannot be read yet, so nothing
+/// shows that a merge or rerun can help.
+fn holds_the_wait(fix_first: &FailedTestPattern, failed: &[&Check], log: &FailedLog) -> bool {
+    log.run_unfinished
+        && failed
+            .iter()
+            .any(|check| check.run.is_some() && is_log_of(log, check))
+        && (log.log.trim().is_empty() || !fix_first_names(Some(fix_first), [log]).is_empty())
 }
 
 /// Each name `fix_first` gives in `logs`, once, in the order met. Empty with
@@ -346,6 +368,7 @@ mod tests {
 
     fn log(run: i64, workflow: &str, job: &str, log: &str) -> FailedLog {
         FailedLog {
+            run_unfinished: false,
             run,
             workflow: workflow.to_string(),
             job: job.to_string(),
