@@ -536,7 +536,11 @@ pub enum Message {
         next: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         closed: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refused: bool,
     },
+    /// Worker to runner: keep a final log refusal in the job directory.
+    LogRefused { id: u64, key: String, mark: bool },
     /// Worker to its runner: remove the directories of the job under `key`
     /// (with a check's base run and rerun), once it and they have ended.
     /// Refused while any of them has not; the worker asks again later.
@@ -586,6 +590,7 @@ impl Message {
             | Message::Events { id, .. }
             | Message::JobGit { id, .. }
             | Message::Update { id, .. }
+            | Message::LogRefused { id, .. }
             | Message::Remove { id, .. } => Some(*id),
             _ => None,
         }
@@ -619,6 +624,7 @@ impl Message {
             | Message::Events { id, .. }
             | Message::JobGit { id, .. }
             | Message::Update { id, .. }
+            | Message::LogRefused { id, .. }
             | Message::Remove { id, .. } => *id = to,
             _ => {}
         }

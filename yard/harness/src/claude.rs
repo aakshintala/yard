@@ -57,6 +57,18 @@ pub fn keep_args(days: u64) -> Vec<String> {
     ]
 }
 
+/// Role capabilities of the existing stripped Claude Code launch.
+pub const ROLE_CAPABILITIES: crate::RoleCapabilities = crate::RoleCapabilities {
+    reviewer: true,
+    compaction: crate::Compaction::Hooks,
+    resume_by_id: true,
+    clean_start: true,
+    environment: true,
+    system_text: true,
+    rules: true,
+    hooks: true,
+};
+
 /// The arguments an activation is started with ([`crate::Startup`]): no
 /// skills listing (`--disable-slash-commands`), no MCP server but those
 /// `--mcp-config` names (`--strict-mcp-config`), the fixed part of its

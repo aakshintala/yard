@@ -599,6 +599,8 @@ impl Facts {
                     after_job,
                     ..
                 } => {
+                    // A newer placement supersedes an earlier answer's send-back.
+                    facts.sent_back = None;
                     facts.placed_after = *after_job;
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
