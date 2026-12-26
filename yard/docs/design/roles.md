@@ -73,6 +73,8 @@ Measured from the transcripts of four long role sessions, one week or less each.
 
 Nothing else outlives an activation but the role's journal and the harness's own log of each session (section 10). A role keeps no state file.
 
+An activating role's optional `[roles.<name>] tools` is a nonempty list of nonblank Claude Code tool names. It is passed on fresh and resumed activations as `--tools`, joined by commas; unset leaves Claude Code's default tools. Roles can use helper jobs through `yard job run` (section 7). After this setting is deployed, the owner may set `tools = ["Bash"]` for each role (t-2097, D-2097-1).
+
 ### Standing rules live in the charter
 
 A rule the role must follow every time, such as a guard it must not trip or a kind of decision it may not make, goes in the charter's section `## Standing rules`. The charter is part 2 of every brief, so every activation reads it at its start. Nothing is read once and then paraphrased.

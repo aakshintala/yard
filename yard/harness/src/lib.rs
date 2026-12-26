@@ -356,6 +356,8 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
+    /// Tool names to pass to Claude Code, or its defaults when unset.
+    pub tools: Option<Vec<String>>,
     /// The settings file passed with `--settings`: the owner's auto-mode
     /// rules with the authority file, and any other setting of this run
     /// (`cleanupPeriodDays`) merged in, since Claude Code takes only the
