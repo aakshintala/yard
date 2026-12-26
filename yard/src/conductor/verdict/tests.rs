@@ -210,7 +210,7 @@ fn split_parts_are_judged_by_the_report_job() {
     );
     let without_parts = failing_head();
     assert_eq!(
-        read_failures(&[without_parts.clone()], &jobs),
+        read_failures(std::slice::from_ref(&without_parts), &jobs),
         read_failures(&[without_parts], &test_jobs())
     );
 }
