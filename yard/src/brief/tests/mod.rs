@@ -11,6 +11,8 @@ use crate::store::{
 mod role_names;
 
 const PREAMBLE: &str = include_str!("../../../briefs/activation.md");
+/// Where the rules that left the preamble are (t-2198).
+const GUIDES: &str = include_str!("../../../briefs/guides.md");
 const AUTHORITY: &str = "## Kept for the owner\n\n- Credentials.\n";
 const CHARTER: &str = "# Coordinator\n\n## Standing rules\n\n- Never merge past red CI.\n";
 const ROLE: &str = "coordinator";
@@ -610,7 +612,7 @@ fn doc_ticket(post: &Post) -> TicketId {
 /// the command.
 #[test]
 fn the_preamble_carries_the_reaction_line() {
-    let lines: Vec<&str> = PREAMBLE
+    let lines: Vec<&str> = GUIDES
         .lines()
         .filter(|line| line.contains("React"))
         .collect();
@@ -629,9 +631,9 @@ fn the_preamble_carries_the_reaction_line() {
 #[test]
 fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
     assert!(PREAMBLE.len() < PREAMBLE_MAX_BYTES, "{}", PREAMBLE.len());
-    assert!(PREAMBLE.contains("You post no status"));
+    assert!(GUIDES.contains("You post no status"));
     for kind in ["`decision`", "`alert`", "`question`", "`answer`", "`post`"] {
-        assert!(PREAMBLE.contains(&format!("| {kind} |")), "{kind}");
+        assert!(GUIDES.contains(&format!("| {kind} |")), "{kind}");
     }
 }
 
@@ -662,7 +664,7 @@ fn the_preamble_lets_a_cheaper_run_settle_its_own_ruling() {
 /// words".
 #[test]
 fn the_preamble_says_what_the_owners_words_bind() {
-    let words = PREAMBLE
+    let words = GUIDES
         .lines()
         .find(|line| line.starts_with("An owner post comes as its own message"))
         .expect("the owner's words paragraph");
@@ -675,7 +677,7 @@ fn the_preamble_says_what_the_owners_words_bind() {
     ] {
         assert!(words.contains(said), "{said}\n{words}");
     }
-    assert!(PREAMBLE.contains(
+    assert!(GUIDES.contains(
         "`keep_list` is true for matters kept for the owner: a yes to any other post approves none."
     ));
 }
@@ -684,7 +686,7 @@ fn the_preamble_says_what_the_owners_words_bind() {
 /// owner is, and what a record made in a session is for.
 #[test]
 fn the_preamble_asks_one_exact_question_before_a_keep_list_action() {
-    let rule = PREAMBLE
+    let rule = GUIDES
         .lines()
         .find(|line| line.starts_with("Act on a keep-list item only after"))
         .expect("the keep-list rule");
@@ -707,9 +709,9 @@ fn the_preamble_asks_one_exact_question_before_a_keep_list_action() {
 /// in roles.md, section 3.
 #[test]
 fn the_preamble_limits_a_reply_to_the_owner_to_three_sentences() {
-    let reply = PREAMBLE
+    let reply = GUIDES
         .lines()
-        .find(|line| line.starts_with("A reply asking the owner anything"))
+        .find(|line| line.starts_with("To the owner, a reply"))
         .expect("the owner reply paragraph");
     for said in [
         "To the owner, a reply answers its first line and stops once answered",
@@ -723,33 +725,22 @@ fn the_preamble_limits_a_reply_to_the_owner_to_three_sentences() {
     }
 }
 
-/// t-364: the rendered preamble says a reply in a shared thread
-/// carries `--seen`, in one sentence.
 #[test]
-fn the_rendered_preamble_says_a_reply_in_a_shared_thread_carries_seen() {
-    let (store, _) = store();
-    let note = write(&store, PostKind::Post, None, "Look.");
-    let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
-    let preamble = part(&brief, "How an activation works");
+fn the_guide_says_a_reply_in_a_shared_thread_carries_seen() {
     let rule = "In a shared thread add `--seen <id>` (`seen:` of `yard read`).";
-    assert!(preamble.contains(rule), "{preamble}");
+    assert!(GUIDES.contains(rule));
     // D-364-2: a question's options argue what each gains and costs, and
     // the example's first option states its cost.
     for kept in [
         "what it gains and what it costs",
         "No failed builds, for $4 a month.",
     ] {
-        assert!(preamble.contains(kept), "{kept}");
+        assert!(GUIDES.contains(kept), "{kept}");
     }
 }
 
-/// t-1379: the rendered preamble says how to give plain `gh` a token.
 #[test]
-fn the_rendered_preamble_says_how_to_give_gh_a_token() {
-    let (store, _) = store();
-    let note = write(&store, PostKind::Post, None, "Look.");
-    let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
-    let preamble = part(&brief, "How an activation works");
+fn the_guide_says_how_to_give_gh_a_token() {
     for said in [
         "`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
         "1-hour token",
@@ -758,7 +749,7 @@ fn the_rendered_preamble_says_how_to_give_gh_a_token() {
         "Never print or write it to a post, log or file.",
         "No git token.",
     ] {
-        assert!(preamble.contains(said), "{said}\n{preamble}");
+        assert!(GUIDES.contains(said), "{said}");
     }
 }
 
@@ -767,7 +758,7 @@ fn the_rendered_preamble_says_how_to_give_gh_a_token() {
 /// the channel whose subject fits; else a new channel, not General.
 #[test]
 fn the_preamble_says_where_a_roles_thread_goes() {
-    let rule = PREAMBLE
+    let rule = GUIDES
         .lines()
         .find(|line| line.contains("`yard work open`"))
         .unwrap();
@@ -782,21 +773,17 @@ fn the_preamble_says_where_a_roles_thread_goes() {
         .collect();
     assert!(at.is_sorted(), "{rule}");
     // Threads never close: a finished one needs no command.
-    let resolve = PREAMBLE
+    let resolve = GUIDES
         .lines()
         .find(|line| line.starts_with("- `yard resolve "))
         .unwrap();
     assert!(resolve.contains("Threads never close"), "{resolve}");
-    assert!(!PREAMBLE.contains("yard close"));
+    assert!(!GUIDES.contains("yard close"));
 }
 
-/// A role is told a post's body is Markdown before it writes (t-361).
 #[test]
-fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
-    let (store, _) = store();
-    let post = write(&store, PostKind::Post, None, "Look.");
-    let brief = brief_with(&store, &Role::default(), &format!("topic:{}", post.id));
-    assert!(brief.text().contains(
+fn the_guide_says_a_body_is_markdown_and_to_fence_a_diagram() {
+    assert!(GUIDES.contains(
         "The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence."
     ));
 }
@@ -822,7 +809,7 @@ fn a_topic_ask_names_no_removed_command_and_its_post_id_is_one_the_cli_takes() {
 /// each command.
 #[test]
 fn the_preamble_names_the_three_layers_and_an_example_of_each_lookup() {
-    let layers = PREAMBLE.split("## Looking things up\n\n").nth(1).unwrap();
+    let layers = GUIDES.split("## Looking things up\n\n").nth(1).unwrap();
     let layers = &layers[..layers.find("\n## ").unwrap()];
     for said in [
         "- The store: ",
@@ -842,7 +829,7 @@ fn the_preamble_names_the_three_layers_and_an_example_of_each_lookup() {
 /// job's session log, with the words a role needs and no guessed column.
 #[test]
 fn the_preamble_says_how_to_list_a_tickets_jobs_and_open_a_session_log() {
-    let layers = PREAMBLE.split("## Looking things up\n\n").nth(1).unwrap();
+    let layers = GUIDES.split("## Looking things up\n\n").nth(1).unwrap();
     let layers = &layers[..layers.find("\n## ").unwrap()];
     for said in [
         "jobs(id, key, kind, state, model, cost_usd, run_id, host)",
@@ -856,12 +843,8 @@ fn the_preamble_says_how_to_list_a_tickets_jobs_and_open_a_session_log() {
 }
 
 #[test]
-fn the_built_preamble_says_when_to_quote_a_post() {
-    let (store, _) = store();
-    let topic = write(&store, PostKind::Post, None, "Look at the panes.");
-    let text = brief(&store, &format!("topic:{}", topic.id)).text();
-    let preamble = text.split("## How an activation works\n\n").nth(1).unwrap();
-    let quote = preamble
+fn the_guide_says_when_to_quote_a_post() {
+    let quote = GUIDES
         .lines()
         .find(|line| line.contains("`--quote <id>`"))
         .unwrap();
