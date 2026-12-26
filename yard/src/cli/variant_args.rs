@@ -258,6 +258,10 @@ pub struct QueryArgs {
     /// Print the tables a query may read and their columns.
     #[arg(long)]
     pub schema: bool,
+    /// Print complete text cells and all returned rows.
+    #[arg(long)]
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// The flags of `yard export`.
@@ -334,6 +338,10 @@ pub struct WaitsArgs {
 pub struct TicketShowArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
+    /// Show the state and recent activity without the ticket body.
+    #[arg(long)]
+    #[serde(default)]
+    pub short: bool,
 }
 
 /// The flags of `yard ticket template`.

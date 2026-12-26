@@ -1890,9 +1890,11 @@ pub fn execute_store_on(
             };
             search::search(store, &words.join(" "), &filter)
         }
-        Command::Query(QueryArgs { select, schema }) => {
-            search::query(store, select.as_deref(), *schema)
-        }
+        Command::Query(QueryArgs {
+            select,
+            schema,
+            full,
+        }) => search::query(store, select.as_deref(), *schema, *full),
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),

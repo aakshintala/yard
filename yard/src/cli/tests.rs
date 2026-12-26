@@ -37,6 +37,7 @@ mod recipients;
 mod red_main_verify;
 mod report;
 mod ruling_reason;
+mod search_output;
 mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
