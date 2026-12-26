@@ -1245,6 +1245,7 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
+            command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
             auto_mode_settings: Some(auto_mode_settings),
             owner_messages,

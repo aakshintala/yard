@@ -20,6 +20,7 @@ fn helpers_get_output_directory_and_manifest_only_when_opted_in() {
         let spec = JobSpec {
             kind: JobKind::Helper,
             activation: Some(crate::ports::job_runner::ActivationJob {
+                command_output_max_chars: None,
                 outputs: limits.clone(),
                 id: 9,
                 model: "example/reader".into(),
@@ -86,6 +87,7 @@ fn local_runners_share_policy_and_ignore_job_written_orders() {
         let spec = JobSpec {
             kind: JobKind::Helper,
             activation: Some(crate::ports::job_runner::ActivationJob {
+                command_output_max_chars: None,
                 outputs: opted.then_some(OutputLimits {
                     files: 1,
                     mb: 1,
@@ -141,6 +143,7 @@ fn a_helper_removing_out_still_succeeds_with_an_empty_manifest() {
     let spec = JobSpec {
         kind: JobKind::Helper,
         activation: Some(crate::ports::job_runner::ActivationJob {
+            command_output_max_chars: None,
             outputs: Some(OutputLimits {
                 files: 1,
                 mb: 1,

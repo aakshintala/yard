@@ -123,6 +123,13 @@ pub struct Role {
     /// [`MIN_COMPACT_WINDOW_TOKENS`], so config load refuses less.
     #[serde(default = "default_compact_window_tokens")]
     pub compact_window_tokens: u64,
+    /// The characters of one command's output a role session reads inline
+    /// (roles.md section 1), set on each activation job as
+    /// `BASH_MAX_OUTPUT_LENGTH`. None leaves Claude Code's own limit. Config
+    /// load refuses a value outside [`MIN_COMMAND_OUTPUT_CHARS`] to
+    /// [`MAX_COMMAND_OUTPUT_CHARS`].
+    #[serde(default)]
+    pub command_output_max_chars: Option<u64>,
     /// Whether the harness runs `yard activation compact-note` and
     /// `restore` at a compaction. Without them a session whose last turn
     /// read more than half the window is not resumed (section 10).
@@ -219,6 +226,16 @@ impl WakeModels {
 /// The values `prompt_cache` takes (roles.md section 1).
 pub const PROMPT_CACHE_VALUES: [&str; 2] = ["5m", "1h"];
 
+/// The smallest `command_output_max_chars`. Claude Code's `bashOutputMaxChars`
+/// setting is documented as clamped to 4000 through 128000; the env var's
+/// floor is not documented, so this one follows the setting (unverified
+/// against a run).
+pub const MIN_COMMAND_OUTPUT_CHARS: u64 = 4_000;
+
+/// The largest `command_output_max_chars`: `BASH_MAX_OUTPUT_LENGTH`'s
+/// documented maximum (Claude Code's environment variables reference).
+pub const MAX_COMMAND_OUTPUT_CHARS: u64 = 150_000;
+
 /// The smallest `compact_window_tokens` Claude Code accepts.
 pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
 
@@ -292,6 +309,7 @@ impl Default for Role {
             improve_every_hours: default_improve_every_hours(),
             improve_brief_max_bytes: default_improve_brief_max_bytes(),
             compact_window_tokens: default_compact_window_tokens(),
+            command_output_max_chars: None,
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
             prompt_cache: None,
@@ -525,6 +543,14 @@ impl Role {
                 "[roles.{name}] compact_window_tokens is {}, less than the \
                  {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
                 self.compact_window_tokens
+            ));
+        }
+        if let Some(chars) = self.command_output_max_chars
+            && !(MIN_COMMAND_OUTPUT_CHARS..=MAX_COMMAND_OUTPUT_CHARS).contains(&chars)
+        {
+            return Err(format!(
+                "[roles.{name}] command_output_max_chars is {chars}: it is \
+                 {MIN_COMMAND_OUTPUT_CHARS} to {MAX_COMMAND_OUTPUT_CHARS}"
             ));
         }
         if let Some(value) = &self.prompt_cache
