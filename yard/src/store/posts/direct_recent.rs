@@ -66,11 +66,9 @@ impl Store {
             };
             pairs.push((self.post(top)?, reply));
         }
-        // The root of an old standing topic is yardd's and says nothing.
         let posts = ids(
             "SELECT t.root AS id FROM topic_last t
              WHERE t.direct_role = ?1 AND t.root <> ?2
-               AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = t.root)
              UNION ALL
              SELECT p.id FROM topic_last t JOIN posts p ON p.topic = t.root
              WHERE t.direct_role = ?1 AND t.root <> ?2

@@ -371,44 +371,21 @@ fn mark_all_read_marks_the_named_page_and_no_other() {
 }
 
 #[test]
-fn a_roles_page_counts_and_marks_past_one_page_and_its_standing_topic() {
+fn a_roles_page_counts_and_marks_past_one_page() {
     let (world, phone) = enrolled_with("seen-role-whole", false);
     let roots: Vec<i64> = (0..32)
         .map(|n| post(&world, None, &format!("Direct {n}")))
         .collect();
-    world
-        .store
-        .open_standing_topics(&world.config.role_names())
-        .unwrap();
-    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
-    // The role tags a third role into its standing topic: three subscribers.
-    world
-        .store
-        .new_post_placed(
-            &NewPost {
-                sender: "flywheel".to_string(),
-                addressee: None,
-                kind: PostKind::Post,
-                ticket: None,
-                reply_to: Some(standing),
-                body: "Look.".to_string(),
-            },
-            &["surveyor".to_string()],
-            None,
-            None,
-        )
-        .unwrap();
-    assert_eq!(world.store.topic(standing).unwrap().subscribers.len(), 3);
     let direct = json_of(&world, "/api/direct/flywheel");
     assert_eq!(direct["topics"].as_array().unwrap().len(), 30, "one page");
     assert_eq!(
         direct["unread"],
-        json!({"count": 33, "oldest": standing.min(roots[0])}),
+        json!({"count": 32, "oldest": roots[0]}),
         "{}",
         direct["unread"]
     );
     let (_, value) = seen(&world, Some(&phone.session), "role:flywheel", "");
-    assert_eq!(value["marked"], 33, "{value}");
+    assert_eq!(value["marked"], 32, "{value}");
     assert_eq!(
         json_of(&world, "/api/direct/flywheel")["unread"],
         json!({"count": 0, "oldest": null})
@@ -498,12 +475,7 @@ fn mark_all_read_in_the_inbox_marks_everything_unread_and_nothing_else() {
     let hidden = post(&world, Some("quiet"), "A quiet update");
     world.store.set_hidden("quiet", true, "owner").unwrap();
     let general = general_thread(&world, "For everyone");
-    world
-        .store
-        .open_standing_topics(&world.config.role_names())
-        .unwrap();
-    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
-    let top = message(&world, standing, "A message");
+    let top = post(&world, None, "A message");
     world.store.subscribe_topic(top, "surveyor").unwrap();
     message(&world, top, "In its thread");
     // What Unread does not list: a question, which is Needs you's, and a thread between roles.
@@ -520,7 +492,7 @@ fn mark_all_read_in_the_inbox_marks_everything_unread_and_nothing_else() {
         .unwrap()
         .id;
     let silent = between_roles(&world, Some("eval"));
-    let mut listed = vec![channel, hidden, general, standing];
+    let mut listed = vec![channel, hidden, general, top];
     listed.sort_unstable();
     assert_eq!(inbox_unread(&world), listed);
     let needs = json_of(&world, "/api/needs-you")["topics"].clone();
@@ -540,7 +512,7 @@ fn mark_all_read_in_the_inbox_marks_everything_unread_and_nothing_else() {
     assert_eq!(
         json_of(&world, "/api/direct/flywheel")["unread"]["count"],
         1,
-        "the question alone, with the conversation and the thread inside it read"
+        "the question alone, with the Direct thread read"
     );
     let row = |topic| world.store.read_of(topic).unwrap().map(|(post, _)| post);
     assert_eq!(row(channel), Some(channel), "at or before `through`");

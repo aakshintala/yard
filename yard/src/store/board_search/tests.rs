@@ -305,7 +305,6 @@ fn a_word_past_the_fitted_headline_is_a_body_match_and_not_a_title_match() {
 #[test]
 fn separate_messages_of_a_direct_conversation_are_separate_results() {
     let (store, _) = store();
-    store.open_standing_topic("flywheel").unwrap();
     let say = |body: &str| {
         store
             .new_post(&NewPost {

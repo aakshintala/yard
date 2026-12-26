@@ -105,7 +105,7 @@ pub(super) fn thread_summary_with(
     // stays the summary's, or until there is one the line in its place.
     let shown = thread.standup.map(|state| standup::line(state, topic));
     let text = thread.standup.map(|state| standup::text(state, topic));
-    // A standing topic's root is `yardd`'s note, never shown (t-1257).
+    // A turn message is never shown.
     let full = match &text {
         Some((Some(post), _)) => post.body.clone(),
         Some((None, line)) => line.clone(),
@@ -142,7 +142,7 @@ pub(super) fn thread_summary_with(
         // Where the row's thread sits, so a row's menu can tell a conversation (none) from a
         // thread inside one (Move alone) and one split out of it (the full menu) (t-1517).
         "place": thread.place(),
-        "direct_role": thread.standing.clone().or_else(|| thread.split_role.clone()),
+        "direct_role": thread.split_role.clone(),
         "subscribers": topic.subscribers,
         "root_tags": first.tags,
         "triage_note": thread.triage_note,
