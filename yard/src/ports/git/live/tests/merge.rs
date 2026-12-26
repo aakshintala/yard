@@ -3,6 +3,18 @@
 use super::*;
 
 #[test]
+fn saved_dirty_worktree_merges_separate_main_edits() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "top\nmiddle\nbottom\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "top\nmiddle\nwork\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    sandbox.push_to_main("main-change", "shared", "main\nmiddle\nbottom\n");
+    let result = sandbox.git.merge_main(&worktree);
+    assert!(matches!(result, Ok(MergeMain::Merged(_))), "{result:?}");
+}
+
+#[test]
 fn merge_main_is_up_to_date_when_main_has_not_moved() {
     let sandbox = Sandbox::new();
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
