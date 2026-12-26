@@ -949,7 +949,7 @@ impl Conductor<'_> {
                 let rechecked = facts.recheck && facts.head_job.is_some();
                 let fixes_main_scan =
                     ticket.fixes_main && check_repeat::main_fails_the_scan(&result.output);
-                ((ours && !main_hangs) || rechecked || fixes_main_scan)
+                ((ours && !main_hangs) || rechecked || (fixes_main_scan && !main_hangs))
                     .then(|| failure_of(&result.output))
             }
             _ => None,
