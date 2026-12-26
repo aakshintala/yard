@@ -190,6 +190,7 @@ fn a_fix_placed_with_no_findings_carries_its_free_evidence_to_the_pr_and_the_ver
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Repair {
     Stopped,
+    StoppedSucceeded,
     Failed,
     Blocked,
 }
@@ -213,16 +214,26 @@ fn parked_on_a_repair(world: &World, end: Repair) -> TicketId {
             reading: None,
         }),
         // A killed job ends failed, as one that failed on its own does.
-        Repair::Stopped | Repair::Failed => JobOutput::None,
+        Repair::Stopped | Repair::StoppedSucceeded | Repair::Failed => JobOutput::None,
     };
-    world.jobs.script(JobKind::Build, JobState::Failed, repair);
+    world.jobs.script(
+        JobKind::Build,
+        if end == Repair::StoppedSucceeded {
+            JobState::Succeeded
+        } else {
+            JobState::Failed
+        },
+        repair,
+    );
     // `yard job stop` on the second build job: the failed check's repair.
     let builds = std::cell::Cell::new(0);
     let repairing = std::cell::Cell::new(false);
     let started = |kind| {
         if kind == JobKind::Build {
             builds.set(builds.get() + 1);
-            repairing.set(end == Repair::Stopped && builds.get() == 2);
+            repairing.set(
+                matches!(end, Repair::Stopped | Repair::StoppedSucceeded) && builds.get() == 2,
+            );
         }
         Ok(())
     };
@@ -258,7 +269,7 @@ fn parked_on_a_repair(world: &World, end: Repair) -> TicketId {
         panic!("expected a park");
     };
     let reason = match end {
-        Repair::Stopped => ParkReason::Stopped,
+        Repair::Stopped | Repair::StoppedSucceeded => ParkReason::Stopped,
         Repair::Failed => ParkReason::JobFailed,
         Repair::Blocked => ParkReason::Environment,
     };
@@ -346,7 +357,12 @@ fn a_placed_check_tests_the_edits_left_by_a_blocked_repair() {
 /// head alone when the repair left no edits.
 #[test]
 fn placed_checks_take_unsuccessful_repair_work_only_when_dirty() {
-    for end in [Repair::Stopped, Repair::Failed, Repair::Blocked] {
+    for end in [
+        Repair::Stopped,
+        Repair::StoppedSucceeded,
+        Repair::Failed,
+        Repair::Blocked,
+    ] {
         for dirty in [false, true] {
             let world = World::new();
             let ticket = parked_on_a_repair(&world, end);
@@ -404,6 +420,201 @@ fn placed_check_recovers_an_unrecorded_repair_commit() {
         .unwrap();
     assert_eq!(moved.payload["commit"], commit.0);
     assert_eq!(checked.payload["commit"], commit.0);
+}
+
+/// A stopped initial author has no recorded head yet; its work must be
+/// committed before the first worktree.moved event.
+#[test]
+fn placed_check_takes_work_from_an_unsuccessful_initial_build() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.track_changes();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    assert!(matches!(
+        world.conductor("lane-a").run(ticket).unwrap().outcome,
+        Outcome::Park(_)
+    ));
+    world.git.touch();
+    let base = world.git.current_head(&world.worktree(ticket)).unwrap();
+    unpark(&world, ticket);
+    place_at_check(&world, ticket);
+    let before = world.store.events(ticket).unwrap().len();
+    run_from_here(&world, ticket);
+    let events = world.store.events(ticket).unwrap();
+    let moved = events[before..]
+        .iter()
+        .find(|e| e.name == "worktree.moved")
+        .unwrap();
+    let checked = events[before..]
+        .iter()
+        .find(|e| e.name == "check.done")
+        .unwrap();
+    assert_ne!(moved.payload["commit"], base.0);
+    assert_eq!(checked.payload["commit"], moved.payload["commit"]);
+}
+
+/// Simulate a pass dying after recording the move, with another edit before
+/// the next pass. The placement must not commit the new dirty tree.
+#[test]
+fn placed_check_does_not_commit_twice_after_a_recorded_move() {
+    let world = World::new();
+    let ticket = parked_on_a_repair(&world, Repair::Blocked);
+    world.git.track_changes();
+    world.git.touch();
+    unpark(&world, ticket);
+    place_at_check(&world, ticket);
+    let commit = world
+        .git
+        .commit(&world.worktree(ticket), "saved repair")
+        .unwrap();
+    world
+        .store
+        .append_event(
+            ticket,
+            "worktree.moved",
+            &serde_json::json!({"commit": commit.0}),
+        )
+        .unwrap();
+    world.git.touch();
+    let before = world.store.events(ticket).unwrap().len();
+    run_from_here(&world, ticket);
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events[before..].iter().any(|e| e.name == "worktree.moved"));
+    assert_eq!(
+        events[before..]
+            .iter()
+            .find(|e| e.name == "check.done")
+            .unwrap()
+            .payload["commit"],
+        commit.0
+    );
+}
+
+/// A stopped check, rather than an author, left the dirty worktree.
+#[test]
+fn placed_check_does_not_commit_edits_left_by_a_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let checking = std::cell::Cell::new(false);
+    let started = |kind| {
+        if kind == JobKind::Check {
+            checking.set(true);
+        }
+        Ok(())
+    };
+    let wait = || {
+        if checking.replace(false) {
+            yard::cli::stop_jobs(
+                &world.store,
+                ticket,
+                &Some("admin".to_string()),
+                "testing",
+                Default::default(),
+                None,
+                &|_| Ok(yard::cli::JobStop::Stopped),
+            )
+            .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert!(matches!(
+        conductor.run(ticket).unwrap().outcome,
+        Outcome::Park(_)
+    ));
+    world.git.track_changes();
+    world.git.touch();
+    let head = world.git.current_head(&world.worktree(ticket)).unwrap();
+    unpark(&world, ticket);
+    place_at_check(&world, ticket);
+    let before = world.store.events(ticket).unwrap().len();
+    run_from_here(&world, ticket);
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events[before..].iter().any(|e| e.name == "worktree.moved"));
+    assert_eq!(
+        events[before..]
+            .iter()
+            .find(|e| e.name == "check.done")
+            .unwrap()
+            .payload["commit"],
+        head.0
+    );
+}
+
+/// A check started after placement can leave edits of its own on a retry.
+#[test]
+fn placed_check_does_not_commit_edits_left_by_its_first_attempt() {
+    let world = World::new();
+    let ticket = parked_on_a_repair(&world, Repair::Blocked);
+    world.git.track_changes();
+    let head = world.git.current_head(&world.worktree(ticket)).unwrap();
+    unpark(&world, ticket);
+    place_at_check(&world, ticket);
+    let checking = std::cell::Cell::new(false);
+    let started = |kind| {
+        if kind == JobKind::Check {
+            checking.set(true);
+        }
+        Ok(())
+    };
+    let wait = || {
+        if checking.replace(false) {
+            yard::cli::stop_jobs(
+                &world.store,
+                ticket,
+                &Some("admin".to_string()),
+                "testing",
+                Default::default(),
+                None,
+                &|_| Ok(yard::cli::JobStop::Stopped),
+            )
+            .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert!(matches!(
+        conductor.run(ticket).unwrap().outcome,
+        Outcome::Park(_)
+    ));
+    world.git.touch();
+    unpark(&world, ticket);
+    let before = world.store.events(ticket).unwrap().len();
+    run_from_here(&world, ticket);
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events[before..].iter().any(|e| e.name == "worktree.moved"));
+    assert_eq!(
+        events[before..]
+            .iter()
+            .find(|e| e.name == "check.done")
+            .unwrap()
+            .payload["commit"],
+        head.0
+    );
 }
 
 /// The same after a plain unpark, and after a repair that failed or ended
