@@ -170,6 +170,94 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     assert!(records().iter().all(|lines| *lines == 2), "{:?}", records());
 }
 
+/// t-2282: a guard whose slot's directory is ready only past its limit runs
+/// nothing and records its job's wait with cause `prepare`, which the
+/// conductor requeues on (end_to_end/slot_waits.rs). The guard is handed a
+/// preparation limit already past and a wait that still has time to claim.
+#[test]
+fn a_guard_past_its_preparation_limit_records_the_job_s_wait() {
+    let world = World::with("slot-prepare-late", |text| {
+        text.replacen(
+            "base_branch = \"main\"\n",
+            "base_branch = \"main\"\njob_build_dir = \"worktree\"\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    let job = world.running_build(a);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let token = claimed_lane_token(&world, a, holder, "yard_lane_slot_prepare");
+    let host = world.config().service.host.clone();
+    let slots = world.shared.slots(&host);
+    slots.free_key(&job);
+    slots.set_cap(1);
+    let key = format!("{job}.slot.1-1");
+    slots
+        .take(&key, Duration::ZERO, &Default::default())
+        .unwrap();
+    let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let console = yard::service::console::Console {
+        config: world.config().clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(120),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let lane = world
+        .config()
+        .worktrees
+        .join("example/widgets")
+        .join(a.to_string());
+    std::fs::create_dir_all(&lane).unwrap();
+    let init = hermetic::command("git")
+        .args(["init", "-q"])
+        .current_dir(&lane)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let ran = world.dir.join("ran");
+    let taken = serde_json::json!({
+        "repo": "example/widgets",
+        "job_build_dir": "worktree",
+        "max_wait": { "secs": 540, "until_ms": u64::MAX, "prepare_until_ms": 0 },
+    });
+    // The guard reads its caller's liveness from descriptor 3: the pipe on
+    // its stdin, held open until it ends.
+    let mut guard = hermetic::command("sh")
+        .args(["-c", r#"exec "$@" 3<&0"#, "sh", env!("CARGO_BIN_EXE_yard")])
+        .args(["slot-guard", &key, "0", ""])
+        .arg(taken.to_string())
+        .arg("touch")
+        .arg(&ran)
+        .current_dir(&lane)
+        .env("YARD_URL", &url)
+        .env("YARD_TOKEN", &token)
+        .env("YARD_JOB", &job)
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let caller = guard.stdin.take();
+    let output = guard.wait_with_output().unwrap();
+    drop(caller);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(75), "{stderr}");
+    assert!(
+        stderr.contains("directory was not ready in time"),
+        "{stderr}"
+    );
+    assert!(!ran.exists(), "the command ran");
+    let wait = world.store.slot_wait(a).unwrap().expect("no wait recorded");
+    assert_eq!((wait.job, wait.cause.as_str()), (job, "prepare"));
+    wait_until("the slot is freed", || slots.numbers().is_empty());
+}
+
 /// A proxy in front of `yardd`: it answers the first take and the first claim
 /// with its own 502 page, as while `yardd` restarts, and passes every other
 /// request on. Its URL, and the requests it refused, in order.

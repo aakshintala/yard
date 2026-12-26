@@ -269,7 +269,11 @@ fn run_with(
         let until_ms = until
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        taken["max_wait"] = serde_json::json!({ "secs": max_wait, "until_ms": until_ms });
+        taken["max_wait"] = serde_json::json!({
+            "secs": max_wait,
+            "until_ms": until_ms,
+            "prepare_until_ms": until_ms.saturating_add(PREPARE_GRACE_SECS * 1_000),
+        });
     }
     let field = |name: &str| {
         taken[name]
@@ -805,8 +809,8 @@ fn wall_ms() -> u64 {
 }
 
 /// Whether the cap `yard slot run` put in its answer to the take
-/// (`max_wait`) has passed, or for [`NOT_READY`] the cap and
-/// [`PREPARE_GRACE_SECS`] more; when it has, say so, naming `why`.
+/// (`max_wait`) has passed, or for [`NOT_READY`] its `prepare_until_ms`
+/// (else the cap and [`PREPARE_GRACE_SECS`] more); when it has, say so, naming `why`.
 fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
     out_of_time_at(taken, why, wall_ms())
 }
@@ -821,12 +825,14 @@ fn out_of_time_at(taken: &std::ffi::OsStr, why: &str, now_ms: u64) -> bool {
         return false;
     };
     let preparing = why == NOT_READY;
-    let grace_ms = if preparing {
-        PREPARE_GRACE_SECS * 1_000
+    let end_ms = if preparing {
+        taken["max_wait"]["prepare_until_ms"]
+            .as_u64()
+            .unwrap_or_else(|| until_ms.saturating_add(PREPARE_GRACE_SECS * 1_000))
     } else {
-        0
+        until_ms
     };
-    if now_ms < until_ms.saturating_add(grace_ms) {
+    if now_ms < end_ms {
         return false;
     }
     if preparing {
