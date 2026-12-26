@@ -14,6 +14,51 @@ fn saved_dirty_worktree_merges_separate_main_edits() {
     assert!(matches!(result, Ok(MergeMain::Merged(_))), "{result:?}");
 }
 
+/// A branch with uncommitted, saved edits to two tracked files and a new
+/// one, and main changed in both tracked files: at `top` or `bottom`.
+fn saved_work_under_moved_main(work: &str) -> (Sandbox, Worktree) {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "one", "top\nmiddle\nbottom\n");
+    sandbox.push_to_main("base-two", "two", "top\nmiddle\nbottom\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "one", work);
+    sandbox.write(&worktree.path, "two", work);
+    sandbox.write(&worktree.path, "new", "new\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    sandbox.push_to_main("main-one", "one", "main\nmiddle\nbottom\n");
+    sandbox.push_to_main("main-two", "two", "main\nmiddle\nbottom\n");
+    (sandbox, worktree)
+}
+
+#[test]
+fn saved_work_in_several_files_is_laid_back_uncommitted_on_the_merge() {
+    let (sandbox, worktree) = saved_work_under_moved_main("top\nmiddle\nwork\n");
+    let Ok(MergeMain::Merged(merged)) = sandbox.git.merge_main(&worktree) else {
+        panic!("no merge");
+    };
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), merged);
+    for file in ["one", "two"] {
+        let text = fs::read_to_string(worktree.path.join(file)).unwrap();
+        assert_eq!(text, "main\nmiddle\nwork\n");
+    }
+    assert!(worktree.path.join("new").exists());
+    assert!(sandbox.git.changed(&worktree).unwrap());
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_none());
+}
+
+#[test]
+fn saved_work_that_conflicts_with_main_is_a_merge_conflict_over_its_commit() {
+    let (sandbox, worktree) = saved_work_under_moved_main("work\nmiddle\nbottom\n");
+    let result = sandbox.git.merge_main(&worktree);
+    let Ok(MergeMain::Conflict { paths, .. }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(paths, ["one", "two"]);
+    let work = sandbox.run(&worktree.path, &["show", "HEAD:one"]);
+    assert_eq!(work, "work\nmiddle\nbottom");
+    assert_eq!(sandbox.run(&worktree.path, &["show", "HEAD:new"]), "new");
+}
+
 #[test]
 fn merge_main_is_up_to_date_when_main_has_not_moved() {
     let sandbox = Sandbox::new();

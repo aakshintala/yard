@@ -797,6 +797,123 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Merges `origin/<main>`, as last fetched, into the worktree's branch.
+    pub(super) fn merge_fetched(&self, path: &Path) -> Result<MergeMain, PortError> {
+        let before = self.head(path)?;
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // The style is pinned: a `diff3` base section would write `|||||||`
+        // lines the repair's measure does not know.
+        let args = [
+            "-c",
+            "merge.conflictStyle=merge",
+            "merge",
+            "--no-edit",
+            main.as_str(),
+        ];
+        let merge = self.run(path, &args)?;
+        if !merge.success {
+            // `-z`: paths as stored, with no quoting of non-ASCII names, and
+            // not trimmed.
+            let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
+            let conflicted = self.run(path, &args)?;
+            if !conflicted.success {
+                return Err(conflicted.failure(&args));
+            }
+            let paths: Vec<String> = conflicted
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect();
+            // No conflict: git refused before merging, as for local
+            // changes or untracked files the merge would overwrite. Its
+            // message names them.
+            if paths.is_empty() {
+                return Err(PortError::MergeBlocked {
+                    port: "git",
+                    message: format!("git refused to merge main: {}", merge.stderr.trim()),
+                });
+            }
+            let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
+            return Ok(MergeMain::Conflict { main, paths });
+        }
+        let after = self.head(path)?;
+        Ok(if after == before {
+            MergeMain::UpToDate
+        } else {
+            MergeMain::Merged(after)
+        })
+    }
+
+    /// Whether `work`, a snapshot of the worktree, holds the files the
+    /// ticket's [`wip_ref`] on the remote holds.
+    fn is_saved(&self, worktree: &Worktree, work: &CommitSha) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        let wip = wip_ref(&worktree.branch);
+        let listed = self.git(path, &["ls-remote", REMOTE, &wip])?;
+        let Some(saved) = listed.split_whitespace().next() else {
+            return Ok(false);
+        };
+        let tree = |commit: &str| self.blob_named(path, &format!("{commit}^{{tree}}"));
+        Ok(tree(saved)? == tree(&work.0)?)
+    }
+
+    /// The merge git refused (`blocked`) for the worktree's uncommitted
+    /// work, saved already, as a job that stopped partway leaves it. Files
+    /// that differ from the save stay as they are, refused. The work is set aside
+    /// as a kept save, main is merged, and the work is laid back,
+    /// uncommitted. Where it does not fit the merge cleanly it is committed
+    /// on the branch instead and main merged onto that commit, so the
+    /// conflict is an ordinary merge in progress. The kept save is written
+    /// before any file is touched, so a stop anywhere loses nothing.
+    pub(super) fn merge_over_work(
+        &self,
+        worktree: &Worktree,
+        blocked: PortError,
+    ) -> Result<MergeMain, PortError> {
+        let path = &worktree.path;
+        let merging = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
+        if self.run(path, &merging)?.success
+            || self.pending_save(path)?.is_some()
+            || self.uncommitted(path)?.is_empty()
+        {
+            return Err(blocked);
+        }
+        let work = self.snapshot(path, "yard: work a stopped job left uncommitted")?;
+        if !self.is_saved(worktree, &work)? {
+            return Err(blocked);
+        }
+        let kept = self.kept_save(path)?;
+        fs::write(&kept, format!("{}\n", work.0))
+            .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+        self.git(path, &["reset", "--quiet", "--hard"])?;
+        self.git(path, &["clean", "--quiet", "-fd"])?;
+        let merged = match self.merge_fetched(path) {
+            Ok(merged) => merged,
+            Err(error) => {
+                self.restore_saved(worktree)?;
+                return Err(error);
+            }
+        };
+        if !matches!(merged, MergeMain::Conflict { .. }) {
+            let base = format!("--merge-base={}^", work.0);
+            let args = ["merge-tree", "--write-tree", &base, "HEAD", &work.0];
+            let fits = self.run(path, &args)?;
+            match fits.code {
+                Some(0) => {
+                    self.restore_saved(worktree)?;
+                    return Ok(merged);
+                }
+                Some(1) => {}
+                _ => return Err(fits.failure(&args)),
+            }
+        }
+        self.abort_merge(worktree)?;
+        self.git(path, &["reset", "--quiet", "--hard", &work.0])?;
+        fs::remove_file(&kept).map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+        self.merge_fetched(path)
+    }
+
     /// The commit [`Git::save_wip`] saves: the head when the worktree holds
     /// nothing uncommitted, else a commit of its files on top of the head.
     pub(super) fn wip_commit(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
