@@ -323,14 +323,14 @@ pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Re
     }
 }
 
-/// Whether `key` is a hold of one of `holder`'s jobs.
-fn owned(store: &Store, holder: &Holder, key: &str) -> Result<(), CliError> {
+/// The job of `key` when it holds a slot for one of `holder`'s jobs.
+fn owned<'a>(store: &Store, holder: &Holder, key: &'a str) -> Result<&'a str, CliError> {
     let Some((job, _)) = key.split_once(MARK) else {
         return Err(CliError::Service(format!("{key} is not a slot run's key")));
     };
     let lane = match holder {
         Holder::Lane(lane) => *lane,
-        Holder::Helper(own) if own == job => return Ok(()),
+        Holder::Helper(own) if own == job => return Ok(job),
         Holder::Helper(own) => {
             return Err(CliError::Service(format!(
                 "{key} is not {own}'s: a helper job frees only its own slot"
@@ -342,7 +342,7 @@ fn owned(store: &Store, holder: &Holder, key: &str) -> Result<(), CliError> {
             "{key} is not {lane}'s: a lane frees only its own slot"
         )));
     }
-    Ok(())
+    Ok(job)
 }
 
 /// The hosts whose slots may hold a key: a lane's host can have changed
@@ -372,8 +372,8 @@ pub fn claim(
     key: &str,
     pid: Option<u32>,
 ) -> Result<Output, CliError> {
-    owned(store, &holder.into(), key)?;
-    let recorded = store.job_host(key.split_once(MARK).unwrap().0)?;
+    let job = owned(store, &holder.into(), key)?;
+    let recorded = store.job_host(job)?;
     let mut claimed = false;
     for host in hosts(config, &recorded) {
         claimed |= shared
@@ -400,8 +400,8 @@ pub fn free(
     key: &str,
     peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
-    owned(store, &holder.into(), key)?;
-    let recorded = store.job_host(key.split_once(MARK).unwrap().0)?;
+    let job = owned(store, &holder.into(), key)?;
+    let recorded = store.job_host(job)?;
     for host in hosts(config, &recorded) {
         shared.slots(host).free_key_reason(key, "guard asked");
     }
