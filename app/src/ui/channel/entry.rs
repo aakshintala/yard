@@ -82,15 +82,15 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
             line = line.child(mark_of(nav, who, 16.0, k).a11y_hidden());
         }
         if marked.len() > 3 {
-            line = line.child(text(format!("+{}", marked.len() - 3)).font(k.ty.small).color(k.c.text_faint));
+            line = line.child(text(format!("+{}", marked.len() - 3)).font(k.ty.small).color(k.c.text_faint).wrap().min_w(0.0).shrink());
         }
     }
     line = line.child(text(words)
         .font(if new { k.ty.small_medium } else { k.ty.small })
-        .color(k.role_color(TextRole::Link)));
+        .color(k.role_color(TextRole::Link)).wrap().min_w(0.0).shrink());
     if r.replies > 0 {
         line = line.child(text(format!("Last reply {}", hm(r.last_at)))
-            .font(if new { k.ty.small_medium } else { k.ty.small }).color(k.c.text_faint));
+            .font(if new { k.ty.small_medium } else { k.ty.small }).color(k.c.text_faint).wrap().min_w(0.0).shrink());
     }
     if new { line = line.child(sign(r.id, k).a11y_hidden()); }
     let press = row().key(format!("replies-{id}"))
@@ -297,6 +297,11 @@ pub(super) fn entry_with(
             28.0,
         ))
         .child(body);
+    let entry = if !phone && !has_bubble {
+        entry.role("group").label(format!("Post by {}", home::name(&from))).focusable(true)
+    } else {
+        entry
+    };
     crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
 }
 
@@ -371,6 +376,32 @@ mod tests {
     }
 
     #[test]
+    fn reply_bubble_wraps_inside_a_narrow_phone_at_maximum_text_size() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["replies"] = 2.into();
+        row["root_more"] = false.into();
+        row["root_text"] = "Short".into();
+        row["root_files"] = json!([]);
+        row["owes"] = json!([]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut rt = opened(&fake, (320.0, 844.0), "channel-eval");
+        rt.update(|st, _| st.device.phone = true);
+        rt.set_system_text_scale(3.0);
+        for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        let bubble = element(&rt, "reply-bubble-500").unwrap().rect;
+        let entry = element(&rt, "entry-500").unwrap().rect;
+        assert!(bubble[0] + bubble[2] <= entry[0] + entry[2] - 15.0, "{bubble:?} {entry:?}");
+        let last = crate::ui_tests::on_screen(&rt).into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Last reply "))).unwrap();
+        assert!(last.rect[0] >= bubble[0] && last.rect[0] + last.rect[2] <= bubble[0] + bubble[2] - 1.0, "{:?} {bubble:?}", last.rect);
+        assert!(last.rect[3] > 36.0, "the time wraps: {:?}", last.rect);
+    }
+
+    #[test]
     fn keyboard_reaches_the_reply_bubble_and_opens_it() {
         use rune::Key;
         let fake = Arc::new(Fake::console());
@@ -400,21 +431,29 @@ mod tests {
         row["owes"] = json!([]);
         row["marked"] = false.into();
         row["unread"] = false.into();
-        row["root_more"] = true.into();
+        row["root_more"] = false.into();
+        row["root_text"] = "A short post".into();
+        row["from"] = "owner".into();
+        row["root_files"] = json!([]);
+        row["reactions"] = json!([]);
         let body = json!({ "topics": [row] }).to_string();
         fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut rt = opened(&fake, MAC, "channel-eval");
         rt.set_full_keyboard_access(true);
         assert!(!crate::ui_tests::has(&rt, "replies-500"));
+        assert!(!crate::ui_tests::has(&rt, "more-500"));
         let mut reached = false;
         for _ in 0..80 {
             crate::ui_tests::press(&mut rt, Key::Tab);
-            if element(&rt, "more-500").is_some_and(|e| e.focused) {
+            if element(&rt, "entry-500").is_some_and(|e| e.focused) {
                 reached = true;
                 break;
             }
         }
-        assert!(reached, "Tab did not reach Show more");
+        assert!(reached, "Tab did not reach the plain entry");
+        assert_eq!(element(&rt, "entry-500").unwrap().role, "group");
+        crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
+        assert!(crate::ui_tests::has(&rt, "channel-eval"), "entry space does not open the thread");
         let mut reached_reply = false;
         for _ in 0..80 {
             crate::ui_tests::press(&mut rt, Key::Tab);
