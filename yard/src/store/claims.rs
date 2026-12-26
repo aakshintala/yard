@@ -203,8 +203,12 @@ impl Store {
 
     /// A recorded pushed head lets passes continue past an open blocker.
     pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(self
-            .events(ticket)?
+        let events = self.events(ticket)?;
+        let start = events
+            .iter()
+            .rposition(|event| event.name == "ticket.reopened")
+            .map_or(0, |at| at + 1);
+        Ok(events[start..]
             .iter()
             .any(|event| event.name == "push.done" || event.name == "head.adopted"))
     }
