@@ -38,6 +38,52 @@ fn failed_unread_seek_waits_before_retrying() {
 }
 
 #[test]
+fn seek_retries_on_the_frame_clock_with_bounded_requests() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, tx| {
+        let c = find(st).unwrap();
+        c.seek = Some(1);
+        c.next_before = Some(6);
+        let (place, round) = (c.place.clone(), c.round);
+        let mut requests = 1;
+        landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+        let start = st.clock;
+        for frame in 1..=1500 {
+            st.clock = start + f64::from(frame) / 60.0;
+            unread::seek(st, tx);
+            if find(st).unwrap().older {
+                requests += 1;
+                landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+            }
+        }
+        assert_eq!(requests, 5); // initial, 1s, 3s, 13s, 23s
+    });
+}
+
+#[test]
+fn hidden_channel_waits_and_rail_channel_keeps_polling() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, "channel-identities");
+        rt.update(|st, _| {
+            crate::ui::thread::open(st, KEPT.into(), 1, "Thread".into());
+            let beside = unread::drawn(st);
+            assert_eq!(beside, size == MAC);
+            if beside {
+                assert!(tick(st));
+            } else {
+                assert!(!uncover(st));
+                for _ in 0..4 { assert!(!tick(st)); }
+                crate::ui::back(st);
+                assert!(uncover(st));
+                assert!(!uncover(st));
+            }
+        });
+    }
+}
+
+#[test]
 fn pulling_a_channel_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
     let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(

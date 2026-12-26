@@ -169,9 +169,22 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
     if !drawn(st) {
         return false;
     }
+    let now = st.clock;
     let Some(c) = find(st) else {
         return false;
     };
+    if let Some(due) = c.seek_due {
+        if c.seek_reach.is_some() && c.reach.get() != c.seek_reach {
+            c.seek = None;
+            c.seek_due = None;
+            c.seek_fails = 0;
+        } else if now < due {
+            tx.wake_at(due);
+            return false;
+        } else {
+            c.seek_due = None;
+        }
+    }
     if let Some(post) = c.goto {
         if !matches!(c.read, Read::Ready) || c.laid < 2 {
             return false;
@@ -208,7 +221,7 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
 const DWELL: f64 = 1.0;
 
 /// The channel is drawn: on top, or beside the thread or role's sheet in the rail.
-fn drawn(st: &State) -> bool {
+pub(super) fn drawn(st: &State) -> bool {
     let beside = matches!(st.top(), Screen::Thread(_) | Screen::Sheet(_));
     matches!(st.top(), Screen::Channel(_)) || (beside && !crate::ui::rail_covers(st))
 }

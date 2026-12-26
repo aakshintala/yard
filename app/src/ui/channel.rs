@@ -121,6 +121,10 @@ pub struct Channel {
     reads: u32,
     /// A read of older threads is out.
     older: bool,
+    seek_fails: u32,
+    seek_due: Option<f64>,
+    seek_reach: Option<[f32; 2]>,
+    covered: bool,
     /// Mark all read is out: what it cleared at the press (`unread.rs`).
     all: Option<unread::All>,
     /// A nav read was out when Mark all read answered: it lands with the old count, and the
@@ -214,6 +218,10 @@ impl Channel {
             seek: None,
             reads: 0,
             older: false,
+            seek_fails: 0,
+            seek_due: None,
+            seek_reach: None,
+            covered: false,
             all: None,
             nav_hold: false,
             nav,
@@ -467,6 +475,9 @@ pub(super) fn pulled(st: &mut State) -> bool {
 /// Reads the newest page again on the page's schedule, unless a read of it is out. Returns
 /// whether a read started.
 pub(super) fn tick(st: &mut State) -> bool {
+    if !unread::drawn(st) {
+        return false;
+    }
     match find(st) {
         Some(c) if c.fresh.is_none() => {
             load(st, None);
@@ -474,6 +485,23 @@ pub(super) fn tick(st: &mut State) -> bool {
         }
         _ => false,
     }
+}
+
+/// Remember a hidden channel and refresh it as soon as it is drawn again.
+pub(super) fn uncover(st: &mut State) -> bool {
+    let drawn = unread::drawn(st);
+    let Some(c) = find(st) else { return false };
+    if !drawn {
+        c.covered = true;
+        c.seek = None;
+        c.seek_due = None;
+        c.seek_fails = 0;
+        return false;
+    }
+    if !c.covered || c.fresh.is_some() { return false; }
+    c.covered = false;
+    load(st, None);
+    true
 }
 
 /// Keeps the box's draft for the next visit, or forgets it when it is as a new box starts.
@@ -550,6 +578,7 @@ fn landed(
     {
         st.landed += 1;
     }
+    let now = st.clock;
     let Some(c) = find(st).filter(|c| c.place.key() == asked.key()) else {
         // A page under another one takes no answer: it reads again once it is on top.
         for (_, s) in &mut st.screens {
@@ -686,11 +715,18 @@ fn landed(
             c.rows = rows;
             c.next_before = page.next_before;
             c.older = false;
+            c.seek_fails = 0;
+            c.seek_due = None;
         }
         // Older threads that fail to read stay unread; reaching the top again asks again.
         (Err(_), Some(_)) => {
             c.relaid();
-            c.older = false
+            c.older = false;
+            if c.seek.is_some() {
+                c.seek_fails = c.seek_fails.saturating_add(1);
+                c.seek_due = Some(now + match c.seek_fails { 1 => 1.0, 2 => 2.0, _ => 10.0 });
+                c.seek_reach = c.reach.get();
+            }
         }
         // A read again that fails keeps what is drawn.
         (Err(_), None) if matches!(c.read, Read::Ready) => {}
@@ -804,7 +840,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 if let Some(c) = find(st) {
                     c.laid = c.laid.saturating_add(1);
                 }
-                if shown {
+                if shown && find(st).is_some_and(|c| c.seek_due.is_none()) {
                     top_shown(st);
                 }
             },
