@@ -48,6 +48,7 @@ pub mod doctor;
 mod entry;
 pub(crate) mod file;
 mod form_path;
+mod guide;
 mod job_end;
 mod journal;
 mod ledger;
@@ -246,6 +247,8 @@ impl Cli {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    /// Print role guidance for a topic, or list the available guides.
+    Guide { topic: Option<String> },
     /// Create, show, list, close and link tickets.
     Ticket {
         #[command(subcommand)]
@@ -706,6 +709,11 @@ pub enum CliError {
     NeedsService(&'static str),
     #[error("{0}")]
     Usage(String),
+    #[error("{source}\nSee `yard guide {topic}`.")]
+    GuideRefusal {
+        source: Box<CliError>,
+        topic: &'static str,
+    },
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
     #[error(transparent)]
@@ -720,6 +728,7 @@ impl CliError {
         match self {
             CliError::WaitUnreachable(_) => EXIT_UNREACHABLE,
             CliError::Deploying(_) => EXIT_DEPLOYING,
+            CliError::GuideRefusal { source, .. } => source.code(),
             _ => 1,
         }
     }
@@ -804,7 +813,8 @@ fn delegated_refuses_writes(
 /// Whether `command` only reads. A command not listed is a write.
 pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
-        Command::Read { .. }
+        Command::Guide { .. }
+        | Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
         | Command::Events(_)
         | Command::Wait(_)
@@ -931,6 +941,14 @@ pub fn use_config_zone(cli: &Cli) -> Result<(), CliError> {
 /// how `yardd` is reached (`YARD_URL`, `YARD_TOKEN`), so a test passes its
 /// own and never the one a lane's check runs under.
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
+    let result = run_in_inner(cli, env);
+    match &cli.command {
+        Command::Post(PostArgs { kind, .. }) => guide::post_result(*kind, result),
+        _ => result,
+    }
+}
+
+fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     delegated_refuses_writes(
         &cli.command,
@@ -965,6 +983,7 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
     // it sends the file's text on.
     let mut read_pipeline = None;
     match &cli.command {
+        Command::Guide { topic } => return guide::show(topic.as_deref()),
         Command::Pipeline {
             command:
                 PipelineCommand::Check {
@@ -1856,6 +1875,7 @@ pub fn execute_store_on(
     on_base: OnBase<'_>,
 ) -> Result<Output, CliError> {
     match command {
+        Command::Guide { topic } => guide::show(topic.as_deref()),
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
@@ -2020,7 +2040,10 @@ pub fn execute_store_on(
             )
         }
         Command::Edit(args) => post_edits::edit(store, config, args, stdin),
-        Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
+        Command::Post(PostArgs { kind, .. }) => {
+            let result = post_command(command, store, config, stdin);
+            guide::post_result_store(*kind, result)
+        }
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {
             post,
