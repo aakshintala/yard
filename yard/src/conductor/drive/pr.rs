@@ -867,6 +867,7 @@ impl Conductor<'_> {
         if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
             // Never from the wip ref: a save that failed or went unrecorded
             // may have moved it, and that work was given up.
+            self.takes_lane_back()?;
             let worktree = self.git.fresh_worktree(&ticket.repo, ticket.id)?;
             let commit = self.git.current_head(&worktree)?;
             return Ok(Located::Rerooted { worktree, commit });

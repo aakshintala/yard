@@ -192,6 +192,7 @@ impl World {
             passes: self.passes.clone(),
             repo: REPO.to_string(),
             config: Arc::new(config),
+            retake: None,
         }
     }
 

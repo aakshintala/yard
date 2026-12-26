@@ -28,16 +28,22 @@ impl Dispatcher {
         let mut waiting: Vec<(TicketId, Option<String>)> = Vec::new();
         // The held tickets that take a lane: their waits hold one.
         let mut taking: BTreeSet<TicketId> = BTreeSet::new();
+        // The held tickets waiting on GitHub's checks without a lane. Their
+        // passes need none to read, so they are judged with the held ones,
+        // ahead of every ticket waiting for a lane (worker.md section 6a).
+        let mut released: BTreeSet<TicketId> = BTreeSet::new();
         for host in self.config.hosts.keys() {
             for id in self.store.held_by(&holder(host))? {
-                match standing(&self.store, id)? == Standing::Taking
-                    && !state.harness_resumed.contains(&id)
-                {
-                    true => {
+                match standing(&self.store, id)? {
+                    Standing::Released => {
+                        released.insert(id);
+                        candidates.push((id, Some(host.clone())));
+                    }
+                    Standing::Taking if !state.harness_resumed.contains(&id) => {
                         taking.insert(id);
                         candidates.push((id, Some(host.clone())));
                     }
-                    false => waiting.push((id, Some(host.clone()))),
+                    _ => waiting.push((id, Some(host.clone()))),
                 }
             }
         }
@@ -407,7 +413,10 @@ impl Dispatcher {
                         lane_given.insert(on.clone(), (id, *key));
                     }
                     queue.let_in();
-                    shares.take(id, &ticket.repo);
+                    // One released counts once its pass takes a lane back.
+                    if !released.contains(&id) {
+                        shares.take(id, &ticket.repo);
+                    }
                     // Let in with nothing holding it. The wait its last pass
                     // ended in is over: a ticket holding a lane has no row
                     // while its pass runs (it opens its own if it waits

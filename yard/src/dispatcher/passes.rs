@@ -93,7 +93,7 @@ pub fn pass(
         })
     );
     let on = shared.lock().on_host.get(&id).cloned();
-    if let Err(error) = record_wait(config, clock, id, &result, on.as_deref()) {
+    if let Err(error) = record_wait(config, shared, clock, id, &result, on.as_deref()) {
         eprintln!("yardd: recording why {id} waits: {error}");
     }
     for host in on
@@ -314,7 +314,9 @@ pub(crate) fn admitted_row(
 /// starting. The
 /// check and the write are one transaction, so a ticket stopped between a
 /// scan or a callback deciding its row and this write keeps no open row
-/// (worker.md section 6b).
+/// (worker.md section 6b). A ticket waiting on GitHub's checks without a lane
+/// ([`Standing::Released`]) keeps its row, which is the only record of that:
+/// its pass ends it ([`take_lane_back`]) or records the next wait.
 pub(crate) fn write_wait(
     store: &Store,
     id: TicketId,
@@ -323,25 +325,76 @@ pub(crate) fn write_wait(
     store.joined(|| {
         let open = store.ticket(id)?.state == TicketState::Open;
         let closing = store.close_requested()?.contains(&id);
+        if !open || stands_down(store, id, closing)? {
+            store.wait_end(id)?;
+            return Ok(());
+        }
+        if standing(store, id)? == Standing::Released {
+            return Ok(());
+        }
         match row {
-            Some(waiting) if open && !stands_down(store, id, closing)? => {
-                store.wait_set(id, waiting)?;
-            }
-            _ => {
-                store.wait_end(id)?;
-            }
+            Some(waiting) => store.wait_set(id, waiting)?,
+            None => store.wait_end(id)?,
+        };
+        Ok(())
+    })
+}
+
+/// End the row of a ticket waiting on GitHub's checks without a lane, so it
+/// counts against its host's lanes again from now: over the cap, its repo's
+/// `lanes` and other repos' holds if need be, since its pass goes on to work
+/// (worker.md section 6a). It never refuses, and does nothing for a ticket
+/// that is not [`Standing::Released`]. The caller holds neither the state
+/// lock nor a store transaction.
+pub(crate) fn take_lane_back(
+    store: &Store,
+    shared: &Shared,
+    id: TicketId,
+) -> Result<(), StoreError> {
+    let _admitting = shared.admission();
+    store.joined(|| {
+        if standing(store, id)? == Standing::Released {
+            store.wait_end(id)?;
         }
         Ok(())
     })
+}
+
+/// Whether `id`, whose pass on `host` ended waiting on GitHub's checks, waits
+/// without a lane: it is held there, no job of it runs, and fewer than the
+/// host's `ci_released` other tickets do (worker.md section 6a). The caller
+/// holds the admission lock, so two passes ending together count each other.
+fn releases(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    id: TicketId,
+) -> Result<bool, StoreError> {
+    let held = store.held_by(&holder(host))?;
+    if !held.contains(&id) || !store.unfinished_jobs(id)?.is_empty() {
+        return Ok(false);
+    }
+    let lanes = caps(store, config, shared, host)?.lanes;
+    let most = crate::config::Host::ci_released_of(config, host, lanes) as usize;
+    let mut others = 0;
+    for other in held {
+        if other != id && standing(store, other)? == Standing::Released {
+            others += 1;
+        }
+    }
+    Ok(others < most)
 }
 
 /// Record why the ticket waits after its pass (worker.md section 6b): a
 /// pass that ended in a wait opens the row with its reason, or keeps it
 /// when the reason is the same; one that went on ends it; one that failed
 /// waits as `backoff`. A park ended the row with its record; another pass
-/// at work, or a lost claim, is not this pass's to record.
+/// at work, or a lost claim, is not this pass's to record. A wait on GitHub's
+/// checks gives the lane up when the host's bound allows ([`releases`]).
 fn record_wait(
     config: &Config,
+    shared: &Shared,
     clock: &Arc<dyn Clock>,
     id: TicketId,
     result: &Result<Report, ConductorError>,
@@ -383,7 +436,9 @@ fn record_wait(
         }
     };
     // The pass took time: its ticket may have been held, blocked or parked
-    // since, and its record ended the row. Checked and written together.
+    // since, and its record ended the row. Checked and written together, and
+    // no admission or other pass counts lanes in between.
+    let _admitting = shared.admission();
     store.joined(|| {
         if stands_down(&store, id, false)? {
             store.wait_end(id)?;
@@ -399,7 +454,13 @@ fn record_wait(
         let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
             && !overlap
             && store.is_claimed(id)?
-            && takes_lane(&store, id)?;
+            && matches!(standing(&store, id)?, Standing::Taking | Standing::Released)
+            && !match host {
+                Some(host) if waits::on_checks(waiting.reason.name()) => {
+                    releases(&store, config, shared, host, id)?
+                }
+                _ => false,
+            };
         store.wait_set(id, &waiting.holding(holds))?;
         Ok(())
     })

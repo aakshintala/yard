@@ -179,6 +179,7 @@ pub fn run_pass_reaching(
     let started = Arc::new(config.clone());
     let now = Fresh::new(live, ports.store, started.clone());
     let fresh = || now.get();
+    let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
         store: ports.store,
         github: &github,
@@ -194,6 +195,7 @@ pub fn run_pass_reaching(
         others: others
             .as_ref()
             .map(|others| others as &dyn crate::conductor::OtherHosts),
+        retake: Some(&retake),
     };
     conductor.run(ticket)
 }

@@ -19,10 +19,14 @@ struct Waits {
     found: Mutex<Vec<(TicketId, Option<OpenWait>)>>,
     /// A ticket another ticket blocks while its pass runs.
     blocks: Mutex<BTreeMap<TicketId, TicketId>>,
+    /// What a ticket's next pass does once it has started, before it ends.
+    works: Mutex<BTreeMap<TicketId, Work>>,
 }
 
+pub(super) type Work = Box<dyn FnOnce(&Store, &Shared) + Send>;
+
 impl Lanes for Waits {
-    fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         let store = Store::open(&self.database, self.clock.clone()).unwrap();
         self.found
             .lock()
@@ -36,6 +40,10 @@ impl Lanes for Waits {
         let run = store.start_run(id, &self.host).unwrap();
         if let Some(by) = self.blocks.lock().unwrap().remove(&id) {
             store.block(id, by).unwrap();
+        }
+        let work = self.works.lock().unwrap().remove(&id);
+        if let Some(work) = work {
+            work(&store, shared);
         }
         let outcome = self
             .outcomes
@@ -72,8 +80,8 @@ impl Lanes for Waits {
 pub(super) struct Rig {
     pub(super) dispatcher: Dispatcher,
     pub(super) store: Store,
-    clock: Arc<FakeClock>,
-    shared: Arc<Shared>,
+    pub(super) clock: Arc<FakeClock>,
+    pub(super) shared: Arc<Shared>,
     pub(super) config: Config,
     lanes: Arc<Waits>,
     _dir: TempDir,
@@ -98,6 +106,7 @@ pub(super) fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -
         outcomes: Mutex::new(BTreeMap::new()),
         found: Mutex::new(Vec::new()),
         blocks: Mutex::new(BTreeMap::new()),
+        works: Mutex::new(BTreeMap::new()),
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher =
@@ -118,12 +127,17 @@ impl Rig {
         self.lanes.outcomes.lock().unwrap().insert(id, outcomes);
     }
 
+    /// What `id`'s next pass does before it ends.
+    pub(super) fn work(&self, id: TicketId, work: impl FnOnce(&Store, &Shared) + Send + 'static) {
+        self.lanes.works.lock().unwrap().insert(id, Box::new(work));
+    }
+
     pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
     }
 
-    fn advance(&self, secs: u64) {
+    pub(super) fn advance(&self, secs: u64) {
         self.clock.advance(Duration::from_secs(secs));
     }
 
@@ -141,7 +155,7 @@ impl Rig {
     }
 
     /// `id` lets its lane go and closes.
-    fn free(&self, id: TicketId) {
+    pub(super) fn free(&self, id: TicketId) {
         self.store
             .release_claim(id, &holder(&self.config.service.host))
             .unwrap();
@@ -172,14 +186,14 @@ pub(super) fn job_cap() -> Outcome {
     }
 }
 
-fn ci() -> Outcome {
+pub(super) fn ci() -> Outcome {
     Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
     }
 }
 
-fn reasons(rows: &[WaitRow]) -> Vec<&str> {
+pub(super) fn reasons(rows: &[WaitRow]) -> Vec<&str> {
     rows.iter().map(|row| row.reason.as_str()).collect()
 }
 

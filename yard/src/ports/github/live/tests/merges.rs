@@ -81,6 +81,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             repo.receipt_days = 0;
             config
         }),
+        retake: None,
     };
 
     let report = conductor.run(ticket).unwrap();

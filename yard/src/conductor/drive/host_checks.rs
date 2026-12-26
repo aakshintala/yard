@@ -88,6 +88,8 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // The check is work: the ticket counts before any of it starts.
+            self.takes_lane_back().map_err(Halt::Error)?;
             // Before the checkout is made, so a check that never passes still
             // leaves its host named for the close and the sweeps (t-1065).
             if !self.store.made_hosts(ticket.id)?.contains(&check.host) {
@@ -109,6 +111,7 @@ impl Conductor<'_> {
                     fresh: None,
                     hosts: None,
                     others: None,
+                    retake: None,
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));
             });

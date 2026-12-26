@@ -204,6 +204,53 @@ fn red_ci_reaches_repair_with_an_unplaced_host_check_and_open_blocker() {
     assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
 }
 
+/// A pass that only reads pending checks never takes the ticket's lane back;
+/// one with a host check due does before the mac is reached, and one whose
+/// checks failed before its fix job starts (worker.md section 6a, t-1808).
+#[test]
+fn a_pass_takes_its_lane_back_before_work_and_not_to_read_pending_checks() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.queued.set(true);
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let _ = checked_on(&world, &mac, "test-host").run(ticket).unwrap();
+    mac.queued.set(false);
+
+    // Each call: how often the mac had been reached and how many fix jobs
+    // had started by then.
+    let fixes = || jobs_of(&world, JobKind::Fix).len();
+    let calls = std::cell::RefCell::new(Vec::new());
+    let retake = || {
+        calls.borrow_mut().push((mac.reached.get(), fixes()));
+        Ok(())
+    };
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.retake = Some(&retake);
+
+    let reached = mac.reached.get();
+    let _ = conductor.run(ticket).unwrap();
+    assert_eq!(calls.take().first(), Some(&(reached, 0)));
+    assert_eq!(mac.checks().len(), 1);
+
+    // The check has its receipt: the pass reads GitHub and nothing else.
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    let on = Wait::ChecksPending;
+    let step = Step::WaitCi;
+    assert_eq!(outcome, Outcome::Wait { step, on });
+    assert_eq!(calls.take(), []);
+
+    let pushed = world.git.pushed().last().unwrap().clone();
+    for attempt in [1, 2] {
+        let failed = FakeGitHub::snapshot_at(&pushed, CheckState::Failed, attempt);
+        world.github.set_pr(PrNumber(1), failed).unwrap();
+        let _ = conductor.run(ticket).unwrap();
+    }
+    assert_eq!(calls.take().first().map(|call| call.1), Some(0));
+    assert!(fixes() > 0);
+}
+
 /// A blocker added after the PR was opened holds its merge until removed.
 #[test]
 fn a_blocker_added_after_the_pr_holds_only_its_merge() {

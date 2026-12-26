@@ -609,6 +609,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `hosts[].lanes` | integer | Lane cap | slots.lane_cap |
 | `hosts[].lanes_busy` | integer | Lanes in use | the lane cap's own count (contracts.md Service): running tickets and held ones neither parked nor unparked and waiting for a run |
 | `hosts[].lanes_held_parked` | integer | Held tickets that take no lane | live claims on that host stopped by `parked` or `spend.stopped`, or unparked with no run started since |
+| `hosts[].lanes_released` | integer | Tickets waiting on GitHub's checks without a lane | the claims `lanes_busy` leaves out for it (worker.md section 6a) |
 | `hosts[].builds` | integer | Build slot cap | slots.build_cap |
 | `hosts[].builds_busy` | integer | Build slots in use | memory: the build cap's count |
 | `hosts[].gauges` | object or null | The host's latest reading of its guarded disks (`disks[]`: `path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), its memory (`memory`: `total_mb`, `avail_mb`), `mem_pressure`, `cpu_pressure`, and its floors (`min_avail_mem_pct`, `max_mem_pressure`, `max_cpu_pressure`); `null` before its first reading | memory: the worker's heartbeat, or yardd's own reading for a host that runs in process (repos.md section 5) |
@@ -696,7 +697,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
 | `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
 | `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. `unstarted`: `null` | posts |
-| `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host | the lane cap's own count, as `hosts[].lanes_busy` |
+| `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host, and each waiting on GitHub's checks without one | the lane cap's own count, as `hosts[].lanes_busy`, with `hosts[].lanes_released` |
 | `running[].title` | string | Its title | tickets.title |
 | `running[].group` | string | Its group (System, "A group"): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
 | `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight | `position()` |
