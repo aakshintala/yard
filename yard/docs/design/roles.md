@@ -549,6 +549,8 @@ Entries are not in `yard search` or `yard query` yet.
 
 ## 3. Activations
 
+A role can run `yard guide` to list the on-demand guides, or `yard guide <topic>` for `question`, `decision`, `query`, `lesson`, `channel`, `merge`, `flake` or `release`. Each includes guidance and command forms; `question` includes the keep-list procedure and worked cards, and `query` names the tables and the command for their current schema. The guides are built into the CLI and need no service. Existing activation guidance remains available. A refused question or decision post points to its guide without changing the refusal's meaning.
+
 An activation is one session `yardd` starts for one subject. Which model it
 runs on depends on what woke it, when the role sets `wake_models` (section 10,
 "The model of a session").
