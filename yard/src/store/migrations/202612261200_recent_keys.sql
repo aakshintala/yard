@@ -37,6 +37,9 @@ END;
 
 -- Changes that can alter eligibility without touching `topic_last`.
 CREATE TRIGGER recent_keys_post AFTER UPDATE OF addressee, turn ON posts BEGIN
+    -- `topic_page_changed` does not run for `turn`, which `last_id` passes over.
+    UPDATE topic_last SET last_id = (SELECT last_id FROM topic_page_facts f WHERE f.root = topic_last.root)
+        WHERE root = COALESCE(NEW.topic, NEW.id);
     DELETE FROM recent_keys WHERE root = COALESCE(NEW.topic, NEW.id);
     INSERT OR REPLACE INTO recent_keys SELECT root, last_id FROM recent_keys_now
         WHERE root = COALESCE(NEW.topic, NEW.id);

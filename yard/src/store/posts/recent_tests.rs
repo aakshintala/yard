@@ -91,6 +91,24 @@ fn turn_messages_neither_list_nor_move_a_thread() {
 }
 
 #[test]
+fn a_reply_whose_turn_flag_changes_moves_its_thread() {
+    let (store, _) = store();
+    let a = post(&store, OWNER, "flywheel", None);
+    let b = post(&store, OWNER, "flywheel", None);
+    let reply = post(&store, OWNER, "", Some(a));
+    run(
+        &store,
+        &format!("UPDATE posts SET turn = 1 WHERE id = {reply}"),
+    );
+    assert_eq!(recent(&store), [(b, b), (a, a)]);
+    run(
+        &store,
+        &format!("UPDATE posts SET turn = 0 WHERE id = {reply}"),
+    );
+    assert_eq!(recent(&store), [(a, reply), (b, b)]);
+}
+
+#[test]
 fn moves_deletions_subscriptions_and_notices_keep_the_rows() {
     let (store, _) = store();
     let a = post(&store, OWNER, "flywheel", None);
