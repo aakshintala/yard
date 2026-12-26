@@ -33,53 +33,65 @@ fn disabled(rt: &Runtime<State>, key: &str) -> bool {
 }
 
 #[test]
-fn note_is_read_only_during_close_and_editable_after_upload_failure() {
+fn note_is_read_only_during_close_or_answer_and_editable_after_upload_failure() {
     for size in SIZES {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, size, 10);
-        let dir = std::env::temp_dir().join(format!("yard-card-note-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("note.txt");
-        std::fs::write(&path, b"attachment").unwrap();
-        crate::ui_tests::tap(&mut rt, "reply");
-        rt.paste_content(rune::ClipboardContent::new("").with_files(vec![path]));
-        rt.frame(1.0 / 60.0);
-        click(&mut rt, "add-note-18");
-        typed(&mut rt, "note-18", "Original");
-        fake.hold_uploads();
-        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
-        crate::ui_tests::tap(&mut rt, "close-note-18");
-        fake.wait_for_half_sent();
-        rt.frame(1.0 / 60.0);
-        crate::ui_tests::tap(&mut rt, "note-18");
-        press(&mut rt, Key::End);
-        press(&mut rt, Key::Text("X".into()));
-        assert_eq!(
-            read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
-            "Original"
-        );
-        assert_eq!(
-            read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
-                &st.prefs,
-                &notes_kept()
-            )),
-            Some(vec![(18, "Original".into())])
-        );
-        fake.release_uploads();
-        until(&mut rt, settled);
-        typed(&mut rt, "note-18", "X");
-        assert_eq!(
-            read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
-            "OriginalX"
-        );
-        assert_eq!(
-            read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
-                &st.prefs,
-                &notes_kept()
-            )),
-            Some(vec![(18, "OriginalX".into())])
-        );
-        std::fs::remove_dir_all(dir).ok();
+        for answer in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, 10);
+            let dir = std::env::temp_dir().join(format!("yard-card-note-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("note.txt");
+            std::fs::write(&path, b"attachment").unwrap();
+            crate::ui_tests::tap(&mut rt, "reply");
+            rt.paste_content(rune::ClipboardContent::new("").with_files(vec![path]));
+            rt.frame(1.0 / 60.0);
+            click(&mut rt, "add-note-18");
+            typed(&mut rt, "note-18", "Original");
+            if answer {
+                click(&mut rt, "pick-18-B");
+            }
+            fake.hold_uploads();
+            fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+            crate::ui_tests::tap(
+                &mut rt,
+                if answer {
+                    "send-answer-18"
+                } else {
+                    "close-note-18"
+                },
+            );
+            fake.wait_for_half_sent();
+            rt.frame(1.0 / 60.0);
+            crate::ui_tests::tap(&mut rt, "note-18");
+            press(&mut rt, Key::End);
+            press(&mut rt, Key::Text("X".into()));
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "Original"
+            );
+            assert_eq!(
+                read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                    &st.prefs,
+                    &notes_kept()
+                )),
+                Some(vec![(18, "Original".into())])
+            );
+            fake.release_uploads();
+            until(&mut rt, settled);
+            typed(&mut rt, "note-18", "X");
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "OriginalX"
+            );
+            assert_eq!(
+                read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                    &st.prefs,
+                    &notes_kept()
+                )),
+                Some(vec![(18, "OriginalX".into())])
+            );
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 }
 
@@ -93,6 +105,16 @@ fn newer_note_survives_a_successful_earlier_card_write() {
             typed(&mut rt, "note-18", "Original");
             if answer {
                 click(&mut rt, "pick-18-B");
+                fake.after_write(
+                    ANSWER,
+                    "/api/topics/10",
+                    edited(10, |t| {
+                        answered_elsewhere(t);
+                        let answer = t["posts"].as_array_mut().unwrap().last_mut().unwrap();
+                        answer["text"] = json!("B. Only on the box\nOriginal");
+                        answer["at"] = json!(i64::MAX / 2);
+                    }),
+                );
             } else {
                 fake.after_write(
                     "POST /api/questions/18/close",
@@ -116,6 +138,27 @@ fn newer_note_survives_a_successful_earlier_card_write() {
                 t.cards.notes.insert(18, rune::TextEdit::new("Newer"));
                 crate::ui::thread::keep_notes(st, 10);
             });
+            let url = if answer {
+                "/api/questions/18/answer"
+            } else {
+                CLOSE
+            };
+            assert!(fake.wait_for_handled(url, std::time::Duration::from_secs(30)));
+            rt.update(|st, _| refresh(st, 10));
+            until(&mut rt, |st| {
+                shown(st).is_some_and(|t| !t.reading && matches!(&t.read, Read::Ready(thread) if thread.state == "resolved" || thread.posts.iter().any(|p| p.id == 18 && p.answered.is_some())))
+            });
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "Newer"
+            );
+            assert_eq!(
+                read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                    &st.prefs,
+                    &notes_kept()
+                )),
+                Some(vec![(18, "Newer".into())])
+            );
             fake.release_writes();
             until(&mut rt, |st| {
                 shown(st).is_some_and(|t| !t.sending && !t.reading)
@@ -137,6 +180,145 @@ fn newer_note_survives_a_successful_earlier_card_write() {
                 CLOSE
             };
             assert_eq!(sent(&fake, url)[0]["text"], "Original");
+        }
+    }
+}
+
+#[test]
+fn readback_of_a_lost_card_write_keeps_a_newer_saved_note() {
+    for size in SIZES {
+        for answer in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, 10);
+            click(&mut rt, "add-note-18");
+            typed(&mut rt, "note-18", "Newer");
+            if answer {
+                fake.serve(
+                    "/api/topics/10",
+                    edited(10, |t| {
+                        answered_elsewhere(t);
+                        let answer = t["posts"].as_array_mut().unwrap().last_mut().unwrap();
+                        answer["text"] = json!("B. Only on the box\nOriginal");
+                        answer["at"] = json!(i64::MAX / 2);
+                    }),
+                );
+            } else {
+                fake.serve("/api/topics/10", edited(10, closed_with("Original")));
+            }
+            rt.update(move |st, _| {
+                unsure(
+                    st,
+                    10,
+                    18,
+                    Submitted {
+                        note: "Original".into(),
+                        close: !answer,
+                        ..Submitted::default()
+                    },
+                );
+            });
+            until(&mut rt, |st| {
+                shown(st).is_some_and(|t| !t.reading && t.cards.unsure.is_empty())
+            });
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "Newer"
+            );
+            assert_eq!(
+                read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                    &st.prefs,
+                    &notes_kept()
+                )),
+                Some(vec![(18, "Newer".into())])
+            );
+        }
+    }
+}
+
+#[test]
+fn reopening_and_editing_before_a_stored_card_write_is_read_keeps_the_new_note() {
+    for size in SIZES {
+        for answer in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, 10);
+            let dir = std::env::temp_dir().join(format!("yard-card-reopen-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("note.txt");
+            std::fs::write(&path, b"attachment").unwrap();
+            crate::ui_tests::tap(&mut rt, "reply");
+            rt.paste_content(rune::ClipboardContent::new("").with_files(vec![path]));
+            rt.frame(1.0 / 60.0);
+            click(&mut rt, "add-note-18");
+            typed(&mut rt, "note-18", "Original");
+            if answer {
+                click(&mut rt, "pick-18-B");
+                fake.after_write(
+                    ANSWER,
+                    "/api/topics/10",
+                    edited(10, |t| {
+                        answered_elsewhere(t);
+                        let a = t["posts"].as_array_mut().unwrap().last_mut().unwrap();
+                        a["text"] = json!("B. Only on the box\nOriginal");
+                        a["at"] = json!(i64::MAX / 2);
+                    }),
+                );
+            } else {
+                fake.after_write(
+                    "POST /api/questions/18/close",
+                    "/api/topics/10",
+                    edited(10, closed_with("Original")),
+                );
+            }
+            fake.hold_uploads();
+            crate::ui_tests::tap(
+                &mut rt,
+                if answer {
+                    "send-answer-18"
+                } else {
+                    "close-note-18"
+                },
+            );
+            fake.wait_for_half_sent();
+            rt.update(|st, _| crate::ui::back(st));
+            rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+            until(&mut rt, settled);
+            click(&mut rt, "note-18");
+            press(&mut rt, Key::End);
+            press(&mut rt, Key::Text("X".into()));
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "OriginalX"
+            );
+            fake.hold_writes();
+            fake.release_uploads();
+            let url = if answer {
+                "/api/questions/18/answer"
+            } else {
+                CLOSE
+            };
+            assert!(fake.wait_for_handled(url, std::time::Duration::from_secs(30)));
+            rt.update(|st, _| refresh(st, 10));
+            until(&mut rt, |st| {
+                shown(st).is_some_and(|t| !t.reading && matches!(&t.read, Read::Ready(thread) if thread.state == "resolved" || thread.posts.iter().any(|p| p.id == 18 && p.answered.is_some())))
+            });
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "OriginalX"
+            );
+            assert_eq!(
+                read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                    &st.prefs,
+                    &notes_kept()
+                )),
+                Some(vec![(18, "OriginalX".into())])
+            );
+            fake.release_writes();
+            until(&mut rt, settled);
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "OriginalX"
+            );
+            std::fs::remove_dir_all(dir).ok();
         }
     }
 }

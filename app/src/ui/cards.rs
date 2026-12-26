@@ -40,9 +40,8 @@ pub struct Cards {
     /// The form cards whose note field is open in place of their buttons. Never kept: a screen
     /// opens it again from a kept note that is not blank (D-1576-1).
     noting: HashSet<u64>,
-    /// Cards whose close `yardd` refused, or whose lost close a read did not find: each keeps
-    /// its note and its line while this screen is open, even once a read shows the question
-    /// settled.
+    /// Cards whose close was refused, whose lost close was not found, or whose note changed
+    /// after a write began: each keeps its note while this screen is open.
     held: HashSet<u64>,
     /// An answer of a card is out.
     pub sending: bool,
@@ -54,8 +53,8 @@ pub struct Cards {
     unsure: HashMap<u64, Submitted>,
 }
 
-/// What an option answer sent besides the option: the card's note, and the files uploaded for
-/// it from the reply box. `draft` is the reply box's draft to clear once the answer is shown
+/// What an option answer sent besides the option: the card's note as typed (trimmed on the
+/// wire), and the files uploaded for it from the reply box. `draft` is the reply box's draft to clear once the answer is shown
 /// taken; an answer no longer sends the draft (t-1166), so it is empty, but a copy kept by an
 /// older build may hold one.
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -77,7 +76,7 @@ impl Submitted {
         let mut mine = self.files.clone();
         files.sort_unstable();
         mine.sort_unstable();
-        p.sender == "owner" && p.at >= self.at && p.text.contains(&self.note) && files == mine
+        p.sender == "owner" && p.at >= self.at && p.text.contains(self.note.trim()) && files == mine
     }
 
     /// Whether `p` is the post a close with this note wrote: the owner's, saying just the note.
@@ -158,11 +157,15 @@ impl Cards {
 
     /// A read landed: what the thread now says settles what the owner had open. A card that is
     /// no longer waiting for the owner (answered here or by another client, expired, or its
-    /// thread closed) loses its pick, its note and its error, but one whose close was refused,
-    /// or got no reply and is not in the thread, keeps its note and its error. An answer that
+    /// thread closed) loses its pick, its note and its error, unless the note changed after a
+    /// write began, its close was refused, or its lost close is not in the thread. An answer that
     /// got no reply is known not to have been taken when its card still waits. Gives what those
     /// the read shows taken had sent besides an option: the reply box is done with it.
-    pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
+    pub fn settle(
+        &mut self,
+        thread: &client::Thread,
+        writing: &HashMap<u64, String>,
+    ) -> Vec<Submitted> {
         let waits = |post: u64| {
             thread.state == "open"
                 && thread
@@ -173,8 +176,20 @@ impl Cards {
         if self.pick.as_ref().is_some_and(|(post, _)| !waits(*post)) {
             self.pick = None;
         }
+        for (post, sent) in writing {
+            if !waits(*post) && self.notes.get(post).is_some_and(|note| note.text != *sent) {
+                self.held.insert(*post);
+            }
+        }
         let mut taken = Vec::new();
         for (post, sent) in std::mem::take(&mut self.unsure) {
+            if self
+                .notes
+                .get(&post)
+                .is_some_and(|note| note.text != sent.note)
+            {
+                self.held.insert(post);
+            }
             // A close is in the thread as the owner's post, wherever the question stands now.
             if sent.close && !thread.posts.iter().any(|p| sent.closed(p)) {
                 self.held.insert(post);

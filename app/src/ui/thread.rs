@@ -620,6 +620,13 @@ fn landed(
     {
         st.thread_answers += 1;
     }
+    let find_origin = find_uid(st, id, uid).map(|t| t.origin.clone());
+    let writing: std::collections::HashMap<u64, String> = st
+        .card_writes
+        .iter()
+        .filter(|((origin, thread, _), _)| *thread == id && find_origin.as_ref() == Some(origin))
+        .map(|((_, _, post), note)| (*post, note.clone()))
+        .collect();
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
@@ -651,7 +658,7 @@ fn landed(
     }
     let (first, answered) = match answer {
         Some(thread) => {
-            let (first, answered) = land(t, thread, find_current);
+            let (first, answered) = land(t, thread, find_current, &writing);
             (first.or_else(|| post_link::arrive(t, now, tx)), answered)
         }
         None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
@@ -715,6 +722,7 @@ fn land(
     t: &mut Thread,
     thread: client::Thread,
     find_current: bool,
+    writing: &std::collections::HashMap<u64, String>,
 ) -> (Option<u64>, Vec<cards::Submitted>) {
     let posts = &thread.posts;
     if t.first.is_none() {
@@ -737,7 +745,7 @@ fn land(
     }
     t.title = thread.title.clone();
     t.cards.start(&thread);
-    let answered = t.cards.settle(&thread);
+    let answered = t.cards.settle(&thread, writing);
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -1113,6 +1121,12 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     };
     let sent = words.clone();
     let carded = card.clone();
+    let card_key = carded.as_ref().map(|(post, _)| (kept.clone(), id, *post));
+    if let Some(key) = &card_key {
+        st.card_writes
+            .insert(key.clone(), sent_note.clone().unwrap_or_default());
+    }
+    let cleanup_key = card_key.clone();
     let passkey = std::sync::Arc::clone(&st.passkey);
     let (going, mine) = (thread.clone(), thread);
     let work = move |fetch: &dyn crate::client::Fetch| {
@@ -1146,6 +1160,11 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     };
     let started = super::run(st, work, move |st, (up, wrote), tx| {
         let to = Target::Reply(id);
+        if let Some(key) = &card_key
+            && st.card_writes.get(key) == sent_note.as_ref()
+        {
+            st.card_writes.remove(key);
+        }
         let open = find_uid(st, id, uid).is_some();
         // Whether the kept send is still this one: a read-back may have settled it already.
         let ours = number != 0
@@ -1214,7 +1233,7 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
                     let sent = cards::Submitted {
                         close: option.is_none(),
                         draft,
-                        note: words,
+                        note: sent_note.unwrap_or_default(),
                         files: ids,
                         at: now,
                     };
@@ -1269,6 +1288,9 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
         }
     });
     if !started {
+        if let Some(key) = cleanup_key {
+            st.card_writes.remove(&key);
+        }
         st.going.remove(&mine);
         if number != 0 {
             st.unset(&unsure_key(&mine.0, id));
