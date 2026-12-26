@@ -43,6 +43,51 @@ impl Lanes for LiveMain {
         unreachable!("no ticket to launch")
     }
 
+    fn ticket_open_prs(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::types::PrNumber>>, ConductorError> {
+        Ok(Some(
+            self.github()
+                .open_prs(repo, "")?
+                .into_iter()
+                .map(|pr| pr.number)
+                .collect(),
+        ))
+    }
+
+    fn ticket_pr_state(
+        &self,
+        repo: &str,
+        pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
+        Ok(Some(self.github().pr_state(repo, pr)?))
+    }
+
+    fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
+        self.github().main_reading(repo)
+    }
+
+    fn main_run_from(
+        &self,
+        repo: &str,
+        counted: &[String],
+        filed: &crate::dispatcher::Filed<'_>,
+        reading: &crate::ports::github::MainReading,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        let Some(head) = reading.head.clone()? else {
+            return Ok(None);
+        };
+        Ok(read_main_run_at(
+            &self.github(),
+            repo,
+            counted,
+            filed,
+            head,
+            reading.failed.clone()?,
+        )?)
+    }
+
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         Ok(self.github().base_ci(repo)?)
     }
@@ -406,27 +451,145 @@ fn a_failed_run_on_mains_head_makes_main_red_and_holds_merges_once_it_ends() {
     dispatcher.tick().unwrap();
     assert!(shared.lock().red.is_empty());
     assert_eq!(changes(&store), Vec::<bool>::new());
+    let heads = || {
+        stub.lines()
+            .iter()
+            .filter(|line| line.contains("/commits/main/status?per_page=1"))
+            .count()
+    };
+    assert_eq!(heads(), 1, "one head read for colour, details and alerts");
+    dispatcher.read_main();
+    assert_eq!(heads(), 1, "a second pass inside a minute reads nothing");
 
     // The run fails: main is red and merges are held.
     *phase.lock().unwrap() = Phase::Failed;
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(shared.lock().red.contains(&repo));
     assert_eq!(changes(&store), [true]);
+    assert_eq!(
+        heads(),
+        2,
+        "newly red main and its fix share the head reading"
+    );
     assert!(merge_held(&shared, &repo), "a red main holds the merge");
 
     // The next push waits its turn again: main stays red.
     *phase.lock().unwrap() = Phase::Queued;
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(shared.lock().red.contains(&repo));
     assert_eq!(changes(&store), [true]);
 
     // A later run passes: main is green and merges go through.
     *phase.lock().unwrap() = Phase::Passed;
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(shared.lock().red.is_empty());
     assert_eq!(changes(&store), [true, false]);
+    assert_eq!(heads(), 4);
     assert!(!merge_held(&shared, &repo));
+}
+
+#[test]
+fn ticket_pr_refresh_lists_once_per_repo_and_reads_only_missing_states() {
+    let (config, _dir) = config("pr-refresh-list-counts");
+    let phase = Arc::new(Mutex::new(0));
+    let read = phase.clone();
+    let stub = Stub::serve(move |line| {
+        let phase = *read.lock().unwrap();
+        if line.ends_with("/installation") {
+            return reply(
+                "",
+                200,
+                r#"{"id":1,"app_id":1,"app_slug":"agents","account":{"login":"example"}}"#,
+            );
+        }
+        if line.starts_with("POST /app/installations/") {
+            return reply(
+                "",
+                201,
+                r#"{"token":"test-token","expires_at":"2099-01-01T00:00:00Z"}"#,
+            );
+        }
+        if line.contains("/pulls?") {
+            if phase == 3 {
+                return reply("", 500, "list unavailable");
+            }
+            let pulls: Vec<_> = (1..=if phase == 0 { 3 } else { 2 })
+                .map(|number| {
+                    json!({
+                        "number":number,"head":{"sha":"head","ref":"branch"}
+                    })
+                })
+                .collect();
+            return reply("", 200, &serde_json::to_string(&pulls).unwrap());
+        }
+        if line.ends_with("/pulls/3") {
+            return if phase == 1 {
+                reply("", 500, "state unavailable")
+            } else {
+                reply("", 200, r#"{"state":"closed","merged_at":"2026-12-26"}"#)
+            };
+        }
+        reply("", 599, line)
+    });
+    let key = key_file("pr-refresh-list-counts");
+    let lanes = Arc::new(LiveMain {
+        api: stub.url.clone(),
+        key: key.to_path_buf(),
+    });
+    let fake = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open_configured(&config, fake.clone()).unwrap();
+    let mut ids = Vec::new();
+    for pr in 1..=3 {
+        let id = ticket(&store, &format!("pr-{pr}"), &[]).id;
+        store
+            .append_event(id, "open_pr.done", &json!({"pr":pr}))
+            .unwrap();
+        ids.push(id);
+    }
+    let mut dispatcher =
+        Dispatcher::new(config, fake.clone(), lanes, Arc::new(Shared::new(1))).unwrap();
+    dispatcher.refresh_ticket_prs();
+    fake.advance(Duration::from_secs(60));
+    dispatcher.refresh_ticket_prs();
+    let lines = stub.lines();
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("/pulls?")).count(),
+        2
+    );
+    assert!(!lines.iter().any(|line| line.contains("/pulls/")
+        || line.contains("/check-runs")
+        || line.contains("/status")));
+    // A PR missing from the list needs its state alone; an error keeps it open.
+    *phase.lock().unwrap() = 1;
+    fake.advance(Duration::from_secs(60));
+    dispatcher.refresh_ticket_prs();
+    assert!(super::super::watch::pr_open(&store.events(ids[2]).unwrap()));
+    *phase.lock().unwrap() = 2;
+    fake.advance(Duration::from_secs(60));
+    dispatcher.refresh_ticket_prs();
+    assert!(!super::super::watch::pr_open(
+        &store.events(ids[2]).unwrap()
+    ));
+    *phase.lock().unwrap() = 3;
+    fake.advance(Duration::from_secs(60));
+    dispatcher.refresh_ticket_prs();
+    assert!(!super::super::watch::pr_open(
+        &store.events(ids[2]).unwrap()
+    ));
+    assert_eq!(
+        stub.lines()
+            .iter()
+            .filter(|line| line.ends_with("/pulls/3"))
+            .count(),
+        2
+    );
+    assert!(
+        !stub
+            .lines()
+            .iter()
+            .any(|line| line.contains("/check-runs") || line.contains("/status"))
+    );
 }

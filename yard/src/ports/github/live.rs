@@ -178,6 +178,10 @@ struct Caches {
     /// Installation ids by App and repo; they do not change.
     installations: HashMap<(App, String), Installation>,
     tokens: HashMap<(App, String), Token>,
+    /// Immutable Actions job metadata, bounded across all adapters.
+    jobs: HashMap<(String, i64), (RunAttempt, Option<String>)>,
+    /// Latest completed workflow results and hourly history scan, per base.
+    main_runs: HashMap<(String, String), main_read::FinishedCache>,
     /// Tokens never used for a request again: those `yard gh-token` handed
     /// out, and those renewed or dropped from `tokens`. Text yard sends may
     /// still hold one, so each is held until it has expired, for

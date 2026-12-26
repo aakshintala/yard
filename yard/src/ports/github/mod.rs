@@ -226,6 +226,17 @@ pub struct RunJob {
     pub seconds: u64,
 }
 
+/// One reading of main for colour, failure details and outside-main alerts.
+/// Independent errors keep an unavailable alert read from hiding main's colour.
+#[derive(Debug, Clone)]
+pub struct MainReading {
+    /// The pinned head, when the adapter provides a shared snapshot.
+    pub head: Result<Option<CommitSha>, PortError>,
+    pub ci: Result<BaseCi, PortError>,
+    pub failed: Result<Vec<Check>, PortError>,
+    pub finished: Result<Vec<FinishedMainRun>, PortError>,
+}
+
 /// A finished push run and its failed checks, or unassociated failures on
 /// the finished head, for outside-main alerts.
 #[derive(Debug, Clone)]
@@ -589,6 +600,12 @@ pub trait GitHub {
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError>;
 
+    /// Read only a pull request's state, without checks or statuses.
+    /// Adapters may fall back to their full snapshot.
+    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<PrState, PortError> {
+        Ok(self.fetch_pr(repo, pr)?.state)
+    }
+
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
 
@@ -738,6 +755,16 @@ pub trait GitHub {
     /// The failed jobs of the failed Actions runs on `commit`, each run at
     /// its latest attempt, with their logs. Asks for nothing.
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError>;
+
+    /// Read main once for the dispatcher's colour, details and alerts.
+    fn main_reading(&self, repo: &str) -> MainReading {
+        MainReading {
+            head: Ok(None),
+            ci: self.base_ci(repo),
+            failed: self.base_failed(repo),
+            finished: self.base_finished_run(repo),
+        }
+    }
 
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
@@ -1049,9 +1076,9 @@ pub trait GitHub {
         })
     }
 
-    /// Every open PR whose base is `base`, with its head and whether that
-    /// head is a fork's (ci-throughput.md section 1, "Which PRs get
-    /// `yard/ci`").
+    /// Every open PR whose base is `base` (all bases when empty), with its
+    /// head and whether that head is a fork's (ci-throughput.md section 1,
+    /// "Which PRs get `yard/ci`").
     fn open_prs(&self, _repo: &str, _base: &str) -> Result<Vec<OpenPull>, PortError> {
         Err(PortError::NotImplemented {
             port: "github",
@@ -1149,6 +1176,10 @@ impl GitHub for ForTicket<'_> {
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError> {
         self.scoped(|github| github.find_pr(repo, branch, created_since))
+    }
+
+    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<PrState, PortError> {
+        self.scoped(|github| github.pr_state(repo, pr))
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
@@ -1258,6 +1289,10 @@ impl GitHub for ForTicket<'_> {
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.scoped(|github| github.failed_logs(repo, commit))
+    }
+
+    fn main_reading(&self, repo: &str) -> MainReading {
+        self.scoped(|github| github.main_reading(repo))
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

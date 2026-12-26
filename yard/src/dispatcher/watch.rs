@@ -149,7 +149,20 @@ impl Dispatcher {
             return;
         }
         self.last_pr_refresh = Some(now);
+        let mut open = HashMap::new();
         if let Err(error) = reconcile_ticket_prs(&self.store, |repo, pr| {
+            let listed = open.entry(repo.to_string()).or_insert_with(|| {
+                self.lanes.ticket_open_prs(repo).map_err(|error| {
+                    eprintln!("yardd: listing ticket PRs of {repo}: {error}");
+                })
+            });
+            match listed {
+                Err(()) => return None,
+                Ok(Some(prs)) if prs.contains(&pr) => {
+                    return Some(crate::ports::github::PrState::Open);
+                }
+                _ => {}
+            }
             match self.lanes.ticket_pr_state(repo, pr) {
                 Ok(state) => state,
                 Err(error) => {

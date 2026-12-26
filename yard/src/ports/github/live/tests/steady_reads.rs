@@ -1,0 +1,126 @@
+//! Request counts for unchanged main answers and hourly history discovery.
+
+use super::*;
+use std::sync::Mutex;
+
+#[test]
+fn main_history_is_hourly_and_selected_attempt_failures_are_cached() {
+    let phase = Arc::new(Mutex::new(0));
+    let read = phase.clone();
+    let stub = Stub::serve(move |line| {
+        let phase = *read.lock().unwrap();
+        if line.ends_with("/installation") {
+            return installation();
+        }
+        if line.starts_with("POST /app/installations/") {
+            return token(1);
+        }
+        if line.contains("/commits/main/status?per_page=1") {
+            return reply("", 200, r#"{"sha":"head","statuses":[]}"#);
+        }
+        if line.contains("/actions/runs?") {
+            if line.contains("head_sha=") {
+                return reply("", 200, r#"{"workflow_runs":[]}"#);
+            }
+            let runs = if line.ends_with("page=2") {
+                vec![
+                    json!({"id":200,"workflow_id":2,"head_sha":"old","status":"completed",
+                    "conclusion":"failure","run_attempt":1}),
+                ]
+            } else {
+                let mut runs: Vec<_> = (300..400)
+                    .map(|id| {
+                        json!({"id":id,"workflow_id":1,
+                    "head_sha":"head","status":"in_progress","conclusion":null})
+                    })
+                    .collect();
+                if phase > 0 {
+                    runs[0] = json!({"id":200,"workflow_id":2,"head_sha":"old","status":"completed",
+                        "conclusion":"failure","run_attempt":2});
+                }
+                runs
+            };
+            return reply("", 200, &json!({"workflow_runs":runs}).to_string());
+        }
+        if line.contains("/commits/old/check-runs?") {
+            let id = if phase == 0 { 51 } else { 52 };
+            return reply(
+                "",
+                200,
+                &json!({"check_runs":[{"id":id,"name":"test","status":"completed",
+                "conclusion":"failure","app":{"slug":"github-actions"}}]})
+                .to_string(),
+            );
+        }
+        if line.contains("/check-runs?") {
+            return reply("", 200, r#"{"check_runs":[]}"#);
+        }
+        if line.contains("/status?") {
+            return reply("", 200, r#"{"statuses":[]}"#);
+        }
+        if line.contains("/actions/jobs/") {
+            return reply(
+                "",
+                200,
+                &json!({"run_id":200,"run_attempt":if phase == 0 {1} else {2},
+                "labels":["linux"]})
+                .to_string(),
+            );
+        }
+        reply("", 599, line)
+    });
+    let h = harness(&stub, "steady-main-history");
+    let first = h.code_host.main_reading(REPO);
+    assert!(first.ci.is_ok(), "{:?}", first.ci);
+    assert_eq!(first.finished.unwrap()[0].failed[0].run.unwrap().attempt, 1);
+    let before = stub.lines().len();
+    // A new adapter shares both the history and immutable job caches.
+    let second = LiveGitHub::new(
+        live_config(&stub, h.key.to_path_buf()),
+        h.clock.clone(),
+        Box::new(|_| Ok(())),
+    )
+    .with_cache(h.code_host.cache.clone());
+    let next = second.main_reading(REPO);
+    assert_eq!(next.finished.unwrap()[0].failed.len(), 1);
+    let calls = stub.lines();
+    let delta = &calls[before..];
+    assert_eq!(
+        delta
+            .iter()
+            .filter(|line| line.contains("/actions/runs?") && !line.contains("head_sha="))
+            .count(),
+        1
+    );
+    assert!(
+        !delta
+            .iter()
+            .any(|line| line.contains("/commits/old/") || line.contains("/actions/jobs/"))
+    );
+    assert_eq!(
+        delta
+            .iter()
+            .filter(|line| line.contains("/commits/main/status?"))
+            .count(),
+        1
+    );
+    // An old workflow's rerun appears on page one with a new attempt and job.
+    *phase.lock().unwrap() = 1;
+    let rerun = second.main_reading(REPO).finished.unwrap();
+    assert_eq!(rerun[0].failed[0].run.unwrap().attempt, 2);
+    assert_eq!(
+        stub.lines()
+            .iter()
+            .filter(|line| line.contains("/actions/jobs/"))
+            .count(),
+        2
+    );
+    let before = stub.lines().len();
+    h.clock.advance(Duration::from_secs(3600));
+    second.main_reading(REPO).finished.unwrap();
+    assert!(
+        stub.lines()[before..]
+            .iter()
+            .any(|line| line.ends_with("page=2"))
+    );
+}

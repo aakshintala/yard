@@ -124,7 +124,33 @@ Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under th
 
 Main's state is read on the head of the base branch: its checks once every push workflow run on that commit has finished. While one is queued, waiting or running, main is pending and keeps what it had, as with a check still running (repos.md section 4). Under yard's own light-gate trial a push to main waits for the run before it, and its jobs, and so their checks, do not exist until then; the head lists only the other workflows' checks, which may all have passed. So main's state is decided by the push run of the head commit once it has run, and not by checks of a workflow that finished while the run of the suite waited (t-717). A red read holds merges, so the head stays the same until a fix lands, and the run on it decides.
 
-Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Cancelled runs give no result and are skipped; the alert names its commit and run. Failures with no known Actions run are also read on the head once no push run there is unfinished, including a head with no Actions runs; these alerts name the commit without a run. This read does not decide main's colour or hold merges (repos.md section 4).
+Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Page 1 is read each minute; older pages, up to page 10 and stopping at a short page, are read at yardd's start and once an hour. Between those scans the newest finished run per workflow stays in memory; its failed checks are kept by run id and attempt, so a new completed attempt is read again. Cancelled runs give no result and are skipped; the alert names its commit and run. Failures with no known Actions run are also read on the head once no push run there is unfinished, including a head with no Actions runs; these alerts name the commit without a run. Each repo's main is read at most once a minute: one head, then its push runs, then its checks, shared by colour, failure details and alerts. The outside-main read does not decide main's colour or hold merges (repos.md section 4).
+
+### Steady GitHub request budget (t-2080)
+
+This is a code-based forecast, not an after-deploy measurement. The ticket's
+busy hour had two polled repos and 17 open PRs. For those same repos and PRs,
+with completed, unchanged CI and warm in-memory caches:
+
+| Cut | Requests saved per hour against the ticket's counts |
+|---|---|
+| PR refresh | 17 × 60 × 3 = 3,060 PR/check/status reads become 2 × 60 = 120 list reads: **2,940 saved**, before job/run lookups. A missing PR still costs its state read; a full list costs another page |
+| Immutable job metadata | The 2,304 job lookups become at most one per distinct successful job id not already cached; **2,304 minus cache misses saved**. The PR list also removes many of these lookups; they are credited here only, not twice. Errors and 404s still cost requests |
+| Finished-run history | 2 × 60 × 10 = 1,200 pages become 2 × (60 + 9) = 138: **1,062 saved**. Selected run failures cost check/status reads once per new run/attempt, not every minute |
+| Shared main snapshot | About 420 head reads become 120 (**300 saved**); about 370 check/status pairs become 120 (**500 saved**, including selected-run reuse above). The roughly 255 head-push-run pages left after history become 120 (**135 saved**). Total **935 saved**, with no change to colour rules |
+
+The four cuts leave 120 PR-list + 120 head + 120 head-push-run + 240
+head-check/status + 138 history requests = **738/hour**. Retaining even the
+busy hour's remaining 107 pull + 107 check + 107 status reads and its 396
+other-route reads gives 1,455, plus an assumed four agents token renewals
+per calm hour = **1,459**, 28 below 1,487. This assumes no new jobs, reruns,
+restarts, missing PRs or extra list pages in that hour, and no unfinished
+Actions jobs needing live run-conclusion reads. The busy hour's 765 such
+run reads and 131 token creations are not a calm baseline; unfinished run
+conclusions deliberately remain live. Each additional comparable repo adds
+about 369/hour before its other traffic; this is not a claim that an
+arbitrary number of repos stays under one allowance. Yard/chief must check
+the live calm hour after deployment; the lane does not read allowance counts.
 
 ### Whether a red main holds merges
 

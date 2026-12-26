@@ -217,6 +217,31 @@ impl GitHub for LiveGitHub {
     /// Three calls: the PR, then the check runs and the commit statuses on
     /// its head, plus one more for each further page of 100. The REST API has
     /// no one call that returns all three.
+    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<PrState, PortError> {
+        #[derive(Deserialize)]
+        struct State {
+            state: String,
+            merged_at: Option<String>,
+        }
+        let what = format!("read #{pr}'s state");
+        let pull: State = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(match (pull.state.as_str(), pull.merged_at.is_some()) {
+            (_, true) => PrState::Merged,
+            ("open", false) => PrState::Open,
+            _ => PrState::Closed,
+        })
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         let what = format!("read #{pr}");
         let pull: Pull = self
@@ -939,6 +964,10 @@ impl GitHub for LiveGitHub {
             |runs: BaseRuns| runs.workflow_runs,
         )?;
         Ok(commits_finished_since(&runs, since))
+    }
+
+    fn main_reading(&self, repo: &str) -> super::super::MainReading {
+        self.read_main_reading(repo)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

@@ -16,12 +16,14 @@ use serde_json::Value;
 
 mod import_comments;
 mod issues;
+mod job_cache;
 mod limits;
 mod main_read;
 mod merges;
 mod prs;
 mod replay;
 mod reruns;
+mod steady_reads;
 mod tokens;
 
 use super::stub::{Reply, Stub, reply};

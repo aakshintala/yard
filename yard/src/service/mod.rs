@@ -683,6 +683,15 @@ pub trait Lanes: Send + Sync {
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
 
+    /// List all open ticket PR numbers once per repo refresh. `None` lets
+    /// an adapter without a list retain its individual state reads.
+    fn ticket_open_prs(
+        &self,
+        _repo: &str,
+    ) -> Result<Option<Vec<crate::types::PrNumber>>, ConductorError> {
+        Ok(None)
+    }
+
     /// Read a ticket PR's current GitHub state, when this lane has GitHub.
     fn ticket_pr_state(
         &self,
@@ -716,6 +725,20 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// One main reading shared by colour, failed-check details and alerts.
+    fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
+        let port = |error: ConductorError| PortError::Failed {
+            port: "github",
+            message: error.to_string(),
+        };
+        crate::ports::github::MainReading {
+            head: Ok(None),
+            ci: self.main_ci(repo).map_err(port),
+            failed: self.main_failed(repo).map_err(port),
+            finished: self.main_finished_run(repo).map_err(port),
+        }
+    }
+
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 
@@ -724,6 +747,18 @@ pub trait Lanes: Send + Sync {
     /// implementation that cannot read it answers an error, never "off".
     /// Main's red run for its fix ticket (pipeline.md section 5), unless
     /// `filed` says its head was. None where it cannot be read.
+    /// Main's fix uses the same pinned head and failed checks, when supplied.
+    /// Adapters without a shared snapshot retain their own coherent read.
+    fn main_run_from(
+        &self,
+        repo: &str,
+        counted: &[String],
+        filed: &dispatcher::Filed<'_>,
+        _reading: &crate::ports::github::MainReading,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        self.main_run(repo, counted, filed)
+    }
+
     fn main_run(
         &self,
         _: &str,

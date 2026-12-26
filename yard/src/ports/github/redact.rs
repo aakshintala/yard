@@ -461,6 +461,10 @@ impl GitHub for Redacting<'_> {
         self.code_host.find_pr(repo, branch, created_since)
     }
 
+    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<super::PrState, PortError> {
+        self.code_host.pr_state(repo, pr)
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.code_host.fetch_pr(repo, pr)
     }
@@ -574,6 +578,10 @@ impl GitHub for Redacting<'_> {
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.code_host.failed_logs(repo, commit)
+    }
+
+    fn main_reading(&self, repo: &str) -> super::MainReading {
+        self.code_host.main_reading(repo)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

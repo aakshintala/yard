@@ -78,6 +78,21 @@ pub fn read_main_run(
     if github.base_head(repo)? != Some(head.clone()) {
         return Ok(None);
     }
+    read_main_run_at(github, repo, counted, filed, head, failed)
+}
+
+/// Finish the fix-ticket reading from the dispatcher's pinned head and
+/// failed checks. Those checks and the colour were read on this exact SHA,
+/// so resolving main again would add requests and could mix two heads.
+/// Logs and the range are fetched only for a run not already filed.
+pub fn read_main_run_at(
+    github: &dyn GitHub,
+    repo: &str,
+    counted: &[String],
+    filed: &Filed<'_>,
+    head: CommitSha,
+    failed: Vec<Check>,
+) -> Result<Option<MainRun>, PortError> {
     let key = run_key(&head, &failed);
     if filed(&key) {
         return Ok(None);
@@ -131,7 +146,11 @@ impl Dispatcher {
     /// Main of `repo` is red by its `main_checks` and its push run has
     /// finished: file its fix, or note the run on the open fix that lists
     /// one of its failing names, once for each head.
-    pub(super) fn file_main_fix(&self, repo: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub(super) fn file_main_fix(
+        &self,
+        repo: &str,
+        reading: &crate::ports::github::MainReading,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let filed = |key: &str| {
             // A store that cannot say reads as filed: the next tick asks
             // again, and nothing is filed twice.
@@ -141,7 +160,7 @@ impl Dispatcher {
         let named: &[String] = settings.map_or(&[], |settings| {
             main_counted(&settings.main_checks, &settings.required_checks)
         });
-        let Some(run) = self.lanes.main_run(repo, named, &filed)? else {
+        let Some(run) = self.lanes.main_run_from(repo, named, &filed, reading)? else {
             return Ok(());
         };
         let counted = |name: &str| named.is_empty() || named.iter().any(|check| check == name);

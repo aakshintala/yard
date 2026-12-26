@@ -65,8 +65,8 @@ impl LiveGitHub {
             .collect())
     }
 
-    /// Every open PR against `base`, every page. A head whose repo is not
-    /// `repo` (a fork's, or one deleted) is marked `fork`.
+    /// Every open PR against `base` (all bases when empty), every page. A
+    /// head whose repo is not `repo` (a fork's, or one deleted) is marked `fork`.
     pub(super) fn list_open_prs(&self, repo: &str, base: &str) -> Result<Vec<OpenPull>, PortError> {
         #[derive(Deserialize)]
         struct HeadRepo {
@@ -85,13 +85,14 @@ impl LiveGitHub {
             number: i64,
             head: ListedHead,
         }
+        let mut pairs = vec![("state", "open")];
+        if !base.is_empty() {
+            pairs.push(("base", base));
+        }
         let pulls = self.every_page(
             repo,
             "/repos/{owner}/{repo}/pulls",
-            &format!(
-                "/repos/{repo}/pulls?{}",
-                query(&[("state", "open"), ("base", base)])
-            ),
+            &format!("/repos/{repo}/pulls?{}", query(&pairs)),
             &format!("list the open PRs against {base}"),
             |pulls: Vec<Listed>| pulls,
         )?;

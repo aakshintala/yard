@@ -8,14 +8,32 @@ impl Dispatcher {
     /// keeps what it had.
     pub(super) fn read_main(&self) {
         for repo in self.config.repos.keys() {
-            self.alert_finished_main(repo);
-            let ci = self.lanes.main_ci(repo);
+            let now = self.clock.monotonic();
+            let cached = self
+                .last_main_read
+                .borrow()
+                .get(repo)
+                .cloned()
+                .filter(|(last, _)| now < *last + Duration::from_secs(60));
+            let fresh = cached.is_none();
+            let reading = match cached {
+                Some((_, reading)) => reading,
+                None => {
+                    let reading = self.lanes.main_reading(repo);
+                    self.last_main_read
+                        .borrow_mut()
+                        .insert(repo.clone(), (now, reading.clone()));
+                    reading
+                }
+            };
+            self.alert_finished_main(repo, &reading.finished);
+            let ci = reading.ci.clone();
             if ci.is_ok() {
                 self.main_answered(repo);
             }
             let finished = matches!(ci, Ok(BaseCi::Red));
             let red = match ci {
-                Ok(BaseCi::Red) => match self.counted_red(repo, false) {
+                Ok(BaseCi::Red) => match self.counted_red(repo, false, &reading.failed) {
                     Some(red) => red,
                     None => continue,
                 },
@@ -23,7 +41,7 @@ impl Dispatcher {
                 // A check still running is not red (#164), but one that has
                 // failed already is read: a counted failure makes main red.
                 // With no failed check read, main keeps what it had.
-                Ok(BaseCi::Pending) => match self.counted_red(repo, true) {
+                Ok(BaseCi::Pending) => match self.counted_red(repo, true, &reading.failed) {
                     Some(red) => red,
                     None => continue,
                 },
@@ -58,14 +76,15 @@ impl Dispatcher {
             if let Err(error) = self.store.record_main(repo, red) {
                 eprintln!("yardd: recording main of {repo}: {error}");
             }
-            if let Err(error) = self.keep_main(repo, red) {
+            if let Err(error) = self.keep_main(repo, red, &reading.failed) {
                 eprintln!("yardd: the main:{repo} condition: {error}");
             }
             // A finished push run that leaves main red files its fix
             // (pipeline.md section 5, "A red main files its fix").
             if red
                 && finished
-                && let Err(error) = self.file_main_fix(repo)
+                && fresh
+                && let Err(error) = self.file_main_fix(repo, &reading)
             {
                 eprintln!("yardd: filing the fix of main of {repo}: {error}");
             }
@@ -96,7 +115,12 @@ impl Dispatcher {
     /// With `pending`, GitHub reads main as still running checks: a repo
     /// that names none keeps what it had, as before, and one that does reads
     /// the checks that have failed. With none failed `None` keeps what main had.
-    fn counted_red(&self, repo: &str, pending: bool) -> Option<bool> {
+    fn counted_red(
+        &self,
+        repo: &str,
+        pending: bool,
+        failed: &Result<Vec<crate::ports::github::Check>, crate::ports::PortError>,
+    ) -> Option<bool> {
         let Some(settings) = self.config.repos.get(repo) else {
             return (!pending).then_some(true);
         };
@@ -104,7 +128,7 @@ impl Dispatcher {
         if named.is_empty() {
             return (!pending).then_some(true);
         }
-        let failed = match self.lanes.main_failed(repo) {
+        let failed = match failed {
             Ok(failed) => failed,
             Err(error) => {
                 eprintln!("yardd: reading main's failed checks of {repo}: {error}");
@@ -121,7 +145,11 @@ impl Dispatcher {
 
     /// Outside failures are read from the latest finished run, not from
     /// the head whose checks decide main's colour.
-    fn alert_finished_main(&self, repo: &str) {
+    fn alert_finished_main(
+        &self,
+        repo: &str,
+        runs: &Result<Vec<crate::ports::github::FinishedMainRun>, crate::ports::PortError>,
+    ) {
         let Some(settings) = self.config.repos.get(repo) else {
             return;
         };
@@ -129,7 +157,7 @@ impl Dispatcher {
         if named.is_empty() {
             return;
         }
-        let runs = match self.lanes.main_finished_run(repo) {
+        let runs = match runs {
             Ok(runs) => runs,
             Err(error) => {
                 eprintln!("yardd: reading finished main run of {repo}: {error}");
@@ -183,7 +211,12 @@ impl Dispatcher {
     /// is open: the condition's alert names them, and so does a brief when
     /// no condition is open. A failed read keeps what was last read, and the
     /// alert waits for a read ([`Store::condition_alert`]).
-    fn keep_main(&self, repo: &str, red: bool) -> Result<(), StoreError> {
+    fn keep_main(
+        &self,
+        repo: &str,
+        red: bool,
+        failed: &Result<Vec<crate::ports::github::Check>, crate::ports::PortError>,
+    ) -> Result<(), StoreError> {
         let name = format!("main:{repo}");
         if !red {
             self.store.set_main_failed(repo, None)?;
@@ -193,7 +226,7 @@ impl Dispatcher {
         let open = self.is_open(&name)?;
         let known = self.store.main_failed(repo)?;
         if known.is_none() || open {
-            match self.lanes.main_failed(repo) {
+            match failed.clone() {
                 Ok(mut failed) => {
                     // Only the checks that make main red.
                     if let Some(settings) = self.config.repos.get(repo) {
