@@ -981,6 +981,40 @@ mod tests {
     }
 
     #[test]
+    fn a_job_without_an_admitted_pass_takes_its_recorded_hosts_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = "box";
+        assert_ne!(config.service.host, host);
+        let (id, job) = lane(&store, host);
+        let row = store
+            .jobs(id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.key == job)
+            .unwrap();
+        store.set_job_host(row.id, host).unwrap();
+        shared.slots(host).set_cap(1);
+        shared.slots(&config.service.host).set_cap(1);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(shared.slots(host).in_use(), 1, "{}", taken.text);
+        assert_eq!(shared.slots(&config.service.host).in_use(), 0);
+        let key = taken.value["key"].as_str().unwrap();
+        free(&config, &store, &shared, id, key, None).unwrap();
+        assert_eq!(shared.slots(host).in_use(), 0);
+    }
+
+    #[test]
     fn a_slot_run_waits_while_every_slot_is_held_and_takes_one_when_it_frees() {
         let config = config(Path::new("/tmp/yard-none"));
         let (store, _) = store();
