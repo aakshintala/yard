@@ -54,6 +54,21 @@ def run_session(cap, command, workdir):
     return None
 
 
+def failure_keeps_only_start(fail, cap):
+    """True when a failed command's result is `Exit code 3` and then a cut prefix of
+    `seq 1 5000`: nothing else (no note, no path, no tail), and cut before the end."""
+    header = "Exit code 3\n"
+    if not fail.startswith(header):
+        return False
+    body = fail[len(header):]
+    expected = EXPECTED.decode()
+    return (
+        0 < len(body) < len(expected)
+        and expected.startswith(body)
+        and len(fail) <= cap + 2000
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cap", type=int, default=8000)
@@ -74,7 +89,7 @@ def main():
 
     fail = fail or ""
     fail_names_file = "Full output saved to" in fail
-    fail_head = fail.startswith("Exit code 3\n1\n2\n") and "\n5000" not in fail
+    fail_head = failure_keeps_only_start(fail, args.cap)
     print(f"failure: inline {len(fail)} chars, names file={fail_names_file}, "
           f"start only={fail_head}")
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
