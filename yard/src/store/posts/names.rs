@@ -136,12 +136,6 @@ mod tests {
         store.edit_post(edited, 1, OWNER, "On t-45").unwrap();
         let all = vec![first, second, edited];
         assert_eq!((naming(45), naming(46)), (all.clone(), vec![]));
-        // A thread split out of its Direct conversation takes its names along.
-        let standing = store.open_standing_topic("flywheel").unwrap();
-        let top = say(&store, Some(standing), "On t-47");
-        assert_eq!(naming(47), [standing]);
-        store.place_topic(top, None, OWNER).unwrap();
-        assert_eq!(naming(47), [top]);
         // The migration, run on the posts already stored, finds the same.
         store
             .conn
@@ -152,6 +146,5 @@ mod tests {
             .unwrap();
         store.migrate_with(crate::store::MIGRATIONS).unwrap();
         assert_eq!((naming(45), naming(46)), (all, vec![]));
-        assert_eq!(naming(47), [top]);
     }
 }

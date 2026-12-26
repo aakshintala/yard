@@ -49,7 +49,12 @@ impl LiveGitHub {
         if answer.status != 401 {
             return Ok(answer);
         }
-        self.caches().tokens.remove(&(app, repo.to_string()));
+        {
+            let mut caches = self.caches();
+            if let Some(dropped) = caches.tokens.remove(&(app, repo.to_string())) {
+                caches.retire(dropped, self.clock.now());
+            }
+        }
         let token = self.token(app, repo)?;
         self.send(
             app,
@@ -109,13 +114,15 @@ impl LiveGitHub {
             (App::Agents, TokenSource::GhToken { fetch, .. }) => fetch(repo)?.token,
             _ => self.access_token(app, repo, None)?.token,
         };
-        self.caches().tokens.insert(
-            key,
-            Token {
-                value: value.clone(),
-                renew_at: now.plus(TOKEN_LIFE),
-            },
-        );
+        let token = Token {
+            value: value.clone(),
+            renew_at: now.plus(TOKEN_LIFE),
+        };
+        let mut caches = self.caches();
+        if let Some(renewed) = caches.tokens.insert(key, token) {
+            caches.retire(renewed, now);
+        }
+        drop(caches);
         Ok(value)
     }
 

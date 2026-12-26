@@ -127,11 +127,19 @@ const HEADLINE: &str = "a post's headline is its body's first line, folded in";
 const MEMBERS: &str = "a thread's members became its subscribers, muted ones dropped";
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
-const DELETED_ROWS: &[(&str, &str, &str)] = &[(
-    "202612181202_park_threads",
-    "subscriptions",
-    "a park opens no thread: nobody stays subscribed to the park threads of old (t-697)",
-)];
+const DELETED_ROWS: &[(&str, &str, &str)] = &[
+    (
+        "202612181202_park_threads",
+        "subscriptions",
+        "a park opens no thread: nobody stays subscribed to the park threads of old (t-697)",
+    ),
+    (super::migrate::DIRECT_THREADS, "standing_topics", MOVED),
+    (super::migrate::DIRECT_THREADS, "topic_last", MOVED),
+    (super::migrate::DIRECT_THREADS, "live_roots", MOVED),
+];
+
+/// Why a standing topic's rows go: its messages are threads (t-1974).
+const MOVED: &str = "the role's row is in moved_conversations, and no list shows the old root";
 
 /// The versions that two or more migrations already share:
 /// `(version, slugs, why it is harmless)`. Each group touches different

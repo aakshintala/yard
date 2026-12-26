@@ -20,7 +20,8 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
 working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
@@ -42,26 +43,26 @@ channel "" 301 36 318 676 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 559 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 318 426 bg=#e0e0e0 ink=#202020
-- "2 Dec" 445 259 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 324 332 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 327 291 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 355 283 28 20 bg=#e0e0e0 ink=#202020
-- "needs you" 397 287 55 12 bg=#e0e0e0 ink=#806000
-- "12:58" 466 287 28 12 bg=#e0e0e0 ink=#808080
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 307 248 67 bg=#e0e0e0 ink=#202020
-- "2 replies" 355 380 44 12 bg=#e0e0e0 ink=#606060
-- "Y" 454 380 8 12 bg=#e0e0e0 ink=#202020
-- "Last reply 13:00" 471 380 82 12 bg=#e0e0e0 ink=#808080
-- "Reply" 324 448 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 317 410 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 327 418 8 12 bg=#e0e0e0 ink=#202020
-- "You" 355 410 24 20 bg=#e0e0e0 ink=#202020
-- "12:30" 387 414 28 12 bg=#e0e0e0 ink=#808080
-- "Nothing has merged since noon. What's stuck?" 355 434 248 45 bg=#e0e0e0 ink=#202020
-- "1 reply" 367 485 34 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 451 483 16 16 bg=#e0e0e0 ink=#202020
-- "Y" 455 485 8 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:48" 473 485 83 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 445 243 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 320 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 327 275 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 355 267 28 20 bg=#e0e0e0 ink=#202020
+- "needs you" 397 271 55 12 bg=#e0e0e0 ink=#806000
+- "12:58" 466 271 28 12 bg=#e0e0e0 ink=#808080
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 291 248 67 bg=#e0e0e0 ink=#202020
+- "Y" 413 368 8 12 bg=#e0e0e0 ink=#202020
+- "2 replies" 431 368 44 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 13:00" 481 368 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 444 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 317 402 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 327 410 8 12 bg=#e0e0e0 ink=#202020
+- "You" 355 402 24 20 bg=#e0e0e0 ink=#202020
+- "12:30" 387 406 28 12 bg=#e0e0e0 ink=#808080
+- "Nothing has merged since noon. What's stuck?" 355 426 248 45 bg=#e0e0e0 ink=#202020
+mark-owner "" 409 479 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 413 481 8 12 bg=#e0e0e0 ink=#202020
+- "1 reply" 431 481 34 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 12:48" 471 481 83 12 bg=#e0e0e0 ink=#808080
 new-replies "" 335 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 364 103 96 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 492 103 81 20 bg=#e0e0e0 ink=#202020

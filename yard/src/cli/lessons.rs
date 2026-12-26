@@ -143,7 +143,7 @@ pub enum SessionCommand {
         /// The first event's number.
         #[arg(long, default_value_t = 0)]
         from: i64,
-        #[arg(long, value_parser = ["told", "said", "tool"])]
+        #[arg(long, value_parser = ["told", "said", "tool", "permission", "reviewer_usage"])]
         kind: Option<String>,
     },
     /// Full-text search over the session log, newest first: the run, the
@@ -287,12 +287,20 @@ fn event_line(event: &SessionEvent) -> String {
     if let Some(result) = event.meta.get("result").and_then(|v| v.as_str()) {
         line += &format!("\tresult: {}", escape(result));
     }
+    if event.kind == "tool"
+        && let Some(action) = event.meta.get("action").and_then(|v| v.as_str())
+    {
+        line += &format!("\taction: {action}");
+    }
     if let Some(left) = event.meta.get("left_out").and_then(|v| v.as_i64())
         && left > 0
     {
         line += &format!("\t{left} bytes left out");
     }
-    if matches!(event.kind.as_str(), "usage" | "compacted" | "end") {
+    if matches!(
+        event.kind.as_str(),
+        "usage" | "compacted" | "end" | "permission" | "reviewer_usage"
+    ) {
         line += &format!("\t{}", event.meta);
     }
     line

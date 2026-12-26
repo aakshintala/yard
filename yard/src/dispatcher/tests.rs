@@ -6,6 +6,7 @@ mod backup_runs;
 mod bad_events;
 mod builds;
 mod check_sweep;
+mod ci_released;
 mod cpu;
 mod deploy;
 mod error_counts;
@@ -35,6 +36,7 @@ mod reserve;
 mod share;
 mod stops;
 mod test_slots;
+mod tick_timing;
 mod wait_rows;
 mod wakes;
 mod watch;
@@ -101,6 +103,15 @@ fn github_low_allowance_tick_routes_to_configured_roles() {
             })
             .collect();
         assert_eq!(alerts.len(), 1, "{role}: {posts:?}");
+    }
+}
+
+/// A copy that is not there and uses no files.
+fn no_copy() -> backup::Written {
+    backup::Written {
+        path: PathBuf::from("backups/none.db.zst"),
+        used: Default::default(),
+        already_missing: Default::default(),
     }
 }
 
@@ -190,7 +201,7 @@ fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
                 path: PathBuf::from("backups"),
                 source: std::io::Error::other("never released"),
             })?;
-        Ok(PathBuf::from("backups/first.db.zst"))
+        Ok(no_copy())
     }));
 
     // The copy is blocked until released, so this returning shows the tick
@@ -490,6 +501,46 @@ fn an_untriaged_bug_is_posted_to_the_repos_role() {
         .find(|event| event.name == crate::store::TRIAGE_ASKED)
         .unwrap();
     assert_eq!(asked.payload["to"], "flywheel");
+}
+
+/// A `failure_group_hours` set with `yard set` is the window from the next
+/// tick's config, in place of the file's.
+#[test]
+fn failures_are_grouped_over_the_set_window() {
+    let (config, _dir) = config("set-window");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let a = ticket(&store, "a", &[]).id;
+    let b = ticket(&store, "b", &[]).id;
+    let seen = |id| {
+        store
+            .append_event(id, "flake.seen", &serde_json::json!({"test": "t::flaky"}))
+            .unwrap();
+    };
+    seen(a);
+    fake.advance(Duration::from_secs(30 * 60 * 60));
+    seen(b);
+    let grouped = || {
+        let events = store.events(b).unwrap();
+        events
+            .iter()
+            .any(|event| event.name == crate::store::FAILURE_GROUPED)
+    };
+    crate::settings::set(
+        &config,
+        &store,
+        "repos.example/widgets.failure_group_hours",
+        Some("48"),
+        "flywheel",
+        "slow CI",
+    )
+    .unwrap();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.take_config().unwrap();
+    dispatcher.group_failures();
+    assert!(grouped());
 }
 
 /// With a cap of one, ticket A finishing and ticket B starting never

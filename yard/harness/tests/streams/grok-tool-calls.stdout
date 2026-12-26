@@ -1,0 +1,30 @@
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","todo_write","spawn_subagent","search_tool","use_tool","send_feedback","write","exit_plan_mode","ask_user_question","web_search","image_gen","image_edit","image_to_video","reference_to_video","web_fetch","Delete","glob"],"commands":[]}
+{"type":"thought","data":"The"}
+{"type":"thought","data":" user"}
+{"type":"thought","data":" wants me to run a simple shell command `echo hi` and reply with its output."}
+{"type":"text","data":"I'll"}
+{"type":"text","data":" run"}
+{"type":"text","data":" the"}
+{"type":"text","data":" requested"}
+{"type":"text","data":" command"}
+{"type":"text","data":" and"}
+{"type":"text","data":" reply"}
+{"type":"text","data":" with"}
+{"type":"text","data":" its"}
+{"type":"text","data":" output"}
+{"type":"text","data":"."}
+{"type":"usage","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0}}
+{"type":"tool_call","toolCallId":"call-d34e082e-752b-4312-9b48-829a8c825c37-0\nfc_11411409-8348-9e40-bd70-a9cae63fff90_0","title":"run_terminal_command","kind":"execute","status":"pending","toolName":"run_terminal_command","rawInput":{"command":"echo hi","description":"Run echo hi command"},"content":[],"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-d34e082e-752b-4312-9b48-829a8c825c37-0\nfc_11411409-8348-9e40-bd70-a9cae63fff90_0","status":null,"content":[{"type":"content","content":{"type":"text","text":"Run echo hi command"}}],"rawOutput":null,"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-d34e082e-752b-4312-9b48-829a8c825c37-0\nfc_11411409-8348-9e40-bd70-a9cae63fff90_0","status":"in_progress","content":[],"rawOutput":{"type":"Bash","output":[104,105,10],"output_for_prompt":"hi\n","exit_code":0,"command":"","truncated":false,"signal":null,"timed_out":false,"description":null,"current_dir":"","output_file":"","total_bytes":0},"locations":[]}
+{"type":"tool_call_update","toolCallId":"call-d34e082e-752b-4312-9b48-829a8c825c37-0\nfc_11411409-8348-9e40-bd70-a9cae63fff90_0","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hi\n"}}],"rawOutput":{"type":"Bash","output":[104,105,10],"output_for_prompt":"hi\n","exit_code":0,"command":"echo hi","truncated":false,"signal":null,"timed_out":false,"description":"Run echo hi command","current_dir":"","output_file":"","total_bytes":3,"was_bare_echo":true},"locations":[]}
+{"type":"thought","data":"The"}
+{"type":"thought","data":" command"}
+{"type":"thought","data":" succeeded and output \"hi\"."}
+{"type":"text","data":"hi"}
+{"type":"text","data":"\n\n"}
+{"type":"text","data":"STATUS"}
+{"type":"text","data":":"}
+{"type":"text","data":" DONE"}
+{"type":"usage","usage":{"input_tokens":11569,"output_tokens":88,"cache_read_input_tokens":26880,"cache_creation_input_tokens":0,"reasoning_tokens":55}}
+{"type":"end","stopReason":"end_turn","sessionId":"e44c64c1-ca92-4ef8-98c8-4c13a4b93c44","requestId":"dc897d21-45ec-4554-8390-eb5dafbddfe1","cwd":"/tmp/w","usage":{"input_tokens":11569,"cache_read_input_tokens":26880,"cache_creation_input_tokens":0,"output_tokens":88,"reasoning_tokens":55,"total_tokens":38537},"num_turns":2,"modelUsage":{"grok-4.7":{"inputTokens":11569,"outputTokens":88,"cacheReadInputTokens":26880,"cacheCreationInputTokens":0,"modelCalls":2}}}

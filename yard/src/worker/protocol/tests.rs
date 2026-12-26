@@ -318,6 +318,7 @@ fn launch_round_trips() {
         ending: None,
         every_job: None,
         system: None,
+        role_tools: None,
         auto_mode_settings: None,
         owner_messages: Vec::new(),
         token_limit: None,
@@ -399,6 +400,7 @@ fn session_log_messages_round_trip() {
             job: "t-1-build-1-1".to_string(),
             next: 4,
             closed: false,
+            refused: false,
         },
         "log.next",
     );
@@ -407,6 +409,7 @@ fn session_log_messages_round_trip() {
             job: "t-1-build-1-1".to_string(),
             next: 4,
             closed: true,
+            refused: false,
         },
         "log.next",
     );

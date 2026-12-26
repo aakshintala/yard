@@ -28,8 +28,8 @@ fn a_clean_merge_of_main_at_the_ci_wait_keeps_the_reviews_run_before_the_push() 
         after(&world, ticket, before.len()),
         ["wait_ci.merged_main", "check.done", "push.done"]
     );
-    let green = FakeGitHub::snapshot(&sha("m1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("m1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 
     // No review ran after the merge: the two before the push stand.
@@ -74,11 +74,11 @@ fn a_conflict_at_the_ci_wait_is_repaired_and_its_resolution_reviewed_before_the_
     assert_eq!(count(&world, JobKind::Behaviour), 1);
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
 
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c2"), ReviewStatus::Approved)]
     );
 }

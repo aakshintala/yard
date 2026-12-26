@@ -1395,6 +1395,14 @@ impl Config {
     /// exactly one harness, and every harness is one yard can drive.
     fn check_harnesses(&self) -> Result<(), String> {
         for name in self.harness.keys() {
+            // Cursor's program is now Grok Build: say what took its place.
+            if name == "cursor" {
+                return Err(
+                    "[harness.cursor]: yard has no driver for harness \"cursor\": \
+                            use \"grok\" (Grok Build, the program `grok`)"
+                        .to_string(),
+                );
+            }
             if harness::Driver::named(name).is_none() {
                 return Err(format!(
                     "[harness.{name}]: yard has no driver for harness {name:?} (it drives {})",
@@ -1431,7 +1439,14 @@ impl Config {
                 ));
             }
         }
-        for (place, step) in steps.chain(roles) {
+        let owner_steps = self.roles.iter().flatten().flat_map(|(name, role)| {
+            role.owner_threads.iter().flat_map(move |owner| {
+                owner
+                    .entries()
+                    .map(move |(key, step)| (format!("[roles.{name}] owner_threads.{key}"), step))
+            })
+        });
+        for (place, step) in steps.chain(roles).chain(owner_steps) {
             for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
                 let model = entry.model.as_str();
                 let serving: Vec<&str> = self

@@ -168,12 +168,12 @@ fn a_fix_placed_with_no_findings_carries_its_free_evidence_to_the_pr_and_the_ver
     assert_eq!(events[evidence].payload["text"], "t1237 20 runs: 20 passed");
     assert!(
         world
-            .github
+            .code_host
             .bodies()
             .iter()
             .any(|(_, body)| body.contains("## Evidence") && body.contains("t1237 20 runs")),
         "{:?}",
-        world.github.bodies()
+        world.code_host.bodies()
     );
     let started = world.jobs.started();
     let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
@@ -729,7 +729,7 @@ fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_o
             world.jobs.script(JobKind::Build, state, output);
         }
         if left == Interrupted::RunningMainRed {
-            world.github.set_main_red("m-red", &["ci"]);
+            world.code_host.set_main_red("m-red", &["ci"]);
         }
 
         let started = run_from_here(&world, ticket);
@@ -814,7 +814,7 @@ fn a_placed_repair_blocked_on_a_red_main_runs_again_once_main_is_green() {
         let ticket = world.ticket(TicketKind::Task, &[]);
         stop_check(&world, ticket, 1);
         place_at_repair(&world, ticket, "t1534 repair the widget");
-        world.github.set_main_red("m-red", &["ci"]);
+        world.code_host.set_main_red("m-red", &["ci"]);
         let blocked = JobOutput::MainRed {
             what: "ci fails on main".to_string(),
         };
@@ -832,12 +832,12 @@ fn a_placed_repair_blocked_on_a_red_main_runs_again_once_main_is_green() {
 
         assert_eq!(waits("ci"), 1, "the placed repair");
         assert_eq!(waits("ci"), 0, "main is red");
-        world.github.set_main_red("m-new", &[]);
-        world.github.set_base(BaseCi::Pending);
+        world.code_host.set_main_red("m-new", &[]);
+        world.code_host.set_base(BaseCi::Pending);
         assert_eq!(waits("the checks still running on main"), 0);
         assert_eq!(world.record(ticket)[before..], ["check.main_red"]);
 
-        world.github.set_base(BaseCi::Green);
+        world.code_host.set_base(BaseCi::Green);
         world.git.set_merge_main(merge);
         let started = run_from_here(&world, ticket);
 

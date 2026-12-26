@@ -141,7 +141,7 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     let world = World::new();
     let mac = Mac::new();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = checked_on(&world, &mac, "test-host");
 
@@ -157,10 +157,10 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
 
     let pushed = world.git.pushed().last().unwrap().clone();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
         )
         .unwrap();
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
@@ -175,7 +175,7 @@ fn red_ci_reaches_repair_with_an_unplaced_host_check_and_open_blocker() {
     let mac = Mac::new();
     mac.queued.set(true);
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let blocker = world.ticket(TicketKind::Task, &[]);
     let conductor = checked_on(&world, &mac, "test-host");
@@ -183,18 +183,18 @@ fn red_ci_reaches_repair_with_an_unplaced_host_check_and_open_blocker() {
     world.store.block(ticket, blocker).unwrap();
     let pushed = world.git.pushed().last().unwrap().clone();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 1),
+            FakeCodeHost::snapshot_at(&pushed, CheckState::Failed, 1),
         )
         .unwrap();
     let _ = conductor.run(ticket).unwrap();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+            FakeCodeHost::snapshot_at(&pushed, CheckState::Failed, 2),
         )
         .unwrap();
     let _ = conductor.run(ticket).unwrap();
@@ -204,12 +204,59 @@ fn red_ci_reaches_repair_with_an_unplaced_host_check_and_open_blocker() {
     assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
 }
 
+/// A pass that only reads pending checks never takes the ticket's lane back;
+/// one with a host check due does before the mac is reached, and one whose
+/// checks failed before its fix job starts (worker.md section 6a, t-1808).
+#[test]
+fn a_pass_takes_its_lane_back_before_work_and_not_to_read_pending_checks() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.queued.set(true);
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let _ = checked_on(&world, &mac, "test-host").run(ticket).unwrap();
+    mac.queued.set(false);
+
+    // Each call: how often the mac had been reached and how many fix jobs
+    // had started by then.
+    let fixes = || jobs_of(&world, JobKind::Fix).len();
+    let calls = std::cell::RefCell::new(Vec::new());
+    let retake = || {
+        calls.borrow_mut().push((mac.reached.get(), fixes()));
+        Ok(())
+    };
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.retake = Some(&retake);
+
+    let reached = mac.reached.get();
+    let _ = conductor.run(ticket).unwrap();
+    assert_eq!(calls.take().first(), Some(&(reached, 0)));
+    assert_eq!(mac.checks().len(), 1);
+
+    // The check has its receipt: the pass reads GitHub and nothing else.
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    let on = Wait::ChecksPending;
+    let step = Step::WaitCi;
+    assert_eq!(outcome, Outcome::Wait { step, on });
+    assert_eq!(calls.take(), []);
+
+    let pushed = world.git.pushed().last().unwrap().clone();
+    for attempt in [1, 2] {
+        let failed = FakeCodeHost::snapshot_at(&pushed, CheckState::Failed, attempt);
+        world.code_host.set_pr(PrNumber(1), failed).unwrap();
+        let _ = conductor.run(ticket).unwrap();
+    }
+    assert_eq!(calls.take().first().map(|call| call.1), Some(0));
+    assert!(fixes() > 0);
+}
+
 /// A blocker added after the PR was opened holds its merge until removed.
 #[test]
 fn a_blocker_added_after_the_pr_holds_only_its_merge() {
     let world = World::new();
     let mac = Mac::new();
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let blocker = world.ticket(TicketKind::Task, &[]);
     let conductor = checked_on(&world, &mac, "test-host");
@@ -217,10 +264,10 @@ fn a_blocker_added_after_the_pr_holds_only_its_merge() {
     world.store.block(ticket, blocker).unwrap();
     let pushed = world.git.pushed().last().unwrap().clone();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
         )
         .unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
@@ -248,7 +295,7 @@ fn the_host_check_is_due_by_the_pushed_heads_diff_not_the_worktrees() {
     let world = World::new();
     let mac = Mac::new();
     world.git.set_changed_paths(&["yard/src/lib.rs"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     // Driven to the CI wait by a conductor that names no host check.
     world.run(ticket);
@@ -258,10 +305,10 @@ fn the_host_check_is_due_by_the_pushed_heads_diff_not_the_worktrees() {
         .git
         .set_pushed_paths_of(&pushed, &["app/Sources/View.swift"]);
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
         )
         .unwrap();
 
@@ -386,7 +433,7 @@ fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac
         world.store.ticket(ticket).unwrap().host_mark.as_deref(),
         Some("mac")
     );
-    assert!(world.github.squashes().is_empty());
+    assert!(world.code_host.squashes().is_empty());
 }
 
 /// A failed host check followed by a host-fit park can be rechecked on
@@ -485,7 +532,7 @@ fn a_failed_host_check_that_cannot_mark_the_mac_parks_ci_failed() {
         assert!(report.seen.contains(text), "{text}: {}", report.seen);
     }
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
-    assert!(world.github.squashes().is_empty());
+    assert!(world.code_host.squashes().is_empty());
 }
 
 /// A ticket built on the mac does not run the check twice, and one whose
@@ -545,6 +592,88 @@ fn a_mac_out_of_the_fleet_parks_environment_and_the_unpark_reruns_the_check() {
     assert_eq!(mac.checks().len(), 1);
 }
 
+#[test]
+fn host_check_slot_timeouts_wait_on_the_check_host() {
+    struct SlotMac<'a> {
+        world: &'a World,
+        mac: &'a Mac,
+        ticket: TicketId,
+    }
+    impl OtherHosts for SlotMac<'_> {
+        fn on_host(
+            &self,
+            host: &str,
+            _check: &str,
+            run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            assert_eq!(host, "mac");
+            let started = |kind| {
+                if kind == JobKind::Check {
+                    let job = self.world.store.jobs(self.ticket).unwrap().pop().unwrap();
+                    self.world
+                        .store
+                        .record_slot_wait(self.ticket, &job.key, "full")
+                        .unwrap();
+                }
+                Ok(())
+            };
+            let jobs = Hooked {
+                inner: &self.mac.jobs,
+                started: &started,
+                wait: &|| Ok(()),
+            };
+            run(&self.mac.git, &jobs);
+            Ok(())
+        }
+        fn in_fleet(&self, _host: &str) -> bool {
+            true
+        }
+    }
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_caps(
+            "mac",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    let other = SlotMac {
+        world: &world,
+        mac: &mac,
+        ticket,
+    };
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().host_checks = vec![macos()];
+    conductor.others = Some(&other);
+    for count in 1..=3 {
+        mac.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            super::check_failures::check_ended("exit 75"),
+        );
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        assert!(
+            matches!(outcome, Outcome::Wait { on: Wait::BuildSlot(ref host), .. } if host == "mac"),
+            "{outcome:?}"
+        );
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
+        assert!(
+            !world
+                .record(ticket)
+                .iter()
+                .any(|name| name == "check.lost" || name == "parked")
+        );
+    }
+    let conductor = checked_on(&world, &mac, "test-host");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
 /// No free build slot on the mac is a wait on the host check, with no
 /// limit and no park; the merge goes on once the check has run.
 #[test]
@@ -592,7 +721,7 @@ fn a_pass_with_no_other_hosts_does_not_merge_past_a_host_check() {
         matches!(error, ConductorError::NeedsYardd { .. }),
         "{error}"
     );
-    assert!(world.github.squashes().is_empty());
+    assert!(world.code_host.squashes().is_empty());
 }
 
 /// The check runs in a scratch checkout of the pushed head: the mac's
@@ -646,7 +775,7 @@ fn a_new_base_or_head_runs_the_host_check_again_unless_the_paths_no_longer_match
     let world = World::new();
     let mac = Mac::new();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = checked_on(&world, &mac, "test-host");
     let pending = Outcome::Wait {
@@ -677,7 +806,7 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
     let world = World::new();
     let mac = Mac::new();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.run(ticket);
     let recorded = world.git.worktree(REPO, ticket).unwrap();
@@ -716,19 +845,19 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
     // The ticket goes on to its next job on the new worktree.
     let pushed = world.git.pushed().last().unwrap().clone();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Failed),
+            FakeCodeHost::snapshot(&pushed, CheckState::Failed),
         )
         .unwrap();
     // CI is rerun once; its second failure starts a fix round.
     conductor.run(ticket).unwrap();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+            FakeCodeHost::snapshot_at(&pushed, CheckState::Failed, 2),
         )
         .unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
@@ -767,7 +896,7 @@ fn a_moved_ticket_at_the_ci_wait_is_not_looked_at_on_the_old_path_for_main() {
     let world = World::new();
     let mac = failing_mac();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let facts = mac_facts(None);
     let read = || facts.clone();
@@ -869,7 +998,7 @@ fn a_mac_that_does_not_answer_at_the_close_leaves_its_check_worktree_to_the_swee
     let world = World::new();
     let mac = Mac::new();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = checked_on(&world, &mac, "test-host");
     let outcome = conductor.run(ticket).unwrap().outcome;
@@ -885,10 +1014,10 @@ fn a_mac_that_does_not_answer_at_the_close_leaves_its_check_worktree_to_the_swee
     mac.down.set(true);
     let pushed = world.git.pushed().last().unwrap().clone();
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
         )
         .unwrap();
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
@@ -1135,7 +1264,7 @@ fn check_left_running_on_the_mac<'a>(
     gated: &'a GatedMac<'a>,
 ) -> (TicketId, yard::store::Job) {
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     gated.mac.jobs.fail_next_wait(|| {});
     let mut conductor = checked_on(world, gated.mac, "test-host");
@@ -1153,10 +1282,10 @@ fn check_left_running_on_the_mac<'a>(
     assert_eq!(host, "mac");
     // Someone merges the PR as it stands.
     let pushed = world.git.pushed().last().unwrap().clone();
-    let mut merged = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+    let mut merged = FakeCodeHost::snapshot(&pushed, CheckState::Passed);
     merged.state = PrState::Merged;
     merged.merge_commit = Some(sha("m1"));
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
     (ticket, check)
 }
 
@@ -1241,7 +1370,7 @@ fn a_mac_refused_during_the_ci_wait_is_a_wait_on_the_host() {
     let mac = Mac::new();
     mac.down.set(true);
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = checked_on(&world, &mac, "test-host");
 
@@ -1335,7 +1464,7 @@ fn count(world: &World, ticket: TicketId, name: &str) -> usize {
 
 fn app_ticket(world: &World) -> TicketId {
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.ticket(TicketKind::Task, &[])
 }
 

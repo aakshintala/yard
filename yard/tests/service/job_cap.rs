@@ -79,7 +79,7 @@ fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
     assert_eq!(status.value["job_slots"], json!({"in_use": 2, "cap": 2}));
     assert_eq!(
         status.value["lanes"],
-        json!({"in_use": 4, "cap": 4, "waiting": 2})
+        json!({"in_use": 4, "cap": 4, "waiting": 2, "released": 0})
     );
     assert!(
         status
@@ -114,7 +114,7 @@ fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
     let status = world.ask(&["status"]);
     assert_eq!(
         status.value["lanes"],
-        json!({"in_use": 4, "cap": 4, "waiting": 4})
+        json!({"in_use": 4, "cap": 4, "waiting": 4, "released": 0})
     );
 }
 
@@ -1067,7 +1067,7 @@ fn a_lane_whose_job_runs_on_the_review_worker_is_not_waiting() {
     let status = world.ask(&["status"]);
     assert_eq!(
         status.value["lanes"],
-        json!({"in_use": 2, "cap": 2, "waiting": 1})
+        json!({"in_use": 2, "cap": 2, "waiting": 1, "released": 0})
     );
 }
 

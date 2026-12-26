@@ -20,7 +20,8 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
 working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
@@ -42,12 +43,13 @@ channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
 channel-counts "1 thread, 1 needs you" 370 56 109 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 511 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 508 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 324 549 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 355 532 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 443 536 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 511 536 26 12 bg=#e0e0e0 ink=#808080
-- "Create the 22 eval repos now?" 355 556 252 22 bg=#e0e0e0 ink=#202020
+- "2 Dec" 447 484 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 537 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 355 508 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 443 512 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 511 512 26 12 bg=#e0e0e0 ink=#808080
+- "Create the 22 eval repos now?" 355 532 252 22 bg=#e0e0e0 ink=#202020
+- "Open thread" 365 563 65 12 bg=#e0e0e0 ink=#2080e0
 new-replies "" 337 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 366 103 96 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 494 103 81 20 bg=#e0e0e0 ink=#202020

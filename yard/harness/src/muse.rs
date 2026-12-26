@@ -152,6 +152,7 @@ impl Parser {
                     input: input_of(&result),
                     result,
                     failed: facts["outcome"].as_str() != Some("success"),
+                    action: None,
                 });
             }
             "run.usage" => {
@@ -414,7 +415,7 @@ pub(crate) fn attempt(
     let mut out = parser.finish(watched.clean, watched.stderr, Some(&session));
     out.ended = watched.ended;
     out.exit_code = watched.code;
-    out.version = crate::version(&spec.program)
+    out.version = crate::version(spec.driver, &spec.program)
         .ok()
         .and_then(|line| version_number(&line));
     out

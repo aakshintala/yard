@@ -60,7 +60,9 @@ fn a_restart_ends_open_rows_at_the_last_sight_and_the_time_down_is_in_no_row() {
     let (store, clock) = running();
     let one = ticket(&store, "one", &[]).id;
     let two = ticket(&store, "two", &[]).id;
-    store.wait_set(one, &Waiting::new(Reason::Ci)).unwrap();
+    store
+        .wait_set(one, &Waiting::new(Reason::Ci).holding(true))
+        .unwrap();
     clock.advance(secs(10));
     store.yardd_ticked().unwrap();
     // A row opened after the last tick, then a crash.
@@ -84,6 +86,46 @@ fn a_restart_ends_open_rows_at_the_last_sight_and_the_time_down_is_in_no_row() {
         store.open_wait(one).unwrap().unwrap().since,
         Timestamp(118_000)
     );
+}
+
+/// The row of a ticket waiting on GitHub's checks without a lane is the only
+/// record of that, so a restart opens it again, from the first tick on. One
+/// on another reason, or holding its lane, only ends.
+#[test]
+fn a_restart_opens_again_the_row_of_a_ticket_on_checks_without_a_lane() {
+    let (store, clock) = running();
+    let rows = [
+        Waiting::new(Reason::CiQueued).on("box").holding(false),
+        Waiting::new(Reason::Ci).on("box").holding(true),
+        Waiting::new(Reason::LaneCap).on("box").holding(false),
+    ];
+    let ids = rows.map(|row| {
+        let id = ticket(&store, "one", &[]).id;
+        store.wait_set(id, &row).unwrap();
+        id
+    });
+    clock.advance(secs(10));
+    store.start_yardd_run().unwrap();
+    // A second restart before any tick keeps it too.
+    store.start_yardd_run().unwrap();
+    let open = store.open_wait(ids[0]).unwrap().unwrap();
+    assert_eq!(
+        (open.reason.as_str(), open.holds_lane),
+        ("ci_queued", false)
+    );
+    assert_eq!(open.host.as_deref(), Some("box"));
+    assert_eq!(store.open_wait(ids[1]).unwrap(), None);
+    assert_eq!(store.open_wait(ids[2]).unwrap(), None);
+    clock.advance(secs(5));
+    // No run has recorded the time since the restart: it is not held time.
+    let report = store.held_report(Timestamp(0)).unwrap();
+    let queued = |held: &HeldStat| held.reason == "ci_queued";
+    assert!(!report.held.iter().any(queued), "{:?}", report.held);
+    // The 10s yardd was down and the 5s since.
+    assert_eq!(report.unseen_secs, 15);
+    store.yardd_ticked().unwrap();
+    let open = store.open_wait(ids[0]).unwrap().unwrap();
+    assert_eq!(open.since, store.now());
 }
 
 #[test]
@@ -398,4 +440,189 @@ fn a_run_with_no_version_is_its_own_deploy() {
 fn the_database_size_is_its_pages() {
     let (store, _) = store();
     assert!(store.db_bytes().unwrap() > 0);
+}
+
+/// The outage a store holds now, with its `from` and `to` in ms. A store's
+/// clock starts at 1000 ms, so its first sight is then.
+fn outage_ms(store: &Store) -> Option<(i64, i64)> {
+    store.outage().unwrap().map(|o| (o.from.0, o.to.0))
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_gap_of_59_minutes_is_no_outage_and_61_is_a_wake_outage() {
+    let (store, clock) = running();
+    clock.advance(59 * MINUTE);
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.yardd_ticked().unwrap();
+    // From the last sight before the sleep to the first sight after it.
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+    assert_eq!(
+        store.outage().unwrap().unwrap().text(),
+        format!(
+            "Nothing ran from {} to {}.",
+            crate::store::shown_at(Timestamp(1_000)),
+            crate::store::shown_at(Timestamp(61 * 60_000 + 1_000))
+        ),
+    );
+}
+
+#[test]
+fn exactly_60_minutes_is_not_an_outage() {
+    let (store, clock) = running();
+    clock.advance(60 * MINUTE);
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+}
+
+#[test]
+fn a_wake_write_before_the_tick_still_keeps_the_gap() {
+    let (store, clock) = running();
+    let id = ticket(&store, "one", &[]).id;
+    clock.advance(61 * MINUTE);
+    // A pass writes before the wake's tick: the gap must survive that write.
+    assert!(store.wait_set(id, &Waiting::new(Reason::Ci)).unwrap());
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+}
+
+#[test]
+fn an_outage_is_shown_until_24_hours_after_yardd_came_back() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.yardd_ticked().unwrap();
+    let back = 61 * 60_000 + 1_000;
+    clock.step(Timestamp(back + 24 * 3_600_000 - 1));
+    assert!(store.outage().unwrap().is_some());
+    clock.step(Timestamp(back + 24 * 3_600_000));
+    assert_eq!(store.outage().unwrap(), None);
+}
+
+#[test]
+fn a_clock_set_back_makes_no_gap() {
+    let (store, clock) = running();
+    clock.advance(10 * MINUTE);
+    store.yardd_ticked().unwrap();
+    clock.step(Timestamp(0));
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+}
+
+#[test]
+fn a_restart_after_an_hour_down_keeps_the_gap() {
+    let (store, clock) = running();
+    clock.advance(2 * 60 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 120 * 60_000 + 1_000)));
+}
+
+#[test]
+fn a_sleep_gap_survives_a_restart() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.yardd_ticked().unwrap();
+    clock.advance(MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+}
+
+#[test]
+fn a_short_gap_does_not_replace_a_long_one_and_a_later_long_one_does() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.yardd_ticked().unwrap();
+    clock.advance(10 * MINUTE);
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+    clock.advance(120 * MINUTE);
+    store.yardd_ticked().unwrap();
+    assert_eq!(
+        outage_ms(&store),
+        Some((71 * 60_000 + 1_000, 191 * 60_000 + 1_000))
+    );
+}
+
+#[test]
+fn a_restart_59_minutes_after_the_last_sight_is_no_outage() {
+    let (store, clock) = running();
+    clock.advance(59 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+}
+
+#[test]
+fn a_restart_61_minutes_after_the_last_sight_is_the_outage() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+}
+
+#[test]
+fn a_restart_outage_is_shown_until_24_hours_after_yardd_came_back() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    let back = 61 * 60_000 + 1_000;
+    clock.step(Timestamp(back + 24 * 3_600_000 - 1));
+    assert!(store.outage().unwrap().is_some());
+    clock.step(Timestamp(back + 24 * 3_600_000));
+    assert_eq!(store.outage().unwrap(), None);
+}
+
+#[test]
+fn a_restart_with_the_clock_set_back_makes_no_gap() {
+    let (store, clock) = running();
+    clock.advance(10 * MINUTE);
+    store.yardd_ticked().unwrap();
+    clock.step(Timestamp(0));
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
+}
+
+#[test]
+fn a_run_that_has_not_ticked_keeps_no_gap_until_its_first_tick() {
+    let (store, clock) = running();
+    clock.advance(61 * MINUTE);
+    store.start_yardd_run().unwrap();
+    // A write before the tick ends no gap: the first tick does.
+    store.seen_now().unwrap();
+    assert_eq!(outage_ms(&store), None);
+    // A crash before that tick leaves the next run to find the gap.
+    store.start_yardd_run().unwrap();
+    assert_eq!(outage_ms(&store), None);
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), Some((1_000, 61 * 60_000 + 1_000)));
+}
+
+#[test]
+fn runs_that_never_ticked_do_not_hide_a_gap() {
+    let (store, clock) = running();
+    clock.advance(120 * MINUTE);
+    store.start_yardd_run().unwrap();
+    clock.advance(60 * MINUTE);
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    // Measured from the last tick of the run that ticked, not from the
+    // runs that never did.
+    assert_eq!(outage_ms(&store), Some((1_000, 180 * 60_000 + 1_000)));
+}
+
+#[test]
+fn a_first_run_has_no_gap_to_measure() {
+    let (store, clock) = store();
+    store.start_yardd_run().unwrap();
+    clock.advance(120 * MINUTE);
+    store.yardd_ticked().unwrap();
+    assert_eq!(outage_ms(&store), None);
 }

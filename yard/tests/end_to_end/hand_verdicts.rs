@@ -11,7 +11,7 @@ use yard::ports::github::OpenPull;
 /// Open PR `number` against main at `head` on `branch`, from a fork when
 /// `fork`.
 fn open_pull(world: &World, number: i64, head: &str, branch: &str, fork: bool) {
-    world.github.put_open_pull(
+    world.code_host.put_open_pull(
         "main",
         OpenPull {
             number: PrNumber(number),
@@ -25,7 +25,7 @@ fn open_pull(world: &World, number: i64, head: &str, branch: &str, fork: bool) {
 /// One pass over the repo's hand PRs, as the dispatcher runs it.
 fn pass(world: &World) -> Vec<HandVerdict> {
     let conductor = verdict_conductor(world);
-    hand_verdicts(&world.store, &world.github, &conductor.settings(), REPO).unwrap()
+    hand_verdicts(&world.store, &world.code_host, &conductor.settings(), REPO).unwrap()
 }
 
 #[test]
@@ -43,9 +43,9 @@ fn a_hand_pr_whose_ci_passes_gets_success_once() {
         [("h1".to_string(), "success".to_string())]
     );
     // The same runs on the same head: nothing read or posted again.
-    let reads = world.github.artifact_reads();
+    let reads = world.code_host.artifact_reads();
     assert!(pass(&world).is_empty());
-    assert_eq!(world.github.artifact_reads(), reads);
+    assert_eq!(world.code_host.artifact_reads(), reads);
     assert_eq!(statuses(&world).len(), 1);
 }
 
@@ -83,7 +83,7 @@ fn a_fork_pr_gets_no_status_and_none_of_its_artifacts_is_read() {
 
     assert!(pass(&world).is_empty());
     assert!(statuses(&world).is_empty());
-    assert_eq!(world.github.artifact_reads(), 0);
+    assert_eq!(world.code_host.artifact_reads(), 0);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_hand_pr_whose_ci_never_ran_gets_no_status_and_no_error() {
         assert!(pass(&world).is_empty());
     }
     assert!(statuses(&world).is_empty());
-    assert_eq!(world.github.artifact_reads(), 0);
+    assert_eq!(world.code_host.artifact_reads(), 0);
 }
 
 #[test]

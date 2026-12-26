@@ -19,10 +19,14 @@ struct Waits {
     found: Mutex<Vec<(TicketId, Option<OpenWait>)>>,
     /// A ticket another ticket blocks while its pass runs.
     blocks: Mutex<BTreeMap<TicketId, TicketId>>,
+    /// What a ticket's next pass does once it has started, before it ends.
+    works: Mutex<BTreeMap<TicketId, Work>>,
 }
 
+pub(super) type Work = Box<dyn FnOnce(&Store, &Shared) + Send>;
+
 impl Lanes for Waits {
-    fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         let store = Store::open(&self.database, self.clock.clone()).unwrap();
         self.found
             .lock()
@@ -36,6 +40,10 @@ impl Lanes for Waits {
         let run = store.start_run(id, &self.host).unwrap();
         if let Some(by) = self.blocks.lock().unwrap().remove(&id) {
             store.block(id, by).unwrap();
+        }
+        let work = self.works.lock().unwrap().remove(&id);
+        if let Some(work) = work {
+            work(&store, shared);
         }
         let outcome = self
             .outcomes
@@ -72,8 +80,8 @@ impl Lanes for Waits {
 pub(super) struct Rig {
     pub(super) dispatcher: Dispatcher,
     pub(super) store: Store,
-    clock: Arc<FakeClock>,
-    shared: Arc<Shared>,
+    pub(super) clock: Arc<FakeClock>,
+    pub(super) shared: Arc<Shared>,
     pub(super) config: Config,
     lanes: Arc<Waits>,
     _dir: TempDir,
@@ -98,6 +106,7 @@ pub(super) fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -
         outcomes: Mutex::new(BTreeMap::new()),
         found: Mutex::new(Vec::new()),
         blocks: Mutex::new(BTreeMap::new()),
+        works: Mutex::new(BTreeMap::new()),
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher =
@@ -118,12 +127,17 @@ impl Rig {
         self.lanes.outcomes.lock().unwrap().insert(id, outcomes);
     }
 
+    /// What `id`'s next pass does before it ends.
+    pub(super) fn work(&self, id: TicketId, work: impl FnOnce(&Store, &Shared) + Send + 'static) {
+        self.lanes.works.lock().unwrap().insert(id, Box::new(work));
+    }
+
     pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
     }
 
-    fn advance(&self, secs: u64) {
+    pub(super) fn advance(&self, secs: u64) {
         self.clock.advance(Duration::from_secs(secs));
     }
 
@@ -141,7 +155,7 @@ impl Rig {
     }
 
     /// `id` lets its lane go and closes.
-    fn free(&self, id: TicketId) {
+    pub(super) fn free(&self, id: TicketId) {
         self.store
             .release_claim(id, &holder(&self.config.service.host))
             .unwrap();
@@ -155,6 +169,136 @@ impl Rig {
     fn at(&self, secs: i64) -> Timestamp {
         Timestamp(START.0 + secs * 1000)
     }
+}
+
+#[test]
+fn restoring_deadline_waits_when_the_worker_never_registers() {
+    let mut rig = rig_with("waits-restoring-deadline", 1, |config| {
+        config
+            .hosts
+            .get_mut(&config.service.host)
+            .unwrap()
+            .worker_token = Some(PathBuf::from("worker.token"));
+    });
+    let host = rig.config.service.host.clone();
+    rig.shared.lock().awaiting.insert(host.clone());
+    let id = rig.filler("restoring");
+    rig.store
+        .append_event(id, PLACED, &json!({"host": host}))
+        .unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Failed,
+            "job log",
+            None,
+        )
+        .unwrap();
+    rig.store.end_run(run, "wait").unwrap();
+    let who = holder(&host);
+    rig.store
+        .record_slot_wait(id, &job.key, "restoring")
+        .unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease: Duration::from_secs(3600),
+        })
+        .unwrap();
+    rig.advance(7199);
+    rig.tick();
+    assert!(!rig.store.parked(id).unwrap());
+    assert!(
+        rig.lanes.found.lock().unwrap().is_empty(),
+        "the disconnected host admitted a pass"
+    );
+    rig.advance(1);
+    rig.tick();
+    assert!(!rig.store.parked(id).unwrap());
+    assert!(rig.store.slot_wait(id).unwrap().unwrap().since_ms.is_some());
+    assert!(rig.lanes.found.lock().unwrap().is_empty());
+}
+
+#[test]
+fn restoring_deadline_does_not_park_after_registration() {
+    let mut rig = rig_with("waits-restoring-registered", 1, |config| {
+        config
+            .hosts
+            .get_mut(&config.service.host)
+            .unwrap()
+            .worker_token = Some(PathBuf::from("worker.token"));
+    });
+    let host = rig.config.service.host.clone();
+    rig.shared.lock().awaiting.insert(host.clone());
+    let id = rig.filler("restoring");
+    rig.store
+        .append_event(id, PLACED, &json!({"host": host}))
+        .unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Failed,
+            "job log",
+            None,
+        )
+        .unwrap();
+    rig.store.end_run(run, "wait").unwrap();
+    let who = holder(&host);
+    rig.store
+        .record_slot_wait(id, &job.key, "restoring")
+        .unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease: Duration::from_secs(3600),
+        })
+        .unwrap();
+    rig.advance(7200);
+    rig.store.worker_registered(&host, "test").unwrap();
+    rig.tick();
+    assert!(!rig.store.parked(id).unwrap());
+}
+
+#[test]
+fn recovering_slot_wait_rows_record_each_timeout_cause() {
+    let mut rig = rig("waits-slot-cause", 1);
+    let id = rig.filler("recovering");
+    let host = rig.config.service.host.clone();
+    let holder = holder(&host);
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease: Duration::from_secs(3600),
+    };
+    rig.store.record_slot_wait(id, "job", "spacing").unwrap();
+    rig.store.begin_slot_wait(held).unwrap();
+    let wait = || Outcome::Wait {
+        step: Step::Build,
+        on: Wait::BuildSlot(host.clone()),
+    };
+    rig.script(id, vec![wait(), wait()]);
+    rig.tick();
+    assert_eq!(
+        rig.store.open_wait(id).unwrap().unwrap().cause.as_deref(),
+        Some("spacing")
+    );
+    rig.store.record_slot_wait(id, "job", "restoring").unwrap();
+    rig.advance(60);
+    rig.tick();
+    let rows = rig.rows(id);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.cause.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("spacing"), Some("restoring")]
+    );
+    assert!(rows[0].ended_at.is_some());
 }
 
 /// A job refused for a full job cap, its pass retried in a second.
@@ -172,14 +316,14 @@ pub(super) fn job_cap() -> Outcome {
     }
 }
 
-fn ci() -> Outcome {
+pub(super) fn ci() -> Outcome {
     Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
     }
 }
 
-fn reasons(rows: &[WaitRow]) -> Vec<&str> {
+pub(super) fn reasons(rows: &[WaitRow]) -> Vec<&str> {
     rows.iter().map(|row| row.reason.as_str()).collect()
 }
 

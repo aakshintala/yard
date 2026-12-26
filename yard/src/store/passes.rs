@@ -82,10 +82,13 @@ impl Store {
                 row.subject
             ));
         }
-        let standing = self.standing_topic(&row.role)?;
+        let direct = match window.first() {
+            Some(post) => self.split_direct_role(post.topic.unwrap_or(post.id))?,
+            None => None,
+        };
         if let Some(owed) = window.iter().find(|each| {
             each.sender == OWNER
-                && (each.addressee == row.role || standing == Some(each.topic.unwrap_or(each.id)))
+                && (each.addressee == row.role || direct.as_ref() == Some(&row.role))
         }) {
             return refuse(format!(
                 "post {} is the owner's to {}: it needs a reply, not a pass",

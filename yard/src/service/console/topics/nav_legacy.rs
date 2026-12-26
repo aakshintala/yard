@@ -94,60 +94,8 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
         "After settling.",
     );
     same();
-    let standing = store.open_standing_topic("switchyard").unwrap();
-    let top = post(
-        OWNER,
-        "switchyard",
-        PostKind::Post,
-        Some(standing),
-        "A message.",
-    );
-    let nested = post(
-        "switchyard",
-        "all",
-        PostKind::Post,
-        Some(top),
-        "In its thread.",
-    );
-    let deep = post("switchyard", "all", PostKind::Post, Some(nested), "Deeper.");
-    same();
-    store.mark_read(standing, deep).unwrap();
-    same();
-    store.mark_read(top, deep).unwrap();
-    same();
-    post(
-        "switchyard",
-        "all",
-        PostKind::Post,
-        Some(top),
-        "Another unread reply.",
-    );
-    same();
-    // Marks inside it: beside an unread post, on that post's thread, on a message with no reply.
-    let unread = || nav(&store, &roles, &roles, false).unwrap()["direct"][1]["unread"].clone();
-    let lone = post(
-        "switchyard",
-        "all",
-        PostKind::Post,
-        Some(standing),
-        "No reply.",
-    );
-    assert_eq!(unread(), 1);
-    store.mark_unread(top, Some(standing)).unwrap();
-    same();
-    assert_eq!(unread(), 2, "the marked thread, and the message beside it");
-    store.mark_unread(lone, Some(standing)).unwrap();
-    same();
-    assert_eq!(unread(), 2, "each unread post is in a marked thread");
-    store.see(top, lone, Some(0)).unwrap();
-    store.see(standing, lone, Some(0)).unwrap();
-    same();
-    assert_eq!(unread(), 2, "the marks alone");
-    store.mark_read(top, lone).unwrap();
-    same();
-    assert_eq!(unread(), 1);
-    // A marked thread outside a conversation counts once with a new post.
-    store.mark_unread(root, None).unwrap();
+    // A marked thread counts once with a new post.
+    store.mark_unread(root).unwrap();
     same();
     post("flywheel", "all", PostKind::Post, Some(root), "Once more.");
     same();
@@ -164,20 +112,30 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
 }
 
 #[test]
-fn standing_topic_with_another_subscriber_stays_in_direct() {
+fn a_direct_thread_with_another_subscriber_stays_in_direct() {
     use crate::store::{NewPost, testing};
     let (store, _) = testing::store();
     let store = store.with_routing(testing::routing());
     let roles = ["flywheel", "switchyard"];
-    let standing = store.open_standing_topic("flywheel").unwrap();
-    store.subscribe_topic(standing, "switchyard").unwrap();
+    let root = store
+        .new_post(&NewPost {
+            sender: OWNER.into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "A note".into(),
+        })
+        .unwrap()
+        .id;
+    store.subscribe_topic(root, "switchyard").unwrap();
     store
         .insert_old_post(&NewPost {
             sender: "flywheel".into(),
             addressee: Some(OWNER.into()),
             kind: PostKind::Question,
             ticket: None,
-            reply_to: Some(standing),
+            reply_to: Some(root),
             body: "What next?".into(),
         })
         .unwrap();

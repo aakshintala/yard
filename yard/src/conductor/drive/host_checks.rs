@@ -88,6 +88,8 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // The check is work: the ticket counts before any of it starts.
+            self.takes_lane_back().map_err(Halt::Error)?;
             // Before the checkout is made, so a check that never passes still
             // leaves its host named for the close and the sweeps (t-1065).
             if !self.store.made_hosts(ticket.id)?.contains(&check.host) {
@@ -98,7 +100,7 @@ impl Conductor<'_> {
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
                     store: self.store,
-                    github: self.github,
+                    code_host: self.code_host,
                     jobs,
                     git,
                     holder: self.holder.clone(),
@@ -109,6 +111,7 @@ impl Conductor<'_> {
                     fresh: None,
                     hosts: None,
                     others: None,
+                    retake: None,
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));
             });
@@ -417,6 +420,11 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.as_str(),
             _ => "",
         };
+        if exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)?
+        {
+            return Ok(wait);
+        }
         let short = &pushed.0[..pushed.0.len().min(7)];
         let name = &check.name;
         let host = &check.host;

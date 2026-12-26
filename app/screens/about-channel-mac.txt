@@ -20,7 +20,8 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
 working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
@@ -42,19 +43,21 @@ channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 2 need you" 370 56 113 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 979 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
-- "2 Dec" 681 394 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 324 443 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 355 418 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 443 422 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 511 422 26 12 bg=#e0e0e0 ink=#808080
-about-500 "" 355 442 720 12 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
-- "About t-844: Panes keep their names when the window is split, moved or restored" 355 442 720 12 bg=#e0e0e0 ink=#606060
-- "Headless screenshot for this finding." 355 458 720 22 bg=#e0e0e0 ink=#202020
-- "Reply" 324 513 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 355 496 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 443 500 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 511 500 26 12 bg=#e0e0e0 ink=#808080
-- "Headless screenshot for this finding." 355 520 720 22 bg=#e0e0e0 ink=#202020
+- "2 Dec" 681 346 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 407 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 355 370 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 443 374 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 511 374 26 12 bg=#e0e0e0 ink=#808080
+about-500 "" 355 394 720 12 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
+- "About t-844: Panes keep their names when the window is split, moved or restored" 355 394 720 12 bg=#e0e0e0 ink=#606060
+- "Headless screenshot for this finding." 355 410 720 22 bg=#e0e0e0 ink=#202020
+- "Open thread" 365 440 65 12 bg=#e0e0e0 ink=#2080e0
+- "Reply" 324 501 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 355 472 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 443 476 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 511 476 26 12 bg=#e0e0e0 ink=#808080
+- "Headless screenshot for this finding." 355 496 720 22 bg=#e0e0e0 ink=#202020
+- "Open thread" 365 527 65 12 bg=#e0e0e0 ink=#2080e0
 compose "" 313 563 766 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 609 762 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1021 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

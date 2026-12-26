@@ -243,6 +243,8 @@ A group writes no event of its own: its members' events place the ticket. A resu
 
 The fold stays keyed on the branch's newest commit where it is today: `check`, `command`, `publish` and `wait_ci` done on an older commit are not done.
 
+A placement drops a send-back from an earlier answer.
+
 A pending `close.requested` comes before the walk: the position is `after_merge`, so the pass runs the close's steps and starts no job and no merge of main, on any pass, an unpark's included. A park after the request ends it only when it is the close's own (at `after_merge`) or the owner's Stop (parks.md, t-895).
 
 A change of a repo's rules (repo-policy.md section 3; **not built**) is not a change of the pipeline and never parks a ticket `pipeline_changed`: each step, and the merge, reads the rules then in force.
@@ -254,6 +256,8 @@ The remedy for such a park, and for any ticket a role must put somewhere by hand
 A placement at `check` runs the check next, whatever left the earlier failure standing (a repair stopped, failed or ended blocked, or a ruled unpark that owed a repair): the role named the node (t-1463, D-1463-1). It drops only what came before it: the failed check, its repair, and the repair an earlier ruling owed. A ruled unpark after the placement starts that repair as above. An earlier ruling stays in the ticket's amendments, so if the new check fails, its repair job's brief carries it. The repair rounds and limits are what they were, so a failure with the round's repair spent parks. Only `yard ticket place` does this, not a host move (`placement.moved`), a plain unpark or a restart, and a placement at another node is as before. The node is matched by the name `check`. A placement at a member of a group starts the walk at its group, at its first member not done; one at the group's `check` after a failure so runs that check next.
 
 A placement at a `review` node runs that review again in full on the current head, and then each code or behaviour review that follows it, whatever they found before (t-1773). A review follows when the edges come to it with no `job` node between. Placed at a group, all its reviews run again and then those after the group; placed at a member review, that one, the group's later reviews and those after the group. The earlier reviews stand. The walk and the merge guard read this alike, so the ticket does not merge until these reviews have ended, and a merge hold does not keep them from running. Each runs once for one placement: a review answers every placement made before its job started, its order carries their decisions, a placement made after the pass read the record and before the job is reserved stops that job so the order is written again, and a review job begun before the placement answers none (`after_job`), so one a dead pass left behind is discarded. Placements add up: a later one, at any node, drops no review an earlier one is still owed. Findings already open stay open (a review run again after a placement supersedes none raised before it), a fix still waiting on its verify still gets it, and a finding of the new review goes to a fix and its verify as any does.
+
+A placement at a check with no recorded commit captures the claimed worktree's current head as `worktree.moved`, then runs the check and reviews on that head (t-1895). A placement that would start at a commit-dependent node without a recorded commit is refused before `ticket.placed`, naming the build node to use instead. A group starts at its first member for this refusal; a check first can capture the head.
 
 A placement at `second_review` is accepted only where that review runs: the merge step has found this head due one, not for a change to a required check, and the role has not approved the head (move.md, "A second review for named paths"). It then runs again on the head, and an approval recorded after the placement still stands in for it. Anywhere else the placement is refused, writes nothing and gives the reason: no `second_review.due` for this head, the role's approval of it, or a required check's change, which only `yard approve` satisfies. A placement at an earlier review does not run it again (D-1773-1).
 
@@ -283,7 +287,7 @@ The review worker reads a head not yet pushed to its branch from `refs/yard/wip/
 
 `yard pipeline show [<name>]` prints a pipeline as a table of node, type and edges, a group with its members and each member with its group. `yard pipeline check <file>` runs the load rules on a file and prints each refusal.
 
-A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a major decision (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
+A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a minor decision unless it would stop or strand running tickets, which makes it major (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
 
 ## 2. A job ends through a tool
 
@@ -499,7 +503,7 @@ Size is an architecture signal, never a gate (owner ruling 12-19): a daily revie
 
 ### A check that could not run
 
-A `check` or `command` that exits 75 did not run: the build slot's wait ran out (`yard slot run`'s cap, `CARGO_SLOT_MAX_WAIT` among its sources: repos.md section 3, the command row). One that a signal killed, other than yard's own timeout, did not finish: the host ran out of memory or something stopped it. Either is recorded as `check.lost`, the node runs again, and no repair starts. Three in a row on one head park the ticket `environment`.
+A `check` or `command` that exits 75 with its own recorded build-slot timeout for a full-slot cause waits on `build_slot`, releases its lane and retries without recording `check.lost` (parks.md section 1). This also applies to merge and host checks. An exit 75 without matching evidence, or a signal other than yard's own timeout, is recorded as `check.lost` for a local check or command: the node runs again and no repair starts. Three such losses in a row on one head park the ticket `environment`; merge and host checks retain their existing treatment for unmatched exits.
 
 ### Narrow locally, full in CI
 
@@ -557,6 +561,8 @@ A wake signal ends the pause early (t-1101). It is raised by:
 A woken pause returns once `[service] wake_floor_secs` (default 2, never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
 
 A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `yard status` with how long it has run and the step it is in, until it ends (D-1694-1). The figure is a constant, not a key: a wrong one costs one line of output. Nothing alerts. The line and its JSON field: `yard/docs/contracts.md`.
+
+A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
 
 ## 8. The watch
 
@@ -624,5 +630,5 @@ One alert per condition until it clears. A condition holds no ticket, so a park 
 4. The handoff form is written at every job end. Reviewers read the fields a PR description would hold and no others.
 5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers are always fresh; a verify resumes its reviewer for a fix of no more than 200 lines in the files that reviewer's findings name, never for `second_review`.
 6. After a compaction the brief is put back, not a handoff.
-7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 is a rerun.
+7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 with matching slot evidence waits, and an unmatched exit 75 is a lost-check rerun.
 8. What no event reports, `yardd` watches with no model session (D-1148-1): a stall, churn and idle lanes, each raised as a condition alert only while it holds. No timer wakes a role. Rejected: a coordinator activation every 30 minutes; a watch of quota pacing.

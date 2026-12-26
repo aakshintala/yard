@@ -98,7 +98,7 @@ impl Conductor<'_> {
         pr: PrNumber,
         facts: &Facts,
     ) -> Result<(), Halt> {
-        let error = match self.github.for_ticket(ticket).mark_ready(repo, pr) {
+        let error = match self.code_host.for_ticket(ticket).mark_ready(repo, pr) {
             Ok(()) => {
                 self.append(ticket, &Event::PrMarkedReady { pr })?;
                 return Ok(());
@@ -473,7 +473,7 @@ impl Conductor<'_> {
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
             for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
                 if !known.iter().any(|(listed, _)| *listed == test) {
@@ -491,7 +491,7 @@ impl Conductor<'_> {
         let Some(branch) = &ticket.branch else {
             return Ok(None);
         };
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         // This lookup is for the ticket's own moved branch, which may have
         // existed before the ticket was filed; it must not use the lane-branch
         // creation-time cutoff used by close.rs.
@@ -556,7 +556,7 @@ impl Conductor<'_> {
             Some(template) => self.subject(&current, template, "commit_message", step)?,
             None => format!("{title} (#{pr})"),
         };
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
@@ -716,7 +716,7 @@ impl Conductor<'_> {
         };
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
         let body = self.pr_body(ticket, repairs.as_deref())?;
-        self.github
+        self.code_host
             .for_ticket(ticket.id)
             .set_pr_body(&ticket.repo, pr, &body)?;
         Ok(())
@@ -867,6 +867,7 @@ impl Conductor<'_> {
         if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
             // Never from the wip ref: a save that failed or went unrecorded
             // may have moved it, and that work was given up.
+            self.takes_lane_back()?;
             let worktree = self.git.fresh_worktree(&ticket.repo, ticket.id)?;
             let commit = self.git.current_head(&worktree)?;
             return Ok(Located::Rerooted { worktree, commit });

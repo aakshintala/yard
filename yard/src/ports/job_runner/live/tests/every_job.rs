@@ -36,6 +36,7 @@ fn activation(setup: &Setup) -> JobSpec {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),

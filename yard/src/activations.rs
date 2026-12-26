@@ -698,7 +698,8 @@ fn start_text(
     Ok(brief.owners.close(note_cheaper(config, text, cheaper)?))
 }
 
-/// Record run `id` as running on `brief`, on a cheaper model when `cheaper`.
+/// Record run `id` as running on `brief`, woken for `reason`, on a cheaper
+/// model when `cheaper`.
 /// That is written first, so that no message sent to the running run finds it
 /// on the normal model when it is not.
 fn mark_started(
@@ -707,6 +708,7 @@ fn mark_started(
     cheaper: bool,
     brief: &crate::brief::Brief,
     mut started: Started,
+    reason: &str,
 ) -> Result<(), String> {
     started.stable_hash = brief.stable_hash();
     started.lessons_applied = brief
@@ -718,7 +720,7 @@ fn mark_started(
     started.lessons_left_out = brief.lessons_left_out.clone();
     store
         .set_on_wake_model(id, cheaper)
-        .and_then(|()| store.mark_running(id, &started))
+        .and_then(|()| store.mark_running_with_reason(id, &started, Some(reason)))
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -820,9 +822,16 @@ fn activation_spec(worktree: PathBuf, brief: String, activation: ActivationJob) 
 }
 
 /// The prompt cache lifetime a run on the model `name` records.
-fn prompt_cache_of(config: &Config, role: &Role, name: &str) -> Option<String> {
-    (config.harness_for(name).map(|(harness, _)| harness) == Some("claude"))
-        .then(|| role.prompt_cache_setting().to_string())
+fn prompt_cache_of(config: &Config, role: &Role, name: &str, reason: &str) -> Option<String> {
+    (config.harness_for(name).map(|(harness, _)| harness) == Some("claude")).then(|| {
+        role.wake_cache
+            .entries()
+            .into_iter()
+            .find(|(key, _)| key == reason)
+            .map(|(_, value)| value)
+            .unwrap_or_else(|| role.prompt_cache_setting())
+            .to_string()
+    })
 }
 
 /// Put run `id`, not launched yet, on `normal`, in its row and in `spec`,
@@ -836,6 +845,7 @@ fn move_up_on_owner_words(
     id: i64,
     name: &str,
     normal: &Model,
+    reason: &str,
     resumed: Option<(&str, &Owners)>,
     fresh: (&[i64], &Owners),
     spec: &mut JobSpec,
@@ -848,7 +858,7 @@ fn move_up_on_owner_words(
         return Ok(false);
     }
     let model = normal.recorded();
-    let prompt_cache = prompt_cache_of(config, role, &model);
+    let prompt_cache = prompt_cache_of(config, role, &model, reason);
     store
         .set_activation_model(id, &model, &normal.family, prompt_cache.as_deref())
         .map_err(|error| error.to_string())?;
@@ -942,6 +952,31 @@ fn record_session_prompt(
         .map_err(|error| error.to_string())
 }
 
+/// The earlier run `row` restarts that is found by `retry_of`, not by a
+/// shared session. The restart of an `unsettled` activation follows that one,
+/// and resumes its conversation once with a one-line prompt (section 3); an
+/// `improve` run has no session. Apart from `start` to keep its stack frame
+/// under the lint's limit.
+fn restarted_run(store: &Store, row: &Activation) -> Result<Option<Activation>, String> {
+    let earlier = row
+        .retry_of
+        .map(|id| store.activation(id))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok(earlier.filter(|earlier| match earlier.end_reason {
+        Some(EndReason::Unsettled) => true,
+        // A timeout or first failed end whose session this restart does
+        // not share (an `improve` run, a ticketless due or wake firing:
+        // each is its own session) is found by `retry_of` too, and
+        // resumed the same way; the rest go by their shared session.
+        Some(EndReason::Timeout) => earlier.session_id != row.session_id,
+        Some(EndReason::Failed) => {
+            earlier.retry_of.is_none() && !earlier.resumed && earlier.session_id != row.session_id
+        }
+        _ => false,
+    }))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -985,28 +1020,7 @@ fn start(
         .map(|id| store.role_session(id))
         .transpose()
         .map_err(|error| error.to_string())?;
-    // The restart of an `unsettled` activation follows that one, and
-    // resumes its conversation once with a one-line prompt (section 3);
-    // an `improve` run has no session, so it is found by `retry_of`.
-    let unsettled = row
-        .retry_of
-        .map(|id| store.activation(id))
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .filter(|earlier| match earlier.end_reason {
-            Some(EndReason::Unsettled) => true,
-            // A timeout or first failed end whose session this restart does
-            // not share (an `improve` run, a ticketless due or wake firing:
-            // each is its own session) is found by `retry_of` too, and
-            // resumed the same way; the rest go by their shared session.
-            Some(EndReason::Timeout) => earlier.session_id != row.session_id,
-            Some(EndReason::Failed) => {
-                earlier.retry_of.is_none()
-                    && !earlier.resumed
-                    && earlier.session_id != row.session_id
-            }
-            _ => false,
-        });
+    let unsettled = restarted_run(store, row)?;
     // A run that takes over from a cheaper one goes on from none of its
     // session's: it starts fresh from the full brief (D-1777-2).
     let (before, handed_from) = run_before(store, row, unsettled.as_ref())?;
@@ -1022,7 +1036,8 @@ fn start(
     let choice = wake_model::choose(store, &role, row, subject, sessions, normal)?;
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
-    let prompt_cache = prompt_cache_of(config, &role, &name);
+    let reason = wake_model::run_reason(store, row, subject)?;
+    let prompt_cache = prompt_cache_of(config, &role, &name, &reason);
     // Without the hooks that put state back, a session is never compacted
     // on purpose: one whose last turn read more than half the window starts
     // fresh, and so does one whose last turn's size is not known, since a
@@ -1196,6 +1211,7 @@ fn start(
             prompt_cache: prompt_cache.clone(),
             ..Started::default()
         },
+        &reason,
     )?;
     // Valid while the activation runs; the supervisor's limit bounds it.
     let expires = store
@@ -1230,6 +1246,7 @@ fn start(
             token,
             compact_window_tokens: role.compact_window_tokens,
             prompt_cache: prompt_cache.clone(),
+            role_tools: role.tools.clone(),
             auto_mode_settings: Some(auto_mode_settings),
             owner_messages,
         },
@@ -1424,6 +1441,7 @@ fn start(
             row.id,
             &row.role,
             normal,
+            &reason,
             attempt
                 .as_ref()
                 .map(|(_, _, prompt, _, _, owners)| (prompt.as_str(), owners)),
