@@ -153,6 +153,44 @@ fn another_question_cannot_approve_and_a_later_no_replaces_approval() {
     assert!(!store.owner_approved(id, second).unwrap());
 }
 
+#[test]
+fn later_session_answer_replaces_workflow_approval() {
+    let (store, clock) = store();
+    let id = ticket(&store, "one", &[]).id;
+    let edits = WorkflowEdits {
+        paths: vec![".github/workflows/check.yml".into()],
+        permissions: vec![".github/workflows/check.yml".into()],
+        changes: vec![],
+    };
+    let question = store.ask_owner(id, &edits).unwrap();
+    store
+        .append_event(id, PUSH_HELD, &json!({"question": question}))
+        .unwrap();
+    let answer = store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: None,
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(question),
+            body: "A. Approve".into(),
+        })
+        .unwrap();
+    store.record_owner_write(answer.id, "test", false).unwrap();
+    assert!(store.owner_approved(id, question).unwrap());
+    clock.advance(std::time::Duration::from_secs(1));
+    store
+        .record_owner_said(&crate::store::OwnerSaid {
+            ticket: Some(id),
+            topic: None,
+            text: "Do not proceed.",
+            recorded_by: "coordinator",
+            said_at: store.now(),
+        })
+        .unwrap();
+    assert!(!store.owner_approved(id, question).unwrap());
+}
+
 fn held_close(remote: Option<&str>) -> (Store, TicketId, Arc<Mutex<Vec<String>>>) {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
