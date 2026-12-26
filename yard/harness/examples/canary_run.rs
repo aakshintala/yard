@@ -239,6 +239,7 @@ mod tests {
             input: "{}".into(),
             result: String::new(),
             failed: false,
+            action: None,
         }
     }
 

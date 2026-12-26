@@ -1,4 +1,8 @@
 {
+  "github": [
+    {"app": "agents", "allowance": {"remaining": 900, "limit": 5000, "reset": 1796203600}, "routes": [{"app": "agents", "method": "GET", "route": "/repos/{repo}/pulls", "count": 42}]},
+    {"app": "reviewer", "allowance": null, "routes": []}
+  ],
   "host": "mac",
   "paused": false,
   "red": [],
@@ -8,5 +12,6 @@
     {"ticket": "t-9", "reason": "questions", "taker": "surveyor", "since": 1796200000000}
   ],
   "lanes": {"in_use": 1, "cap": 4},
-  "builds": {"in_use": 1, "cap": 2}
+  "builds": {"in_use": 1, "cap": 2},
+  "outage": {"from": 1796200000000, "to": 1796203600000, "text": "Nothing ran from 2026-12-02 12:26 am PST to 2026-12-02 1:26 am PST."}
 }

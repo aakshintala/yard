@@ -17,8 +17,13 @@ use std::process::{Command, Stdio};
 
 /// Session settings: the deny is a reminder, not containment. `git -C .
 /// push` and `sh -c 'git push ...'` bypass it; the lane uid is the boundary.
+///
+/// `agentMode` "" is Default. Auto is the default mode wherever it is
+/// available, and Auto turns the terminal sandbox on by itself, so both keys
+/// are needed: `enableTerminalSandbox` false alone does not stop Auto from
+/// sandboxing. Default with the sandbox off leaves the lane uid as containment.
 pub fn settings() -> Value {
-    json!({"permissions": {
+    json!({"agentMode": "", "enableTerminalSandbox": false, "permissions": {
         "allow": ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"],
         "deny": ["command(git push)"]
     }})
@@ -146,6 +151,7 @@ impl Parser {
                             input,
                             result: info["output"].as_str().unwrap_or("").to_string(),
                             failed: info.get("error").is_some_and(|e| !e.is_null()),
+                            action: None,
                         });
                     }
                 }
@@ -252,6 +258,7 @@ impl Stream for Parser {
                 input,
                 result: String::new(),
                 failed: false,
+                action: None,
             })
             .collect()
     }

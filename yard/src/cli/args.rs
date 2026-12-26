@@ -1379,7 +1379,7 @@ pub enum TopicCommand {
     /// Record that you read a post you were woken on and have nothing to
     /// add: your activation then ends settled with no post. Runs from an
     /// activation's token. Refused on a post the owner addressed to you by
-    /// name, or wrote in your standing topic: those need a reply. Writes no
+    /// name, or wrote in a Direct thread with you: those need a reply. Writes no
     /// post; `yard activation list` shows the pass and its reason.
     Pass {
         /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.

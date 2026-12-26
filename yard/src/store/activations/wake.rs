@@ -91,6 +91,31 @@ impl WakeOn {
 }
 
 impl Store {
+    /// Whether this start was caused by the owner's own post, either in
+    /// the current wake or while the preceding activation was running.
+    pub(in crate::store) fn owner_post_uncapped(
+        &self,
+        post: Option<&Post>,
+        previous: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if self.owner_wake.get()
+            || post
+                .map(|p| self.owners_own(p))
+                .transpose()?
+                .unwrap_or(false)
+        {
+            return Ok(true);
+        }
+        match previous {
+            Some(id) => Ok(self.conn.query_row(
+                "SELECT owner_again FROM activations WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?),
+            None => Ok(false),
+        }
+    }
+
     pub(in crate::store) fn activating(&self, role: &str) -> Option<&Activating> {
         self.routing.activating.get(role)
     }
@@ -227,6 +252,10 @@ impl Store {
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
     /// For the caller's transaction.
     pub(in crate::store) fn activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        self.caused_by(post, || self.activate_on_post_caused(post))
+    }
+
+    fn activate_on_post_caused(&self, post: &Post) -> Result<(), StoreError> {
         if self.routing.activating.is_empty()
             || matches!(post.kind, PostKind::Event | PostKind::Due | PostKind::Park)
                 && post.topic.is_none()
@@ -353,8 +382,7 @@ impl Store {
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
                     topic.root.ticket,
-                    post.sender == OWNER
-                        && self.direct_thread_role(topic.root.id)?.as_deref() == Some(role),
+                    self.owner_post_uncapped(Some(post), None)?,
                     YARDD,
                 )?;
             }

@@ -167,7 +167,10 @@ impl Conductor<'_> {
                             return Ok(());
                         }
                         MergeMain::Conflict { main, paths } => {
-                            self.append(ticket.id, &Event::BuildMainRefreshed { commit: before })?;
+                            // Past `before` when the merge had to commit a
+                            // stopped job's work first.
+                            let commit = self.git.current_head(worktree)?;
+                            self.append(ticket.id, &Event::BuildMainRefreshed { commit })?;
                             self.start_merge_repair(
                                 ticket.id,
                                 step,

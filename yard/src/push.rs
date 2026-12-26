@@ -390,15 +390,6 @@ fn named(store: &Store, notice: Option<Notice>) -> Result<Option<Notice>, StoreE
     Ok(Some(notice))
 }
 
-/// `title`, of the topic of root `root`, as a notification says it: a
-/// standing topic's title is its role's id, so say the role's label.
-fn labelled_title(store: &Store, root: i64, title: String) -> Result<String, StoreError> {
-    Ok(match store.standing_role(root)? {
-        Some(role) if title == role => store.labels()?.label(&role).to_string(),
-        _ => title,
-    })
-}
-
 fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
     // The one `event` that sends: a role still failing after an hour.
     let reminder = post.kind == PostKind::Event
@@ -452,14 +443,7 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
         return Ok(None);
     }
     let summary = standup.is_some_and(|state| state.summary == Some(post.id));
-    // A standing topic is titled by its role (t-1257). A post in a thread
-    // inside one is sent with that thread's headline and opens it.
-    let (title, root) = match store.dm_thread(post.id)? {
-        Some(thread) if thread.root.id != post.id => {
-            (thread.shown_root().headline(), thread.root.id)
-        }
-        _ => (labelled_title(store, root, topic.shown_title())?, root),
-    };
+    let title = topic.shown_title();
     let thread_title = title;
     let title = if reminder {
         post.body.clone()
@@ -876,10 +860,8 @@ impl Pusher {
         if !notice.switched_on(store.push_switches()?) {
             return Ok(true);
         }
-        // A thread inside a standing topic is a message of it, with no
-        // subscribers of its own: the standing topic's are its (t-1257).
         if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && !store.is_subscribed(store.post(thread)?.topic.unwrap_or(thread), OWNER)?
+            && !store.is_subscribed(thread, OWNER)?
         {
             return Ok(true);
         }
@@ -1088,7 +1070,7 @@ fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>
     }
     let mut notice = Notice::in_thread(Why::NeedsYou, role, &title, thread);
     if let Some(topic) = &topic {
-        let title = labelled_title(store, topic.root.id, topic.title())?;
+        let title = topic.shown_title();
         notice = notice.under(&title);
     }
     let asked = text::plain(answer.record.asked.as_deref().unwrap_or(""));

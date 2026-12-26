@@ -381,7 +381,7 @@ The predictors from Evidence, and where each is answered:
 | An unconfirmed cause | Section 2a, for bugs. A `task` has no cause to confirm |
 | A bug that shows only on a platform the gate does not run | Section 2c |
 | A change to test seams or the gate's own rules | `[repos.<name>] deep_paths` raises the review and verify tier (`tier.raised`) when configured for those paths, not the build or fix tier; no question |
-| New behaviour the area's document does not cover | The question pass, below |
+| New behaviour the area's document does not cover | The question pass names the owning document for the build, below |
 | A fix mixed with the check that proves it | The question pass, below |
 
 A new file `briefs/questions-task.md`, added by `prepare` to the question brief of a `task` ticket only, just before its `## How to end`, so it stays in the static text ahead of the ticket (t-1079):
@@ -389,10 +389,12 @@ A new file `briefs/questions-task.md`, added by `prepare` to the question brief 
 > ## Two more checks for a task
 >
 > Also ask a question when either holds:
-> - The ticket adds or changes behaviour that no design document in the repo describes. Name the behaviour and the document that should own it.
+> - The ticket leaves the behaviour itself open, or contradicts a design document. Name the choice left open, or quote the line it contradicts.
 > - The ticket fixes a defect and also changes the check that would prove the fix: a test helper, a fake, the CI workflow or a lint rule. Ask whether to split them.
 
-The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it becomes 200 words around the ticket, up from 120; for a `bug` or `sweep` ticket it stays 120. Why 200: the base brief's 119 words plus the section's 73, with a few words of room. The question pass runs on every ticket, so every word is paid on every claim; 80 more words is about 105 tokens, less than the cost of one fix round it is meant to save. The test `the_question_brief_is_short` builds the brief as `prepare` does for each kind and count the words around the ticket: under 120 for `bug` and `sweep`, under 200 for `task`. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
+The pass still stops when the ticket leaves the behaviour open, contradicts a design document, or says its design must be agreed first. Otherwise, when the ticket states new behaviour, it names the behaviour and owning document in its form's `state`; the build updates that document in the same pull request, rather than waiting for a separate design. A fresh author session receives that handoff (pipeline.md section 3), and a resumed session retains it.
+
+The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it is under 450 words around the ticket; for a `bug` or `sweep` ticket it is under 220. The question pass runs on every ticket, so every word is paid on every claim. The test `the_question_brief_is_short` builds the brief as `prepare` does for each kind and counts the words around the ticket. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
 
 ### 2e. A diagnosis that writes its reproduction
 

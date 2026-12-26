@@ -111,7 +111,7 @@ const GRACE: Duration = Duration::from_secs(10);
 /// `cleanupPeriodDays` at `keep_days` when the order keeps its session.
 /// Claude Code takes the last `--settings` it is given and drops the
 /// others (checked against 2.1.347), so the two go in one file.
-fn settings_text(settings: &str, keep_days: Option<u64>) -> io::Result<String> {
+pub(super) fn settings_text(settings: &str, keep_days: Option<u64>) -> io::Result<String> {
     let mut value: serde_json::Value = serde_json::from_str(settings)
         .map_err(|e| invalid(format!("the order's auto-mode settings: {e}")))?;
     let object = value
@@ -155,9 +155,11 @@ pub fn run(
     let resume = match &order.resume {
         Some(from) => {
             let path = dir.with_file_name(from).join(SESSION);
-            let id = fs::read_to_string(&path)
-                .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-            Some(id.trim().to_string())
+            match (fs::read_to_string(&path), &order.resume_session) {
+                (Ok(id), _) => Some(id.trim().to_string()),
+                (Err(_), Some(id)) => Some(id.clone()),
+                (Err(e), None) => return Err(invalid(format!("{}: {e}", path.display()))),
+            }
         }
         None => None,
     };
@@ -219,13 +221,51 @@ pub fn run(
         status: reports_status(order.kind, &|name| std::env::var(name).ok()),
         startup: None,
     };
+    if order.kind == super::JobKind::Activation {
+        // Hooks live in the activation worktree rather than in the order.
+        // Treat any nonempty hooks object as material that must not be lost.
+        let hook_file = order.worktree.join(crate::activations::HOOK_SETTINGS);
+        let hooks = match fs::read_to_string(&hook_file) {
+            Ok(text) => {
+                let settings: Value = serde_json::from_str(&text)
+                    .map_err(|e| invalid(format!("activation hooks: {e}")))?;
+                settings.get("hooks").is_some_and(|hooks| {
+                    hooks.as_object().is_none_or(|entries| !entries.is_empty())
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        driver
+            .role_capabilities()
+            .check(
+                &picked.name,
+                harness::RoleMaterial {
+                    system_text: order.system.is_some(),
+                    rules: order.auto_mode_settings.is_some(),
+                    hooks,
+                    environment: true,
+                },
+            )
+            .map_err(invalid)?;
+        // Capability declarations do not enable a new role launch. Account
+        // isolation and the config checks arrive in a later ticket.
+        if driver != harness::Driver::Claude {
+            return Err(invalid(format!(
+                "{} cannot start an activation yet",
+                picked.name
+            )));
+        }
+    }
     // An activation on Claude Code starts with none of the startup
     // material a role does not use, and its fixed part in the system
     // prompt, which Claude Code caches across sessions; another harness
     // gets the fixed part first in its prompt (`docs/design/harness.md`,
     // "An activation's launch").
     if order.kind == super::JobKind::Activation && driver == harness::Driver::Claude {
+        let policy = order.policy.clone().unwrap_or_default();
         let system_file = match &order.system {
+            _ if policy.system.is_some() => policy.system,
             Some(text) => {
                 let path = dir.join(SYSTEM_PROMPT);
                 fs::write(&path, text)?;
@@ -234,6 +274,10 @@ pub fn run(
             None => None,
         };
         let settings_file = match &order.auto_mode_settings {
+            _ if policy.settings.is_some() => {
+                spec.keep_days = None;
+                policy.settings
+            }
             Some(text) => {
                 let path = dir.join(SETTINGS);
                 fs::write(&path, settings_text(text, order.session_keep_days)?)?;
@@ -606,12 +650,17 @@ fn ending(
         format!("- this job's key: `{key}`"),
     ];
     let mut set = Vec::new();
-    if let Some(url) = var("YARD_URL") {
+    let url = var("YARD_URL");
+    let socket = url.as_deref() == Some(super::live::SOCKET_URL);
+    if let Some(url) = url.filter(|_| !socket) {
         facts.push(format!("- yardd's address: `{url}`"));
         set.push(format!("YARD_URL={}", quote(&url)));
     } else if let Some(config) = var("YARD_CONFIG") {
         facts.push(format!("- yard's config, which names yardd: `{config}`"));
         set.push(format!("YARD_CONFIG={}", quote(&config)));
+        if socket {
+            set.push(format!("YARD_URL={}", super::live::SOCKET_URL));
+        }
     }
     if let Some(token) = var("YARD_TOKEN") {
         let path = dir.join(TOKEN_FILE);
@@ -1276,6 +1325,41 @@ mod tests {
             !sent.contains(harness::status::INSTRUCTION.trim()),
             "{sent}"
         );
+    }
+
+    #[test]
+    fn activations_refuse_unsupported_material_before_starting_a_driver() {
+        let root = crate::testing::TempDir::new("builtin", "role-refusal");
+        let job = root.path().join("t-0-activation-1");
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("prompt.md"), "subject").unwrap();
+        let hook_dir = root.path().join(".claude");
+        fs::create_dir_all(&hook_dir).unwrap();
+        for (rules, hooks, expected) in [
+            (true, false, "rules"),
+            (false, true, "hooks"),
+            (false, false, "environment"),
+        ] {
+            let path = hook_dir.join("settings.json");
+            if hooks {
+                fs::write(&path, r#"{"hooks":{"PreCompact":[]}}"#).unwrap();
+            } else if path.exists() {
+                fs::remove_file(&path).unwrap();
+            }
+            let order = json!({
+                "kind": "activation", "worktree": root.path(), "findings": [],
+                "system": "fixed", "auto_mode_settings": rules.then_some("{}"),
+                "harness": {"name": "fiber", "program": "never-started", "model": "example/role", "idle_secs": 30, "tool_idle_secs": 30},
+            });
+            fs::write(job.join(ORDER), order.to_string()).unwrap();
+            let error = run(&job, None, None, false, None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("fiber") && error.contains(expected),
+                "{error}"
+            );
+        }
     }
 
     #[test]

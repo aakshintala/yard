@@ -83,7 +83,8 @@ impl Conductor<'_> {
         // head. Save before recording the merge so a host/path change cannot
         // silently replace this head with the pre-merge pushed commit.
         if let Err(save) = self.git.save_wip(worktree) {
-            if let Err(reset) = self.git.reset(worktree, before) {
+            // `--keep`: a stopped job's work may lie uncommitted on the merge.
+            if let Err(reset) = self.git.reset_keep(worktree, before) {
                 return Err(PortError::Failed {
                     port: "git",
                     message: format!("{save}; resetting the unsaved merge also failed: {reset}"),
@@ -325,6 +326,14 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.as_str(),
             _ => "",
         };
+        if exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Merge, ticket.id, job, &result.log)?
+        {
+            if base.is_some() {
+                self.git.reset(worktree, pushed)?;
+            }
+            return Err(wait);
+        }
         let short = &commit.0[..commit.0.len().min(7)];
         if !matches!(
             CheckEnd::of(exit),
@@ -413,6 +422,13 @@ impl Conductor<'_> {
         failed: Vec<String>,
     ) -> Result<(), Halt> {
         self.overlap_gate(ticket, step, worktree, &files)?;
+        // A head past the record is the work a stopped job left, which the
+        // merge committed: the repair merges onto it, and reviews see it.
+        let head = self.git.current_head(worktree)?;
+        let recorded = Facts::fold(&self.events(ticket)?).head;
+        if recorded.is_some_and(|recorded| recorded != head) {
+            self.append(ticket, &Event::WorktreeMoved { commit: head })?;
+        }
         let generated = self.generated_files(&files);
         let after_job = self.store.jobs(ticket)?.last().map(|job| job.id);
         // Recorded before the index changes: a pass that stops after this

@@ -771,6 +771,19 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         if key.is_none() && text.is_none() {
             continue;
         }
+        // A channel-list descendant wholly above its viewport is hidden by the header. Sampling
+        // there picks up the header's glyph tips, which differ between rasterisers.
+        let mut parent = e.parent;
+        let mut under_header = false;
+        while let Some(at) = parent {
+            let ancestor = &all[at];
+            if ancestor.key.as_deref() == Some("channel-list") {
+                let bottom = e.rect[1] + e.rect[3];
+                under_header = bottom > screen[1] && bottom <= ancestor.rect[1];
+                break;
+            }
+            parent = ancestor.parent;
+        }
         let under_bar = bar.is_some_and(|(at, [bx, by, bw, bh])| {
             let [x, y, w, h] = e.rect;
             i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
@@ -850,7 +863,9 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             "{} {:?} {x} {y} {rw} {rh} {}",
             key.unwrap_or("-"),
             text.unwrap_or(""),
-            if under_bar {
+            if under_header {
+                "under the header".to_owned()
+            } else if under_bar {
                 "under the bar".to_owned()
             } else if top_sliver || sliver || under_shadow || picker_tips {
                 // The text's own colour stands for the ink that is not sampled.
@@ -898,7 +913,10 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
         if !(e.text.is_some() || e.focusable) {
             continue;
         }
-        let [x, y, w, h] = e.rect;
+        let [x, y, w, h] = e.visible;
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
         for [lx, ly, lw, lh] in lights {
             assert!(
                 !(x < lx + lw && lx < x + w && y < ly + lh && ly < y + h),

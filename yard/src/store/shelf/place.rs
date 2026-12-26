@@ -28,9 +28,16 @@ pub(super) fn place_of((work, direct): &ShelfColumns) -> ShelfPlace<'_> {
 impl Store {
     /// The shelf of the thread of root `root`, by the place it has now.
     fn thread_shelf(&self, root: i64) -> Result<ShelfColumns, StoreError> {
-        if let Some(role) = self.standing_role(root)? {
-            return Ok((None, Some(role)));
-        }
+        self.shelf_of(root, |name| self.had_conversation(name))
+    }
+
+    /// [`Store::thread_shelf`], with `had` telling whether a name that is no
+    /// configured role had a Direct conversation.
+    fn shelf_of(
+        &self,
+        root: i64,
+        had: impl Fn(&str) -> Result<bool, StoreError>,
+    ) -> Result<ShelfColumns, StoreError> {
         if let Some(work) = self.work_of(root)? {
             return Ok((Some(work.slug), None));
         }
@@ -44,7 +51,7 @@ impl Store {
             .collect();
         for name in subscribers.iter().filter(|name| *name != OWNER) {
             // A retired role is known by its old conversation.
-            if (self.is_role(name) || self.had_conversation(name)?)
+            if (self.is_role(name) || had(name)?)
                 && direct_by_subscribers(
                     true,
                     &subscribers,
@@ -60,17 +67,35 @@ impl Store {
     }
 
     /// The `topic` a row from post `post` records and the shelf it goes to,
-    /// or `None` when the post is in no thread. In a Direct conversation the
-    /// `topic` is the top-level message, so the row goes with its thread when
-    /// that is split out.
+    /// or `None` when the post is in no thread.
     pub(super) fn post_shelf(&self, post: i64) -> Result<Option<(i64, ShelfColumns)>, StoreError> {
         let root = match self.topic_root(post) {
             Ok(root) => root.id,
             Err(StoreError::NotInTopic(_) | StoreError::NoPost(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let topic = self.dm_top(post)?.map_or(root, |(_, top)| top);
-        Ok(Some((topic, self.thread_shelf(root)?)))
+        Ok(Some((root, self.thread_shelf(root)?)))
+    }
+
+    /// The shelf before the Direct move, used only by shelf fill.
+    fn migration_thread_shelf(&self, root: i64) -> Result<ShelfColumns, StoreError> {
+        match self.migration_standing_role(root)? {
+            Some(role) => Ok((None, Some(role))),
+            // `moved_conversations` does not exist yet: the old table says.
+            None => self.shelf_of(root, |name| self.migration_had_conversation(name)),
+        }
+    }
+
+    fn migration_post_shelf(&self, post: i64) -> Result<Option<(i64, ShelfColumns)>, StoreError> {
+        if let Some((root, top)) = self.migration_standing_top(post)? {
+            return Ok(Some((top, self.migration_thread_shelf(root)?)));
+        }
+        let root = match self.topic_root(post) {
+            Ok(root) => root.id,
+            Err(StoreError::NotInTopic(_) | StoreError::NoPost(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some((root, self.migration_thread_shelf(root)?)))
     }
 
     /// [`Store::post_shelf`] of the post or topic that is the subject of
@@ -78,6 +103,14 @@ impl Store {
     pub(super) fn filed_from(
         &self,
         activation: i64,
+    ) -> Result<Option<(i64, ShelfColumns)>, StoreError> {
+        self.filed_from_layout(activation, false)
+    }
+
+    fn filed_from_layout(
+        &self,
+        activation: i64,
+        migrating: bool,
     ) -> Result<Option<(i64, ShelfColumns)>, StoreError> {
         let subject: Option<(String, Option<String>)> = self
             .conn
@@ -89,6 +122,7 @@ impl Store {
             .optional()?;
         match subject {
             Some((kind, Some(id))) if kind == "post" || kind == "topic" => match id.parse() {
+                Ok(post) if migrating => self.migration_post_shelf(post),
                 Ok(post) => self.post_shelf(post),
                 Err(_) => Ok(None),
             },
@@ -168,7 +202,7 @@ impl Store {
     pub(in crate::store) fn fill_direct_shelves(&self) -> Result<(), StoreError> {
         for row in self.rows_where("work IS NULL AND direct IS NULL AND topic IS NOT NULL", [])? {
             let Some(topic) = row.topic else { continue };
-            let shelf = self.thread_shelf(topic)?;
+            let shelf = self.migration_thread_shelf(topic)?;
             if shelf.1.is_some() {
                 self.merge_onto(vec![row], &shelf)?;
             }
@@ -190,7 +224,7 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         for (file, name, post, by, at) in files {
-            if let Some((topic, shelf @ (_, Some(_)))) = self.post_shelf(post)? {
+            if let Some((topic, shelf @ (_, Some(_)))) = self.migration_post_shelf(post)? {
                 self.shelve_at(
                     place_of(&shelf),
                     ShelfKind::File,
@@ -207,7 +241,7 @@ impl Store {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         for (id, activation) in filed {
-            if let Some((topic, shelf @ (_, Some(_)))) = self.filed_from(activation)? {
+            if let Some((topic, shelf @ (_, Some(_)))) = self.filed_from_layout(activation, true)? {
                 let ticket = self.ticket(TicketId(id))?;
                 self.shelve_at(
                     place_of(&shelf),

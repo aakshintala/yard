@@ -509,6 +509,24 @@ fn a_resume_that_fails_after_it_launched_restarts_fresh_with_the_session_it_trie
     assert!(brief.contains(&text), "{brief}");
 }
 
+/// A runner that could not be reached is no failed resume: the restart still
+/// resumes the subject's session (roles.md section 7).
+#[test]
+fn a_runner_back_after_a_failed_start_still_resumes_the_session() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let (_, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
+    h.post("surveyor", "", PostKind::Post, Some(root));
+    h.jobs.unreachable(true);
+    assert!(h.tick().is_empty());
+    assert!(h.jobs.resumed().is_empty());
+    h.jobs.unreachable(false);
+    let [restart] = h.tick().try_into().unwrap();
+    assert!(h.row(restart).resumed, "{:?}", h.rows());
+    assert_eq!(h.jobs.resumed().len(), 1);
+}
+
 #[test]
 fn a_failed_resume_does_not_use_up_the_fresh_starts_retry() {
     let h = harness("");

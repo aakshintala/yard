@@ -564,6 +564,12 @@ impl Conductor<'_> {
             _ => String::new(),
         };
         let end = CheckEnd::of(&exit);
+        if state == JobState::Failed
+            && exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Command, ticket.id, job, &result.log)?
+        {
+            return Err(wait);
+        }
         if state != JobState::Failed && files.is_empty() {
             let event = Event::CommandPassed {
                 job,
@@ -667,7 +673,7 @@ impl Conductor<'_> {
 
     /// The local check on `commit` ended with no pass. Only a check whose
     /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
-    /// check (exit 75, a signal, no exit) is recorded as `check.lost` and
+    /// check (exit 75 without matching slot evidence, a signal, no exit) is recorded as `check.lost` and
     /// runs again with no repair, up to [`LOST_CHECKS`] times on the head;
     /// the next loss parks `environment`, as the host is at fault. A check
     /// killed at `check_timeout_secs` is a failed check and goes on as one
@@ -685,6 +691,11 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.clone(),
             _ => String::new(),
         };
+        if exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Check, ticket.id, job, &result.log)?
+        {
+            return Err(wait);
+        }
         // The tests that passed their rerun are flaky, whatever the ones
         // that failed again lead to. A pass that died after recording them
         // reads the same result again: a sighting this check job already

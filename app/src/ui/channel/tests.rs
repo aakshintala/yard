@@ -189,17 +189,11 @@ fn a_channel_draws_one_entry_per_thread_in_started_order() {
         rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
         "the first row is cut by the list's top edge"
     );
-    // A row cut by the list's edge draws differently on the Mac and on Linux (the ink under
-    // the cut), so both drawings are compared on the Mac alone. The structure holds on both.
-    if cfg!(target_os = "macos") {
-        compare(&mut rt, "channel-phone");
-    } else {
-        crate::access_tests::check(&mut rt, "channel-phone");
-        // Linux compares no drawing here, but the render still goes out as a PNG with the others.
-        if let Some(dir) = crate::shots::dir() {
-            crate::shots::write(&mut rt, &dir, "channel-phone");
-        }
-    }
+    crate::access_tests::check(&mut rt, "channel-phone");
+    let mut rt = opened(&fake, (PHONE.0, 1600.0), "channel-identities");
+    rt.update(|st, _| st.device.phone = true);
+    assert!(rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1], "no row is cut at the top");
+    compare(&mut rt, "channel-phone");
 
     // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
     // Mac and on Linux, and this drawing is compared on both.
@@ -396,16 +390,19 @@ fn the_box_has_no_role_control_and_no_chip() {
 }
 
 #[test]
-fn a_press_on_an_entry_opens_its_thread() {
+fn only_the_reply_bubble_opens_its_thread() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");
-    crate::ui_tests::tap(&mut rt, "entry-75");
+    crate::ui_tests::tap(&mut rt, "entry-80");
+    rt.frame(1.0 / 60.0);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
+    crate::ui_tests::tap(&mut rt, "replies-80");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
         Screen::Thread(t) => Some(t.id),
         _ => None,
     });
-    assert_eq!(thread, Some(75));
+    assert_eq!(thread, Some(80));
     assert_eq!(read(&mut rt, State::depth), 3);
 }
 
@@ -1091,8 +1088,8 @@ fn copy_is_reached_by_tab_and_pressed_by_space() {
     typed(&mut rt, "@sur");
     assert!(has(&rt, "copy-surveyor"));
     let mut reached = false;
-    // The header's Shelf glyph is one more stop before the list (t-1506).
-    for _ in 0..9 {
+    // Extra reply buttons are keyboard stops before the copy control.
+    for _ in 0..30 {
         press(&mut rt, Key::Tab);
         let on = crate::ui_tests::on_screen(&rt)
             .into_iter()

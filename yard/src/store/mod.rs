@@ -175,6 +175,9 @@ mod stale_parks;
 mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
+#[cfg(test)]
+pub(crate) use standing_migration::legacy_standing_topic;
+mod standing_migration;
 mod standing_reports;
 mod standup;
 mod stop_notice;
@@ -262,7 +265,7 @@ pub use files::{
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use fuel::{Fuel, reset_words};
-pub use github_calls::GithubCall;
+pub use github_calls::{GithubAllowance, GithubCall, GithubRouteCount};
 pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
     SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
@@ -309,8 +312,8 @@ pub use pictures::{
     check_picture, too_large as picture_too_large,
 };
 pub use posts::{
-    BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
-    NewPost, OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
+    BETWEEN_PAGE, BetweenPage, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost,
+    OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
     QuestionBody, QuestionDiff, QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS,
     TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES, Topic, Unstarted,
     check_question_title, check_title, first_line, fit_headline, fit_template, fit_text, headed,
@@ -386,7 +389,7 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
-    /// Whether the post being written keeps out of the standing topics
+    /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
     /// The asker, while the reply being written is the owner's typed answer
@@ -477,6 +480,30 @@ pub(crate) fn next_instance() -> u64 {
     INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(test)]
+pub(crate) mod open_counts {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    static COUNTS: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(crate) fn watch(path: &Path) {
+        COUNTS.lock().unwrap().insert(path.to_owned(), 0);
+    }
+
+    pub(crate) fn count(path: &Path) -> usize {
+        *COUNTS.lock().unwrap().get(path).unwrap()
+    }
+
+    pub(super) fn opened(path: &Path) {
+        if let Some(count) = COUNTS.lock().unwrap().get_mut(path) {
+            *count += 1;
+        }
+    }
+}
+
 impl Store {
     /// Open, or create, the database file in WAL mode. A fresh store gets
     /// its schema; one with a migration pending is refused and left as it
@@ -541,6 +568,8 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        open_counts::opened(&config.database);
         let share = store_lock::share(&config.database)?;
         // The roles go in before a migration runs: no setting `yard set`
         // stores adds or removes one, so the config alone names them.

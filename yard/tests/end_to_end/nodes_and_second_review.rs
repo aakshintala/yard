@@ -194,6 +194,58 @@ fn nodes_done(world: &World, ticket: TicketId) -> Vec<String> {
 /// repair it, as a failed check does, and the repaired head runs it again
 /// before the check.
 #[test]
+fn command_slot_timeouts_wait_without_lost_checks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    for count in 1..=3 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended("exit 75"));
+        let outcome = drive_on(&world, ticket, format_pipelines(false), &|kind| {
+            if kind == JobKind::Check {
+                let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+                world
+                    .store
+                    .record_slot_wait(ticket, &job.key, "full")
+                    .unwrap();
+            }
+        });
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Wait {
+                    step: Step::Command,
+                    on: Wait::BuildSlot(_),
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
+        assert!(
+            !world
+                .record(ticket)
+                .iter()
+                .any(|name| name == "check.lost" || name == "parked")
+        );
+    }
+    assert_eq!(
+        drive_on(&world, ticket, format_pipelines(false), &|_| {}),
+        Outcome::Done
+    );
+}
+
+#[test]
 fn a_formatter_s_check_before_the_check_runs_and_loops_to_a_repair_on_fail() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

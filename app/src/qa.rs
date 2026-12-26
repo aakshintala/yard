@@ -629,7 +629,7 @@ mod tests {
         ok(&mut d, &format!("tap {channel}"));
         let entry = format!("entry-{id}");
         wait(&mut d, "the thread in its channel", |r| keyed(r, &entry));
-        ok(&mut d, &format!("tap {entry}"));
+        ok(&mut d, &format!("swipe {entry} 100"));
         wait(&mut d, "the thread's post", |r| {
             labelled(r, "Does the walk pass?") && !keyed(r, &entry)
         });
@@ -774,7 +774,7 @@ mod tests {
         ok(&mut d, &format!("tap {channel}"));
         let entry = format!("entry-{id}");
         wait(&mut d, "the thread's entry", |r| keyed(r, &entry));
-        ok(&mut d, &format!("tap {entry}"));
+        ok(&mut d, &format!("swipe {entry} 100"));
         wait(&mut d, "the thread", |r| keyed(r, "reply-box"));
         let draft = |d: &mut Driver| {
             crate::ui_tests::read(&mut d.rt, |st| match st.top() {
@@ -822,7 +822,7 @@ mod tests {
         ok(&mut d, &format!("tap {channel}"));
         let entry = format!("entry-{id}");
         wait(&mut d, "the thread's entry", |r| keyed(r, &entry));
-        ok(&mut d, &format!("tap {entry}"));
+        ok(&mut d, &format!("swipe {entry} 100"));
         wait(&mut d, "the thread", |r| keyed(r, "reply-box"));
         ok(&mut d, "type reply one");
         // A tap on the list closes the box, which then shows the draft in place of the field.
@@ -853,7 +853,7 @@ mod tests {
         ok(&mut d, &format!("tap {channel}"));
         let entry = format!("entry-{id}");
         wait(&mut d, "the thread's entry", |r| keyed(r, &entry));
-        ok(&mut d, &format!("tap {entry}"));
+        ok(&mut d, &format!("swipe {entry} 100"));
         wait(&mut d, "the thread", |r| keyed(r, "thread-more"));
         let typed = ok(&mut d, "type reply-box hi");
         assert!(typed["at"].is_array());

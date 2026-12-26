@@ -1,8 +1,8 @@
 //! One entry of a channel's list: the thread's starter, its root, the line of replies, and the
 //! foot the dwell watches (t-833), with the day line and the times they use.
 
-use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{Cursor, El, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, TextRole};
 
 use super::unread::read_one;
 use super::{find, home, mark};
@@ -53,53 +53,63 @@ pub(super) fn marked_sign(id: u64, k: &Kit) -> El {
     row().child(sign(id, k).label("Unread"))
 }
 
-/// The line under an entry: the reply count, the marks of the first three subscribers in order
-/// of the name the app shows, "+<n>" for the rest, and the time of the last reply; bold with a
-/// dot when it holds new replies. With no reply there is no line but the sign of the owner's
-/// unread mark.
-fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
-    if r.replies == 0 {
-        return (r.marked && r.new_replies()).then(|| marked_sign(r.id, k));
+/// The reply bubble opens the thread; an actionable or marked root has one even without replies.
+fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
+    if r.replies == 0 && !r.needs_you() && !r.marked {
+        return None;
     }
-    let new = r.new_replies();
+    let new = if r.replies == 0 { r.marked } else { r.new_replies() };
     let words = match r.replies {
+        0 => "Open thread".to_owned(),
         1 => "1 reply".to_owned(),
         n => format!("{n} replies"),
     };
-    let mut line = row().key(format!("replies-{}", r.id)).gap(6.0).center_y();
-    if new {
-        line = line.child(sign(r.id, k).a11y_hidden());
-    }
-    line = line.child(
-        text(words)
-            .font(if new { k.ty.small_medium } else { k.ty.small })
-            .color(if new { k.c.text_base } else { k.c.text_muted }),
-    );
+    let label = if r.replies == 0 {
+        format!("{words}{}", if new { ", Unread" } else { "" })
+    } else {
+        format!("{words}, Last reply {}{}", hm(r.last_at), if new { ", Unread" } else { "" })
+    };
+    let id = r.id;
+    let title = r.title.clone();
+    let mut line = row().key(format!("reply-bubble-{id}"))
+        .min_w(0.0).shrink().gap(6.0).center_y().flex_wrap().px(10.0).py(4.0)
+        .border(1.0, k.c.border_muted).radius(100.0)
+        .hover(k.c.hover);
     let mut marked: Vec<&String> = r.subscribers.iter().collect();
     marked.sort_by_cached_key(|who| home::name(who).to_lowercase());
-    for who in marked.iter().take(3) {
-        line = line.child(mark_of(nav, who, 16.0, k));
+    if r.replies > 0 {
+        for who in marked.iter().take(3) {
+            line = line.child(mark_of(nav, who, 16.0, k).a11y_hidden());
+        }
+        if marked.len() > 3 {
+            line = line.child(text(format!("+{}", marked.len() - 3)).font(k.ty.small).color(k.c.text_faint).wrap().min_w(0.0).shrink());
+        }
     }
-    if marked.len() > 3 {
-        line = line.child(
-            text(format!("+{}", marked.len() - 3))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        );
+    line = line.child(text(words)
+        .font(if new { k.ty.small_medium } else { k.ty.small })
+        .color(k.role_color(TextRole::Link)).wrap().min_w(0.0).shrink());
+    if r.replies > 0 {
+        line = line.child(text(format!("Last reply {}", hm(r.last_at)))
+            .font(if new { k.ty.small_medium } else { k.ty.small }).color(k.c.text_faint).wrap().min_w(0.0).shrink());
     }
-    Some(
-        line.child(
-            text(format!("Last reply {}", hm(r.last_at)))
-                .font(if new { k.ty.small_medium } else { k.ty.small })
-                .color(k.c.text_faint),
-        ),
-    )
+    if new { line = line.child(sign(r.id, k).a11y_hidden()); }
+    let press = row().key(format!("replies-{id}"))
+        .min_w(0.0).shrink().items_start().cursor(Cursor::Pointer)
+        .role("button").label(label).focusable(true)
+        .on_press(move |st: &mut State| {
+            if let Some(origin) = st.kept() {
+                read_one(st, id);
+                crate::ui::thread::open(st, origin, id, title.clone());
+            }
+        }).child(line);
+    let press = if phone { press.min_h(44.0) } else { press };
+    Some(row().w_full().min_w(0.0).child(press))
 }
 
 /// One thread: who wrote the text it shows (who started it, but on a stand-up), with the
 /// "needs you" tag, the time, the root's text with "Show
 /// more" when it was cut, the root's files as a post draws them, and the line of replies. A
-/// press opens the thread. `whole` is the root's entry in the channel's opened roots. With
+/// press on the reply bubble opens the thread. `whole` is the root's entry in the channel's opened roots. With
 /// `thumbs`, as in a channel's list, the root's pictures are small squares.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn entry(
@@ -264,25 +274,17 @@ pub(super) fn entry_with(
     if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
         body = body.child(chips);
     }
-    if let Some(line) = replies(r, nav, k) {
+    if let Some(line) = replies(r, nav, k, phone) {
         body = body.child(line);
     }
-    let title = r.title.clone();
+    let has_bubble = r.replies > 0 || r.needs_you() || r.marked;
     let entry = row()
         .key(format!("entry-{id}"))
         .w_full()
         .px(16.0)
-        .py(8.0)
+        .pt(8.0)
+        .pb(if phone && has_bubble { 0.0 } else { 8.0 })
         .gap(10.0)
-        .role("button")
-        .label(r.title.clone())
-        .on_press(move |st: &mut State| {
-            if let Some(origin) = st.kept() {
-                // Opening the thread reads it: the thread tells `yardd` (thread.rs).
-                read_one(st, id);
-                crate::ui::thread::open(st, origin, id, title.clone())
-            }
-        })
         .on_layout(move |st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
                 c.rects.insert(id, rect);
@@ -295,6 +297,11 @@ pub(super) fn entry_with(
             28.0,
         ))
         .child(body);
+    let entry = if !phone && !has_bubble {
+        entry.role("group").label(format!("Post by {}", home::name(&from))).focusable(true)
+    } else {
+        entry
+    };
     crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
 }
 
@@ -321,7 +328,7 @@ mod tests {
     use super::super::tests::{EVAL, channel, opened};
     use crate::fixtures::Fake;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, element, texts, until};
+    use crate::ui_tests::{MAC, PHONE, element, texts, until};
 
     /// The eval channel holding thread 500, its root cut to "The start", whose thread's root
     /// reads "The start and the rest".
@@ -346,6 +353,139 @@ mod tests {
         thread["posts"][0]["text"] = whole.into();
         fake.serve("/api/topics/500", thread.to_string());
         opened(&fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn reply_bubble_has_a_phone_target_and_an_accessible_name() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["replies"] = 2.into();
+        row["unread"] = true.into();
+        let expected = format!("2 replies, Last reply {}, Unread", super::hm(row["last_at"].as_i64().unwrap()));
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        let target = element(&rt, "replies-500").unwrap();
+        let bubble = element(&rt, "reply-bubble-500").unwrap();
+        assert_eq!(target.role, "button");
+        assert_eq!(target.accessible_name.as_deref(), Some(expected.as_str()));
+        assert!(target.rect[3] >= 44.0, "{:?}", target.rect);
+        assert!(bubble.rect[3] < target.rect[3], "{:?} {:?}", bubble.rect, target.rect);
+    }
+
+    #[test]
+    fn reply_bubble_wraps_inside_a_narrow_phone_at_maximum_text_size() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["replies"] = 2.into();
+        row["root_more"] = false.into();
+        row["root_text"] = "Short".into();
+        row["root_files"] = json!([]);
+        row["owes"] = json!([]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut rt = opened(&fake, (320.0, 844.0), "channel-eval");
+        rt.update(|st, _| st.device.phone = true);
+        rt.set_system_text_scale(3.0);
+        for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        let bubble = element(&rt, "reply-bubble-500").unwrap().rect;
+        let entry = element(&rt, "entry-500").unwrap().rect;
+        assert!(bubble[0] + bubble[2] <= entry[0] + entry[2] - 15.0, "{bubble:?} {entry:?}");
+        let last = crate::ui_tests::on_screen(&rt).into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Last reply "))).unwrap();
+        assert!(last.rect[0] >= bubble[0] && last.rect[0] + last.rect[2] <= bubble[0] + bubble[2] - 1.0, "{:?} {bubble:?}", last.rect);
+        assert!(last.rect[3] > 36.0, "the time wraps: {:?}", last.rect);
+    }
+
+    #[test]
+    fn keyboard_reaches_the_reply_bubble_and_opens_it() {
+        use rune::Key;
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.set_full_keyboard_access(true);
+        let mut reached = false;
+        for _ in 0..80 {
+            crate::ui_tests::press(&mut rt, Key::Tab);
+            if element(&rt, "replies-80").is_some_and(|e| e.focused) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach the bubble");
+        crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 80));
+    }
+
+    #[test]
+    fn keyboard_reaches_actions_on_an_entry_with_no_replies() {
+        use rune::Key;
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["replies"] = 0.into();
+        row["owes"] = json!([]);
+        row["marked"] = false.into();
+        row["unread"] = false.into();
+        row["root_more"] = false.into();
+        row["root_text"] = "A short post".into();
+        row["from"] = "owner".into();
+        row["root_files"] = json!([]);
+        row["reactions"] = json!([]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut rt = opened(&fake, MAC, "channel-eval");
+        rt.set_full_keyboard_access(true);
+        assert!(!crate::ui_tests::has(&rt, "replies-500"));
+        assert!(!crate::ui_tests::has(&rt, "more-500"));
+        let mut reached = false;
+        for _ in 0..80 {
+            crate::ui_tests::press(&mut rt, Key::Tab);
+            if element(&rt, "entry-500").is_some_and(|e| e.focused) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach the plain entry");
+        assert_eq!(element(&rt, "entry-500").unwrap().role, "group");
+        crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
+        assert!(crate::ui_tests::has(&rt, "channel-eval"), "entry space does not open the thread");
+        let mut reached_reply = false;
+        for _ in 0..80 {
+            crate::ui_tests::press(&mut rt, Key::Tab);
+            if element(&rt, "acts-entry-500-reply").is_some_and(|e| e.focused) {
+                reached_reply = true;
+                break;
+            }
+        }
+        assert!(reached_reply, "Tab did not reach the entry's Reply action");
+    }
+
+    #[test]
+    fn no_reply_bubble_is_reserved_for_needs_you_or_a_mark() {
+        for (owes, marked, expected) in [(false, false, false), (true, false, true), (false, true, true)] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0].clone();
+            row["id"] = 500.into();
+            row["replies"] = 0.into();
+            row["owes"] = if owes { json!(["owner"]) } else { json!([]) };
+            row["marked"] = marked.into();
+            row["unread"] = (marked || owes).into();
+            let body = json!({ "topics": [row] }).to_string();
+            fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+            let rt = opened(&fake, PHONE, "channel-eval");
+            assert_eq!(crate::ui_tests::has(&rt, "replies-500"), expected);
+            assert_eq!(crate::ui_tests::has(&rt, "new-500"), marked);
+            if expected {
+                let label = element(&rt, "replies-500").unwrap().label.unwrap_or_default();
+                assert_eq!(label.contains("Unread"), marked, "{label}");
+            }
+        }
     }
 
     #[test]
@@ -387,6 +527,13 @@ mod tests {
         assert!(design.is_some() && design < flywheel && flywheel < review, "{:?}", texts(&rt));
         assert_eq!((x("owner"), x("zed")), (None, None));
         assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
+        let word_x = |words: &str| crate::ui_tests::on_screen(&rt).into_iter()
+            .find(|e| e.text.as_deref() == Some(words)).map(|e| e.rect[0]);
+        assert!(review < word_x("+2") && word_x("+2") < word_x("1 reply"));
+        let last = crate::ui_tests::on_screen(&rt).into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|s| s.starts_with("Last reply ")))
+            .map(|e| e.rect[0]);
+        assert!(word_x("1 reply") < last, "reply count precedes the time");
     }
 
     #[test]

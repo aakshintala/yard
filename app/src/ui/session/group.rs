@@ -30,13 +30,13 @@ pub(super) struct Group<'a> {
     next: Option<&'a Event>,
 }
 
-/// `events` as the page lists them. Usage events, which the totals hold, are left out and end no
-/// group.
+/// `events` as the page lists them. Usage events, which the totals hold, and the harness
+/// reviewer's decisions and calls are left out and end no group.
 pub(super) fn items(events: &[Event]) -> Vec<Item<'_>> {
     let mut out: Vec<Item> = Vec::new();
     for e in events {
         let tool = match e.kind.as_str() {
-            "usage" | "call1_usage" => continue,
+            "usage" | "call1_usage" | "permission" | "reviewer_usage" => continue,
             kind => kind == "tool",
         };
         match out.last_mut() {

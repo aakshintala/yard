@@ -709,6 +709,8 @@ fn yard_url_wins_over_the_config_and_the_client_url_over_the_socket() {
         Some("https://config.example.ts.net")
     );
     assert_eq!(api_url(Some(&without), Some(String::new())), None);
+    // A job in a role's own account, whose token the network refuses.
+    assert_eq!(api_url(Some(&with), Some(SOCKET_URL.to_string())), None);
     assert_eq!(api_url(None, None), None);
 }
 

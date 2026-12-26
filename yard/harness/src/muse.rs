@@ -152,6 +152,7 @@ impl Parser {
                     input: input_of(&result),
                     result,
                     failed: facts["outcome"].as_str() != Some("success"),
+                    action: None,
                 });
             }
             "run.usage" => {
