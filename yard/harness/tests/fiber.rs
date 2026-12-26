@@ -744,6 +744,65 @@ fn usage_is_given_while_the_turn_is_still_running() {
     );
 }
 
+/// The reviewer's calls are logged beside the run's usage and change none
+/// of it: the `usage` events count each of its calls once, whether the run
+/// ends with the hub's total or the hub is lost before it.
+#[test]
+fn the_reviewers_tokens_are_counted_once_in_the_usage_events() {
+    let reviewer = |cost: &str| {
+        format!(
+            r#"{{"kind":"usage_recorded","session_id":"{SESSION}","payload":{{"generation_id":"resp_review","model":"p/judge","cost":{cost},"tokens":{{"input":100,"output":7,"cache_read":11,"cache_write":{{}}}},"reviewer":{{"purpose":"stage_1","action_id":"a_a00fc0d4adc79343"}}}}}}"#
+        )
+    };
+    let all = stream("fiber-clean-end");
+    let calls = [reviewer("null"), reviewer("0.5")];
+
+    // The exit's total covers the reviewer's call, as Fiber's does.
+    let mut ended = all.clone();
+    ended.splice(3..3, calls.clone());
+    for line in &mut ended {
+        *line = line.replace(
+            r#""cache_read":5489,"cache_write":{},"input":5712,"output":106"#,
+            r#""cache_read":5500,"cache_write":{},"input":5812,"output":113"#,
+        );
+    }
+    // Lost after both calls, so only what was recorded is there.
+    let cut = vec![all[0].clone(), calls[0].clone(), calls[1].clone()];
+
+    for (turn, total) in [
+        (
+            Turn::Play(ended),
+            Usage {
+                input: 5812,
+                output: 113,
+                cache_read: 5500,
+                cache_write: 0,
+            },
+        ),
+        (
+            Turn::Cut(cut),
+            Usage {
+                input: 100,
+                output: 7,
+                cache_read: 11,
+                cache_write: 0,
+            },
+        ),
+    ] {
+        let h = hub(vec![turn]);
+        let mut given = Usage::default();
+        let mut reviewed = 0;
+        let done = harness::run(&spec(&h), &Handle::default(), &mut |event| match event {
+            Event::Usage(more) => given.add(more),
+            Event::ReviewerUsage { .. } => reviewed += 1,
+            _ => {}
+        });
+        assert_eq!(given, total, "{:?}", done.last);
+        assert_eq!(done.usage, total);
+        assert_eq!(reviewed, 2);
+    }
+}
+
 /// harness.md section 2, H5: the daemon's steer request against the real
 /// hub, through this crate's driver. A message sent while a tool call runs
 /// is answered `sent` once the hub applies the steer, and the model acts on
