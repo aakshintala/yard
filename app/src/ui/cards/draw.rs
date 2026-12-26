@@ -514,7 +514,7 @@ fn note_field(t: &Thread, p: &Post, live: bool, k: &Kit) -> Option<El> {
         .placeholder("Note")
         .auto_grow(1, 5)
         .width(None)
-        .read_only(!live)
+        .read_only(!live || out_for(t, post))
         .return_inserts_newline(true)
         .on_edit(note_edits(id, post))
         .on_change(move |st: &mut State, _: &mut Tx| crate::ui::thread::keep_notes(st, id));

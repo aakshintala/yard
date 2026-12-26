@@ -73,6 +73,8 @@ Measured from the transcripts of four long role sessions, one week or less each.
 
 Nothing else outlives an activation but the role's journal and the harness's own log of each session (section 10). A role keeps no state file.
 
+An activating role's optional `[roles.<name>] tools` is a nonempty list of nonblank Claude Code tool names. It is passed on fresh and resumed activations as `--tools`, joined by commas; unset leaves Claude Code's default tools. Roles can use helper jobs through `yard job run` (section 7). After this setting is deployed, the owner may set `tools = ["Bash"]` for each role (t-2097, D-2097-1).
+
 ### Standing rules live in the charter
 
 A rule the role must follow every time, such as a guard it must not trip or a kind of decision it may not make, goes in the charter's section `## Standing rules`. The charter is part 2 of every brief, so every activation reads it at its start. Nothing is read once and then paraphrased.
@@ -1436,9 +1438,12 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 | Session logs | What a session was told, what it wrote, and each command with the first lines of its result | The session log of harness.md section 3: `yard session list`, `show` and `search`, read by the readers that section sets. A journal line's `session_id` leads to the session, whose activations `yard query` lists |
 
 - `yard search <words> [--kind post|decision|journal|lesson|commitment] [--role <r>] [--ticket <id>] [--since <n>h|d]`: full-text search (SQLite FTS5) over the text of those records, newest first, 50 rows unless `--limit`.
+- `yard ticket show <ticket> --short` prints the ticket line and revision, blockers, holds and current wait, the last stop, last ticket edit and up to three recent event names and times, without its body. It points to the full ticket. The JSON value remains the full ticket, with or without `--short`.
 - `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way. A role's `decisions` is also a view, of the same name, which holds none of the words of a record for another recorder only (identities.md section 4a); `main.decisions` is refused. A query that fails on an unknown column prints, after the error, the columns of each listed table its text names, in the form `--schema` prints; one that names no listed table, that fails on an unknown table, or that reads a table that is not listed (`sqlite_master`) prints one line with the names of the tables. The names are the ones `--schema` shows that caller, so a wrong guess costs one retry and no identity table is ever named there; the refusal of an identity table, and every other refusal and error, adds none (t-1798).
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
+
+Query text output cuts each escaped cell to 200 bytes on a character boundary and its header and rows to 4,000 bytes; a last line counts bytes cut from displayed cells or the header and returned rows left out, and names `--full`. `--full` prints complete cells and every returned row, but does not change the 500-row or five-second store limits; when more rows matched, the output still says to narrow the SELECT. JSON is unchanged by either flag or text limit. `--schema` is unchanged.
 
 ### What the harness must do
 

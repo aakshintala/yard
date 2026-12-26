@@ -279,8 +279,14 @@ pub(super) fn run(
         Command::Journal { command } => journal::journal_command(command, &store)?,
         Command::Entry { command } if command.reads() => entry::read(command, &store)?,
         Command::Ticket {
-            command: TicketCommand::Show(TicketShowArgs { ticket }),
-        } => tickets::show(&store, *ticket)?,
+            command: TicketCommand::Show(TicketShowArgs { ticket, short }),
+        } => {
+            let mut output = tickets::show(&store, *ticket)?;
+            if *short {
+                output.text = tickets::short_show(&store, *ticket)?;
+            }
+            output
+        }
         Command::Ticket {
             command: TicketCommand::List(TicketListArgs { label, milestone }),
         } => tickets::tickets(store.list_tickets_where(label, milestone.as_deref())?)?,

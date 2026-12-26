@@ -215,7 +215,13 @@ pub(super) fn ticket_command(
                 ..Output::new(ticket, text)?
             })
         }
-        TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
+        TicketCommand::Show(TicketShowArgs { ticket, short }) => {
+            let mut output = show(store, *ticket)?;
+            if *short {
+                output.text = short_show(store, *ticket)?;
+            }
+            Ok(output)
+        }
         TicketCommand::Template(TicketTemplateArgs { repo }) => {
             if let Some(repo) = repo
                 .as_ref()
@@ -876,6 +882,109 @@ pub(super) fn hold_line(store: &Store, hold: &Hold) -> String {
         Hold::Sighting => "until the next sighting on its issue".to_string(),
         Hold::Issue { issue } => format!("until issue #{issue} closes"),
     }
+}
+
+/// A compact human view; the JSON value remains the complete ticket.
+pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError> {
+    let ticket = store.ticket(id)?;
+    let mut lines = vec![
+        ticket_line(&ticket),
+        format!("revision: {}", ticket.revision),
+    ];
+    let blockers = store.open_blockers(id)?;
+    if !blockers.is_empty() {
+        lines.push(format!("blocked by: {}", ids(&blockers)));
+    }
+    for hold in store.holds(id)? {
+        lines.push(format!("held {}", hold_line(store, &hold)));
+    }
+    if let Some(hold) = store.merge_hold(id)? {
+        lines.push(format!("merge held by {}: {}", hold.by, escape(&hold.why)));
+    }
+    if let Some(wait) = store.shown_wait(id)? {
+        let mut line = wait.line();
+        if let Some(cause) = &wait.cause {
+            line += &format!(", cause {cause}");
+        }
+        if let Some(detail) = &wait.detail {
+            line += &format!(": {}", escape(detail));
+        }
+        lines.push(line);
+    }
+    if let Some(park) = store.open_park(id)? {
+        lines.push(format!("park taken by: {} (P-{})", park.addressee, park.id));
+    }
+    if let Some(trigger) = store.pending_until(id)? {
+        lines.push(format!(
+            "unparks when {}",
+            crate::store::shown_trigger(&trigger)
+        ));
+    }
+    let events = store.events(id)?;
+    if let Some(stop) = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "parked" || event.name == "spend.stopped")
+    {
+        let reason = stop
+            .payload
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or(if stop.name == "spend.stopped" {
+                "spend.stopped"
+            } else {
+                "unknown"
+            });
+        lines.push(format!(
+            "last stop: {reason} ({})",
+            crate::store::shown_at(stop.at)
+        ));
+        if let Some(seen) = stop.payload.get("seen").and_then(Value::as_str) {
+            let line = escape(seen);
+            let end = line
+                .char_indices()
+                .nth(200)
+                .map_or(line.len(), |(at, _)| at);
+            lines.push(format!(
+                "  {}{}",
+                &line[..end],
+                if end < line.len() { "…" } else { "" }
+            ));
+        }
+    }
+    if let Some(edit) = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "ticket.edited" || event.name == "ticket.body_changed")
+    {
+        let by = edit
+            .payload
+            .get("by")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let revision = edit
+            .payload
+            .get("revision")
+            .and_then(Value::as_i64)
+            .map_or(String::new(), |n| format!(", revision {n}"));
+        lines.push(format!(
+            "last ticket edit: by {by}{revision} ({})",
+            crate::store::shown_at(edit.at)
+        ));
+    }
+    let recent: Vec<_> = events.iter().rev().take(3).collect();
+    if !recent.is_empty() {
+        lines.push(format!(
+            "recent changes: {}",
+            recent
+                .iter()
+                .map(|event| format!("{} ({})", event.name, crate::store::shown_at(event.at)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    lines.push(format!("full ticket: yard ticket show {id}"));
+    Ok(lines.join("\n"))
 }
 
 pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
