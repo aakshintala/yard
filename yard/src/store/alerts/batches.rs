@@ -36,21 +36,14 @@ impl Store {
     pub fn sweep_alerts(&self) -> Result<(), StoreError> {
         let boundary = self.now().0.div_euclid(600_000) * 600_000;
         self.joined(|| {
-            // Delivery does not resolve an alert: closed tickets must also
-            // clear alerts whose recipients already replied.
-            let closed = self.conn.prepare(
-                "SELECT d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
-                 JOIN tickets t ON t.id = p.ticket WHERE t.state = 'closed'"
-            )?.query_map([], |row| row.get::<_, i64>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for post in closed {
-                self.batch_alert_current(post)?;
-            }
+            self.clear_closed_alerts()?;
             let mut stmt = self.conn.prepare(
                 "SELECT d.role, d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
                  WHERE d.batched = 1 AND d.answered_by IS NULL AND p.at <= ?1
                  AND NOT EXISTS (SELECT 1 FROM alert_batch_members m JOIN alert_batches b ON b.id = m.batch
-                   WHERE m.post = d.post AND (b.ended_at IS NULL OR b.ended_at > ?1)) ORDER BY d.role, d.post")?;
+                   WHERE m.post = d.post AND (b.ended_at IS NULL OR b.ended_at > ?1))
+                 AND NOT EXISTS (SELECT 1 FROM role_batch_members m JOIN role_batches b ON b.id = m.batch
+                   WHERE m.kind = 'alert' AND m.item = d.post AND b.ended_at IS NULL) ORDER BY d.role, d.post")?;
             let pending = stmt.query_map([boundary], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
@@ -77,7 +70,24 @@ impl Store {
         })
     }
 
-    fn batch_alert_current(&self, post: i64) -> Result<bool, StoreError> {
+    /// Delivery does not resolve an alert: closed tickets must also clear
+    /// alerts whose recipients already replied.
+    pub(in crate::store) fn clear_closed_alerts(&self) -> Result<(), StoreError> {
+        let closed = self
+            .conn
+            .prepare(
+                "SELECT d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
+                 JOIN tickets t ON t.id = p.ticket WHERE t.state = 'closed'",
+            )?
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for post in closed {
+            self.batch_alert_current(post)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::store) fn batch_alert_current(&self, post: i64) -> Result<bool, StoreError> {
         let p = self.post(post)?;
         // The alert's own post and each routing copy lead to its key.
         let root = p.topic.unwrap_or(post);

@@ -141,22 +141,8 @@ impl Store {
     }
 
     fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
-        let refused = |why: String| Err(StoreError::Activation(why));
-        let why = why.trim();
-        if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
-            return refused(format!(
-                "--why is one line of 1 to {DECLARED_WHY_MAX} bytes"
-            ));
-        }
         let tx = self.transaction()?;
-        if self.activation(id)?.state != ActivationState::Running {
-            return refused(format!("A-{id} is not running"));
-        }
-        if !self.hand_over(id)?.wake_model {
-            return refused(format!(
-                "A-{id} is on your role's normal model: decide it here"
-            ));
-        }
+        let why = self.check_hand_up(id, why)?;
         self.conn.execute(
             "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
             params![id, why],
@@ -170,6 +156,27 @@ impl Store {
         self.record_run_move(id, sign)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The reason of a hand-up by run `id`, refused from one that may make
+    /// none.
+    pub(in crate::store) fn check_hand_up(&self, id: i64, why: &str) -> Result<String, StoreError> {
+        let refused = |why: String| Err(StoreError::Activation(why));
+        let why = why.trim();
+        if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
+            return refused(format!(
+                "--why is one line of 1 to {DECLARED_WHY_MAX} bytes"
+            ));
+        }
+        if self.activation(id)?.state != ActivationState::Running {
+            return refused(format!("A-{id} is not running"));
+        }
+        if !self.hand_over(id)?.wake_model {
+            return refused(format!(
+                "A-{id} is on your role's normal model: decide it here"
+            ));
+        }
+        Ok(why.to_string())
     }
 
     /// `yard activation end` (section 3; D-1156-1): running activation `id`
@@ -314,6 +321,21 @@ impl Store {
                 _ => None,
             },
             SubjectKind::Due => {
+                if subject.wake == Some(Wake::Sweep) {
+                    let open: Vec<String> = self
+                        .current_sweep_items(id)?
+                        .iter()
+                        .filter(|item| item.needs_answer())
+                        .map(crate::store::SweepItem::name)
+                        .collect();
+                    return Ok((!open.is_empty()).then(|| {
+                        format!(
+                            "still open: {}: reply to each alert, and mark each reminder done \
+                             or drop it with yard commitment",
+                            open.join(", ")
+                        )
+                    }));
+                }
                 // A plain due subject is the commitment itself; a repeating
                 // trigger's fire is its due post, which opens with the
                 // commitment's name.
@@ -739,13 +761,19 @@ impl Store {
         subject: Subject,
     ) -> Result<bool, StoreError> {
         if subject.kind == SubjectKind::Due
-            && subject.wake.is_none()
+            && matches!(subject.wake, None | Some(Wake::Fire))
             && let Some(id) = subject.id
         {
-            return Ok(matches!(
-                self.commitment(id)?.state,
-                CommitmentState::Done | CommitmentState::Dropped
-            ));
+            let commitment = match subject.wake {
+                Some(Wake::Fire) => self.fire_commitment(id)?,
+                _ => Some(self.commitment(id)?),
+            };
+            if let Some(commitment) = commitment {
+                return Ok(matches!(
+                    commitment.state,
+                    CommitmentState::Done | CommitmentState::Dropped
+                ));
+            }
         }
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
@@ -763,12 +791,26 @@ impl Store {
                     && post.kind == PostKind::Alert
                     && post.sender == YARDD
                     && post.addressee == row.role;
-                self.refuse_settled(root).is_err()
+                // An ordinary run on a stand-up answers the owner's new
+                // request; the stand-up's earlier close does not answer it.
+                let ordinary_standup =
+                    row.standup.is_none() && self.standup_of_topic(root)?.is_some();
+                let cutoff = if subject.kind == SubjectKind::Topic {
+                    self.conn.query_row(
+                        "SELECT COALESCE(MAX(id), ?1) FROM posts
+                         WHERE (id = ?1 OR topic = ?1) AND sender != ?2 AND at <= ?3",
+                        params![root, row.role, row.queued_at.0],
+                        |row| row.get::<_, i64>(0),
+                    )?
+                } else {
+                    id
+                };
+                (!ordinary_standup && self.refuse_settled(root).is_err())
                     || (!yardd_alert
                         && self.conn.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?3
                                         AND (reply_to = ?2 OR topic = ?2))",
-                            params![row.role, id],
+                            params![row.role, id, cutoff],
                             |row| row.get(0),
                         )?)
             }
@@ -846,7 +888,7 @@ impl Store {
                 false => EndReason::Failed,
             });
         }
-        let reminders = subject.wake == Some(Wake::Reminders);
+        let reminders = matches!(subject.wake, Some(Wake::Reminders | Wake::Sweep));
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some() && !reminders;
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
@@ -931,6 +973,10 @@ impl Store {
                 }
                 !parked
             }
+            SubjectKind::Due if subject.wake == Some(Wake::Sweep) => !self
+                .current_sweep_items(id)?
+                .iter()
+                .any(crate::store::SweepItem::needs_answer),
             SubjectKind::Due if reminders => {
                 self.current_reminders(id)?.iter().all(|one| one.repeat)
             }
@@ -1027,7 +1073,9 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Open | CommitmentState::Fired
             ),
-            SubjectKind::Due if subject.wake == Some(Wake::Reminders) => false,
+            SubjectKind::Due if matches!(subject.wake, Some(Wake::Reminders | Wake::Sweep)) => {
+                false
+            }
             SubjectKind::Due => true,
             SubjectKind::Alerts
             | SubjectKind::Improve
@@ -1075,7 +1123,7 @@ impl Store {
                  SELECT at, id AS post FROM posts p
                  WHERE activation = ?1 AND sender = ?2
                    AND (ticket IS NULL OR ticket IS ?3)
-                   AND (addressee NOT IN (?2, 'all')
+                   AND (addressee NOT IN (?2, 'all', '')
                         OR (addressee = 'all' AND ?3 IS NOT NULL AND ticket = ?3
                             AND EXISTS (SELECT 1 FROM post_recipients r
                                         WHERE r.post = p.id

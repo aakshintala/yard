@@ -164,6 +164,8 @@ pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
+mod role_sweeps;
+pub use role_sweeps::{SweepCost, SweepItem};
 mod sessions;
 mod settings;
 pub use headline_writes::{Write, WriteKind};
@@ -676,6 +678,10 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         days::add_zone_date(&conn, clock.clone())?;
+        #[cfg(test)]
+        let mut conn = conn;
+        #[cfg(test)]
+        work::install(&mut conn);
         let store = Store {
             conn,
             instance: next_instance(),
@@ -840,6 +846,9 @@ fn parsed<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<
 }
 
 #[cfg(test)]
+mod work;
+
+#[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -848,6 +857,8 @@ pub(crate) mod testing {
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
+
+    pub(crate) use super::work::count_operation;
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]

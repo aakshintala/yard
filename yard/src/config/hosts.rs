@@ -321,8 +321,7 @@ pub struct Harness {
     /// How long, in minutes, the provider keeps a session's prompt cache
     /// warm after its last turn: inside it a session is resumed, whatever
     /// its size (`docs/design/pipeline.md`, section 4, "The session-age
-    /// rule"). Unset, the harness's known TTL: `claude` 60, `codex` 30, any
-    /// other 5 until measured.
+    /// rule"). Unset, the driver's default cache lifetime.
     #[serde(default)]
     pub cache_ttl_minutes: Option<u64>,
 }
@@ -343,12 +342,11 @@ impl Harness {
     /// The cache TTL of the harness named `name`: its `cache_ttl_minutes`,
     /// else the TTL known for that harness.
     pub fn cache_ttl(&self, name: &str) -> std::time::Duration {
-        let minutes = self.cache_ttl_minutes.unwrap_or(match name {
-            "claude" => 60,
-            "codex" => 30,
-            _ => crate::session_age::UNMEASURED_TTL_MINUTES,
-        });
-        std::time::Duration::from_secs(minutes.saturating_mul(60))
+        let secs = self
+            .cache_ttl_minutes
+            .map(|minutes| minutes.saturating_mul(60))
+            .unwrap_or_else(|| harness::Driver::default_cache_ttl_secs(name));
+        std::time::Duration::from_secs(secs)
     }
 
     /// Whether it serves `model`: one of its `models` is the name or a
