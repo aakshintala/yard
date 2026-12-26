@@ -65,7 +65,7 @@ fn settings_are_the_complete_allow_and_deny_lists() {
     let actual: serde_json::Value = serde_json::from_str(&args[settings + 1]).unwrap();
     assert_eq!(
         actual,
-        json!({"permissions":{"allow":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"],"deny":["command(git push)"]}})
+        json!({"agentMode":"","enableTerminalSandbox":false,"permissions":{"allow":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"],"deny":["command(git push)"]}})
     );
     assert!(actual["permissions"].get("ask").is_none());
     assert_eq!(
