@@ -84,7 +84,7 @@ system-panel "" 300 192 892 519 bg=#000000 ink=#e0e0e0 label="Fuel"
 - "Session" 332 519 49 20 bg=#000000 ink=#e0e0e0
 - "resets in 3 h" 391 523 64 12 bg=#000000 ink=#e0e0e0
 - "74% left" 332 555 43 12 bg=#000000 ink=#e0e0e0
-- "lasts, 70% to spare" 385 555 99 12 bg=#000000 ink=#e0e0e0
+- "lasts, 72% to spare" 385 555 99 12 bg=#000000 ink=#e0e0e0
 - "Weekly" 332 579 46 20 bg=#000000 ink=#e0e0e0
 - "resets Mon 09:00" 388 583 92 12 bg=#000000 ink=#e0e0e0
 - "61% left" 332 615 42 12 bg=#000000 ink=#e0e0e0

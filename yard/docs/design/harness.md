@@ -410,7 +410,7 @@ The driver declarations and activation start checks are built (t-1817); the rest
 | A message into a running session | Written to the tool's standard input; `Handle::send` answers `sent`, `held` or `ended`. | `harness/src/lib.rs`, `harness/src/inbox.rs`; section 2 |
 | Hooks around compaction | `PreCompact` says what the summary must keep; `SessionStart` with matcher `compact` puts the role's state back (`roles.md`, section 10). | `hook_settings` in `src/activations.rs`; `src/ports/job_runner/compactions.rs` |
 | Usage and cost | Tokens per response and for the run, and a cost. | `harness/src/claude.rs`; estimates in `harness/src/pricing.rs` |
-| Cache lifetime | One hour, or five minutes under `prompt_cache`; decides when resuming is cheaper than starting fresh. | `cache_ttl_secs` in `harness/src/lib.rs`; `cache_ttl_minutes` in `src/config/hosts.rs` |
+| Cache lifetime | One hour, or five minutes under `prompt_cache`; decides when resuming is cheaper than starting fresh. | `cache_ttl_secs` in `harness/src/lib.rs`, overridden by `cache_ttl_minutes` in config |
 | Clean start | The launch flags above: none of the person's own instructions, skills or connectors. | `claude::startup_args`, `claude::STARTUP_ENV` |
 
 The job's environment is a ninth need, met without anyone listing it: `YARD_TOKEN` and `YARD_ACTIVATION` must reach the commands and hooks the tool starts, or the role can't run `yard` as itself. It is required. Two drivers need work for it: Fiber's `session_env` passes only the variables it names, so an activation there would have no `YARD_TOKEN`; Muse clears a hook's environment to an allowlist.
@@ -583,13 +583,15 @@ A held role shows its reason like any other hold. The recorded streams in `harne
 
 ### The tickets
 
-**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged and other role launches remain closed. Config and doctor checks, the unseen-compaction rule and other tools' role launches remain to be built.
+**Built (t-1819):** Unseen-compaction drivers start each activation fresh except for held messages and retries. Cache lifetime defaults come from the driver: Claude 60 minutes, Fiber, Muse and Grok 30, and Antigravity 5; `[harness.<name>] cache_ttl_minutes` overrides them. The unmeasured tools retain the existing driver estimates; a wrong estimate costs only money.
+
+**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged and other role launches remain closed. Config and doctor checks and other tools' role launches remain to be built.
 
 Shared work first:
 
 | Ticket | What it does | Files | Blocked by |
 |---|---|---|---|
-| Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. Adds the unseen-compaction rule. Settles the two cache defaults, which differ today: 30 minutes in the driver, 5 in the config. | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
+| Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. The unseen-compaction rule and cache defaults are built (t-1819). | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
 | Activation check | The check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
 
 Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its recorded streams and tests under `harness/tests/`, and joins the canary:

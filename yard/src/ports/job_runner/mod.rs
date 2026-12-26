@@ -667,6 +667,10 @@ pub struct Usage {
     /// 1). `None` from a harness that takes one message.
     #[serde(default)]
     pub owner_unread: Option<u32>,
+    /// Whether one shell command failed twice in the run with the same
+    /// error text (`docs/design/roles.md`, section 10).
+    #[serde(default)]
+    pub repeated_error_at: Option<i64>,
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,

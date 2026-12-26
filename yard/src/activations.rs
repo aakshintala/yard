@@ -297,6 +297,8 @@ fn read_cut(
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
         owner_unread: result.usage.owner_unread,
+        failure: result.usage.failure,
+        repeated_error_at: result.usage.repeated_error_at,
     };
     Ok(((ended, seen), result.cut))
 }
@@ -557,7 +559,7 @@ fn session_age(
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
     let next = serving(Some(name));
     let ttl = next.map_or(
-        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+        Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
         |(harness, table)| table.cache_ttl(harness),
     );
     let size = match session {
@@ -1185,27 +1187,35 @@ fn start(
         }
         _ => false,
     };
-    let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
-        let session = match (&unsettled, &session) {
-            (Some(_), _) if earlier_reset || words_unread => return None,
-            (Some(_), _) => None,
-            (None, Some(session)) if session.job.is_some() => Some(session),
-            (None, _) => return None,
-        };
-        let ended_well = unsettled.is_some()
-            || stopped.is_some()
-            || matches!(
-                before.end_reason,
-                Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
-            );
-        let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well
-            && age == Some(Verdict::Resume)
-            && before.model.as_deref() == Some(name.as_str())
-            && jobs.same_harness(&handle, &name)
-            && jobs.can_resume(&handle))
-        .then_some((before, session, handle))
-    });
+    let unseen = config
+        .harness_for(&name)
+        .and_then(|(name, _)| harness::Driver::named(name))
+        .is_some_and(|driver| driver.role_capabilities().compaction == harness::Compaction::Unseen);
+    // Held messages are resumed within the same job by the supervisor.
+    let resume = before
+        .as_ref()
+        .filter(|_| !past_half && (!unseen || row.retry_of.is_some()))
+        .and_then(|before| {
+            let session = match (&unsettled, &session) {
+                (Some(_), _) if earlier_reset || words_unread => return None,
+                (Some(_), _) => None,
+                (None, Some(session)) if session.job.is_some() => Some(session),
+                (None, _) => return None,
+            };
+            let ended_well = unsettled.is_some()
+                || stopped.is_some()
+                || matches!(
+                    before.end_reason,
+                    Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
+                );
+            let handle = before.handle.clone().map(JobHandle)?;
+            (ended_well
+                && age == Some(Verdict::Resume)
+                && before.model.as_deref() == Some(name.as_str())
+                && jobs.same_harness(&handle, &name)
+                && jobs.can_resume(&handle))
+            .then_some((before, session, handle))
+        });
     // A stand-up turn whose topic session has no conversation yet, and none
     // reset (`yard session reset` and an unrestored compaction both stamp
     // `reset_at`: each asks for a fresh start), goes on from the role's
@@ -1214,7 +1224,8 @@ fn start(
     // adopts that conversation as its job (section 4).
     let adopt = match (&resume, row.standup, &session) {
         (None, Some(standup), Some(session))
-            if subject.kind == SubjectKind::Topic
+            if !unseen
+                && subject.kind == SubjectKind::Topic
                 && session.job.is_none()
                 && session.reset_at.is_none() =>
         {
@@ -1673,14 +1684,12 @@ fn start(
 }
 
 /// How long the prompt cache of the harness serving `model` keeps a
-/// session after its last turn: the driver's own, half an hour when no
-/// harness serves the model (section 4).
+/// session after its last turn, including any configured override.
 fn cache_ttl(config: &Config, model: &str) -> Duration {
-    let secs = config
-        .harness_for(model)
-        .and_then(|(name, _)| harness::Driver::named(name))
-        .map_or(30 * 60, harness::Driver::cache_ttl_secs);
-    Duration::from_secs(secs)
+    config.harness_for(model).map_or_else(
+        || Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
+        |(name, table)| table.cache_ttl(name),
+    )
 }
 
 /// The `improve` run of stand-up `standup` whose conversation `name`'s

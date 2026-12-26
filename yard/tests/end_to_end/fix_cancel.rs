@@ -131,6 +131,88 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
 }
 
 #[test]
+fn a_held_victims_ci_commitment_waits_for_its_replacement_attempt() {
+    use yard::conductor::end_unwaited_ci;
+    use yard::store::{CommitmentState, Hold, PostFilter};
+
+    let (world, victim, fix) = waiting_fix();
+    let commitment = world
+        .store
+        .add_commitment(
+            "switchyard",
+            &format!("ticket:{victim}:ci_ended"),
+            "Read the replacement CI",
+            20,
+        )
+        .unwrap();
+    world.run(fix);
+    let mut cancelled = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    cancelled.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
+    cancelled.checks[0].conclusion = Some("cancelled".to_string());
+    world.code_host.set_pr(PrNumber(1), cancelled).unwrap();
+    let mut running = FakeCodeHost::snapshot(&sha("c2"), CheckState::Pending);
+    running.checks[0].queued = false;
+    world.code_host.set_pr(PrNumber(2), running).unwrap();
+    world.run(fix);
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    world.store.release_claim(victim, "lane-a").unwrap();
+    world
+        .store
+        .hold(
+            victim,
+            &Hold::Date {
+                until: Timestamp(world.clock.now().0 + 86_400_000),
+            },
+        )
+        .unwrap();
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().required_checks = vec!["ci".to_string()];
+    let look = || {
+        end_unwaited_ci(&world.store, &conductor.config, victim, |repo, pr| {
+            Some(world.code_host.fetch_pr(repo, pr).unwrap())
+        })
+        .unwrap()
+    };
+    let posts = || {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: Some(PostKind::Due),
+                open_questions: false,
+            })
+            .unwrap()
+    };
+    look();
+    assert_eq!(
+        world.store.commitment(commitment.id).unwrap().state,
+        CommitmentState::Open
+    );
+    assert!(posts().is_empty());
+
+    let mut passed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    passed.checks[0].run = Some(RunAttempt { run: 7, attempt: 2 });
+    world.code_host.set_pr(PrNumber(1), passed).unwrap();
+    look();
+    look();
+    assert_eq!(
+        world.store.commitment(commitment.id).unwrap().state,
+        CommitmentState::Fired
+    );
+    let posts = posts();
+    assert_eq!(posts.len(), 1);
+    assert!(
+        posts[0]
+            .body
+            .contains(": pass; yard has not judged this head"),
+        "{}",
+        posts[0].body
+    );
+}
+
+#[test]
 fn a_cancel_github_refuses_leaves_no_run_owed() {
     let (world, victim, fix) = waiting_fix();
     world.code_host.fail_cancel(true);
