@@ -642,6 +642,74 @@ fn a_build_cap_of_zero_waits_past_the_time_bound_and_resumes_when_it_returns() {
 }
 
 #[test]
+fn slots_taken_after_a_closed_host_reopens_give_the_ticket_its_turn() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked(&world, ticket, Some("full"));
+    world.store.note_build_cap("test-host", 0).unwrap();
+    world.clock.advance(Duration::from_secs(2 * 60 * 60 + 1));
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world.store.note_build_cap("test-host", 1).unwrap();
+    occupy(&world);
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn a_slot_retaken_between_passes_gives_the_ticket_its_turn() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    blocked(&world, ticket, Some("full"));
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    occupy(&world);
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn an_unclaimed_slot_does_not_park_a_wait_at_the_time_bound() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked(&world, ticket, Some("full"));
+    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    world
+        .store
+        .keep_slot_hold(&yard::store::SlotHold {
+            key: "holder.slot.1".into(),
+            host: "test-host".into(),
+            ticket: None,
+            repo: REPO.into(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: Some(world.clock.now().0 + 10_000),
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world.store.claim_slot_hold("holder.slot.1", None).unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn a_host_with_no_known_cap_still_parks_at_the_time_bound() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked_kind(&world, ticket, JobKind::Review, Some("full"), &|job| {
+        world.store.order_review(job, &sha("c1")).unwrap();
+    });
+    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("a host with no cap is not a closed one");
+    };
+    assert!(park.seen.contains("two hours"), "{}", park.seen);
+}
+
+#[test]
 fn claiming_a_slot_resets_the_count_before_another_timeout() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
