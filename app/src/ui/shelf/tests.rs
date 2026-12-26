@@ -85,6 +85,22 @@ pub(super) fn sections(st: &State) -> Option<[Vec<u64>; 3]> {
 }
 
 #[test]
+fn drawing_marks_only_channel_children_hidden_by_the_header() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = shelf(&fake, WIDE);
+    frames(&mut rt, 60);
+    let drawing = crate::ui_tests::drawing(&mut rt);
+    let hidden = drawing.lines().find(|line| line.starts_with("mark-owner \"\" 387 58 16 16 ")).unwrap();
+    assert!(hidden.ends_with("under the header"), "{hidden}");
+    let visible = drawing.lines().find(|line| line.starts_with("mark-owner \"\" 317 122 28 28 ")).unwrap();
+    assert!(visible.contains("bg=") && visible.contains("ink="), "{visible}");
+    let title = drawing.lines().find(|line| line.starts_with("- \"Shelf\" 648 52 ")).unwrap();
+    assert!(title.contains("bg=") && title.contains("ink="), "{title}");
+    let above = drawing.lines().find(|line| line.starts_with("mark-owner \"\" 317 -307 ")).unwrap();
+    assert!(above.ends_with("empty"), "{above}");
+}
+
+#[test]
 fn the_shelf_is_drawn_at_390_and_1200() {
     for (size, name) in [(PHONE, "shelf-390"), (WIDE, "shelf-1200")] {
         let fake = Arc::new(Fake::console());

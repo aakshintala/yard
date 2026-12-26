@@ -109,5 +109,51 @@ pub(super) fn toml_name(repo: &str, field: &str) -> String {
     format!("repos.{}.{field}", key_name(repo))
 }
 
+/// A set list never takes review away from an entry the file requires.
+pub(super) fn file_entries(
+    file: &Config,
+    path: &[String],
+    value: &toml::Value,
+) -> Result<(), String> {
+    if path[0] != "repos" || path[2] != "deep_paths" {
+        return Ok(());
+    }
+    let entries = value
+        .as_array()
+        .ok_or("deep_paths must be a list of strings")?;
+    if let Some(missing) = file.repos[&path[1]]
+        .deep_paths
+        .iter()
+        .find(|entry| !entries.iter().any(|v| v.as_str() == Some(entry.as_str())))
+    {
+        return Err(format!(
+            "deep_paths may not drop file entry {missing:?}: it is the chief's to change in the file"
+        ));
+    }
+    Ok(())
+}
+
+/// Workflow lists as the same inline TOML tables a set command takes.
+pub(super) fn workflows(repo: &crate::config::Repo) -> String {
+    let names =
+        |names: &[String]| toml::Value::Array(names.iter().cloned().map(Into::into).collect());
+    let list = repo
+        .alert_workflows
+        .iter()
+        .map(|workflow| {
+            toml::Value::Table(
+                [
+                    ("workflow".to_string(), workflow.workflow.clone().into()),
+                    ("events".to_string(), names(&workflow.events)),
+                    ("jobs".to_string(), names(&workflow.jobs)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        })
+        .collect();
+    super::written(&toml::Value::Array(list)).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests;

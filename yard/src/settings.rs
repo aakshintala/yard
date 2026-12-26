@@ -20,8 +20,11 @@ use crate::config::{Config, Model, Step};
 use crate::store::{SettingEvent, SettingRow, Store, StoreError};
 use crate::types::Tier;
 
+mod approval;
 mod limits;
 mod repo;
+
+pub use approval::{decision_needed, set_decided};
 
 /// The longest `--why`, in bytes.
 pub const WHY_MAX: usize = 200;
@@ -91,8 +94,9 @@ const CONSOLE: [(&str, Bound); 7] = [
 
 /// The keys of a `[repos.<name>]` table an operating setting may set.
 ///
-/// These are the keys a repo's role sets alone (settings.md, Repo settings).
-const REPO_KEYS: [(&str, Bound); 8] = [
+/// These are the own-repo operating keys; approval depends on the change
+/// (`approval`, settings.md, Repo settings).
+const REPO_KEYS: [(&str, Bound); 17] = [
     ("pr_title", Bound::Template),
     ("commit_message", Bound::Template),
     ("overlap_wait_minutes", Bound::AtLeast(0)),
@@ -101,6 +105,15 @@ const REPO_KEYS: [(&str, Bound); 8] = [
     ("fix_cancel_after_secs", Bound::AtLeast(1)),
     ("share_milestones", Bound::Names),
     ("share_percent", Bound::Range(0, 90)),
+    ("pull_requests.labels", Bound::Names),
+    ("pull_requests.draft", Bound::RepoValue),
+    ("pull_requests.draft_checks", Bound::Names),
+    ("split_lines", Bound::RepoValue),
+    ("merge_method", Bound::RepoValue),
+    ("close_issue", Bound::RepoValue),
+    ("file_flake_tickets", Bound::RepoValue),
+    ("alert_workflows", Bound::RepoValue),
+    ("deep_paths", Bound::Names),
 ];
 
 /// The list of keys a refusal names.
@@ -111,7 +124,11 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
      repos.<name>.share_milestones, repos.<name>.share_percent, repos.<name>.pr_title, \
      repos.<name>.commit_message, repos.<name>.overlap_wait_minutes, \
-     repos.<name>.failure_group_hours, alerts.host, alerts.github_repo, \
+     repos.<name>.failure_group_hours, repos.<name>.pull_requests.labels, \
+     repos.<name>.pull_requests.draft, repos.<name>.pull_requests.draft_checks, \
+     repos.<name>.split_lines, repos.<name>.merge_method, repos.<name>.close_issue, \
+     repos.<name>.file_flake_tickets, repos.<name>.alert_workflows, repos.<name>.deep_paths, \
+     alerts.host, alerts.github_repo, \
      alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.yardd, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
@@ -142,12 +159,15 @@ enum Bound {
     Names,
     /// A PR title or commit subject template with no CI skip marker.
     Template,
+    /// Checked by config load, including nested workflow tables.
+    RepoValue,
 }
 
 impl Bound {
     /// The bound in words, as the console's Settings rows show it.
     fn words(self) -> String {
         match self {
+            Bound::RepoValue => "as config load checks it".to_string(),
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
@@ -304,6 +324,7 @@ impl Key {
         let name = &self.name;
         let value = parse_value(text).map_err(|error| format!("{name}: {error}"))?;
         match self.bound {
+            Bound::RepoValue => Ok(value),
             Bound::Models => {
                 // A role may have no model: `[]` takes its list away
                 // (console-api.md, Settings, `model`'s "None").
@@ -377,6 +398,7 @@ impl Key {
                 }
             }
             Bound::Names => {
+                repo::file_entries(file, &self.path, &value)?;
                 let names = value
                     .as_array()
                     .and_then(|list| {
@@ -468,7 +490,7 @@ impl Key {
             // shows a row without one as it is.
             Bound::Names => return Value::Null,
             // Nor a template.
-            Bound::Template => return Value::Null,
+            Bound::Template | Bound::RepoValue => return Value::Null,
             Bound::Kinds => {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});
@@ -605,8 +627,8 @@ fn parse_value(text: &str) -> Result<toml::Value, String> {
     }
 }
 
-/// A number, a string or a list of them as TOML writes it; `None` for
-/// anything else.
+/// A supported TOML value, canonically written on one line; `None` for
+/// values operating settings do not take.
 fn written(value: &toml::Value) -> Option<String> {
     match value {
         toml::Value::Integer(n) => Some(n.to_string()),
@@ -618,6 +640,20 @@ fn written(value: &toml::Value) -> Option<String> {
         toml::Value::Array(list) => {
             let items: Option<Vec<String>> = list.iter().map(written).collect();
             Some(format!("[{}]", items?.join(", ")))
+        }
+        toml::Value::Boolean(b) => Some(b.to_string()),
+        toml::Value::Table(table) => {
+            let items: Option<Vec<String>> = table
+                .iter()
+                .map(|(name, value)| {
+                    Some(format!(
+                        "{} = {}",
+                        crate::config::live::key_name(name),
+                        written(value)?
+                    ))
+                })
+                .collect();
+            Some(format!("{{ {} }}", items?.join(", ")))
         }
         _ => None,
     }
@@ -637,15 +673,20 @@ pub fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
         .flatten()
         .flat_map(|(_, role)| role.model_steps())
         .map(|(_, step)| step);
-    let mut found: Vec<&Model> = Vec::new();
+    let mut found: Vec<Model> = Vec::new();
     for step in steps.chain(roles) {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+            // `equal` is of the entry's place on that list, not the model's.
+            let entry = Model {
+                equal: false,
+                ..entry.clone()
+            };
             if entry.model == model && !found.contains(&entry) {
                 found.push(entry);
             }
         }
     }
-    match found[..] {
+    match &found[..] {
         [] => Err(format!(
             "model {model:?} is not in the file: neither [[models.pool]] nor any model list \
              names it; adding a model is an edit to the file"
@@ -672,7 +713,8 @@ fn step_of<'a>(config: &'a Config, step: &str) -> Option<&'a Step> {
     })
 }
 
-/// A model entry as the file writes it.
+/// A model entry as the file writes it, without `equal`: a set list is in
+/// strict order (`docs/design/settings.md`, "The pool").
 fn entry_value(entry: &Model) -> toml::Value {
     let mut table = toml::Table::new();
     table.insert("model".into(), entry.model.clone().into());
@@ -730,7 +772,13 @@ fn sets_of(file: &Config, rows: &[&SettingRow]) -> Result<Vec<Set>, (String, Str
         {
             models.insert(key.path[1].clone(), value.clone());
         }
-        sets.push((key.path, value));
+        let mut path = key.path;
+        if path[0] == "repos"
+            && let Some(field) = path.pop()
+        {
+            path.extend(field.split('.').map(str::to_string));
+        }
+        sets.push((path, value));
     }
     Ok(sets)
 }
@@ -842,7 +890,59 @@ pub fn fresh<'a>(
 /// that fails is not used: it is marked ignored with the reason and
 /// `setting.ignored` is appended once. A value that passes is used again.
 /// Returns the config in force. The file alone was checked by its load.
+/// A set value newly ignored while applying a file.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NewlyIgnored {
+    pub key: String,
+    pub reason: String,
+}
+
+/// Apply the file, returning newly ignored values and telling the chief once.
+pub fn at_start_with_ignored(
+    file: &Config,
+    store: &Store,
+) -> Result<(Config, Vec<NewlyIgnored>), StoreError> {
+    let before = store.settings()?;
+    let config = at_start_inner(file, store)?;
+    let ignored: Vec<NewlyIgnored> = store
+        .settings()?
+        .into_iter()
+        .filter_map(|row| {
+            let was_used = before
+                .iter()
+                .any(|old| old.key == row.key && old.ignored.is_none());
+            row.ignored.filter(|_| was_used).map(|reason| NewlyIgnored {
+                key: row.key,
+                reason,
+            })
+        })
+        .collect();
+    if !ignored.is_empty() {
+        use crate::store::{NewPost, OWNER, PostKind};
+        let lines = ignored
+            .iter()
+            .map(|item| format!("{}: {}", item.key, item.reason))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(error) = store.new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(file.chief().unwrap_or(OWNER).to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: format!("Set values are no longer in force\n\n{lines}"),
+        }) {
+            eprintln!("yardd: could not alert about ignored set values: {error}");
+        }
+    }
+    Ok((config, ignored))
+}
+
 pub fn at_start(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    at_start_with_ignored(file, store).map(|(config, _)| config)
+}
+
+fn at_start_inner(file: &Config, store: &Store) -> Result<Config, StoreError> {
     let rows = store.settings()?;
     let mut left: Vec<&SettingRow> = Vec::new();
     for row in &rows {
@@ -920,27 +1020,11 @@ pub fn set(
     by: &str,
     why: &str,
 ) -> Result<SettingEvent, StoreError> {
-    let refused = StoreError::SettingRefused;
-    let why = why.trim();
-    if why.is_empty() {
-        return Err(refused(
-            "--why is required: say why the value changes".into(),
-        ));
-    }
-    if why.len() > WHY_MAX {
-        return Err(refused(format!(
-            "--why is at most {WHY_MAX} bytes; this one is {}",
-            why.len()
-        )));
-    }
-    let (_, value) = asked(file, name, text, by).map_err(refused)?;
-    store.set_setting_with_chief(name, value.as_deref(), by, why, file.chief(), |rows| {
-        loads(file, name, rows)
-    })
+    set_decided(file, store, name, text, (by, why), None)
 }
 
-/// `yard set --dry-run` for a repo's key: every check [`set`] makes but the
-/// ones on `--why`, writing nothing. The two lines are the state now and
+/// `yard set --dry-run` for a repo's key: every check [`set`] makes but
+/// `--why` and decision approval, writing nothing. The two lines are the state now and
 /// the state asked for, each written from the value as yard parsed it.
 pub fn dry_run(
     file: &Config,
@@ -1035,7 +1119,15 @@ pub fn shadowed(
             let mut path: Vec<String> = key
                 .path
                 .iter()
-                .map(|part| crate::config::live::key_name(part))
+                .enumerate()
+                .flat_map(|(index, part)| {
+                    if key.path[0] == "repos" && index == 2 {
+                        part.split('.').collect::<Vec<_>>()
+                    } else {
+                        vec![part.as_str()]
+                    }
+                })
+                .map(crate::config::live::key_name)
                 .collect();
             path.extend(key.tier.map(|tier| tier.to_string()));
             let path = path.join(".");
@@ -1102,6 +1194,18 @@ pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
         })
         .collect();
     listed.extend(gone);
+    let events = store.setting_events()?;
+    for row in &mut listed {
+        if row["set"].is_object() {
+            let decision = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "setting.changed" && event.payload["key"] == row["key"])
+                .map(|event| event.payload["decision"].clone())
+                .unwrap_or(Value::Null);
+            row["set"]["decision"] = decision;
+        }
+    }
     Ok(listed)
 }
 
@@ -1153,6 +1257,7 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
                     .or_else(|| console_key(key))
                     .map(|key| key.input(file, &config)),
                 "set_by": set["by"],
+                "decision": set["decision"],
                 "why": set["why"],
                 "at": set["at"],
                 "ignored": set["ignored"],
@@ -1229,6 +1334,41 @@ fn shown(config: &Config, key: &Key) -> String {
             .repos
             .get(repo)
             .map(|repo| match field {
+                "pull_requests.labels" => written(&toml::Value::Array(
+                    repo.pull_requests
+                        .labels
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect(),
+                ))
+                .unwrap_or_default(),
+                "pull_requests.draft" => repo.pull_requests.draft.to_string(),
+                "pull_requests.draft_checks" => written(&toml::Value::Array(
+                    repo.pull_requests
+                        .draft_checks
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect(),
+                ))
+                .unwrap_or_default(),
+                "deep_paths" => written(&toml::Value::Array(
+                    repo.deep_paths.iter().cloned().map(Into::into).collect(),
+                ))
+                .unwrap_or_default(),
+                "split_lines" => repo.split_lines.to_string(),
+                "merge_method" => written(&toml::Value::String(
+                    match repo.merge_method {
+                        crate::ports::github::MergeMethod::Squash => "squash",
+                        crate::ports::github::MergeMethod::Merge => "merge",
+                    }
+                    .into(),
+                ))
+                .unwrap_or_default(),
+                "close_issue" => serde_json::to_string(&repo.close_issue).unwrap_or_default(),
+                "file_flake_tickets" => repo.file_flake_tickets.to_string(),
+                "alert_workflows" => repo::workflows(repo),
                 "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
                 "share_percent" => repo.share_percent.to_string(),
                 "share_milestones" => {
@@ -1337,6 +1477,9 @@ pub fn text(rows: &[Value], now: crate::types::Timestamp) -> String {
                 crate::store::cards::when_words(at, now),
                 set["why"].as_str().unwrap_or_default()
             );
+            if let Some(decision) = set["decision"].as_i64() {
+                line.push_str(&format!("; decision P-{decision}"));
+            }
             match set["ignored"].as_str() {
                 Some(why) => line.push_str(&format!(
                     "\tignored: {} ({who}); {why}",
@@ -1432,6 +1575,38 @@ mod tests {
             error.to_string().contains("lists model \"x\" twice"),
             "{error}"
         );
+    }
+
+    /// A model marked equal on one list and not on another is one entry, and
+    /// a set list carries no mark: it is in strict order.
+    #[test]
+    fn a_set_list_drops_the_equal_mark_and_the_mark_makes_no_second_entry() {
+        let model = |name: &str, equal: bool| Model {
+            model: name.to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: None,
+            quota_key: None,
+            display: None,
+            harness: None,
+            equal,
+        };
+        let mut file = file("");
+        let step = |list: Vec<Model>| {
+            Step(crate::config::Tiers {
+                small: list.clone(),
+                normal: list.clone(),
+                deep: list,
+            })
+        };
+        file.models.build = step(vec![model("model-a-1", false), model("model-a-2", true)]);
+        file.models.fix = step(vec![model("model-a-2", false)]);
+        assert_eq!(
+            entry_of(&file, "model-a-2").unwrap(),
+            model("model-a-2", false)
+        );
+        let value = entry_value(&model("model-a-2", true));
+        assert!(value.get("equal").is_none(), "{value:?}");
     }
 
     #[test]
@@ -1840,7 +2015,7 @@ mod tests {
         assert_eq!(
             event.payload,
             json!({"key": "models.fix", "from": null, "to": "[\"model-a-large\", \"model-a\"]",
-                   "by": "flywheel", "why": "claude weekly at 9%"})
+                   "by": "flywheel", "why": "claude weekly at 9%", "decision": null})
         );
         let next = in_force(&file, &store).unwrap();
         assert_eq!(
@@ -2660,6 +2835,21 @@ mod tests {
         assert_eq!(ignored, ["models.build", "models.review"]);
     }
 
+    const NO_CONTROL: [&str; 12] = [
+        "share_milestones",
+        "pr_title",
+        "commit_message",
+        "pull_requests.labels",
+        "pull_requests.draft",
+        "pull_requests.draft_checks",
+        "split_lines",
+        "merge_method",
+        "close_issue",
+        "file_flake_tickets",
+        "alert_workflows",
+        "deep_paths",
+    ];
+
     /// The keys of settings.md's operating table, each of its rows' first
     /// cell, with `<step>` and `<name>` filled in from `file`.
     fn table_keys(file: &Config) -> BTreeSet<String> {
@@ -2687,15 +2877,8 @@ mod tests {
                                 .map(|(role, _)| format!("roles.{role}.model")),
                         );
                     }
-                    "repos.<name>.ci_start_minutes"
-                    | "repos.<name>.fix_cancel_after_secs"
-                    | "repos.<name>.share_milestones"
-                    | "repos.<name>.share_percent"
-                    | "repos.<name>.pr_title"
-                    | "repos.<name>.commit_message"
-                    | "repos.<name>.overlap_wait_minutes"
-                    | "repos.<name>.failure_group_hours" => {
-                        let field = key.rsplit('.').next().unwrap();
+                    key if key.starts_with("repos.<name>.") => {
+                        let field = key.strip_prefix("repos.<name>.").unwrap();
                         keys.extend(
                             file.repos
                                 .keys()
@@ -2817,10 +3000,7 @@ mod tests {
         let names: Vec<String> = with
             .repos
             .keys()
-            .flat_map(|repo| {
-                ["share_milestones", "pr_title", "commit_message"]
-                    .map(|field| format!("repos.{repo}.{field}"))
-            })
+            .flat_map(|repo| NO_CONTROL.map(|field| format!("repos.{repo}.{field}")))
             .collect();
         for name in &names {
             want.push((name, Value::Null));
@@ -2903,7 +3083,7 @@ mod tests {
         // Every key the read lists has one.
         // A list of milestone names and a subject template have no control:
         // `yard set` changes them.
-        let no_control = [".share_milestones", ".pr_title", ".commit_message"];
+        let no_control = NO_CONTROL;
         for key in Key::all(file) {
             let input = key.input(file, file);
             let has_input = input["kind"].is_string()
@@ -2937,7 +3117,7 @@ mod tests {
             .find(|row| row["key"] == "console.files_max_total_bytes")
             .unwrap();
         assert_eq!(total["input"]["min"], 50_000_000);
-        let no_control = [".share_milestones", ".pr_title", ".commit_message"];
+        let no_control = NO_CONTROL;
         assert!(rows.iter().all(|row| {
             let key = row["key"].as_str().unwrap();
             row["input"]["kind"].is_string() || no_control.iter().any(|end| key.ends_with(end))

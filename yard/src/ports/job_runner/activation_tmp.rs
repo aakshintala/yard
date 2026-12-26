@@ -92,3 +92,61 @@ fn is_link(path: &Path) -> io::Result<bool> {
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resumed_session_path_leads_to_new_directory() {
+        let root = crate::testing::TempDir::new("activation-tmp", "resume");
+        let first = root.join("job1");
+        let second = root.join("job2");
+        let old = root.join("tmp1");
+        let new = root.join("tmp2");
+        for path in [&first, &second, &old, &new] {
+            fs::create_dir_all(path).unwrap();
+        }
+        lead_session_to(&first, None, old.to_str().unwrap()).unwrap();
+        remove(&first, &old).unwrap();
+        assert_eq!(
+            lead_session_to(&second, Some(&first), new.to_str().unwrap()).unwrap(),
+            old.to_str().unwrap()
+        );
+        fs::write(old.join("marker"), "new").unwrap();
+        assert_eq!(fs::read_to_string(new.join("marker")).unwrap(), "new");
+        assert_eq!(session_path(&second).unwrap(), Some(old));
+    }
+
+    #[test]
+    fn remove_cleans_both_resumed_path_and_own_directory() {
+        let root = crate::testing::TempDir::new("activation-tmp", "remove");
+        let first = root.join("job1");
+        let second = root.join("job2");
+        let old = root.join("tmp1");
+        let new = root.join("tmp2");
+        for path in [&first, &second, &old, &new] {
+            fs::create_dir_all(path).unwrap();
+        }
+        lead_session_to(&first, None, old.to_str().unwrap()).unwrap();
+        remove(&first, &old).unwrap();
+        lead_session_to(&second, Some(&first), new.to_str().unwrap()).unwrap();
+        remove(&second, &new).unwrap();
+        assert!(fs::symlink_metadata(old).is_err());
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn session_without_a_record_has_no_path_and_cannot_be_resumed() {
+        let root = crate::testing::TempDir::new("activation-tmp", "missing");
+        let old = root.join("old");
+        let new = root.join("new");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        assert_eq!(session_path(&old).unwrap(), None);
+        let error =
+            lead_session_to(&new, Some(&old), root.join("tmp").to_str().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("not on record"), "{error}");
+        assert_eq!(session_path(&new).unwrap(), None);
+    }
+}

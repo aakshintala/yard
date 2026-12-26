@@ -56,6 +56,9 @@ pub use role::RoleRunner;
 pub use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
 
+/// The folder in a role's home its sessions run in ([`Runner::role_folder`]).
+const ROLE_FOLDER: &str = "session";
+
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -305,6 +308,7 @@ impl Runner {
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
+            Message::Session { id, key, ended } => (id, self.session_facts(&key, ended)),
             Message::HubAnswers { id, key, within_ms } => (id, self.hub_answers(&key, within_ms)),
             Message::StopSession {
                 id,
@@ -363,6 +367,7 @@ impl Runner {
             Message::Retool { id, key, to } => {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
+            Message::LogRefused { id, key, mark } => (id, self.log_refused(&key, mark)),
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
             Message::Remove { id, key } => (id, self.remove(&key)),
             other => {
@@ -485,6 +490,35 @@ impl Runner {
             .collect();
         jobs.sort_by(|a, b| a.key.cmp(&b.key));
         jobs
+    }
+
+    /// Persist a refusal without deleting the job or its log.
+    fn log_refused(&self, key: &str, mark: bool) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let path = self.config.state.join(key).join("log-refused");
+        if mark {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => file
+                    .write_all(b"refused\n")
+                    .map_err(|e| failed(format!("marking log {key}: {e}")))?,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(failed(format!("marking log {key}: {error}"))),
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                Ok(Answer::Value(serde_json::Value::Bool(true)))
+            }
+            Ok(_) => Err(failed(format!("refusal mark for {key} is not a file"))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Answer::Value(serde_json::Value::Bool(false)))
+            }
+            Err(error) => Err(failed(format!("reading refusal mark for {key}: {error}"))),
+        }
     }
 
     /// A live job runner for the job under `key`, with the check settings
@@ -779,7 +813,13 @@ impl Runner {
                 Some(review) => self.review_checkout(order, review)?,
                 None => order.clone(),
             };
-            let order = self.with_host_env(&order);
+            let mut order = self.with_host_env(&order);
+            // An empty worktree is the role's own folder, which yardd does
+            // not enter: a session's, and a plain helper's that named none.
+            if order.worktree.as_os_str().is_empty() {
+                order.worktree = self.role_folder(key)?;
+            }
+            let order = order;
             // A runner that is not confined runs as the worker's user, so
             // the worker's `send` comes from the jobs' own uid.
             let config = LiveConfig {
@@ -992,6 +1032,19 @@ impl Runner {
     /// The review runner answers a job it has with `{handle, nonce, head}`,
     /// so `yardd` can write the job's receipt from a `find` that returns its
     /// start early; a lane host's runner with the handle alone.
+    /// The folder a role's sessions run in, `session` beside the job
+    /// directories in the role's home, made on first use (roles.md section
+    /// 7). Only a role's runner has one.
+    fn role_folder(&self, key: &str) -> Result<PathBuf, PortError> {
+        if self.config.role.is_none() {
+            return Err(failed(format!("launch {key}: the order names no worktree")));
+        }
+        let folder = self.config.state.with_file_name(ROLE_FOLDER);
+        fs::create_dir_all(&folder)
+            .map_err(|error| failed(format!("{}: {error}", folder.display())))?;
+        Ok(folder)
+    }
+
     fn find(&self, key: &str) -> Result<Answer, PortError> {
         let found = self.live(key).find(key)?;
         let Some(handle) = found else {

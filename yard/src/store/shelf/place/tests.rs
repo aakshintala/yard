@@ -70,10 +70,9 @@ fn a_direct_file_and_ticket_are_on_the_roles_shelf_and_no_other() {
     let world = world("place-direct");
     let store = &world.store;
     open_work(store, "kiln");
-    let standing = store.open_standing_topic("flywheel").unwrap();
-    store.open_standing_topic("design").unwrap();
-    let (by_owner, owners) = file_by(store, standing, "owner.md", "owner");
-    let (_, roles) = file_by(store, standing, "role.md", "flywheel");
+    let direct = guessed(store, "flywheel");
+    let (by_owner, owners) = file_by(store, direct, "owner.md", "owner");
+    let (_, roles) = file_by(store, direct, "role.md", "flywheel");
     let guess = guessed(store, "flywheel");
     let (_, guessed_file) = file_by(store, guess, "guess.md", "flywheel");
     let ticket = filed_by(&world, &format!("post:{by_owner}"), "From Direct");
@@ -87,10 +86,9 @@ fn a_direct_file_and_ticket_are_on_the_roles_shelf_and_no_other() {
     assert_eq!(refs(store, ROLE), expected);
     assert_eq!(everything(store).len(), 4);
     assert_eq!(row(store, ROLE, &roles.to_string()).by, "flywheel");
-    // The row's topic is the message's own thread, and the conversation's
-    // read lists it.
-    assert_eq!(row(store, ROLE, &owners.to_string()).topic, Some(by_owner));
-    assert_eq!(store.shelf_of_topic(standing).unwrap().len(), 3);
+    // Every file and ticket records the ordinary thread's root.
+    assert_eq!(row(store, ROLE, &owners.to_string()).topic, Some(direct));
+    assert_eq!(store.shelf_of_topic(direct).unwrap().len(), 3);
 }
 
 #[test]
@@ -98,8 +96,8 @@ fn a_moved_thread_takes_its_rows() {
     let world = world("place-move");
     let store = &world.store;
     open_work(store, "kiln");
-    let standing = store.open_standing_topic("flywheel").unwrap();
-    let (top, first) = file_by(store, standing, "first.md", "owner");
+    let top = guessed(store, "flywheel");
+    let (_, first) = file_by(store, top, "first.md", "owner");
     let (_, second) = file_by(store, top, "second.md", "flywheel");
     let ticket = filed_by(&world, &format!("post:{top}"), "From Direct");
     let (first, second, ticket) = (first.to_string(), second.to_string(), ticket.id.to_string());
@@ -107,7 +105,7 @@ fn a_moved_thread_takes_its_rows() {
     let pinned = store.pin_shelf_item(pinned.id, true, "owner").unwrap();
     // The channel has the second file already, and the ticket's thread has a
     // row on General too.
-    let has = put(store, KILN, &second, standing);
+    let has = put(store, KILN, &second, top);
     put(store, ShelfPlace::General, &ticket, top);
 
     store.place_topic(top, Some("kiln"), "owner").unwrap();
@@ -218,14 +216,14 @@ fn the_migration_fills_direct_shelves_once() {
     let world = world("place-migrate");
     let store = &world.store;
     open_work(store, "kiln");
-    let standing = store.open_standing_topic("flywheel").unwrap();
+    let standing = crate::store::legacy_standing_topic(store, "flywheel");
     let (top, standing_file) = file_by(store, standing, "standing.md", "owner");
     let ticket = filed_by(&world, &format!("post:{top}"), "From Direct");
     let guess = guessed(store, "flywheel");
     let (_, moved) = file_by(store, guess, "moved.md", "flywheel");
     let (_, both) = file_by(store, guess, "both.md", "owner");
     // A role that is configured no longer, known by its standing topic.
-    let old = store.open_standing_topic("retired").unwrap();
+    let old = crate::store::legacy_standing_topic(store, "retired");
     let (_, old_file) = file_by(store, old, "old.md", "retired");
     let old_guess = guessed(store, "retired");
     let (_, old_guessed) = file_by(store, old_guess, "old-guess.md", "owner");
@@ -239,7 +237,11 @@ fn the_migration_fills_direct_shelves_once() {
     // Direct view shows.
     store
         .conn
-        .execute("DELETE FROM shelf_items WHERE direct IS NOT NULL", [])
+        .execute(
+            "DELETE FROM shelf_items WHERE direct IS NOT NULL
+             OR topic IN (SELECT topic FROM standing_topics)",
+            [],
+        )
         .unwrap();
     let [moved, both, standing_file, old_file, old_guessed, stays] =
         [moved, both, standing_file, old_file, old_guessed, stays].map(|file| file.to_string());
@@ -281,10 +283,9 @@ fn the_migration_fills_direct_shelves_once() {
     let mut expected = vec![moved, both, standing_file, ticket.id.to_string()];
     expected.sort();
     assert_eq!(held, expected);
-    assert_eq!(
-        refs(store, ShelfPlace::Direct("retired")),
-        [old_file, old_guessed]
-    );
+    let mut retired = refs(store, ShelfPlace::Direct("retired"));
+    retired.sort();
+    assert_eq!(retired, [old_file, old_guessed]);
     let filed = row(store, ROLE, &ticket.id.to_string());
     assert_eq!(
         (filed.by.as_str(), filed.at),
@@ -331,7 +332,6 @@ fn the_migration_at_start_knows_the_configured_roles() {
     config.database = world.dir.join("yard.db");
     config.service.backup_dir = world.dir.join("backups");
     assert!(!store.is_role("glazer"));
-    assert_eq!(store.standing_topic("glazer").unwrap(), None);
 
     let opened = Store::open_configured(&config, world.clock.clone()).unwrap();
     assert!(refs(&opened, ShelfPlace::General).is_empty());

@@ -58,6 +58,7 @@ impl JobRunner for Held {
             harness: None,
         });
         Some(Pick {
+            paces: Vec::new(),
             chosen,
             skipped: Vec::new(),
             list: Vec::new(),

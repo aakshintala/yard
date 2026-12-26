@@ -106,7 +106,7 @@ With one disk, keep the backups in a directory on it.
 
 ## 4. Toolchain and harnesses
 
-On every install, role activations run in `yardd` as `yard`, so log `yard` in to each harness. Lane jobs and checks run as `yard-lane` and get their own toolchain and logins (section 9). Only a single-host install, whose jobs run in `yardd`, needs the check's toolchain for `yard`. Jobs and the check run with `[jobs] path` as their `PATH`.
+On every install, the activations of a role with no account of its own run in `yardd` as `yard`, so log `yard` in to each harness. Lane jobs and checks run as `yard-lane` and get their own toolchain and logins (section 9). Only a single-host install, whose jobs run in `yardd`, needs the check's toolchain for `yard`. Jobs and the check run with `[jobs] path` as their `PATH`.
 
 - The check's tools depend on the repo's language. Install them where `[jobs] path` (and `worker.toml`'s `path`, section 9) finds them, for example with `sudo apt-get install` into `/usr/bin`. For a Rust repo whose `rust-toolchain.toml` pins a toolchain, `cargo` must be rustup's, installed as the user that runs the check, without its shell profile edits:
 
@@ -210,7 +210,7 @@ The example's values are placeholders. Change these:
 
 A single-host install (no worker) also deletes the host's `worker_token` line and `[service] worker_listen`, and leaves `socket_group` unset. It then skips section 9.
 
-Every install, with a worker or without, sets `[console] listen` or `[client] url`, the address a job `yardd` starts as its own child reaches its network API at. Role activations run in `yardd` on every install (section 4), so without one no role can start a session, and `yard doctor` fails with "no address for yardd's network API" once a role is configured. Unless the config already has a `[client] url`, add:
+Every install, with a worker or without, sets `[console] listen` or `[client] url`, the address a job `yardd` starts as its own child reaches its network API at. Role activations run in `yardd` on every install until a role has its own account (section 4), so without one no role can start a session, and `yard doctor` fails with "no address for yardd's network API" once a role is configured. Unless the config already has a `[client] url`, add:
 
 ```toml
 [console]
@@ -849,7 +849,7 @@ It adds both services to the helper's `services` and puts the gate on them, so a
 
 ## A role's own runner
 
-**Every step here needs the owner's yes:** it makes an account and a group, adds `yard` to the group and installs a unit that keeps running. Nothing sends a role's sessions to this runner yet (`docs/design/identities.md`, section 3, A Unix user per role).
+**Every step here needs the owner's yes:** it makes an account and a group, adds `yard` to the group and installs a unit that keeps running. No session uses the runner until the role's `account` is set, the last step below (`docs/design/identities.md`, section 3, A Unix user per role).
 
 Once per role, on yardd's host, with `<name>` the role's name. The account and its group:
 
@@ -910,13 +910,24 @@ sudo python3 deploy/copy-role-conversations.py <name> <old folder> <new folder>
 ```
 
 - `<old folder>` is where `yardd` runs the role's sessions now: `.activations/<name>` beside the role's charter file, so `/etc/yard/roles.d/.activations/<name>` for a role in `roles.d`.
-- `<new folder>` is where they will run in the role's account. Claude Code finds a conversation by that path, so a wrong one leaves the copy unused.
+- `<new folder>` is where they will run in the role's account: `session` beside the runner's `state` folder, so `/var/lib/yard-role-<name>/session`. Claude Code finds a conversation by that path, so a wrong one leaves the copy unused.
 - `--yard-user <user>` names `yardd`'s user when it is not `yard`.
 - `--claude-config <dir>` names `yardd`'s `CLAUDE_CONFIG_DIR`, when it runs with one: without it the originals are read from `.claude` in its home. This shows whether it does: `sudo cat /proc/$(systemctl show -p MainPID --value yardd)/environ | tr '\0' '\n' | grep CLAUDE_CONFIG_DIR`.
 
 It copies that role's project folder only, from `~/.claude/projects` of `yardd`'s user (or `projects` under `--claude-config`) to `~/.claude/projects` of `yard-role-<name>`, owned by that account, directories 0700 and files 0600. It refuses a project folder that is a link, and copies no link inside one. It prints both folders, each file it copied and the totals.
 
-It can be run again: it adds what is missing and never replaces a file already there. If the role has run since the last copy, it prints `kept, differs from the original:` for each conversation or memory file that has changed. To take the newer one, delete that copy from the role's account, with the role's sessions still stopped, and run it again. Conversations held on another tool than Claude Code are not copied.
+It can be run again: it adds what is missing and never replaces a file already there. If the role has run since the last copy, it prints `kept, differs from the original:` for each conversation or memory file that has changed. To take the newer one, delete that copy from the role's account, with the role's sessions still stopped, and run it again. Conversations held on another tool than Claude Code are not copied: the first session on such a subject after the switch starts fresh with a full brief.
+
+### Switching the role to its account
+
+Log the account in to the role's harness, and copy its conversations (above), first. Then add to the role's file in `roles.d`:
+
+```toml
+account = "yard-role-<name>"
+# runner = "/run/yard-role-<name>/runner.sock"    # the default
+```
+
+`yardd` takes it at the next reload. It refuses the change while a session or a plain helper job of the role runs, a kept one included, and names each; a `--slot` helper does not count. From then on a start that cannot reach the runner fails and names it: `yardd` never runs the session itself. To undo it, take the line out, under the same rule.
 
 ## 13. Moving a repo's tickets onto yard
 

@@ -176,6 +176,9 @@ impl Connection {
     /// Close the connection, after a `refused`, if its token is no longer
     /// live. The caller holds the gate.
     fn closed_if_dead(&self) -> bool {
+        if !self.alive() {
+            return true;
+        }
         let check = self
             .token_live
             .lock()
@@ -422,6 +425,11 @@ impl Connection {
     /// The connection dropped: every call in flight fails.
     pub fn close(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        // A token check may own a store; release it when the link closes.
+        *self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         self.lock_pending().clear();
         self.lock_asked().clear();
         self.changed.notify_all();
@@ -1605,147 +1613,161 @@ impl JobRunner for RemoteJobRunner {
         let connection = self.connection()?;
         let unended = || failed(format!("job {key} has not ended"));
         let ended = connection.ended(key)?.ok_or_else(unended)?;
-        let ended = match self.collect(&connection, key, &ended) {
-            Ok(()) => ended,
-            // `finished` listed the files the job had as it ended; one gone
-            // since, as a job dir emptied while yardd was down, fails every
-            // copy of that list (t-1003). The worker's list now copies, but
-            // only a list that dropped files: a file that is still there with
-            // another size was cut short, and that stays an error. The rest
-            // of `finished` (its output, tokens, cut) is kept as it was.
-            Err(error) => {
-                let now = connection.asked_ended(key)?.ok_or_else(unended)?;
-                let old_outputs = ended
-                    .manifest
-                    .as_ref()
-                    .map(|m| m.kept.as_slice())
-                    .unwrap_or(&[]);
-                let new_outputs = now
-                    .manifest
-                    .as_ref()
-                    .map(|m| m.kept.as_slice())
-                    .unwrap_or(&[]);
-                let only_dropped = now.files.iter().all(|file| ended.files.contains(file))
-                    && new_outputs.iter().all(|entry| old_outputs.contains(entry))
-                    && (now.files.len() < ended.files.len()
-                        || new_outputs.len() < old_outputs.len());
-                if !only_dropped {
-                    return Err(error);
-                }
-                let kept = Ended {
-                    files: now.files,
-                    manifest: now.manifest,
-                    ..ended
-                };
-                self.collect(&connection, key, &kept)?;
-                kept
+        take_result(
+            &|call| connection.call(|id| call.with_id(id)),
+            self.policy.state(),
+            &format!("worker {}", self.host),
+            key,
+            ended,
+            &|| connection.asked_ended(key),
+        )
+    }
+}
+
+/// How a runner that is not in this process is asked: the reply to one
+/// call, whose id is the asker's to set. An error reply is an `Err`.
+pub(super) type Ask<'a> = &'a dyn Fn(Message) -> Result<Message, PortError>;
+
+/// The result of the job `key`, which `ended` on the runner `ask` reaches:
+/// its files are copied into this side's job dir under `state`. `from` names
+/// the runner, and `again` asks it once more how the job ended.
+pub(super) fn take_result(
+    ask: Ask,
+    state: &Path,
+    from: &str,
+    key: &str,
+    ended: Ended,
+    again: &dyn Fn() -> Result<Option<Ended>, PortError>,
+) -> Result<JobResult, PortError> {
+    let ended = match collect(ask, state, from, key, &ended) {
+        Ok(()) => ended,
+        // `finished` listed the files the job had as it ended; one gone
+        // since, as a job dir emptied while yardd was down, fails every
+        // copy of that list (t-1003). The worker's list now copies, but
+        // only a list that dropped files: a file that is still there with
+        // another size was cut short, and that stays an error. The rest
+        // of `finished` (its output, tokens, cut) is kept as it was.
+        Err(error) => {
+            let now = again()?.ok_or_else(|| failed(format!("job {key} has not ended")))?;
+            let old_outputs = ended
+                .manifest
+                .as_ref()
+                .map(|m| m.kept.as_slice())
+                .unwrap_or(&[]);
+            let new_outputs = now
+                .manifest
+                .as_ref()
+                .map(|m| m.kept.as_slice())
+                .unwrap_or(&[]);
+            let only_dropped = now.files.iter().all(|file| ended.files.contains(file))
+                && new_outputs.iter().all(|entry| old_outputs.contains(entry))
+                && (now.files.len() < ended.files.len() || new_outputs.len() < old_outputs.len());
+            if !only_dropped {
+                return Err(error);
             }
-        };
-        // A worker that predates the check's `exit` still sends it here.
-        let dir = self.policy.state().join(key);
-        let mut output = ended.output;
-        if let JobOutput::Check { exit, .. } = &mut output
-            && exit.is_empty()
-        {
-            exit.clone_from(&ended.exit);
+            let kept = Ended {
+                files: now.files,
+                manifest: now.manifest,
+                ..ended
+            };
+            collect(ask, state, from, key, &kept)?;
+            kept
         }
-        let errors = ended
-            .files
-            .iter()
-            .any(|file| file.name == "stderr")
-            .then(|| dir.join("stderr").display().to_string());
-        Ok(JobResult {
-            log: dir.join(&ended.log).display().to_string(),
-            tokens: ended.tokens,
-            usage: ended.usage,
-            output,
-            errors,
-            cut: ended.cut || ended.exit.trim() == super::supervise::LOST,
+    };
+    // A worker that predates the check's `exit` still sends it here.
+    let dir = state.join(key);
+    let mut output = ended.output;
+    if let JobOutput::Check { exit, .. } = &mut output
+        && exit.is_empty()
+    {
+        exit.clone_from(&ended.exit);
+    }
+    let errors = ended
+        .files
+        .iter()
+        .any(|file| file.name == "stderr")
+        .then(|| dir.join("stderr").display().to_string());
+    Ok(JobResult {
+        log: dir.join(&ended.log).display().to_string(),
+        tokens: ended.tokens,
+        usage: ended.usage,
+        output,
+        errors,
+        cut: ended.cut || ended.exit.trim() == super::supervise::LOST,
+    })
+}
+
+/// Copy the files `ended` lists from the runner `ask` reaches into this
+/// side's job dir under `state`, then write its `exit`.
+fn collect(ask: Ask, state: &Path, from: &str, key: &str, ended: &Ended) -> Result<(), PortError> {
+    let named = |name: &str| FILES.contains(&name);
+    if let Some(bad) = ended
+        .files
+        .iter()
+        .map(|f| f.name.as_str())
+        .find(|n| !named(n))
+    {
+        return Err(failed(format!("job {key}: {bad:?} is not a job file")));
+    }
+    if !named(&ended.log) {
+        return Err(failed(format!(
+            "job {key}: {:?} is not a job file",
+            ended.log
+        )));
+    }
+    // A job its worker ended before it wrote anything, `lost`, `stopped`
+    // or any other end, has no files to copy: it is collected all the
+    // same, and its copy of `exit` says how it ended (D-883-1, t-967, t-920).
+    // An error here would leave its job `running`, failing every pass
+    // and every stop the same way.
+    let dir = state.join(key);
+    for file in &ended.files {
+        copy(ask, key, file, &dir, false)?;
+    }
+    if let Some(manifest) = &ended.manifest {
+        let outputs = dir.join("outputs");
+        let files_dir = outputs.join("files");
+        fs::create_dir_all(&files_dir).map_err(|e| failed(format!("output directory: {e}")))?;
+        for entry in &manifest.kept {
+            if !crate::ports::job_runner::live::outputs::safe_output_name(&entry.name) {
+                return Err(failed(format!("invalid output name {:?}", entry.name)));
+            }
+            copy(
+                ask,
+                key,
+                &JobFile {
+                    name: entry.name.clone(),
+                    bytes: entry.size,
+                },
+                &files_dir,
+                true,
+            )?;
+        }
+        let bytes = serde_json::to_vec(manifest).map_err(|e| failed(e.to_string()))?;
+        let temp = outputs.join(format!(".outputs.{}.tmp", std::process::id()));
+        fs::write(&temp, bytes)
+            .and_then(|()| fs::rename(&temp, outputs.join("outputs.json")))
+            .map_err(|e| failed(format!("output manifest: {e}")))?;
+    }
+    // Last, so a copy made in part is not taken as whole: the mark that
+    // the job ended, as its own dir has one, which the tick's removal of
+    // a closed ticket's job dirs reads (D21).
+    // A job that left no files has no dir here yet.
+    let exit = dir.join("exit");
+    fs::create_dir_all(&dir)
+        .and_then(|()| fs::write(&exit, &ended.exit))
+        .map_err(|e| {
+            failed(format!(
+                "copy of job {key} from {from}: {}: {e}",
+                exit.display()
+            ))
         })
-    }
 }
-
-impl RemoteJobRunner {
-    /// Copy the files `ended` lists from the worker into this side's job
-    /// dir, then write its `exit`.
-    fn collect(&self, connection: &Connection, key: &str, ended: &Ended) -> Result<(), PortError> {
-        let named = |name: &str| FILES.contains(&name);
-        if let Some(bad) = ended
-            .files
-            .iter()
-            .map(|f| f.name.as_str())
-            .find(|n| !named(n))
-        {
-            return Err(failed(format!("job {key}: {bad:?} is not a job file")));
-        }
-        if !named(&ended.log) {
-            return Err(failed(format!(
-                "job {key}: {:?} is not a job file",
-                ended.log
-            )));
-        }
-        // A job its worker ended before it wrote anything, `lost`, `stopped`
-        // or any other end, has no files to copy: it is collected all the
-        // same, and its copy of `exit` says how it ended (D-883-1, t-967, t-920).
-        // An error here would leave its job `running`, failing every pass
-        // and every stop the same way.
-        let dir = self.policy.state().join(key);
-        for file in &ended.files {
-            copy(connection, key, file, &dir, false)?;
-        }
-        if let Some(manifest) = &ended.manifest {
-            let outputs = dir.join("outputs");
-            let files_dir = outputs.join("files");
-            fs::create_dir_all(&files_dir).map_err(|e| failed(format!("output directory: {e}")))?;
-            for entry in &manifest.kept {
-                if !crate::ports::job_runner::live::outputs::safe_output_name(&entry.name) {
-                    return Err(failed(format!("invalid output name {:?}", entry.name)));
-                }
-                copy(
-                    connection,
-                    key,
-                    &JobFile {
-                        name: entry.name.clone(),
-                        bytes: entry.size,
-                    },
-                    &files_dir,
-                    true,
-                )?;
-            }
-            let bytes = serde_json::to_vec(manifest).map_err(|e| failed(e.to_string()))?;
-            let temp = outputs.join(format!(".outputs.{}.tmp", std::process::id()));
-            fs::write(&temp, bytes)
-                .and_then(|()| fs::rename(&temp, outputs.join("outputs.json")))
-                .map_err(|e| failed(format!("output manifest: {e}")))?;
-        }
-        // Last, so a copy made in part is not taken as whole: the mark that
-        // the job ended, as its own dir has one, which the tick's removal of
-        // a closed ticket's job dirs reads (D21).
-        // A job that left no files has no dir here yet.
-        let exit = dir.join("exit");
-        fs::create_dir_all(&dir)
-            .and_then(|()| fs::write(&exit, &ended.exit))
-            .map_err(|e| {
-                failed(format!(
-                    "copy of job {key} from worker {}: {}: {e}",
-                    self.host,
-                    exit.display()
-                ))
-            })
-    }
-}
-
 /// Copy the worker's job file `file` to `dir`, through a temp file renamed
 /// into place. A file over [`KEEP`] keeps its last `KEEP` bytes, after a line
 /// saying so. A file that ends before the size `finished` gave fails the
 /// copy, so a short report is never taken for the whole one.
-fn copy(
-    connection: &Connection,
-    key: &str,
-    file: &JobFile,
-    dir: &Path,
-    output: bool,
-) -> Result<(), PortError> {
+fn copy(ask: Ask, key: &str, file: &JobFile, dir: &Path, output: bool) -> Result<(), PortError> {
     let to = dir.join(&file.name);
     let parent = to.parent().unwrap_or(dir);
     let io = |path: &Path, e: std::io::Error| failed(format!("{}: {e}", path.display()));
@@ -1777,8 +1799,8 @@ fn copy(
     while offset < file.bytes {
         let (asked, name) = (key.to_string(), file.name.clone());
         let max = CHUNK.min(file.bytes - offset);
-        let reply = connection.call(|id| Message::Fetch {
-            id,
+        let reply = ask(Message::Fetch {
+            id: 0,
             key: asked,
             file: (!output).then_some(name.clone()),
             output: output.then_some(name),

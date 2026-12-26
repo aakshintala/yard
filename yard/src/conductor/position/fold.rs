@@ -606,6 +606,8 @@ impl Facts {
                     after_job,
                     ..
                 } => {
+                    // A newer placement supersedes an earlier answer's send-back.
+                    facts.sent_back = None;
                     facts.placed_after = *after_job;
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
@@ -1013,6 +1015,7 @@ impl Facts {
                     rerun_failed,
                     new,
                     jobs,
+                    build_failed,
                     ..
                 } => {
                     facts.flake_owed = None;
@@ -1028,6 +1031,7 @@ impl Facts {
                         rerun_failed: *rerun_failed,
                         new: new.clone(),
                         jobs: jobs.clone(),
+                        build_failed: build_failed.clone(),
                     });
                 }
                 // A suspected flake is a round: its failed jobs run once

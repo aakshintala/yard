@@ -11,6 +11,7 @@ use rusqlite::OptionalExtension;
 
 use super::*;
 use crate::store::commitments::YARDD;
+use crate::store::standing_migration::thread_tops;
 use crate::store::{OWNER, Subject, SubjectKind};
 
 /// One top-level message and the posts of its thread, all of the old topic.
@@ -72,7 +73,7 @@ struct Looked {
 
 impl Store {
     /// Give every top-level message of every standing topic a topic of its
-    /// own, as [`Store::split_dm_thread`] does for one, with no event. The
+    /// own, preserving the old split's grouping without a visible event. The
     /// old conversation is no standing topic any more: its root, `yardd`'s
     /// note, is hidden as a turn message is, and its session stays readable.
     /// For the migration's transaction; does nothing when run again.
@@ -90,9 +91,7 @@ impl Store {
 
     fn move_conversation(&self, role: &str, root: i64) -> Result<(), StoreError> {
         let replies = self.topic_replies(root)?;
-        let marks: HashMap<i64, i64> = self
-            .dm_marks(root, &replies)?
-            .map_or_else(HashMap::new, |marks| marks.tops);
+        let marks = thread_tops(root, &replies);
         let subscribers = self.subscriptions(root)?;
         let topic = Topic::new(self.post(root)?, replies.clone(), subscribers.clone());
         let looked = Looked {
@@ -222,7 +221,7 @@ impl Store {
             .posts()
             .any(|post| was_unread(post) && post.id <= hidden)
         {
-            self.mark_unread(top, None)?;
+            self.mark_unread(top)?;
         }
         Ok(())
     }
@@ -448,7 +447,7 @@ impl Store {
         let root = post.topic.unwrap_or(post.id);
         Ok(root != lands
             && post.at.0 <= moved
-            && self.direct_thread_role(root)?.as_deref() == Some(role))
+            && self.split_direct_role(root)?.as_deref() == Some(role))
     }
 
     /// When the conversation with `role` moved into threads, if it has.
@@ -483,13 +482,13 @@ impl Store {
             Err(StoreError::NoPost(_)) => return Ok(false),
             Err(error) => return Err(error),
         };
-        Ok(self.direct_thread_role(root)?.as_deref() == Some(role))
+        Ok(self.split_direct_role(root)?.as_deref() == Some(role))
     }
 
     /// Whether `role` has or had one Direct conversation with the owner: how
     /// a retired role is known by its name.
     pub fn had_conversation(&self, role: &str) -> Result<bool, StoreError> {
-        Ok(self.moved_at(role)?.is_some() || self.standing_topic(role)?.is_some())
+        Ok(self.moved_at(role)?.is_some())
     }
 
     /// The thread, Direct with `role`, that a post by `sender` to the old

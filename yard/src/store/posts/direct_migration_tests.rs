@@ -1,4 +1,6 @@
 use super::*;
+use crate::store::legacy_standing_topic;
+use crate::store::standing_migration::thread_tops;
 use crate::store::testing::store;
 
 const ROLE: &str = "flywheel";
@@ -32,19 +34,39 @@ fn write(store: &Store, sender: &str, kind: &str, reply_to: i64) -> i64 {
 }
 
 /// The posts unread for the owner in the thread or old conversation of root
-/// `root`, and its marked threads, by the console's rule (`Thread::unread`).
+/// `root`, and its marked threads. In the old layout a top-level message is
+/// read with the conversation, and a reply with its message's row if it has
+/// one.
 fn unread_in(store: &Store, root: i64) -> BTreeSet<i64> {
     let topic = store.topic(root).unwrap();
-    let marks = store.dm_marks(root, &topic.replies).unwrap();
+    let old = store.migration_standing_role(root).unwrap().is_some();
+    let tops = if old {
+        thread_tops(root, &topic.replies)
+    } else {
+        Default::default()
+    };
+    let top = |id: i64| tops.get(&id).copied().unwrap_or(id);
     let row = store.read_of(root).unwrap().map_or(0, |(post, _)| post);
     let settled = topic.settled_by.as_ref().map_or(0, |post| post.id);
-    let seen = |id| marks.as_ref().map_or(row, |marks| marks.seen_for(id, row));
+    let seen = |id: i64| match store.read_of(top(id)).unwrap() {
+        Some((post, _)) if tops.contains_key(&id) => post,
+        _ => row,
+    };
+    let marked = std::iter::once(root)
+        .chain(
+            topic
+                .replies
+                .iter()
+                .filter(|_| old)
+                .map(|post| top(post.id)),
+        )
+        .flat_map(|id| store.unread_marks_in(id).unwrap().into_keys());
     std::iter::once(&topic.root)
         .chain(&topic.replies)
         .filter(|post| post.sender != YARDD && tells(post))
         .filter(|post| post.id > seen(post.id).max(settled))
         .map(|post| post.id)
-        .chain(store.unread_marks_in(root).unwrap().into_keys())
+        .chain(marked)
         .collect()
 }
 
@@ -62,6 +84,20 @@ fn unread(store: &Store) -> BTreeSet<i64> {
         .filter(|root| store.is_root(&store.post(*root).unwrap()).unwrap())
         .flat_map(|root| unread_in(store, root))
         .collect()
+}
+
+/// Message `top`, with no reply, as a split left it: a root of its own.
+fn split_before(store: &Store, old: i64, top: i64) {
+    store
+        .conn
+        .execute_batch(&format!(
+            "UPDATE posts SET topic = NULL WHERE id = {top};
+             INSERT INTO topic_roots (root) VALUES ({top});
+             INSERT INTO subscriptions (topic, name, since)
+                 SELECT {top}, name, since FROM subscriptions WHERE topic = {old};
+             INSERT INTO direct_splits (root, role) VALUES ({top}, '{ROLE}');"
+        ))
+        .unwrap();
 }
 
 fn count(store: &Store, table: &str) -> i64 {
@@ -118,7 +154,7 @@ fn run_of(store: &Store, run: i64) -> (String, String) {
 #[test]
 fn every_message_becomes_a_thread_with_its_replies_and_read_state_as_they_were() {
     let (store, _) = store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     // A read message with a read and an unread reply.
     let first = say(&store, OWNER, old);
     let reply = say(&store, ROLE, first);
@@ -129,11 +165,11 @@ fn every_message_becomes_a_thread_with_its_replies_and_read_state_as_they_were()
     let alone = say(&store, ROLE, old);
     let marked = say(&store, ROLE, old);
     store.mark_read(old, marked).unwrap();
-    store.mark_unread(marked, Some(old)).unwrap();
+    store.mark_unread(marked).unwrap();
     // An open question, not read, and one split out before.
     let question = write(&store, ROLE, "question", old);
     let gone = say(&store, OWNER, old);
-    store.split_dm_thread(gone, OWNER).unwrap().unwrap();
+    split_before(&store, old, gone);
     let last = say(&store, ROLE, old);
     let settled = write(&store, ROLE, "question", old);
     write(&store, OWNER, "answer", settled);
@@ -168,7 +204,7 @@ fn every_message_becomes_a_thread_with_its_replies_and_read_state_as_they_were()
     assert_eq!(marks.into_keys().collect::<Vec<_>>(), [marked]);
 
     // The old root is in no list, and still names the role.
-    assert_eq!(store.standing_topic(ROLE).unwrap(), None);
+    assert_eq!(store.migration_standing_role(old).unwrap(), None);
     assert_eq!(store.moved_role(old).unwrap().as_deref(), Some(ROLE));
     assert!(store.had_conversation(ROLE).unwrap());
     let page = store.direct_page(ROLE, None, 50).unwrap();
@@ -182,7 +218,7 @@ fn every_message_becomes_a_thread_with_its_replies_and_read_state_as_they_were()
 #[test]
 fn a_message_the_owner_never_read_stays_unread_when_its_replies_were_read() {
     let (store, _) = store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     let top = say(&store, ROLE, old);
     let reply = say(&store, ROLE, top);
     store.mark_read(top, reply).unwrap();
@@ -203,9 +239,17 @@ fn a_message_the_owner_never_read_stays_unread_when_its_replies_were_read() {
     assert_eq!(unread(&store), before);
 
     let (store, _) = self::store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     let read = say(&store, ROLE, old);
     let later = say(&store, ROLE, read);
+    // Reading the conversation first left each thread a row at its old mark.
+    store
+        .conn
+        .execute(
+            "INSERT INTO reads (topic, post, at) VALUES (?1, 0, 0)",
+            [read],
+        )
+        .unwrap();
     store.mark_read(old, later).unwrap();
     assert_eq!(unread(&store), BTreeSet::from([later]));
     store.move_direct_threads().unwrap();
@@ -215,7 +259,7 @@ fn a_message_the_owner_never_read_stays_unread_when_its_replies_were_read() {
 #[test]
 fn a_reaction_seen_with_the_thread_stays_read() {
     let (store, clock) = store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     let top = say(&store, OWNER, old);
     let reply = say(&store, ROLE, top);
     store.mark_read(old, reply).unwrap();
@@ -232,11 +276,12 @@ fn a_reaction_seen_with_the_thread_stays_read() {
 #[test]
 fn a_running_activations_late_reply_lands_in_the_thread_it_answers() {
     let (mut store, _) = store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     let first = say(&store, OWNER, old);
     let asked = say(&store, OWNER, old);
     let run = running(&store, ROLE, old);
     show(&store, run);
+    store.make_dm_session(store.activation(run).unwrap().session_id.unwrap());
     // Written while it ran: it goes again for this one.
     let waiting = say(&store, OWNER, old);
     store
@@ -296,13 +341,13 @@ fn a_running_activations_late_reply_lands_in_the_thread_it_answers() {
 #[test]
 fn a_queued_run_moves_to_the_thread_that_waits_and_an_idle_conversation_starts_none() {
     let (store, _) = store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     let done = say(&store, OWNER, old);
     say(&store, ROLE, done);
     let one = say(&store, OWNER, old);
     let two = say(&store, OWNER, old);
     let run = queued(&store, ROLE, old);
-    let idle = store.open_standing_topic("surveyor").unwrap();
+    let idle = legacy_standing_topic(&store, "surveyor");
     let quiet = say(&store, OWNER, idle);
     store.move_direct_threads().unwrap();
 
@@ -329,7 +374,7 @@ fn a_queued_run_moves_to_the_thread_that_waits_and_an_idle_conversation_starts_n
 #[test]
 fn the_owners_post_to_the_old_conversation_opens_a_thread() {
     let (store, _) = store();
-    let old = store.open_standing_topic(ROLE).unwrap();
+    let old = legacy_standing_topic(&store, ROLE);
     let before = say(&store, OWNER, old);
     store.move_direct_threads().unwrap();
     let post = store.post(say(&store, OWNER, old)).unwrap();

@@ -68,6 +68,8 @@ pub struct FakeJobRunner {
     lost: RefCell<std::collections::HashSet<String>>,
     /// Whether the next `start` fails, and whether its job launched first.
     fail_start: std::cell::Cell<Option<bool>>,
+    /// Whether its host cannot be reached for a new job.
+    unreachable: std::cell::Cell<bool>,
     /// How many more waits answer before one finds the host gone.
     host_drop: std::cell::Cell<Option<u32>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -193,6 +195,7 @@ impl FakeJobRunner {
             lose_wait: RefCell::new(None),
             lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
+            unreachable: std::cell::Cell::new(false),
             host_drop: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -480,6 +483,11 @@ impl FakeJobRunner {
     /// stops and reports no tokens.
     pub fn use_session_stop(&self, stop: SessionStop) {
         *self.session_stop.borrow_mut() = Some(stop);
+    }
+
+    /// Say whether the host of a new job cannot be reached.
+    pub fn unreachable(&self, gone: bool) {
+        self.unreachable.set(gone);
     }
 
     /// Say that every ended job can be resumed from now on.
@@ -790,6 +798,16 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn ready(&self, _key: &str) -> Result<(), PortError> {
+        match self.unreachable.get() {
+            true => Err(PortError::Failed {
+                port: "job_runner",
+                message: "the runner of account surveyor cannot be reached".to_string(),
+            }),
+            false => Ok(()),
+        }
+    }
+
     fn awaits_test(&self, job: &JobHandle) -> bool {
         self.awaiting_tests.borrow().contains(&job.0)
     }
@@ -829,6 +847,7 @@ impl JobRunner for FakeJobRunner {
         }
         let chosen = self.models.borrow().get(&spec.kind).cloned()?;
         Some(Pick {
+            paces: Vec::new(),
             chosen: Some(chosen),
             skipped: Vec::new(),
             list: Vec::new(),

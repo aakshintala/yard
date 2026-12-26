@@ -20,6 +20,7 @@ fn ci_failed(commit: &str, rerun_failed: bool) -> Event {
         rerun_failed,
         new: Vec::new(),
         jobs: Vec::new(),
+        build_failed: Vec::new(),
         tests: Vec::new(),
     }
 }

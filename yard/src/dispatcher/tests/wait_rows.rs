@@ -172,7 +172,7 @@ impl Rig {
 }
 
 #[test]
-fn restoring_deadline_parks_even_when_the_worker_never_registers() {
+fn restoring_deadline_waits_when_the_worker_never_registers() {
     let mut rig = rig_with("waits-restoring-deadline", 1, |config| {
         config
             .hosts
@@ -217,13 +217,8 @@ fn restoring_deadline_parks_even_when_the_worker_never_registers() {
     );
     rig.advance(1);
     rig.tick();
-    let events = rig.store.events(id).unwrap();
-    let park = events
-        .iter()
-        .find(|event| event.name == "parked")
-        .expect("deadline must park");
-    assert_eq!(park.payload["reason"], "environment");
-    assert!(park.payload["seen"].as_str().unwrap().contains(&host));
+    assert!(!rig.store.parked(id).unwrap());
+    assert!(rig.store.slot_wait(id).unwrap().unwrap().since_ms.is_some());
     assert!(rig.lanes.found.lock().unwrap().is_empty());
 }
 

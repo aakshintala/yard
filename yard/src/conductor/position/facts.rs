@@ -518,6 +518,8 @@ pub struct CiFailure {
     pub new: Vec<String>,
     /// The entries of `new` that name a job and no test.
     pub jobs: Vec<String>,
+    /// Test identities excluded from flake counts because their build failed.
+    pub build_failed: Vec<String>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge

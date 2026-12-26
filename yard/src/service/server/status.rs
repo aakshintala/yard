@@ -1,5 +1,8 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
+mod github;
+use github::github_status;
+
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -59,6 +62,10 @@ pub(super) fn record_gh_token(
         route: repo.to_string(),
         status: None,
         remaining: None,
+        rate_limit: None,
+        rate_reset: None,
+        rate_resource: None,
+        installation_token: None,
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
@@ -612,7 +619,11 @@ pub fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let (github, github_text) = github_status(&store)?;
+    let outage = store.outage()?;
+
     let value = json!({
+        "github": github,
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
@@ -689,6 +700,11 @@ pub fn status(
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
+        "outage": outage.map(|outage| json!({
+            "from": outage.from.0,
+            "to": outage.to.0,
+            "text": outage.text(),
+        })),
         "long_tick": long_tick.map(|tick| json!({
             "running_secs": tick.ran.as_secs(),
             "step": tick.step,
@@ -699,6 +715,11 @@ pub fn status(
         (true, None) => "launching: paused".to_string(),
         (false, _) => "launching: on".to_string(),
     };
+    // The last gap yardd ran nothing through, for 24 hours after it came back
+    // (identities.md section 3, "Sleep and restarts").
+    if let Some(outage) = &outage {
+        text += &format!("\n{}", outage.text());
+    }
     let list = |items: Vec<String>| match items.is_empty() {
         true => "none".to_string(),
         false => items.join(", "),
@@ -793,6 +814,7 @@ pub fn status(
     if let Some(line) = crate::conductor::event_read::status_line() {
         text += &format!("\n{line}");
     }
+    text += &github_text;
     text += &host_lines.concat();
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");

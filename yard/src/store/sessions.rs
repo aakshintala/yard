@@ -126,25 +126,16 @@ fn session_key(
 }
 
 impl Store {
-    /// [`session_key`] for `role`, with its standing topic with the owner
-    /// its one `dm` session (roles.md section 10). On a stand-up's topic a
-    /// run that is no stand-up `turn` has a session of its own, so the
-    /// role's turn never waits for it (D-1511-1).
+    /// [`session_key`], except that on a stand-up's topic a run that is no
+    /// stand-up `turn` has a session of its own, so the role's turn never
+    /// waits for it (D-1511-1).
     fn session_key_of(
         &self,
-        role: &str,
         subject: Subject,
         ticket: Option<TicketId>,
         turn: bool,
         activation: i64,
     ) -> Result<(&'static str, String, Option<String>), StoreError> {
-        if ticket.is_none()
-            && matches!(subject.kind, SubjectKind::Topic | SubjectKind::Post)
-            && let Some(id) = subject.id
-            && self.standing_role(id)?.as_deref() == Some(role)
-        {
-            return Ok(("dm", format!("dm:{role}"), None));
-        }
         if !turn
             && ticket.is_none()
             && let Some(root) = self.standup_root_of(subject)?
@@ -165,7 +156,7 @@ impl Store {
         ticket: Option<TicketId>,
         turn: bool,
     ) -> Result<i64, StoreError> {
-        let (kind, key, other) = self.session_key_of(role, subject, ticket, turn, id)?;
+        let (kind, key, other) = self.session_key_of(subject, ticket, turn, id)?;
         let found: Option<i64> = self
             .conn
             .query_row(
@@ -201,7 +192,7 @@ impl Store {
         ticket: Option<TicketId>,
         turn: bool,
     ) -> Result<Option<RoleSession>, StoreError> {
-        let (kind, key, other) = self.session_key_of(role, subject, ticket, turn, 0)?;
+        let (kind, key, other) = self.session_key_of(subject, ticket, turn, 0)?;
         if matches!(kind, "due" | "improve" | "alerts") {
             return Ok(None);
         }

@@ -41,7 +41,11 @@ fn channel(size: (f32, f32)) -> Pane {
 /// The channel with its thread open on top, measured once the channel has narrowed.
 fn thread(size: (f32, f32)) -> Pane {
     let mut pane = channel(size);
-    pane.rt.click("entry-75");
+    pane.rt.click(if size == PHONE {
+        "replies-80"
+    } else {
+        "replies-75"
+    });
     until(
         &mut pane.rt,
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, crate::ui::thread::Read::Ready(_))),

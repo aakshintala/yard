@@ -221,8 +221,9 @@ fn error_failure(line: &str) -> Option<String> {
 }
 
 /// `lint:<lint>` for a lint denied as an error: clippy's link to its lint
-/// (`.../rust-clippy/master/index.html#<lint>`), its `#[deny(<lint>)]` on
-/// by default, or `-D <lint>` implied by `-D warnings`. A lint's name is
+/// (`.../rust-clippy/<version>/index.html#<lint>`, `<version>` being
+/// `master`, `stable` or `rust-1.99.0`), its `#[deny(<lint>)]` on by
+/// default, or `-D <lint>` implied by `-D warnings`. A lint's name is
 /// written with underscores and clippy's with its `clippy::` path, so one
 /// lint read from two lines is one failure.
 fn lint_failure(line: &str) -> Option<String> {
@@ -232,7 +233,11 @@ fn lint_failure(line: &str) -> Option<String> {
             .collect::<String>()
             .replace('-', "_")
     };
-    let lint = if let Some((_, after)) = line.split_once("rust-clippy/master/index.html#") {
+    let clippy_link = line
+        .split_once("rust-clippy/")
+        .and_then(|(_, after)| after.split_once("/index.html#"))
+        .map(|(_, lint)| lint);
+    let lint = if let Some(after) = clippy_link {
         format!("clippy::{}", name(after))
     } else if let Some((_, after)) = line.split_once("`#[deny(")
         && line.contains(")]` on by default")
@@ -337,6 +342,30 @@ mod tests {
             check_failures(&failed_check(&[], "exit 1"), older),
             ["format:/lane/src/lib.rs"]
         );
+    }
+
+    #[test]
+    fn a_versioned_clippy_link_is_a_lint_failure() {
+        let log = "= help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unwrap_used";
+        let failures = check_failures(&failed_check(&[], "exit 101"), log);
+        assert_eq!(failures, ["lint:clippy::unwrap_used"]);
+        assert!(no_merge_fixes(&failures));
+        let stable = log.replace("rust-1.99.0", "stable");
+        assert_eq!(
+            lint_failure(&stable).as_deref(),
+            Some("lint:clippy::unwrap_used")
+        );
+    }
+
+    /// A clippy link with no lint after `#`, or no `/index.html#` after its
+    /// version, names nothing.
+    #[test]
+    fn a_clippy_link_without_a_lint_names_nothing() {
+        let no_lint =
+            "= help: visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#";
+        let no_index = "= help: visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/lints.html#unwrap_used";
+        assert_eq!(lint_failure(no_lint), None);
+        assert_eq!(lint_failure(no_index), None);
     }
 
     /// A clippy lint, or rustc's lint under `-D warnings`, is a lint
