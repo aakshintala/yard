@@ -983,13 +983,37 @@ fn an_unclaimed_slot_does_not_park_a_wait_at_the_time_bound() {
 }
 
 #[test]
-fn a_host_with_no_known_cap_waits_at_the_time_bound() {
+fn a_host_with_no_known_cap_resumes_when_no_slot_is_held() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     blocked_kind(&world, ticket, JobKind::Review, Some("full"), &|job| {
         world.store.order_review(job, &sha("c1")).unwrap();
     });
-    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn an_unknown_cap_resumes_when_a_held_slot_changes_hands() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let hold = |key: &str| yard::store::SlotHold {
+        key: key.into(),
+        host: yard::store::REVIEW_WORKER.into(),
+        ticket: None,
+        repo: REPO.into(),
+        slot: 1,
+        builds: None,
+        mem_mb: 0,
+        disk_gb: 0,
+        until_ms: None,
+        claim_by_ms: None,
+        guard_pid: None,
+        started_ms: None,
+    };
+    world.store.keep_slot_hold(&hold("old")).unwrap();
+    blocked_kind(&world, ticket, JobKind::Review, Some("full"), &|job| {
+        world.store.order_review(job, &sha("c1")).unwrap();
+    });
     assert!(matches!(
         world.run(ticket).outcome,
         Outcome::Wait {
@@ -997,6 +1021,10 @@ fn a_host_with_no_known_cap_waits_at_the_time_bound() {
             ..
         }
     ));
+    world.clock.advance(Duration::from_secs(1));
+    world.store.drop_slot_hold("old").unwrap();
+    world.store.keep_slot_hold(&hold("new")).unwrap();
+    assert_eq!(world.run(ticket), done());
 }
 
 #[test]

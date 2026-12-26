@@ -563,6 +563,12 @@ impl Conductor<'_> {
             _ => String::new(),
         };
         let end = CheckEnd::of(&exit);
+        if state == JobState::Failed
+            && exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Command, ticket.id, job, &result.log)?
+        {
+            return Err(wait);
+        }
         if state != JobState::Failed && files.is_empty() {
             let event = Event::CommandPassed {
                 job,

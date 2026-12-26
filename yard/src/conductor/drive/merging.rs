@@ -325,6 +325,14 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.as_str(),
             _ => "",
         };
+        if exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Merge, ticket.id, job, &result.log)?
+        {
+            if base.is_some() {
+                self.git.reset(worktree, pushed)?;
+            }
+            return Err(wait);
+        }
         let short = &commit.0[..commit.0.len().min(7)];
         if !matches!(
             CheckEnd::of(exit),

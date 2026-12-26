@@ -48,15 +48,14 @@ impl Conductor<'_> {
         if cap == Some(0) {
             return Err(Halt::Wait(step, Wait::BuildSlot(host)));
         }
-        if let Some(cap) = cap {
-            let holds = self.store.slot_holds(&host)?;
-            let turned_over = holds
-                .iter()
-                .any(|hold| hold.started_ms.is_some_and(|at| at > since));
-            if holds.len() < cap as usize || turned_over {
-                self.store.resume_slot_wait(self.held(spec.ticket))?;
-                return Ok(());
-            }
+        let holds = self.store.slot_holds(&host)?;
+        let turned_over = holds
+            .iter()
+            .any(|hold| hold.started_ms.is_some_and(|at| at > since));
+        let free = cap.map_or(holds.is_empty(), |cap| holds.len() < cap as usize);
+        if free || turned_over {
+            self.store.resume_slot_wait(self.held(spec.ticket))?;
+            return Ok(());
         }
         Err(Halt::Wait(step, Wait::BuildSlot(host)))
     }
