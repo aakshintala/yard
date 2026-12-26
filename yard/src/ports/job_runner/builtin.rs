@@ -425,7 +425,7 @@ pub fn run(
         if let (Event::Compacted { .. }, Some(restore)) = (event, &restore) {
             drop(handle.post(restore));
         }
-        repeated.watch(event);
+        repeated.watch(event, now_ms());
         match event {
             Event::Session(id) => {
                 if let Err(error) = supervise::write_atomic(&session, id) {
@@ -548,7 +548,7 @@ pub fn run(
             refused.load(Ordering::SeqCst),
             compactions,
             last_context,
-            repeated.seen,
+            repeated.seen_at,
         )
         .to_string(),
     )?;
@@ -844,7 +844,7 @@ fn record(
     sends_refused: u32,
     compactions: u32,
     last_context: Option<u64>,
-    repeated_error: bool,
+    repeated_error_at: Option<i64>,
 ) -> Value {
     let usage = &finished.usage;
     json!({
@@ -870,7 +870,7 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
-            "repeatedError": repeated_error,
+            "repeatedErrorAt": repeated_error_at,
             // Only Claude Code says which messages it took.
             "ownerUnread": (harness == "claude").then_some(finished.last.owner_unread),
             "cut": cut(finished),

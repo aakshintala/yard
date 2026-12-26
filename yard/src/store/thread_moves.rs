@@ -7,7 +7,7 @@
 //! Edit it for: What is kept of an owner thread or of its move. Which model
 //! a run takes is in `activations/wake_model.rs`.
 
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use super::commitments::YARDD;
@@ -145,8 +145,37 @@ impl Store {
         })
     }
 
+    /// Run `id` has ended: put a move it made while running on the audit
+    /// record, as `repeated_error` when that came first, at `repeated_at`.
+    pub(in crate::store) fn record_move_of_ended_run(
+        &self,
+        id: i64,
+        repeated_at: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.joined(|| {
+            if let Some(at) = repeated_at {
+                self.conn.execute(
+                    "UPDATE thread_moves SET reason = 'repeated_error', at = ?2
+                     WHERE activation = ?1 AND at > ?2",
+                    params![id, at],
+                )?;
+            }
+            let moved = self
+                .conn
+                .query_row(
+                    "SELECT role, root, activation, reason, from_model, to_model, at
+                     FROM thread_moves WHERE activation = ?1",
+                    [id],
+                    thread_move,
+                )
+                .optional()?;
+            moved.map_or(Ok(()), |moved| self.audit_move(&moved))
+        })
+    }
+
     /// Put the move just inserted, when `inserted` is one, on the audit
-    /// record as `thread_moved`.
+    /// record, unless its run has yet to end: the end may show an earlier
+    /// reason ([`Self::record_move_of_ended_run`]).
     fn record_thread_moved(&self, inserted: usize) -> Result<(), StoreError> {
         if inserted == 0 {
             return Ok(());
@@ -157,6 +186,19 @@ impl Store {
             [],
             thread_move,
         )?;
+        let ended: bool = self.conn.query_row(
+            "SELECT state = 'ended' FROM activations WHERE id = ?1",
+            [moved.activation],
+            |row| row.get(0),
+        )?;
+        match ended {
+            true => self.audit_move(&moved),
+            false => Ok(()),
+        }
+    }
+
+    /// Put `moved` on the audit record as `thread_moved`.
+    fn audit_move(&self, moved: &ThreadMove) -> Result<(), StoreError> {
         let subject = json!({
             "role": moved.role,
             "root": moved.root,

@@ -7,21 +7,35 @@
 //! the harness's own events, because the session log cuts and redacts them.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use harness::Event;
+use regex::Regex;
 use serde_json::Value;
+
+/// What changes between two runs of one command that fails the same way: a
+/// date, a clock time with seconds, and a duration.
+static VARYING: LazyLock<Regex> = LazyLock::new(|| {
+    let time = r"\d{1,2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?";
+    let date = format!(r"\d{{4}}-\d{{2}}-\d{{2}}([T ]{time})?");
+    let duration = r"\b\d+(\.\d+)?\s?(ns|us|µs|ms|s)\b";
+    #[allow(clippy::expect_used)] // a fixed pattern, compiled by the tests
+    Regex::new(&format!("{date}|{time}|{duration}")).expect("a fixed pattern")
+});
 
 /// The failed commands one run has seen.
 #[derive(Debug, Default)]
 pub(super) struct RepeatedError {
     failed: HashSet<(String, String)>,
-    pub(super) seen: bool,
+    /// When the first repeat was seen, in milliseconds since the epoch.
+    pub(super) seen_at: Option<i64>,
 }
 
 impl RepeatedError {
-    /// Take one event of the run. Claude Code's shell tool is `Bash`; only
-    /// its `command` is compared, not the description beside it.
-    pub(super) fn watch(&mut self, event: &Event) {
+    /// Take one event of the run, seen at `now`. The shell tool is `Bash`
+    /// on Claude Code and `shell` on Fiber; only its `command` is compared,
+    /// not the description beside it.
+    pub(super) fn watch(&mut self, event: &Event, now: i64) {
         let Event::Tool {
             name,
             input,
@@ -32,7 +46,7 @@ impl RepeatedError {
         else {
             return;
         };
-        if name != "Bash" {
+        if !matches!(name.as_str(), "Bash" | "shell") {
             return;
         }
         let Some(command) = serde_json::from_str::<Value>(input)
@@ -41,8 +55,9 @@ impl RepeatedError {
         else {
             return;
         };
-        if !self.failed.insert((command, result.clone())) {
-            self.seen = true;
+        let error = VARYING.replace_all(result, "_").into_owned();
+        if !self.failed.insert((command, error)) {
+            self.seen_at.get_or_insert(now);
         }
     }
 }
@@ -64,9 +79,9 @@ mod tests {
     fn seen(events: &[Event]) -> bool {
         let mut watch = RepeatedError::default();
         for event in events {
-            watch.watch(event);
+            watch.watch(event, 1);
         }
-        watch.seen
+        watch.seen_at.is_some()
     }
 
     #[test]
@@ -76,6 +91,38 @@ mod tests {
         let other = call("Bash", "ls", "List", "Exit code 2", true);
         assert!(!seen(std::slice::from_ref(&first)));
         assert!(seen(&[first, other, again]));
+    }
+
+    #[test]
+    fn dates_times_and_durations_do_not_make_an_error_new() {
+        let at = |time: &str, took: &str| {
+            let out = format!("{time} error: src/a.rs:12:40 bad, after {took}\nExit code 2");
+            call("Bash", "make", "Build", &out, true)
+        };
+        assert!(seen(&[
+            at("2026-01-02T10:11:12.5Z", "3.2s"),
+            at("2026-01-03 23:59:01", "410 ms"),
+        ]));
+        let line = |n: u32| {
+            call(
+                "Bash",
+                "make",
+                "Build",
+                &format!("src/a.rs:{n}:40 bad"),
+                true,
+            )
+        };
+        assert!(!seen(&[line(12), line(13)]));
+    }
+
+    #[test]
+    fn fibers_shell_tool_counts_and_the_first_repeat_sets_the_time() {
+        let fail = call("shell", "make", "", "Exit code 2.", true);
+        let mut watch = RepeatedError::default();
+        for (now, seen_at) in [(5, None), (7, Some(7)), (9, Some(7))] {
+            watch.watch(&fail, now);
+            assert_eq!(watch.seen_at, seen_at);
+        }
     }
 
     #[test]

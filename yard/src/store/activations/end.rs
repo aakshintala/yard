@@ -123,8 +123,9 @@ pub struct Ended {
     pub owner_unread: Option<u32>,
     /// How the job's harness ended when not well, as `Usage::failure` says.
     pub failure: Option<String>,
-    /// One shell command failed twice with the same error text.
-    pub repeated_error: bool,
+    /// When one shell command first failed twice with the same error text,
+    /// in milliseconds since the epoch.
+    pub repeated_error_at: Option<i64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -497,6 +498,7 @@ impl Store {
         // A run that handed up, was sent what needs the normal model, or
         // showed trouble in an owner's thread is followed by one run on it,
         // in place of any restart or resume.
+        self.record_move_of_ended_run(id, ended.repeated_error_at)?;
         self.move_on_trouble(&row, reason, ended)?;
         let hand = self.hand_over(id)?;
         if hand.moves() {
@@ -673,7 +675,7 @@ impl Store {
                 reason,
                 EndReason::Failed | EndReason::Timeout | EndReason::Unsettled
             );
-        let sign = match (ended.repeated_error, failed) {
+        let sign = match (ended.repeated_error_at.is_some(), failed) {
             (true, _) => "repeated_error",
             (false, true) => "run_failed",
             (false, false) => return Ok(()),

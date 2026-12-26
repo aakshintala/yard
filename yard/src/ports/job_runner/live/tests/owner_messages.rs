@@ -92,6 +92,31 @@ fn the_result_counts_the_owner_messages_claude_did_not_take() {
     assert_eq!(runner.result(&job).unwrap().usage.owner_unread, Some(1));
 }
 
+/// The result says when a shell command failed a second time the same way:
+/// from the harness's events, through `record.json`.
+#[test]
+fn the_result_says_when_a_command_failed_twice_alike() {
+    let setup = Setup::new("repeated-error");
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    setup.record("DONE", "Settled.");
+    let call = |id: &str| {
+        let use_ = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "make"}},
+        ]}});
+        let result = serde_json::json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": true,
+             "content": "Exit code 2"},
+        ]}});
+        format!("{use_}\n{result}\n")
+    };
+    fs::write(setup.bin("claude.stdout"), call("t1") + &call("t2")).unwrap();
+    let spec = activation(&setup, &[]);
+    let job = runner.start("t-0-activation-1-9", &spec).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
+    let usage = runner.result(&job).unwrap().usage;
+    assert!(usage.repeated_error_at.is_some(), "{usage:?}");
+}
+
 #[test]
 fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let setup = Setup::new("owner-messages-grok");

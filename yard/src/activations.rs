@@ -299,7 +299,7 @@ fn read_cut(
         last_context: result.usage.last_context,
         owner_unread: result.usage.owner_unread,
         failure: result.usage.failure,
-        repeated_error: result.usage.repeated_error,
+        repeated_error_at: result.usage.repeated_error_at,
     };
     Ok(((ended, seen), result.cut))
 }

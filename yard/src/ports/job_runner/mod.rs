@@ -664,7 +664,7 @@ pub struct Usage {
     /// Whether one shell command failed twice in the run with the same
     /// error text (`docs/design/roles.md`, section 10).
     #[serde(default)]
-    pub repeated_error: bool,
+    pub repeated_error_at: Option<i64>,
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,

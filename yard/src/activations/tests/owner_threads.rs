@@ -2,6 +2,7 @@
 //! "Owner threads"; t-1897).
 
 use super::*;
+use crate::ports::job_runner::{JobOutput, JobState, Usage};
 use crate::store::second_review::SecondReviewAsk;
 use crate::store::testing::ticket;
 use crate::store::{Declare, NewReach, OWNER, ThreadMove};
@@ -354,6 +355,7 @@ fn a_move_is_on_the_audit_record() {
     let h = threads();
     let (root, id) = opened(&h);
     h.store.hand_up_activation(id, "A design.").unwrap();
+    end(&h, id);
     let [record] = h.store.thread_moved_records().unwrap().try_into().unwrap();
     let [moved] = moves(&h).try_into().unwrap();
     let expected = serde_json::json!({
@@ -501,7 +503,8 @@ fn failed() -> Exit {
 fn job_end(failure: Option<&str>, repeated_error: bool) -> Ended {
     Ended {
         failure: failure.map(str::to_string),
-        repeated_error,
+        // After anything the store has recorded.
+        repeated_error_at: repeated_error.then_some(i64::MAX),
         ..Ended::default()
     }
 }
@@ -555,6 +558,64 @@ fn a_hand_up_stays_the_reason_when_the_run_then_shows_trouble() {
     replaced(&h, id, failed(), &job_end(Some("exit 1"), true));
     let [moved] = moves(&h).try_into().unwrap();
     assert_eq!(moved.reason, "asked");
+}
+
+#[test]
+fn a_repeated_error_before_a_hand_up_is_the_reason() {
+    let h = threads();
+    let (_, id) = opened(&h);
+    let repeated = h.store.now().0 - 1;
+    h.store.hand_up_activation(id, "A design.").unwrap();
+    // Not on the audit record until the run's end has said what came first.
+    assert!(h.store.thread_moved_records().unwrap().is_empty());
+    let ended = Ended {
+        repeated_error_at: Some(repeated),
+        ..Ended::default()
+    };
+    replaced(&h, id, Exit::Job { succeeded: true }, &ended);
+    let [moved] = moves(&h).try_into().unwrap();
+    assert_eq!(
+        (moved.reason.as_str(), moved.at),
+        ("repeated_error", repeated)
+    );
+    let records = h.store.thread_moved_records().unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(
+        format!("{records:?}").contains("repeated_error"),
+        "{records:?}"
+    );
+}
+
+/// The signals a job's result carries reach the move through the tick.
+#[test]
+fn the_tick_takes_the_signals_of_a_jobs_result() {
+    let usage = |failure: Option<&str>, repeated_error_at| Usage {
+        failure: failure.map(str::to_string),
+        repeated_error_at,
+        ..Usage::default()
+    };
+    let (ok, bad) = (JobState::Succeeded, JobState::Failed);
+    for (state, usage, reason) in [
+        (ok, usage(None, Some(1)), Some("repeated_error")),
+        (bad, usage(Some("exit 1"), None), Some("run_failed")),
+        (bad, usage(Some("limit"), None), None),
+        (bad, usage(Some("lost"), None), None),
+        (bad, usage(Some("cut"), None), None),
+    ] {
+        let h = threads();
+        h.post(OWNER, ROLE, PostKind::Post, None);
+        h.jobs.use_usage(usage.clone());
+        h.jobs.script(JobKind::Activation, state, JobOutput::None);
+        h.tick();
+        h.jobs.hold(false);
+        h.tick();
+        let moved: Vec<String> = moves(&h).into_iter().map(|m| m.reason).collect();
+        assert_eq!(
+            moved,
+            Vec::from_iter(reason.map(str::to_string)),
+            "{usage:?}"
+        );
+    }
 }
 
 #[test]
