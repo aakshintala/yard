@@ -335,6 +335,51 @@ fn the_tick_stores_local_session_logs_and_deletes_old_ones() {
     assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
 }
 
+/// A running job's log is read from where the last tick stopped, not from
+/// its start.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tick_does_not_read_a_stored_session_log_again() {
+    fn read_bytes() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("rchar: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let (config, _dir) = config("session-log-tail");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "open", &[]).id;
+    let key = format!("t-{}-build-1000-1", id.0);
+    let dir = config.jobs.state.join(&key);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |text: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({"kind": "said", "at": 1_000, "text": text})
+        )
+    };
+    let long = line(&"x".repeat(64 * 1024)).repeat(128);
+    std::fs::write(dir.join("events.jsonl"), &long).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    std::fs::write(dir.join("events.jsonl"), format!("{long}{}", line("later"))).unwrap();
+    let before = read_bytes();
+    dispatcher.keep_session_log();
+    let read = read_bytes() - before;
+    assert!(read < 1024 * 1024, "read {read} bytes of {}", long.len());
+    let run = store.session_run(&key).unwrap().unwrap();
+    let events = store.session_events(run.id).unwrap();
+    assert_eq!(events.len(), 129);
+    assert_eq!(events.last().unwrap().text, "later");
+}
+
 /// A job directory of a closed ticket goes once its job has ended and
 /// its log is stored; one still running, one of an open ticket and one
 /// whose job has not ended stay (D21).

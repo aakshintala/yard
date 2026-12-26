@@ -435,7 +435,7 @@ impl Dispatcher {
             if ticket.state != TicketState::Open {
                 continue;
             }
-            let events = self.store.events(wait.ticket)?;
+            let events = self.store.history(wait.ticket)?;
             let Some(due) = events
                 .iter()
                 .rev()
@@ -580,7 +580,7 @@ impl Dispatcher {
             .collect();
         for ticket in &open {
             let id = ticket.id;
-            let events = self.store.events(id)?;
+            let events = self.store.history(id)?;
             if let Some(detail) = churn(&events)
                 && !self.store.churn_acknowledged(id, &events)?
             {
@@ -634,7 +634,7 @@ impl Dispatcher {
                 };
                 // Only a ticket admission could run here: its marks, its repo
                 // served, a host of its kind, and not pinned to another host.
-                let pin = pinned(&self.store.events(ticket.id)?, &self.config);
+                let pin = pinned(&self.store.history(ticket.id)?, &self.config);
                 if mark_bar(ticket, host, only, false).is_none()
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
@@ -709,7 +709,7 @@ impl Dispatcher {
     /// lane and a job slot (t-1251).
     fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
         use crate::conductor::Step;
-        let Some(step) = self.next_step(ticket, &self.store.events(ticket.id)?) else {
+        let Some(step) = self.next_step(ticket, &self.store.history(ticket.id)?) else {
             return Ok(false);
         };
         Ok(match step {

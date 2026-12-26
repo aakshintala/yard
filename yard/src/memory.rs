@@ -12,6 +12,10 @@ pub const NOW_LIMIT_MB: u64 = 150;
 /// `yardd`'s peak since it started stays under this.
 pub const PEAK_LIMIT_MB: u64 = 300;
 
+/// About the most memory one dispatcher pass holds in decoded ticket
+/// histories so as not to load them again. Dropped when the pass ends.
+pub const PASS_HISTORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+
 /// What this process holds. On Linux `now` is its anonymous resident memory
 /// (`RssAnon`) and `peak` the kernel's high-water mark (`VmHWM`), which
 /// counts file pages too; on a Mac both are the footprint.

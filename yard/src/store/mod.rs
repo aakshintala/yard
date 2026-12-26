@@ -382,6 +382,9 @@ pub struct Store {
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
     clock: Arc<dyn Clock>,
+    /// The histories kept while a dispatcher pass runs
+    /// ([`Store::keep_histories`]).
+    histories: std::cell::RefCell<Option<events::Histories>>,
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,
@@ -680,6 +683,7 @@ impl Store {
             conn,
             instance: next_instance(),
             clock,
+            histories: Default::default(),
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),

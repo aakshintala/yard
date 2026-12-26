@@ -1,15 +1,19 @@
 //! The append-only event record.
 //!
 //! Holds: `append_held` (the conductor's append), `append_event` (for anyone
-//! else), `events`.
+//! else), `events`, and the histories a dispatcher pass keeps.
 //!
 //! Edit it for: Event queries.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
+use crate::memory::PASS_HISTORY_LIMIT_BYTES;
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -22,7 +26,33 @@ pub struct EventRow {
     pub at: Timestamp,
 }
 
+/// The histories one dispatcher pass has loaded, each with its text's size.
+#[derive(Default)]
+pub(super) struct Histories {
+    bytes: usize,
+    tickets: HashMap<TicketId, (Arc<Vec<EventRow>>, usize)>,
+    /// The tickets whose history did not fit.
+    too_large: HashSet<TicketId>,
+}
+
 impl Store {
+    /// Keep each history read from here on, up to
+    /// [`PASS_HISTORY_LIMIT_BYTES`], until
+    /// [`Store::drop_histories`]. A kept history is never stale: the record is
+    /// append-only, so each read asks for the events past the last one kept.
+    pub(crate) fn keep_histories(&self) {
+        *self.histories.borrow_mut() = Some(Histories::default());
+    }
+
+    /// Drop the kept histories. Returns how many tickets' histories did not
+    /// fit.
+    pub(crate) fn drop_histories(&self) -> usize {
+        self.histories
+            .borrow_mut()
+            .take()
+            .map_or(0, |histories| histories.too_large.len())
+    }
+
     /// Append one event to a ticket's record, and fire every open commitment
     /// whose trigger it matches, in one transaction: the caller's when it has
     /// one. Events are never changed or deleted: the schema refuses both.
@@ -234,27 +264,84 @@ impl Store {
 
     /// A ticket's events, oldest first.
     pub fn events(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
+        self.history(ticket).map(Arc::unwrap_or_clone)
+    }
+
+    /// [`Store::events`], shared with the histories kept for a pass, so a
+    /// reader that only looks does not copy them.
+    pub(crate) fn history(&self, ticket: TicketId) -> Result<Arc<Vec<EventRow>>, StoreError> {
         self.ticket(ticket)?;
-        let mut statement = self.conn.prepare(
-            "SELECT seq, name, payload, at FROM events WHERE ticket_id = ?1 ORDER BY seq",
+        let kept = self
+            .histories
+            .borrow()
+            .as_ref()
+            .and_then(|histories| histories.tickets.get(&ticket).cloned());
+        let after = kept
+            .as_ref()
+            .and_then(|(events, _)| events.last())
+            .map_or(0, |event| event.seq);
+        let (new, bytes) = self.events_after(ticket, after)?;
+        let (mut events, kept_bytes) = match kept {
+            Some(kept) if new.is_empty() => return Ok(kept.0),
+            Some(kept) => kept,
+            None => Default::default(),
+        };
+        let mut histories = self.histories.borrow_mut();
+        let Some(histories) = histories.as_mut() else {
+            return Ok(Arc::new(new));
+        };
+        // The kept copy goes first, so extending it copies nothing unless a
+        // reader still holds it.
+        let held = histories.tickets.remove(&ticket);
+        // What a transaction reads may be rolled back, so it is not kept.
+        if !self.conn.is_autocommit() {
+            if let Some(held) = held {
+                histories.tickets.insert(ticket, held);
+            }
+            Arc::make_mut(&mut events).extend(new);
+            return Ok(events);
+        }
+        drop(held);
+        histories.bytes -= kept_bytes;
+        Arc::make_mut(&mut events).extend(new);
+        let bytes = kept_bytes + bytes;
+        if histories.bytes + bytes <= PASS_HISTORY_LIMIT_BYTES {
+            histories.bytes += bytes;
+            histories.tickets.insert(ticket, (events.clone(), bytes));
+        } else {
+            histories.too_large.insert(ticket);
+        }
+        Ok(events)
+    }
+
+    /// A ticket's events past `seq`, and about the memory they hold.
+    fn events_after(
+        &self,
+        ticket: TicketId,
+        seq: i64,
+    ) -> Result<(Vec<EventRow>, usize), StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, name, payload, at FROM events
+             WHERE ticket_id = ?1 AND seq > ?2 ORDER BY seq",
         )?;
-        let rows = statement
-            .query_map([ticket.0], |row| {
-                let payload: String = row.get(2)?;
-                Ok((row.get(0)?, row.get(1)?, payload, Timestamp(row.get(3)?)))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|(seq, name, payload, at)| {
-                Ok(EventRow {
-                    seq,
-                    ticket,
-                    name,
-                    payload: serde_json::from_str(&payload)?,
-                    at,
-                })
-            })
-            .collect()
+        let mut rows = statement.query([ticket.0, seq])?;
+        let mut events = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            let payload: String = row.get(2)?;
+            let event = EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name,
+                payload: serde_json::from_str(&payload)?,
+                at: Timestamp(row.get(3)?),
+            };
+            bytes += std::mem::size_of::<EventRow>() + event.name.capacity();
+            bytes += decoded_bytes(&event.payload);
+            events.push(event);
+        }
+        Ok((events, bytes))
     }
 
     /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
@@ -324,6 +411,33 @@ impl Store {
                 })
             })
             .collect()
+    }
+}
+
+/// About the heap `value` holds, erring high: short text with many values
+/// decodes to many times its own length.
+fn decoded_bytes(value: &Value) -> usize {
+    /// What the allocator adds to, or rounds up, one allocation.
+    const ALLOCATION: usize = 32;
+    /// The entries one node of an object's tree has room for.
+    const NODE: usize = 11;
+    match value {
+        Value::String(text) => text.capacity() + ALLOCATION,
+        Value::Array(values) => {
+            ALLOCATION
+                + values.capacity() * std::mem::size_of::<Value>()
+                + values.iter().map(decoded_bytes).sum::<usize>()
+        }
+        Value::Object(map) if !map.is_empty() => {
+            let entry = std::mem::size_of::<String>() + std::mem::size_of::<Value>();
+            ALLOCATION
+                + NODE.max(2 * map.len()) * entry
+                + map
+                    .iter()
+                    .map(|(key, value)| key.capacity() + ALLOCATION + decoded_bytes(value))
+                    .sum::<usize>()
+        }
+        _ => 0,
     }
 }
 
@@ -441,5 +555,67 @@ mod tests {
             assert!(error.to_string().contains("append-only"), "{sql}: {error}");
         }
         assert_eq!(store.events(id).unwrap(), vec![event]);
+    }
+
+    #[test]
+    fn a_kept_history_takes_in_later_events_and_nothing_rolled_back() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store.keep_histories();
+        store.append_event(id, "build.done", &json!({})).unwrap();
+        let first = store.history(id).unwrap();
+        assert!(Arc::ptr_eq(&first, &store.history(id).unwrap()));
+
+        store.append_event(id, "check.done", &json!({})).unwrap();
+        assert_eq!(store.history(id).unwrap().len(), first.len() + 1);
+
+        let tx = store.transaction().unwrap();
+        store.append_event(id, "rolled.back", &json!({})).unwrap();
+        assert_eq!(store.history(id).unwrap().len(), first.len() + 2);
+        drop(tx);
+        // The next event may reuse the number the rolled-back one had.
+        store.append_event(id, "kept", &json!({})).unwrap();
+        let names: Vec<String> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.name)
+            .collect();
+        assert_eq!(names.last().unwrap(), "kept");
+        assert!(!names.contains(&"rolled.back".to_string()));
+        store.drop_histories();
+    }
+
+    #[test]
+    fn a_history_past_the_pass_limit_is_not_kept() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let text = "x".repeat(crate::memory::PASS_HISTORY_LIMIT_BYTES);
+        store
+            .append_event(id, "padding", &json!({ "text": text }))
+            .unwrap();
+        store.keep_histories();
+        let first = store.history(id).unwrap();
+        assert!(!Arc::ptr_eq(&first, &store.history(id).unwrap()));
+        // Read twice, counted once.
+        assert_eq!(store.drop_histories(), 1);
+        let small = ticket(&store, "two", &[]).id;
+        store.keep_histories();
+        store.history(small).unwrap();
+        assert_eq!(store.drop_histories(), 0);
+    }
+
+    #[test]
+    fn a_history_that_decodes_past_the_pass_limit_is_not_kept() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let values = vec![json!({"a": 1}); 100_000];
+        let payload = json!({ "values": values });
+        assert!(payload.to_string().len() < crate::memory::PASS_HISTORY_LIMIT_BYTES / 8);
+        store.append_event(id, "padding", &payload).unwrap();
+        store.keep_histories();
+        let first = store.history(id).unwrap();
+        assert!(!Arc::ptr_eq(&first, &store.history(id).unwrap()));
+        store.drop_histories();
     }
 }

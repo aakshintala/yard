@@ -94,7 +94,7 @@ impl Dispatcher {
                 unplaced.insert(ticket.id, (ticket.repo.clone(), why));
                 continue;
             }
-            if let Some(on) = placed(&self.store.events(ticket.id)?)
+            if let Some(on) = placed(&self.store.history(ticket.id)?)
                 .filter(|on| !self.config.hosts.contains_key(*on))
             {
                 unplaced.insert(
@@ -178,7 +178,7 @@ impl Dispatcher {
                 let backing_off = state.not_before.get(&id).is_some_and(|at| *at > now);
                 let pinned = match host {
                     Some(_) => None,
-                    None => pinned(&self.store.events(id)?, &self.config),
+                    None => pinned(&self.store.history(id)?, &self.config),
                 };
                 // The repo's `host_for_label` now keeps it off the host it is
                 // placed on or holds a claim on (set, or changed, since): it
@@ -340,7 +340,7 @@ impl Dispatcher {
                 // is not launched: no pass, no lane (`docs/design/models.md`,
                 // section 4).
                 if is_ready && !closing.contains(&id) {
-                    let events = self.store.events(id)?;
+                    let events = self.store.history(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
                     let view = if started { &in_flight_quota } else { &quota };

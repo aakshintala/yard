@@ -221,6 +221,9 @@ pub struct Dispatcher {
     last_output_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// For each job log stored from this host, the next line to store and the
+    /// byte it starts at.
+    log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
     /// When each connected host's free-lane count last rose from 0, as the
@@ -306,6 +309,7 @@ impl Dispatcher {
             last_span_delete: None,
             last_output_delete: None,
             last_watch: None,
+            log_read: Default::default(),
             last_pr_refresh: None,
             lanes_free_since: HashMap::new(),
             idle_pending: BTreeSet::new(),
@@ -415,7 +419,8 @@ impl Dispatcher {
         }
     }
 
-    /// Send the "placed nowhere" lines to `sink` instead of stderr.
+    /// Send the "placed nowhere" and history limit lines to `sink` instead of
+    /// stderr.
     pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
         self.unplaced_log = Box::new(sink);
     }
@@ -518,8 +523,22 @@ impl Dispatcher {
         }
     }
 
-    /// One look for work. Returns the tickets it launched a pass for.
+    /// One look for work. Returns the tickets it launched a pass for. Its
+    /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        self.store.keep_histories();
+        let launched = self.run_tick();
+        let too_large = self.store.drop_histories();
+        if too_large > 0 {
+            (self.unplaced_log)(&format!(
+                "yardd: dispatcher: histories that did not fit the pass limit of {} MiB and were read again: {too_large}",
+                crate::memory::PASS_HISTORY_LIMIT_BYTES / (1024 * 1024)
+            ));
+        }
+        launched
+    }
+
+    fn run_tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         // What `yard status` says of a tick that runs long: each step names
         // itself before it starts, and the drop, on any end, clears it.
         let shared = self.shared.clone();

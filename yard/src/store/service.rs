@@ -66,10 +66,10 @@ pub struct JobCostMedians {
 }
 
 impl JobCostMedians {
-    fn from_rows(rows: &[CostRow]) -> Self {
+    fn from_rows(rows: &CostRows) -> Self {
         let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
         let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
-        for row in rows {
+        for row in rows.iter() {
             let Some(cost) = row.cost_usd else { continue };
             by_step.entry(row.kind.clone()).or_default().push(cost);
             if let Some(tier) = &row.tier {
@@ -147,6 +147,25 @@ struct CostRow {
 fn upper_median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     values[values.len() / 2]
+}
+
+/// A query's cost rows. Read them through [`CostRows::iter`], which tests
+/// count, so a scan of all of them for each ticket shows.
+struct CostRows(Vec<CostRow>);
+
+impl CostRows {
+    fn iter(&self) -> impl Iterator<Item = &CostRow> {
+        self.0.iter().inspect(|_| {
+            #[cfg(test)]
+            ROWS_VISITED.with(|visited| visited.set(visited.get() + 1));
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many cost rows this thread has visited.
+    static ROWS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Fold a ticket's rows into what it spent. A job never started (no handle)
@@ -267,11 +286,7 @@ impl Store {
 
     /// The model jobs (any but a check) of the tickets `filter` picks, a
     /// clause on `tickets` with one parameter.
-    fn cost_rows(
-        &self,
-        filter: &str,
-        value: &dyn rusqlite::ToSql,
-    ) -> Result<Vec<CostRow>, StoreError> {
+    fn cost_rows(&self, filter: &str, value: &dyn rusqlite::ToSql) -> Result<CostRows, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT tickets.id, jobs.kind, jobs.tier, jobs.tokens, jobs.cost_usd,
                     COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL,
@@ -294,8 +309,8 @@ impl Store {
                     started_at: row.get(7)?,
                 })
             })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CostRows(rows))
     }
 
     /// The upper median cost of `repo`'s jobs by step and tier, and what
@@ -315,11 +330,20 @@ impl Store {
                 Ok((row.get(0)?, effective_tier(row, 1)?))
             })?
             .collect::<Result<_, _>>()?;
+        // Grouped once: a scan of every row for each merged ticket grows with
+        // the product of the two.
+        let mut of_ticket: std::collections::HashMap<i64, Vec<&CostRow>> = Default::default();
+        for row in rows.iter() {
+            of_ticket.entry(row.ticket).or_default().push(row);
+        }
         let merged = merged
             .into_iter()
-            .map(|(id, tier)| MergedSpend {
-                tier,
-                spend: brake_spend(rows.iter().filter(|row| row.ticket == id), &medians),
+            .map(|(id, tier)| {
+                let own = of_ticket.get(&id).into_iter().flatten().copied();
+                MergedSpend {
+                    tier,
+                    spend: brake_spend(own, &medians),
+                }
             })
             .collect();
         Ok(RepoSpends { medians, merged })
@@ -968,5 +992,27 @@ mod tests {
         let opened = Store::open(&copy, clock).unwrap();
         assert_eq!(opened.list_tickets().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repos_spends_visit_each_cost_row_a_fixed_number_of_times() {
+        let (store, _) = store();
+        for n in 0..5 {
+            let id = ticket(&store, &format!("merged {n}"), &[]).id;
+            let run = store.start_run(id, "h").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            store
+                .finish_job(job.id, JobState::Succeeded, "log", Some(100))
+                .unwrap();
+            store.end_run(run, "wait").unwrap();
+            store
+                .append_event(id, "merge.done", &json!({"pr": 1, "commit": "m"}))
+                .unwrap();
+        }
+        ROWS_VISITED.with(|visited| visited.set(0));
+        let spends = store.repo_spends("example/widgets").unwrap();
+        assert_eq!(spends.merged.len(), 5);
+        // Once for the medians and once to group them by ticket.
+        assert_eq!(ROWS_VISITED.with(std::cell::Cell::get), 10);
     }
 }
