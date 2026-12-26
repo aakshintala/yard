@@ -1,5 +1,6 @@
 //! The order builds of one host take its free slots in: each take's place in
-//! it, and the first wait among the builds the other rules rank equal.
+//! it, each ticket's place across its jobs, and the first wait among the
+//! builds the other rules rank equal.
 
 use super::*;
 use crate::service::slot::MARK;
@@ -29,6 +30,17 @@ pub(super) struct Place {
     /// A yardd check whose wait ran out: its need, and until when a slot it
     /// would get stays free for it.
     away: Option<(Need, Duration)>,
+    ticket: Option<TicketId>,
+}
+
+/// A ticket's place: its first unserved ask, whichever job or check made it,
+/// until one of its guards claims a slot or it parks, is unparked or closes
+/// (D-2218-1). No clock ends it, and no slot is kept free for it.
+pub(super) struct TicketPlace {
+    began: Duration,
+    /// [`HoldLedger::stops`] when it was made: the place is over once that
+    /// changes.
+    stops: i64,
 }
 
 /// The job of a `yard slot run`'s key; `None` for a yardd check's.
@@ -61,7 +73,8 @@ impl BuildSlots {
 
 impl Taken {
     /// `key` starts to wait at `now`, in the place it has or a new one.
-    pub(super) fn arrive(&mut self, key: &str, now: Duration) {
+    /// `stops` is its ticket's [`HoldLedger::stops`], when it could be read.
+    pub(super) fn arrive(&mut self, key: &str, need: &Need, stops: Option<i64>, now: Duration) {
         let recent = |place: &Place| now.saturating_sub(place.left) < PLACE_KEPT;
         // A job's place lasts while any run of the job asks.
         let asking: BTreeSet<String> = self
@@ -88,9 +101,22 @@ impl Taken {
             left: now,
             spent: false,
             away: None,
+            ticket: need.ticket,
         });
         place.spent = false;
         place.away = None;
+        if let Some(ticket) = need.ticket {
+            let began = place.began;
+            let kept = self.tickets.entry(ticket).or_insert(TicketPlace {
+                began,
+                stops: stops.unwrap_or(0),
+            });
+            if let Some(stops) = stops
+                && kept.stops != stops
+            {
+                *kept = TicketPlace { began, stops };
+            }
+        }
     }
 
     /// Whether the run under `key` waits for a slot, or has one its guard
@@ -99,26 +125,30 @@ impl Taken {
         self.waiting.contains_key(key) || self.unclaimed.contains_key(key)
     }
 
-    /// The wait `key` ranks by. The first run present of a job ranks by the
-    /// oldest unserved wait of the job's runs that are not; any other run by
-    /// its own. Read anew each time and never moved from one run to another:
-    /// yardd cannot tell a run that is over from one that is late to ask, and
-    /// a late one that asks again has its place as before.
+    /// The wait `key` ranks by. The first present take of a job or ticket
+    /// ranks by the oldest unserved wait of the ticket, and of the job's runs
+    /// that are not present; any other by its own. Read anew each time and
+    /// never moved from one run to another: yardd cannot tell a run that is
+    /// over from one that is late to ask, and a late one that asks again has
+    /// its place as before.
     pub(super) fn turn(&self, key: &str) -> Option<Duration> {
         let own = self.places.get(key)?;
-        let Some(job) = job_of(key) else {
-            return Some(own.began);
-        };
+        let job = job_of(key);
         let mut oldest = own.began;
+        if let Some(place) = own.ticket.and_then(|ticket| self.tickets.get(&ticket)) {
+            oldest = oldest.min(place.began);
+        }
         for (other, place) in &self.places {
-            if other == key || job_of(other) != Some(job) {
+            let of_job = job.is_some() && job_of(other) == job;
+            let of_ticket = own.ticket.is_some() && place.ticket == own.ticket;
+            if other == key || !(of_job || of_ticket) {
                 continue;
             }
             if self.present(other) {
                 if place.arrival < own.arrival {
                     return Some(own.began);
                 }
-            } else if !place.spent {
+            } else if of_job && !place.spent {
                 oldest = oldest.min(place.began);
             }
         }
@@ -142,7 +172,10 @@ impl Taken {
     /// guard claims the slot ([`Taken::claimed`]).
     pub(super) fn served(&mut self, key: &str, now: Duration) {
         if job_of(key).is_none() {
-            self.places.remove(key);
+            // A check has no guard: its grant is its claim.
+            if let Some(ticket) = self.places.remove(key).and_then(|place| place.ticket) {
+                self.tickets.remove(&ticket);
+            }
         } else if let Some(place) = self.places.get_mut(key) {
             place.left = now;
         }
@@ -152,6 +185,9 @@ impl Taken {
     /// ends. A run of the job that is late to ask keeps it for itself alone.
     pub(super) fn claimed(&mut self, key: &str) {
         let turn = self.turn(key);
+        if let Some(ticket) = self.keys.get(key).and_then(|need| need.ticket) {
+            self.tickets.remove(&ticket);
+        }
         let (Some(job), Some(turn)) = (job_of(key), turn) else {
             return;
         };
