@@ -247,6 +247,7 @@ fn a_job_start_is_a_step_for_a_model_job_and_a_check_job() {
         id,
         &[
             Event::JobModelPicked {
+                paces: Vec::new(),
                 job: build.id,
                 model: "model-a".to_string(),
                 provider: "p".to_string(),
@@ -428,6 +429,7 @@ fn a_job_on_an_author_s_family_says_so_where_it_ended() {
         new(JobKind::Verify),
     );
     let picked = |job, author_family| Event::JobModelPicked {
+        paces: Vec::new(),
         job,
         model: "model-a".to_string(),
         provider: "p".to_string(),

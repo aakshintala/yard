@@ -1480,10 +1480,10 @@ fn a_direct_folds_and_messages_menus_mark_unread_and_read() {
         let mut rt = opened(&fake, size);
         frames(&mut rt, 30);
         let label = |rt: &Runtime<State>| {
-            crate::ui_tests::element(rt, "new-91").and_then(|e| e.accessible_name)
+            crate::ui_tests::element(rt, "replies-91").and_then(|e| e.accessible_name)
         };
-        assert_eq!(label(&rt).as_deref(), Some("Unread"), "a mark alone");
-        assert!(!has(&rt, "replies-91"), "no line of replies, and no number");
+        assert_eq!(label(&rt).as_deref(), Some("Open thread, Unread"), "a mark alone");
+        assert!(has(&rt, "replies-91"), "a marked thread has a bubble");
         assert!(has(&rt, "replies-92") && has(&rt, "new-92"));
         assert!(texts(&rt).contains(&"2 replies".to_owned()), "{:?}", texts(&rt));
 

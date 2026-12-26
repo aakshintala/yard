@@ -269,21 +269,42 @@ impl Conductor<'_> {
         } else {
             None
         };
+        let build_failed: Vec<String> = if verdict.is_some() {
+            self.store
+                .events(ticket.id)?
+                .iter()
+                .filter(|event| event.name == crate::store::VERDICT_POSTED)
+                .filter_map(|event| {
+                    serde_json::from_value::<super::ci_verdict::Posted>(event.payload.clone()).ok()
+                })
+                .filter(|posted| posted.head == commit.0)
+                .flat_map(|posted| {
+                    posted
+                        .failures
+                        .build_failed
+                        .into_iter()
+                        .map(|test| test.test)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(tests
             .iter()
             .filter(|test| {
                 let name = crate::conductor::test_identity(test);
-                !verdict.as_ref().is_some_and(|verdict| {
-                    verdict
-                        .failures
-                        .tests
-                        .iter()
-                        .any(|failed| failed.test == name)
-                        || verdict
-                            .forgiven
+                !build_failed.iter().any(|failed| failed == name)
+                    && !verdict.as_ref().is_some_and(|verdict| {
+                        verdict
+                            .failures
+                            .tests
                             .iter()
-                            .any(|failed| crate::conductor::test_identity(failed) == name)
-                })
+                            .any(|failed| failed.test == name)
+                            || verdict
+                                .forgiven
+                                .iter()
+                                .any(|failed| crate::conductor::test_identity(failed) == name)
+                    })
             })
             .cloned()
             .collect())
@@ -563,6 +584,12 @@ impl Conductor<'_> {
             _ => String::new(),
         };
         let end = CheckEnd::of(&exit);
+        if state == JobState::Failed
+            && exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Command, ticket.id, job, &result.log)?
+        {
+            return Err(wait);
+        }
         if state != JobState::Failed && files.is_empty() {
             let event = Event::CommandPassed {
                 job,
@@ -666,7 +693,7 @@ impl Conductor<'_> {
 
     /// The local check on `commit` ended with no pass. Only a check whose
     /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
-    /// check (exit 75, a signal, no exit) is recorded as `check.lost` and
+    /// check (exit 75 without matching slot evidence, a signal, no exit) is recorded as `check.lost` and
     /// runs again with no repair, up to [`LOST_CHECKS`] times on the head;
     /// the next loss parks `environment`, as the host is at fault. A check
     /// killed at `check_timeout_secs` is a failed check and goes on as one
@@ -684,6 +711,11 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.clone(),
             _ => String::new(),
         };
+        if exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(Step::Check, ticket.id, job, &result.log)?
+        {
+            return Err(wait);
+        }
         // The tests that passed their rerun are flaky, whatever the ones
         // that failed again lead to. A pass that died after recording them
         // reads the same result again: a sighting this check job already

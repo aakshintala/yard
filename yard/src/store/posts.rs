@@ -1036,6 +1036,7 @@ mod nav;
 pub(crate) use nav::TopicNav;
 mod pages;
 pub(crate) use pages::TopicPage;
+mod recent;
 mod rows;
 mod topics;
 mod unstarted;

@@ -49,19 +49,28 @@ owed-about-215 "About t-38: Split the panes" 50 783 253 12 under the bar
 inbox-unread "Unread" 0 819 70 12 under the bar
 inbox-mark-all-read "" 277 803 105 44 under the bar label="Mark all read"
 - "Mark all read" 289 815 81 20 under the bar
-unread-50 "" 0 847 390 84 empty label="Socket test fails on the box only"
-- "#console" 16 855 358 12 empty
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 869 358 40 empty
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 911 358 12 empty
-- "General" 16 939 358 12 empty
-- "Moving the merge queue to the box." 16 953 358 20 empty
-- "Switchyard: The queue runs on the box from tonight." 16 975 358 12 empty
-- "Flywheel" 16 1003 358 12 empty
-- "Should every answer ask for Touch ID?" 16 1017 358 20 empty
-- "You: Only for the signed writes." 16 1039 358 12 empty
-- "Direct" 16 1067 358 12 empty
-- "Design" 16 1081 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 1103 358 12 empty
+unread-50 "" 0 847 390 80 empty label="Socket test fails on the box only"
+- "Surveyor" 62 859 56 20 empty
+- "in #console" 122 859 186 20 empty
+- "2 Dec 13:43" 312 859 62 20 empty
+- "Found it: the runner keeps /run between jobs." 62 881 312 20 empty
+- "Replying to: Socket test fails on the box only" 62 903 312 12 empty
+- "Switchyard" 62 940 69 20 empty
+- "in General" 135 940 173 20 empty
+- "2 Dec 13:26" 313 940 62 20 empty
+- "The queue runs on the box from tonight." 62 962 312 20 empty
+- "Replying to: Moving the merge queue to the box" 62 984 312 12 empty
+mark-owner "" 16 1021 36 36 empty
+- "Y" 30 1033 8 12 empty
+- "You" 62 1021 24 20 empty
+- "Direct" 90 1021 221 20 empty
+- "2 Dec 13:10" 315 1021 59 20 empty
+- "Only for the signed writes." 62 1043 312 20 empty
+- "Replying to: Touch ID on every answer" 62 1065 312 12 empty
+- "Design" 62 1102 43 20 empty
+- "Direct" 109 1102 200 20 empty
+- "2 Dec 12:53" 313 1102 61 20 empty
+- "Filed t-1166: the Inbox row." 62 1124 312 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

@@ -112,7 +112,7 @@ const GRACE: Duration = Duration::from_secs(10);
 /// `cleanupPeriodDays` at `keep_days` when the order keeps its session.
 /// Claude Code takes the last `--settings` it is given and drops the
 /// others (checked against 2.1.347), so the two go in one file.
-fn settings_text(settings: &str, keep_days: Option<u64>) -> io::Result<String> {
+pub(super) fn settings_text(settings: &str, keep_days: Option<u64>) -> io::Result<String> {
     let mut value: serde_json::Value = serde_json::from_str(settings)
         .map_err(|e| invalid(format!("the order's auto-mode settings: {e}")))?;
     let object = value
@@ -156,9 +156,11 @@ pub fn run(
     let resume = match &order.resume {
         Some(from) => {
             let path = dir.with_file_name(from).join(SESSION);
-            let id = fs::read_to_string(&path)
-                .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-            Some(id.trim().to_string())
+            match (fs::read_to_string(&path), &order.resume_session) {
+                (Ok(id), _) => Some(id.trim().to_string()),
+                (Err(_), Some(id)) => Some(id.clone()),
+                (Err(e), None) => return Err(invalid(format!("{}: {e}", path.display()))),
+            }
         }
         None => None,
     };
@@ -262,7 +264,9 @@ pub fn run(
     // gets the fixed part first in its prompt (`docs/design/harness.md`,
     // "An activation's launch").
     if order.kind == super::JobKind::Activation && driver == harness::Driver::Claude {
+        let policy = order.policy.clone().unwrap_or_default();
         let system_file = match &order.system {
+            _ if policy.system.is_some() => policy.system,
             Some(text) => {
                 let path = dir.join(SYSTEM_PROMPT);
                 fs::write(&path, text)?;
@@ -271,6 +275,10 @@ pub fn run(
             None => None,
         };
         let settings_file = match &order.auto_mode_settings {
+            _ if policy.settings.is_some() => {
+                spec.keep_days = None;
+                policy.settings
+            }
             Some(text) => {
                 let path = dir.join(SETTINGS);
                 fs::write(&path, settings_text(text, order.session_keep_days)?)?;
@@ -647,12 +655,17 @@ fn ending(
         format!("- this job's key: `{key}`"),
     ];
     let mut set = Vec::new();
-    if let Some(url) = var("YARD_URL") {
+    let url = var("YARD_URL");
+    let socket = url.as_deref() == Some(super::live::SOCKET_URL);
+    if let Some(url) = url.filter(|_| !socket) {
         facts.push(format!("- yardd's address: `{url}`"));
         set.push(format!("YARD_URL={}", quote(&url)));
     } else if let Some(config) = var("YARD_CONFIG") {
         facts.push(format!("- yard's config, which names yardd: `{config}`"));
         set.push(format!("YARD_CONFIG={}", quote(&config)));
+        if socket {
+            set.push(format!("YARD_URL={}", super::live::SOCKET_URL));
+        }
     }
     if let Some(token) = var("YARD_TOKEN") {
         let path = dir.join(TOKEN_FILE);

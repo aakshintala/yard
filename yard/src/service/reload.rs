@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
 use crate::config::{Config, Live, live::changed_keys};
+use crate::ports::job_runner::role;
 use crate::store::Store;
 
 /// The keys that cannot change while `yardd` runs: what it opened or bound
@@ -40,7 +41,17 @@ pub fn reload(
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    reload_held(&hold(), live, store, shared, by)
+    reload_with_ignored(live, store, shared, by).map(|(changed, _)| changed)
+}
+
+/// Reload and return the newly ignored set values as well as changed keys.
+pub fn reload_with_ignored(
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
+    reload_held_with_ignored(&hold(), live, store, shared, by)
 }
 
 /// The one-reload-at-a-time lock. A caller that changes the config's files
@@ -54,12 +65,22 @@ pub(super) fn hold() -> MutexGuard<'static, ()> {
 
 /// [`reload`], for a caller that holds [`hold`]'s guard.
 pub(super) fn reload_held(
-    _held: &MutexGuard<'static, ()>,
+    held: &MutexGuard<'static, ()>,
     live: &Live,
     store: &Store,
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
+    reload_held_with_ignored(held, live, store, shared, by).map(|(changed, _)| changed)
+}
+
+fn reload_held_with_ignored(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
     let old = live.get();
     let path = old
         .source
@@ -74,11 +95,15 @@ pub(super) fn reload_held(
             fixed.join(", ")
         ));
     }
+    // No session or plain helper starts between this look and the replace.
+    let _accounts = shared.change_accounts();
+    accounts_free(&old, &new, store).map_err(|why| format!("{} {why}", path.display()))?;
     let keys = checked(&new, store)?;
     // The stored `yard set` values are checked against the new file as a
     // start checks them: each one it no longer allows (a model it no longer
     // holds) is not used, and `setting.ignored` says so once.
-    crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
+    let (_, ignored) =
+        crate::settings::at_start_with_ignored(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
     store
         .record_config_reloaded(by, &changed, &new.role_names())
@@ -97,7 +122,44 @@ pub(super) fn reload_held(
     // The next tick takes the new config at once (pipeline.md, "Tick
     // cadence").
     shared.wake.raise();
-    Ok(changed)
+    Ok((changed, ignored))
+}
+
+/// Refuse a role's change of account, or of its runner, while one of its
+/// sessions or plain helpers runs: it runs in the account it started in. A
+/// `--slot` helper runs on its lane host whatever the account (roles.md
+/// section 7).
+fn accounts_free(old: &Config, new: &Config, store: &Store) -> Result<(), String> {
+    let (before, after) = (role::accounts(old), role::accounts(new));
+    let moved = |name: &str| before.get(name) != after.get(name);
+    if before == after {
+        return Ok(());
+    }
+    let mut running: Vec<(String, String)> = Vec::new();
+    for row in store
+        .running_activations()
+        .map_err(|error| error.to_string())?
+    {
+        running.push((row.role, format!("activation A-{}", row.id)));
+    }
+    for (id, role) in store
+        .running_plain_helpers()
+        .map_err(|error| error.to_string())?
+    {
+        running.push((role, format!("helper job {}", id.0)));
+    }
+    running.retain(|(role, _)| moved(role));
+    if running.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = running
+        .iter()
+        .map(|(role, what)| format!("{what} of {role}"))
+        .collect();
+    Err(format!(
+        "changes the account of a role that has work running: {}. Reload once it ended",
+        named.join(", ")
+    ))
 }
 
 /// What a start checks of the file alone, after its load: its time zone,
@@ -280,7 +342,7 @@ pub(crate) mod tests {
         let held = live.clone();
         match reload(&server) {
             Response::Ok(output) => {
-                assert_eq!(output.value, json!({"changed": []}));
+                assert_eq!(output.value, json!({"changed": [], "ignored": []}));
                 assert_eq!(output.text, "config reloaded: no key changed");
             }
             Response::Error(error) => panic!("{error}"),
@@ -295,7 +357,7 @@ pub(crate) mod tests {
         ]);
         match reload(&server) {
             Response::Ok(output) => {
-                assert_eq!(output.value, json!({ "changed": keys }));
+                assert_eq!(output.value, json!({ "changed": keys, "ignored": [] }));
                 assert!(!output.text.contains("make verify"), "{}", output.text);
             }
             Response::Error(error) => panic!("{error}"),
@@ -313,6 +375,144 @@ pub(crate) mod tests {
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
+    }
+
+    /// A role's account changes only while none of its sessions or plain
+    /// helpers runs; a `--slot` helper does not count (roles.md section 7).
+    #[test]
+    fn a_reload_that_moves_a_role_with_work_running_to_another_account_is_refused() {
+        use crate::ports::job_runner::{JobState, Usage};
+        use crate::store::{Ended, Exit};
+
+        let dir = TempDir::new("reload", "account");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let with_account = |text: String| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        };
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&live.get(), clock).unwrap();
+        let (store, session) = crate::store::testing::as_running_activation(store, "surveyor");
+        let (kept, _) = store.new_kept_helper("model-a", 3).unwrap();
+        let placed = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(placed.id, "example/widgets", "box")
+            .unwrap();
+        write(&dir, with_account);
+        let refused = || match reload(&server) {
+            Response::Error(error) => error.to_string(),
+            Response::Ok(output) => panic!("{}", output.text),
+        };
+        let kept_named = format!("helper job {} of surveyor", kept.id.0);
+        let error = refused();
+        assert!(
+            error.contains(&format!("activation A-{session} of surveyor")),
+            "{error}"
+        );
+        assert!(error.contains(&kept_named), "{error}");
+        assert_eq!(live.get().role("surveyor").account, None);
+
+        // The kept helper outlives its activation, and is enough.
+        store
+            .end_activation(session, Exit::Job { succeeded: true }, &Ended::default())
+            .unwrap();
+        let error = refused();
+        assert!(!error.contains("activation A-"), "{error}");
+        assert!(error.contains(&kept_named), "{error}");
+        assert!(
+            !error.contains(&format!("helper job {} ", placed.id.0)),
+            "{error}"
+        );
+
+        // Only the `--slot` helper still runs.
+        store
+            .finish_helper(
+                kept.id,
+                JobState::Succeeded,
+                "",
+                (None, &Usage::default()),
+                None,
+            )
+            .unwrap();
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(
+            live.get().role("surveyor").account.as_deref(),
+            Some("yard-surveyor")
+        );
+    }
+
+    /// A reload waits for a start admitted before it, and then sees the work
+    /// that start recorded; a start read from the replaced config is not
+    /// admitted (roles.md section 7).
+    #[test]
+    fn a_reload_during_a_pending_start_waits_for_it_and_then_refuses() {
+        let dir = TempDir::new("reload", "pending-start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&live.get(), clock).unwrap();
+        let old = live.get();
+        let pending = server.shared.admit_accounts(&old, &live).unwrap();
+        write(&dir, |text| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        });
+        let (told, first) = std::sync::mpsc::channel();
+        server.shared.tell_when_accounts_wait(told.clone());
+        std::thread::scope(|scope| {
+            let reloading = scope.spawn(|| {
+                let response = reload(&server);
+                let _ = told.send("ended");
+                response
+            });
+            assert_eq!(first.recv().unwrap(), "waiting", "the reload did not wait");
+            crate::store::testing::as_running_activation(store, "surveyor");
+            drop(pending);
+            match reloading.join().unwrap() {
+                Response::Error(error) => {
+                    assert!(error.to_string().contains("of surveyor"), "{error}")
+                }
+                Response::Ok(output) => panic!("{}", output.text),
+            }
+        });
+        assert_eq!(live.get().role("surveyor").account, None);
+    }
+
+    /// The other order: a start holding the config from before an account
+    /// change is turned away.
+    #[test]
+    fn a_start_read_before_an_account_change_is_not_admitted() {
+        let dir = TempDir::new("reload", "stale-start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let old = live.get();
+        write(&dir, |text| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        });
+        assert!(server.shared.admit_accounts(&old, &live).is_some());
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(server.shared.admit_accounts(&old, &live).is_none());
+        assert!(server.shared.admit_accounts(&live.get(), &live).is_some());
     }
 
     /// Order O10: `red_main_holds_merges` changes on a reload, no restart.
@@ -333,7 +533,7 @@ pub(crate) mod tests {
         match reload(&server) {
             Response::Ok(output) => assert_eq!(
                 output.value,
-                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"]})
+                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"], "ignored": []})
             ),
             Response::Error(error) => panic!("{error}"),
         }
@@ -355,7 +555,10 @@ pub(crate) mod tests {
         });
         match reload(&server) {
             Response::Ok(output) => {
-                assert_eq!(output.value, json!({"changed": ["service.own_repo"]}))
+                assert_eq!(
+                    output.value,
+                    json!({"changed": ["service.own_repo"], "ignored": []})
+                )
             }
             Response::Error(error) => panic!("{error}"),
         }
@@ -386,7 +589,7 @@ pub(crate) mod tests {
         match reload(&server) {
             Response::Ok(output) => assert_eq!(
                 output.value,
-                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"]})
+                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"], "ignored": []})
             ),
             Response::Error(error) => panic!("{error}"),
         }
@@ -1165,6 +1368,141 @@ pub(crate) mod tests {
             assert!(Arc::ptr_eq(&before, &live.get()), "{extra:?}");
         }
         assert!(reloads(&live).is_empty());
+    }
+
+    #[test]
+    fn reload_reports_a_newly_ignored_set_value() {
+        let dir = TempDir::new("reload", "ignored-output");
+        let pool =
+            |text: String| text + "\n[[models.pool]]\nmodel = \"model-a\"\nfamily = \"family-a\"\n";
+        let path = write(&dir, pool);
+        let live = live(&path);
+        let server = server(&live);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        store
+            .set_setting(
+                "models.fix",
+                Some(r#"["model-a-large", "model-a"]"#),
+                "admin",
+                "t",
+                |_| Ok(()),
+            )
+            .unwrap();
+        write(&dir, |text| pool(text).replace("model-a-large", "model-a"));
+        match reload(&server) {
+            Response::Ok(output) => assert!(
+                output.text.contains("model-a-large"),
+                "reload output: {}",
+                output.text
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn ignored_values_are_reported_once_per_transition_and_alerted_together() {
+        let dir = TempDir::new("reload", "ignored-transitions");
+        let chief = |text: String| {
+            text.replace(
+                "[roles.flywheel]\nactivations = false",
+                "[roles.flywheel]\nactivations = false\nchief = true",
+            )
+        };
+        let path = write(&dir, chief);
+        let live = live(&path);
+        let server = server(&live);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        for key in ["models.fix", "models.build"] {
+            store
+                .set_setting(key, Some(r#"["model-a-large"]"#), "admin", "t", |_| Ok(()))
+                .unwrap();
+        }
+        write(&dir, |text| {
+            chief(text)
+                + "\n[roles.surveyor.wake_models]\npost = { model = \"model-a-large\", family = \"family-a\", effort = \"high\" }\n"
+        });
+        let output = match reload(&server) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{error}"),
+        };
+        for key in ["models.fix", "models.build"] {
+            assert!(output.text.contains(key), "{}", output.text);
+        }
+        let ignored = output.value["ignored"].as_array().unwrap();
+        assert_eq!(ignored.len(), 2);
+        for item in ignored {
+            let reason = item["reason"].as_str().unwrap();
+            assert!(reason.contains("model-a-large"), "{reason}");
+            assert!(output.text.contains(reason), "{}", output.text);
+        }
+        let posts = store.posts_after(0).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "flywheel");
+        let body = format!(
+            "{}\n{}",
+            posts[0].body,
+            posts[0].detail.as_deref().unwrap_or("")
+        );
+        for key in ["models.fix", "models.build"] {
+            assert!(body.contains(key), "{body}");
+        }
+        assert!(body.contains("model-a-large"), "{body}");
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(output.value["ignored"], json!([])),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(store.posts_after(0).unwrap().len(), 1);
+        write(&dir, chief);
+        assert!(matches!(reload(&server), Response::Ok(_)));
+        write(&dir, |text| {
+            chief(text)
+                + "\n[roles.surveyor.wake_models]\npost = { model = \"model-a-large\", family = \"family-a\", effort = \"high\" }\n"
+        });
+        match reload(&server) {
+            Response::Ok(output) => {
+                assert_eq!(output.value["ignored"].as_array().unwrap().len(), 2)
+            }
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(store.posts_after(0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn start_alerts_the_owner_when_there_is_no_chief() {
+        let dir = TempDir::new("reload", "start-ignored");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        store
+            .set_setting(
+                "models.fix",
+                Some(r#"["missing-model"]"#),
+                "admin",
+                "t",
+                |_| Ok(()),
+            )
+            .unwrap();
+        crate::settings::at_start(&live.get(), &store).unwrap();
+        let posts = store.posts_after(0).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "owner");
+        let body = format!(
+            "{}\n{}",
+            posts[0].body,
+            posts[0].detail.as_deref().unwrap_or("")
+        );
+        assert!(
+            body.contains("models.fix") && body.contains("missing-model"),
+            "{body}"
+        );
+        store
+            .ignore_setting("models.fix", "an earlier reason")
+            .unwrap();
+        crate::settings::at_start(&live.get(), &store).unwrap();
+        assert_eq!(store.posts_after(0).unwrap().len(), 1);
     }
 
     /// settings.md ticket 3: a stored model list naming a model the new file

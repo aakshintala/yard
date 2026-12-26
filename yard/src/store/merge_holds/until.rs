@@ -225,7 +225,7 @@ impl Store {
             "UPDATE merge_holds SET until_never_at = ?2 WHERE ticket_id = ?1",
             params![ticket.0, self.now().0],
         )?;
-        if row.by == OWNER {
+        if row.by == OWNER || (!self.is_role(&row.by) && self.role_was_removed(&row.by)?) {
             return Ok(());
         }
         let post = self.new_post_headed(
@@ -264,6 +264,36 @@ mod tests {
     use super::*;
     use crate::store::TICKET_MERGE_HOLD;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn removed_setter_does_not_block_later_merge_holds() {
+        let (store, _) = store();
+        let first = ticket(&store, "first", &[]).id;
+        let later = ticket(&store, "later", &[]).id;
+        let watched = ticket(&store, "watched", &[]).id;
+        let hosts = ["a".to_string()];
+        store
+            .set_merge_hold_until(
+                first,
+                "removed-role",
+                Some("wait"),
+                &format!("ticket:{watched}:merged"),
+                &hosts,
+            )
+            .unwrap();
+        store
+            .set_merge_hold_until(later, "surveyor", Some("wait"), "host:a:free", &hosts)
+            .unwrap();
+        store
+            .record_role_removed("removed-role", "owner", &[], &[])
+            .unwrap();
+        store.close_ticket(watched).unwrap();
+        store.fire_host_free("a").unwrap();
+        store.settle_merge_holds(&hosts).unwrap();
+        store.settle_merge_holds(&hosts).unwrap();
+        assert!(store.merge_hold_until(first).unwrap().unwrap().1);
+        assert!(store.merge_hold(later).unwrap().is_none());
+    }
 
     /// A role acts on the hold after the tick listed it and before the tick
     /// settles it: what it left is judged, not what was listed.

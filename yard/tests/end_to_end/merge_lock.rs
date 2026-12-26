@@ -268,6 +268,76 @@ fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
     assert!(from_saved.iter().all(|saved| *saved), "{from_saved:?}");
 }
 
+#[test]
+fn merge_check_slot_timeouts_wait_without_parking() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Succeeded,
+        super::check_failures::check_ended("0"),
+    );
+    let started = |kind| {
+        if kind == JobKind::Check && world.jobs.started().last().unwrap().command.is_some() {
+            let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+            world
+                .store
+                .record_slot_wait(ticket, &job.key, "full")
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+    for count in 1..=3 {
+        world.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            super::check_failures::check_ended("exit 75"),
+        );
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Wait {
+                    step: Step::Merge,
+                    on: Wait::BuildSlot(_),
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
+        assert!(
+            !world
+                .record(ticket)
+                .iter()
+                .any(|name| name == "check.lost" || name == "parked")
+        );
+    }
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+}
+
 /// The world's conductor with the repo's `merge_check` set.
 pub(super) fn merge_checked(world: &World) -> Conductor<'_> {
     merge_checked_as(world, "lane-a")

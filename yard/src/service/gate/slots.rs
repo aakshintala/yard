@@ -9,6 +9,7 @@ pub struct BuildSlots {
     changed: Condvar,
     /// The host's name and where its holds are kept, once set.
     ledger: std::sync::OnceLock<(String, Arc<dyn HoldLedger>)>,
+    host: std::sync::OnceLock<String>,
 }
 
 /// A waiting build's host mark and effective level as read again, or `None`
@@ -189,15 +190,15 @@ impl Taken {
     }
 
     /// Give back every slot whose claim is overdue; the keys given back.
-    fn reap(&mut self) -> Vec<String> {
+    fn reap(&mut self) -> Vec<(String, u32)> {
         let now = Instant::now();
-        let overdue: Vec<String> = self
+        let overdue: Vec<(String, u32)> = self
             .unclaimed
             .iter()
             .filter(|(_, by)| **by <= now)
-            .map(|(key, _)| key.clone())
+            .filter_map(|(key, _)| self.numbers.get(key).map(|number| (key.clone(), *number)))
             .collect();
-        for key in &overdue {
+        for (key, _) in &overdue {
             self.give_back(key);
         }
         overdue
@@ -373,6 +374,23 @@ impl BuildSlots {
             }),
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
+            host: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Name the host for lifecycle logging, even without a ledger.
+    pub fn set_host(&self, host: &str) {
+        let _ = self.host.set(host.to_string());
+    }
+
+    fn log(&self, action: &str, key: &str, number: u32, reason: Option<&str>) {
+        if let Some(host) = self.host.get() {
+            match reason {
+                Some(reason) => eprintln!(
+                    "yardd: build slot {action} key={key} host={host} slot={number} reason={reason}"
+                ),
+                None => eprintln!("yardd: build slot {action} key={key} host={host} slot={number}"),
+            }
         }
     }
 
@@ -389,6 +407,7 @@ impl BuildSlots {
 
     /// Keep this host's holds in `ledger`, so a restart finds them again.
     pub fn keep_in(&self, host: &str, ledger: Arc<dyn HoldLedger>) {
+        self.set_host(host);
         let _ = self.ledger.set((host.to_string(), ledger));
     }
 
@@ -486,6 +505,14 @@ impl BuildSlots {
                 }
                 continue;
             }
+            let reason = if ended {
+                "past deadline"
+            } else {
+                "command gone"
+            };
+            if let Some(number) = taken.numbers.get(&hold.key) {
+                self.log("free", &hold.key, *number, Some(reason));
+            }
             taken.give_back(&hold.key);
             gave = true;
         }
@@ -523,7 +550,7 @@ impl BuildSlots {
             if kept && !taken.keys.contains_key(&key) {
                 ledger.dropped(&key);
             }
-            gave |= self.give_back_all(taken, &key);
+            gave |= self.give_back_all(taken, &key, "job ended");
         }
         gave
     }
@@ -1098,7 +1125,8 @@ impl BuildSlots {
                     continue;
                 }
             }
-            for reaped in taken.reap() {
+            for (reaped, number) in taken.reap() {
+                self.log("free", &reaped, number, Some("claim overdue"));
                 self.forget(&reaped);
             }
             // Another build's read may have changed whether this one is a fix,
@@ -1170,6 +1198,7 @@ impl BuildSlots {
             }
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
+            self.log("grant", key, number, None);
             if let Some(ticket) = need.ticket {
                 taken.last_slot.insert(ticket, number);
             }
@@ -1196,7 +1225,8 @@ impl BuildSlots {
     /// the claim could not be kept, which leaves the slot unclaimed.
     pub fn claim(&self, key: &str, pid: Option<u32>) -> Result<bool, String> {
         let mut taken = self.lock();
-        for reaped in taken.reap() {
+        for (reaped, number) in taken.reap() {
+            self.log("free", &reaped, number, Some("claim overdue"));
             self.forget(&reaped);
         }
         if !taken.keys.contains_key(key) {
@@ -1231,7 +1261,10 @@ impl BuildSlots {
             // Each claim that is kept is the command's start (or, with the
             // group's pid, its running): the next build waits from the
             // latest, also for a hold a restart found already claimed.
-            taken.unclaimed.remove(key);
+            let first = taken.unclaimed.remove(key).is_some();
+            if first && let Some(number) = taken.numbers.get(key) {
+                self.log("claim", key, *number, None);
+            }
             taken.claimed(key);
             taken.started();
         }
@@ -1265,7 +1298,8 @@ impl BuildSlots {
     /// may wait on a worker whose replies the same lock's holders block.
     pub fn while_no_build_of<T>(&self, repo: &str, clear: impl FnOnce() -> T) -> Result<T, usize> {
         let mut taken = self.lock();
-        for reaped in taken.reap() {
+        for (reaped, number) in taken.reap() {
+            self.log("free", &reaped, number, Some("claim overdue"));
             self.forget(&reaped);
         }
         let builds = taken.keys.values().filter(|need| need.repo == repo).count();
@@ -1302,7 +1336,7 @@ impl BuildSlots {
     /// the stop. A key holding no slot only stops.
     pub fn stop(&self, jobs: &dyn JobRunner, key: &str) -> Result<(), PortError> {
         jobs.stop(key)?;
-        self.free_key(key);
+        self.free_key_reason(key, "stop");
         Ok(())
     }
 
@@ -1310,7 +1344,9 @@ impl BuildSlots {
     /// that failed after taking both: the job slot's own rule decides it.
     pub(super) fn free_build(&self, key: &str) {
         let mut taken = self.lock();
-        taken.numbers.remove(key);
+        if let Some(number) = taken.numbers.remove(key) {
+            self.log("free", key, number, Some("job ended"));
+        }
         taken.unclaimed.remove(key);
         if taken.keys.remove(key).is_some() {
             self.forget(key);
@@ -1320,33 +1356,40 @@ impl BuildSlots {
 
     /// Free the build and job slots `key` holds, and any handle tied to it.
     pub fn free_key(&self, key: &str) {
-        if self.give_back_key(&mut self.lock(), key) {
+        self.free_key_reason(key, "job ended");
+    }
+
+    /// Free a hold with the reason that triggered the transition.
+    pub fn free_key_reason(&self, key: &str, reason: &str) {
+        if self.give_back_key(&mut self.lock(), key, reason) {
             self.changed.notify_all();
         }
     }
 
     /// Free every slot `key` holds, its test slot too: its job has ended.
     pub fn free_ended(&self, key: &str) {
-        if self.give_back_all(&mut self.lock(), key) {
+        if self.give_back_all(&mut self.lock(), key, "job ended") {
             self.changed.notify_all();
         }
     }
 
     /// Give back the build, job and test slots `key` holds; whether it held
     /// any.
-    fn give_back_all(&self, taken: &mut Taken, key: &str) -> bool {
+    fn give_back_all(&self, taken: &mut Taken, key: &str, reason: &str) -> bool {
         let test = taken.tests.free(key);
-        self.give_back_key(taken, key) || test
+        self.give_back_key(taken, key, reason) || test
     }
 
     /// Give back the build and job slots `key` holds; whether it held either.
-    fn give_back_key(&self, taken: &mut Taken, key: &str) -> bool {
+    fn give_back_key(&self, taken: &mut Taken, key: &str, reason: &str) -> bool {
         taken.handles.retain(|_, held| held != key);
         taken.ambiguous.remove(key);
         let now = taken.monotonic();
         taken.ended(key, now);
         let job = taken.jobs.remove(key).is_some();
-        taken.numbers.remove(key);
+        if let Some(number) = taken.numbers.remove(key) {
+            self.log("free", key, number, Some(reason));
+        }
         taken.unclaimed.remove(key);
         let build = taken.keys.remove(key).is_some();
         if build {
