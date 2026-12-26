@@ -252,7 +252,7 @@ impl Conductor<'_> {
                 if let Some(park) = self.too_big(step, ticket, facts)? {
                     return Err(park);
                 }
-                let github = self.github.for_ticket(ticket.id);
+                let github = self.code_host.for_ticket(ticket.id);
                 // The ticket as it is now: the pass's copy may be an edit
                 // behind.
                 let current = self.store.ticket(ticket.id)?;
@@ -315,7 +315,7 @@ impl Conductor<'_> {
                 self.host_checks(ticket, run, facts, Step::Merge)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
-                let github = self.github.for_ticket(ticket.id);
+                let github = self.code_host.for_ticket(ticket.id);
                 // A draft PR reaches merge once its last review round ends
                 // with no open finding, its head green on `draft_checks`.
                 // Yard marks it ready with its own credentials; the next pass
@@ -566,7 +566,6 @@ impl Conductor<'_> {
         let StepRun {
             step,
             ticket,
-            facts,
             authors,
             ..
         } = at;
@@ -589,13 +588,7 @@ impl Conductor<'_> {
             authors: authors.to_vec(),
             family_preference: None,
             builder: None,
-            // A diagnosis a role ran again walks the `deep` list
-            // (review-rounds.md, section 2b; D-155-1); one after a
-            // capture or a reopen walks the ordinary one (move.md, 4a).
-            tier: match (kind, facts.diagnose_deep) {
-                (JobKind::Diagnose, true) => Tier::Deep,
-                _ => self.tier(ticket.id, step)?,
-            },
+            tier: self.tier(ticket.id, step, kind)?,
             repair: None,
             conflict: None,
             merge_review: None,

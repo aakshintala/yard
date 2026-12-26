@@ -16,7 +16,8 @@ home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Hidden channels" 16 274 358 20 bg=#e0e0e0 ink=#606060
 - "Direct" 0 302 390 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 356 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 343 326 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 343 311 20 bg=#e0e0e0 ink=#202020
+- "1" 369 347 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 394 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 381 326 20 bg=#e0e0e0 ink=#202020
 working-flywheel "" 30 432 11 11 bg=#e0e0e0 ink=#008020

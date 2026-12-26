@@ -113,7 +113,7 @@ impl Conductor<'_> {
         if posted.main_failing.contains(test) {
             return false;
         }
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let Ok(runs) = github.commit_runs(&ticket.repo, main) else {
             return false;
         };

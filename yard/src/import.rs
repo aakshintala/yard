@@ -1282,7 +1282,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::ports::github::fake::FakeGitHub;
+    use crate::ports::github::fake::FakeCodeHost;
     use crate::ports::github::{
         BaseCi, CommentWrite, FailedLog, IssueClose, IssueWrite, NewIssue, PolledIssue, PrSnapshot,
         Rerun, Reruns, ReviewStatus,
@@ -1360,8 +1360,8 @@ then = { park = "owner" }
     }
 
     /// The repo of the Done-when cases.
-    fn github() -> FakeGitHub {
-        let github = FakeGitHub::new();
+    fn github() -> FakeCodeHost {
+        let github = FakeCodeHost::new();
         github.add_issue(Issue {
             milestone: Some("v1".to_string()),
             ..issue(
@@ -1467,7 +1467,7 @@ then = { park = "owner" }
         crate::store::testing::dump(store)
     }
 
-    fn run(store: &Store, github: &FakeGitHub, parks: &[(String, String)], dry: bool) -> Report {
+    fn run(store: &Store, github: &FakeCodeHost, parks: &[(String, String)], dry: bool) -> Report {
         super::github(store, &config(), github, REPO, parks, dry, "surveyor").unwrap()
     }
 
@@ -1614,7 +1614,7 @@ then = { park = "owner" }
     #[test]
     fn an_issue_with_a_title_over_title_max_is_imported_with_it() {
         let (store, _) = store();
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let title = "w".repeat(120);
         github.add_issue(issue(40, &title, &["ready-for-agent"], "Do it."));
         run(&store, &github, &[], false);
@@ -1938,7 +1938,7 @@ then = { park = "owner" }
         );
     }
 
-    fn github_with(extra: impl FnOnce(&FakeGitHub)) -> FakeGitHub {
+    fn github_with(extra: impl FnOnce(&FakeCodeHost)) -> FakeCodeHost {
         let github = github();
         extra(&github);
         github
@@ -2102,8 +2102,8 @@ then = { park = "owner" }
     }
 
     /// Issues with the priority labels of order.md section 5.
-    fn priority_github() -> FakeGitHub {
-        let github = FakeGitHub::new();
+    fn priority_github() -> FakeCodeHost {
+        let github = FakeCodeHost::new();
         github.add_issue(issue(
             30,
             "Later",
@@ -2247,7 +2247,7 @@ then = { park = "owner" }
         let (store, _) = store();
         run(&store, &priority_github(), &[], false);
         // The second read: #32 gained both labels, and #33 is new with one.
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         github.add_issue(issue(
             30,
             "Later",
@@ -2321,7 +2321,7 @@ then = { park = "owner" }
         let (store, _) = store();
         run(&store, &priority_github(), &[], false);
         let plain = ticket(&store, 32);
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         github.add_issue(issue(
             30,
             "Later",
@@ -2374,7 +2374,7 @@ then = { park = "owner" }
         let import = &mut cfg.repos.get_mut(REPO).unwrap().import;
         import.low_labels = vec![long.clone()];
         import.fixes_main_labels = vec![long.clone()];
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         github.add_issue(issue(40, "Long", &["ready-for-agent", &long], "Long."));
         let (store, _) = store();
         let report = super::github(&store, &cfg, &github, REPO, &[], false, "surveyor").unwrap();
@@ -2476,7 +2476,7 @@ then = { park = "owner" }
     /// every call that writes to GitHub panics, naming the call. What the
     /// rehearsal of the switch runs against the real repo is a dry run, so a
     /// dry run must make no write (move.md section 7, V7).
-    struct ReadsOnly<'a>(&'a FakeGitHub);
+    struct ReadsOnly<'a>(&'a FakeCodeHost);
 
     fn wrote(call: &str) -> ! {
         panic!("a dry run wrote to GitHub: {call}")
@@ -2663,7 +2663,7 @@ then = { park = "owner" }
         let config = Config::parse(&text, Path::new("scratch")).unwrap();
         let repo = &config.repos[REPO];
         assert_eq!(repo.only_label, None);
-        let fake = FakeGitHub::new();
+        let fake = FakeCodeHost::new();
         let plain = |number: i64, labels: &[&str], body: &str| Issue {
             number: IssueNumber(number),
             title: format!("Issue {number}"),

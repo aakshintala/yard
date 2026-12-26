@@ -69,12 +69,12 @@ impl Lanes for Waits {
     }
 }
 
-struct Rig {
-    dispatcher: Dispatcher,
-    store: Store,
+pub(super) struct Rig {
+    pub(super) dispatcher: Dispatcher,
+    pub(super) store: Store,
     clock: Arc<FakeClock>,
     shared: Arc<Shared>,
-    config: Config,
+    pub(super) config: Config,
     lanes: Arc<Waits>,
     _dir: TempDir,
 }
@@ -85,7 +85,7 @@ fn rig(name: &str, lanes: u32) -> Rig {
     rig_with(name, lanes, |_| {})
 }
 
-fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir) = config(name);
     let mut config = one_build_entry(config, lanes);
     edit(&mut config);
@@ -114,11 +114,11 @@ fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn script(&self, id: TicketId, outcomes: Vec<Outcome>) {
+    pub(super) fn script(&self, id: TicketId, outcomes: Vec<Outcome>) {
         self.lanes.outcomes.lock().unwrap().insert(id, outcomes);
     }
 
-    fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
     }
@@ -128,7 +128,7 @@ impl Rig {
     }
 
     /// A ticket claimed on the service host, holding one of its lanes.
-    fn filler(&self, title: &str) -> TicketId {
+    pub(super) fn filler(&self, title: &str) -> TicketId {
         let id = ticket(&self.store, title, &[]).id;
         self.store
             .claim(
@@ -148,7 +148,7 @@ impl Rig {
         self.store.close_ticket(id).unwrap();
     }
 
-    fn rows(&self, id: TicketId) -> Vec<WaitRow> {
+    pub(super) fn rows(&self, id: TicketId) -> Vec<WaitRow> {
         self.store.wait_rows(id).unwrap()
     }
 
@@ -157,8 +157,143 @@ impl Rig {
     }
 }
 
+#[test]
+fn restoring_deadline_parks_even_when_the_worker_never_registers() {
+    let mut rig = rig_with("waits-restoring-deadline", 1, |config| {
+        config
+            .hosts
+            .get_mut(&config.service.host)
+            .unwrap()
+            .worker_token = Some(PathBuf::from("worker.token"));
+    });
+    let host = rig.config.service.host.clone();
+    rig.shared.lock().awaiting.insert(host.clone());
+    let id = rig.filler("restoring");
+    rig.store
+        .append_event(id, PLACED, &json!({"host": host}))
+        .unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Failed,
+            "job log",
+            None,
+        )
+        .unwrap();
+    rig.store.end_run(run, "wait").unwrap();
+    let who = holder(&host);
+    rig.store
+        .record_slot_wait(id, &job.key, "restoring")
+        .unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease: Duration::from_secs(3600),
+        })
+        .unwrap();
+    rig.advance(7199);
+    rig.tick();
+    assert!(!rig.store.parked(id).unwrap());
+    assert!(
+        rig.lanes.found.lock().unwrap().is_empty(),
+        "the disconnected host admitted a pass"
+    );
+    rig.advance(1);
+    rig.tick();
+    let events = rig.store.events(id).unwrap();
+    let park = events
+        .iter()
+        .find(|event| event.name == "parked")
+        .expect("deadline must park");
+    assert_eq!(park.payload["reason"], "environment");
+    assert!(park.payload["seen"].as_str().unwrap().contains(&host));
+    assert!(rig.lanes.found.lock().unwrap().is_empty());
+}
+
+#[test]
+fn restoring_deadline_does_not_park_after_registration() {
+    let mut rig = rig_with("waits-restoring-registered", 1, |config| {
+        config
+            .hosts
+            .get_mut(&config.service.host)
+            .unwrap()
+            .worker_token = Some(PathBuf::from("worker.token"));
+    });
+    let host = rig.config.service.host.clone();
+    rig.shared.lock().awaiting.insert(host.clone());
+    let id = rig.filler("restoring");
+    rig.store
+        .append_event(id, PLACED, &json!({"host": host}))
+        .unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Failed,
+            "job log",
+            None,
+        )
+        .unwrap();
+    rig.store.end_run(run, "wait").unwrap();
+    let who = holder(&host);
+    rig.store
+        .record_slot_wait(id, &job.key, "restoring")
+        .unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease: Duration::from_secs(3600),
+        })
+        .unwrap();
+    rig.advance(7200);
+    rig.store.worker_registered(&host, "test").unwrap();
+    rig.tick();
+    assert!(!rig.store.parked(id).unwrap());
+}
+
+#[test]
+fn recovering_slot_wait_rows_record_each_timeout_cause() {
+    let mut rig = rig("waits-slot-cause", 1);
+    let id = rig.filler("recovering");
+    let host = rig.config.service.host.clone();
+    let holder = holder(&host);
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease: Duration::from_secs(3600),
+    };
+    rig.store.record_slot_wait(id, "job", "spacing").unwrap();
+    rig.store.begin_slot_wait(held).unwrap();
+    let wait = || Outcome::Wait {
+        step: Step::Build,
+        on: Wait::BuildSlot(host.clone()),
+    };
+    rig.script(id, vec![wait(), wait()]);
+    rig.tick();
+    assert_eq!(
+        rig.store.open_wait(id).unwrap().unwrap().cause.as_deref(),
+        Some("spacing")
+    );
+    rig.store.record_slot_wait(id, "job", "restoring").unwrap();
+    rig.advance(60);
+    rig.tick();
+    let rows = rig.rows(id);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.cause.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("spacing"), Some("restoring")]
+    );
+    assert!(rows[0].ended_at.is_some());
+}
+
 /// A job refused for a full job cap, its pass retried in a second.
-fn job_cap() -> Outcome {
+pub(super) fn job_cap() -> Outcome {
     Outcome::Wait {
         step: Step::Build,
         on: Wait::Held(

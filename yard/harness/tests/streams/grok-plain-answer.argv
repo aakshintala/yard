@@ -1,0 +1,1 @@
+grok --no-auto-update -p --output-format streaming-json --always-approve --model grok-4.7 --cwd /tmp/w --session-id 27f008e1-ede0-4f40-b914-a4bfe4c30ea7 

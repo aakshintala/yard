@@ -241,7 +241,7 @@ impl Dispatcher {
                 Step::PlanVerify => JobKind::PlanVerify,
                 _ => return None,
             };
-            let tier = facts.tier(ticket.tier);
+            let tier = facts.job_tier(ticket.tier, kind);
             let list = self.config.models.of(kind)?.get(tier);
             // By the list and the marks alone: the entries left and the reasons
             // quota gives for the rest.
@@ -348,7 +348,7 @@ fn record_wait(
     host: Option<&str>,
 ) -> Result<(), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let waiting = match result {
+    let mut waiting = match result {
         Ok(Report {
             outcome:
                 Outcome::Wait {
@@ -385,6 +385,23 @@ fn record_wait(
     // The pass took time: its ticket may have been held, blocked or parked
     // since, and its record ended the row. Checked and written together.
     store.joined(|| {
+        // A recovering slot wait carries the timeout's structured cause,
+        // not necessarily `full`. Read it beside the row write so another
+        // timeout cannot make the display describe an older cause.
+        if matches!(
+            result,
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    on: Wait::BuildSlot(_),
+                    ..
+                },
+                ..
+            })
+        ) && let Some(wait) = store.slot_wait(id)?
+            && wait.since_ms.is_some()
+        {
+            waiting.cause = Some(wait.cause);
+        }
         if stands_down(&store, id, false)? {
             store.wait_end(id)?;
             return Ok(());

@@ -3,11 +3,17 @@
 use super::*;
 
 impl Dispatcher {
-    pub(super) fn launch(&mut self) -> Result<Vec<TicketId>, StoreError> {
+    pub(super) fn launch(
+        &mut self,
+        progress: &TickRunning<'_>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        progress.step("loading the tickets");
         for host in self.config.hosts.keys() {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        // A restoring worker cannot admit a pass to check its own deadline.
+        self.park_expired_restoring()?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;
@@ -47,9 +53,28 @@ impl Dispatcher {
         self.shared.lock().lane_wanted = wanted;
         let keys: BTreeMap<TicketId, LaneKey> =
             ordered.iter().map(|(id, _, key)| (*id, *key)).collect();
-        candidates.extend(ordered.into_iter().map(|(id, host, _)| (id, host)));
+        // The waiting tickets are taken one at a time, after the held ones: a
+        // repo's lane share picks each from what is left and what is held by
+        // then (order.md section 3).
+        let mut shares = Shares::count(
+            &self.store,
+            &self.config,
+            &state.running,
+            &state.harness_resumed,
+        )?;
         let closing = self.store.close_requested()?;
-        candidates.extend(closing.iter().map(|id| (*id, None)));
+        let mut places = Vec::new();
+        let mut hosts = BTreeMap::new();
+        // Each ticket's place in lane order with no share.
+        let mut positions = BTreeMap::new();
+        for (at, (id, host, key)) in ordered.into_iter().enumerate() {
+            let ticket = self.store.ticket(id)?;
+            let movable = key.share_may_move() && !closing.contains(&id);
+            places.push(shares.place(&ticket, movable, at));
+            hosts.insert(id, host);
+            positions.insert(id, at);
+        }
+        let mut queue = Queue::new(places);
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
@@ -90,9 +115,13 @@ impl Dispatcher {
         let mut fits: HashMap<String, Fit> = HashMap::new();
         let in_flight: BTreeSet<TicketId> = candidates
             .iter()
+            .map(|(id, host)| (id, host.as_ref()))
+            .chain(hosts.iter().map(|(id, host)| (id, host.as_ref())))
             .filter(|(_, host)| host.is_some())
             .map(|(id, _)| *id)
             .collect();
+        let mut candidates = candidates.into_iter();
+        let mut closes = closing.iter().map(|id| (*id, None));
         let mut seen = BTreeSet::new();
         let mut starting = Vec::new();
         // The tickets with a pass at work or a model job running: each
@@ -121,7 +150,14 @@ impl Dispatcher {
                     false => Some(Waiting::new(Reason::Paused).holding(taking.contains(&id))),
                 })
             };
-            for (id, mut host) in candidates {
+            while let Some((id, mut host)) = candidates
+                .next()
+                .or_else(|| {
+                    let id = queue.pick(&shares.repos)?;
+                    Some((id, hosts.get(&id).cloned().flatten()))
+                })
+                .or_else(|| closes.next())
+            {
                 if !seen.insert(id) {
                     continue;
                 }
@@ -226,6 +262,7 @@ impl Dispatcher {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,
                         };
+                        progress.step("fitting tickets to hosts");
                         let placed = placement(
                             &self.store,
                             &self.config,
@@ -357,7 +394,8 @@ impl Dispatcher {
                     && !matches!(why, Refusal::PassRunning(_))
                 {
                     // Its own pass, running, records its own waits.
-                    let row = self.refusal_row(why, id, &keys, &lane_given, taking.contains(&id));
+                    let takes = taking.contains(&id);
+                    let row = self.refusal_row(why, id, (&keys, &positions), &lane_given, takes);
                     // A lane wait the repo's `host_for_label` kept on one
                     // kind of host says so (worker.md section 6).
                     let rule = kind_rule(&self.config, &ticket);
@@ -370,6 +408,8 @@ impl Dispatcher {
                     if let Some(key) = keys.get(&id) {
                         lane_given.insert(on.clone(), (id, *key));
                     }
+                    queue.let_in();
+                    shares.take(id, &ticket.repo);
                     // Let in with nothing holding it. The wait its last pass
                     // ended in is over: a ticket holding a lane has no row
                     // while its pass runs (it opens its own if it waits
@@ -415,6 +455,7 @@ impl Dispatcher {
                 eprintln!("yardd: recording why {id} waits: {error}");
             }
         }
+        progress.step("launching passes");
         for id in starting {
             if self.start(id) {
                 launched.push(id);
@@ -441,7 +482,7 @@ impl Dispatcher {
         &self,
         why: &Refusal,
         id: TicketId,
-        keys: &BTreeMap<TicketId, LaneKey>,
+        (keys, positions): (&BTreeMap<TicketId, LaneKey>, &BTreeMap<TicketId, usize>),
         lane_given: &BTreeMap<String, (TicketId, LaneKey)>,
         takes: bool,
     ) -> Option<Waiting> {
@@ -454,7 +495,13 @@ impl Dispatcher {
         let winner = why.host().and_then(|host| lane_given.get(host));
         Some(match (reason, key, winner) {
             (Reason::LaneCap, Some(key), Some((first, ahead))) => {
-                let mut waiting = waiting.cause(format!("{first} {}", ahead.ahead_on(key)));
+                // Behind this one with no share, so the share put it ahead.
+                // A held ticket has no place here: the share never moved it.
+                let by = match (positions.get(first), positions.get(&id)) {
+                    (Some(winner), Some(loser)) if winner > loser => "share",
+                    _ => ahead.ahead_on(key),
+                };
+                let mut waiting = waiting.cause(format!("{first} {by}"));
                 waiting.reason = Reason::Outranked;
                 waiting
             }
@@ -465,62 +512,13 @@ impl Dispatcher {
         })
     }
 
-    /// `waiting`, the tickets that need a lane to start, in the order lanes
-    /// go to them (worker.md section 6a): a red main's fix first, urgent
-    /// tickets included (DECISION-t-863-1), then urgent; then by effective
-    /// milestone rank for the rest, then
-    /// `normal` before `low` (order.md section 3); then a ticket already placed, and not
-    /// parked, ahead of one not yet placed, whether its claim is live or
-    /// lapsed, the one that has waited longest first (since its last
-    /// unpark, else its placement); then the unplaced in `waiting`'s own
-    /// order, which is order.md section 3's. A ticket marked for a host then
-    /// goes before the unmarked tickets of its level directly ahead of it
-    /// (DECISION-1102-1). Each with its key, which names
-    /// why one went before another (section 6b); `ready` gives the ready
-    /// list's keys.
+    /// [`lane_keys`] over this dispatcher's store and config.
     pub(super) fn lane_order(
         &self,
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
-        let effective = self.store.effective_priorities()?;
-        let milestones = self.store.effective_milestones()?;
-        let started = self.store.started()?;
-        let mut keyed = Vec::new();
-        for (at, (id, host)) in waiting.into_iter().enumerate() {
-            let events = self.store.events(id)?;
-            let resumed = match pinned(&events, &self.config) {
-                Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),
-                _ => None,
-            };
-            let level = effective.get(&id).copied();
-            let urgent_at = ready
-                .iter()
-                .find(|(ticket, _)| ticket.id == id)
-                .map(|(_, effective)| effective.urgent_at)
-                .unwrap_or_else(|| level.and_then(|level| level.urgent_at));
-            let normal = level.is_some_and(|level| level.level == crate::types::Priority::Normal);
-            let key = LaneKey {
-                level: level.map(|level| level.level),
-                not_fix: level.is_none_or(|level| level.fixes_main_at.is_none()),
-                fixes_main_at: level.and_then(|level| level.fixes_main_at),
-                lead: normal && (resumed.is_some() || started.contains(&id)),
-                unplaced: resumed.is_none(),
-                resumed,
-                at,
-                urgent_at,
-                milestone: milestones.get(&id).copied().unwrap_or(usize::MAX),
-                marked: self.store.ticket(id)?.host_mark.is_some(),
-                id,
-            };
-            keyed.push((key, (id, host)));
-        }
-        keyed.sort_by_key(|(key, _)| key.order());
-        LaneKey::promote_marked(&mut keyed);
-        Ok(keyed
-            .into_iter()
-            .map(|(key, (id, host))| (id, host, key))
-            .collect())
+        lane_keys(&self.store, &self.config, waiting, ready)
     }
 
     /// Start a pass over a ticket `admit` let in, on its own thread. When
@@ -556,4 +554,63 @@ impl Dispatcher {
             }
         }
     }
+}
+
+/// `waiting`, the tickets that need a lane to start, in the order lanes
+/// go to them (worker.md section 6a): a red main's fix first, urgent
+/// tickets included (DECISION-t-863-1), then urgent; then by effective
+/// milestone rank for the rest, then
+/// `normal` before `low` (order.md section 3); then a ticket already placed, and not
+/// parked, ahead of one not yet placed, whether its claim is live or
+/// lapsed, the one that has waited longest first (since its last
+/// unpark, else its placement); then the unplaced in `waiting`'s own
+/// order, which is order.md section 3's. A ticket marked for a host then
+/// goes before the unmarked tickets of its level directly ahead of it
+/// (DECISION-1102-1). Each with its key, which names
+/// why one went before another (section 6b); `ready` gives the ready
+/// list's keys.
+pub(super) fn lane_keys(
+    store: &Store,
+    config: &Config,
+    waiting: Vec<(TicketId, Option<String>)>,
+    ready: &[(Ticket, crate::store::Effective)],
+) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
+    let effective = store.effective_priorities()?;
+    let milestones = store.effective_milestones()?;
+    let started = store.started()?;
+    let mut keyed = Vec::new();
+    for (at, (id, host)) in waiting.into_iter().enumerate() {
+        let events = store.events(id)?;
+        let resumed = match pinned(&events, config) {
+            Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),
+            _ => None,
+        };
+        let level = effective.get(&id).copied();
+        let urgent_at = ready
+            .iter()
+            .find(|(ticket, _)| ticket.id == id)
+            .map(|(_, effective)| effective.urgent_at)
+            .unwrap_or_else(|| level.and_then(|level| level.urgent_at));
+        let normal = level.is_some_and(|level| level.level == crate::types::Priority::Normal);
+        let key = LaneKey {
+            level: level.map(|level| level.level),
+            not_fix: level.is_none_or(|level| level.fixes_main_at.is_none()),
+            fixes_main_at: level.and_then(|level| level.fixes_main_at),
+            lead: normal && (resumed.is_some() || started.contains(&id)),
+            unplaced: resumed.is_none(),
+            resumed,
+            at,
+            urgent_at,
+            milestone: milestones.get(&id).copied().unwrap_or(usize::MAX),
+            marked: store.ticket(id)?.host_mark.is_some(),
+            id,
+        };
+        keyed.push((key, (id, host)));
+    }
+    keyed.sort_by_key(|(key, _)| key.order());
+    LaneKey::promote_marked(&mut keyed);
+    Ok(keyed
+        .into_iter()
+        .map(|(key, (id, host))| (id, host, key))
+        .collect())
 }

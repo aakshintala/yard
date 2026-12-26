@@ -8,12 +8,12 @@ use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::execute;
 
 /// Time passes, and GitHub's changes from now on are dated by the clock.
-fn pass_time(clock: &FakeClock, github: &FakeGitHub) {
+fn pass_time(clock: &FakeClock, github: &FakeCodeHost) {
     clock.advance(Duration::from_secs(60));
     github.set_time(clock.now());
 }
 
-fn import(store: &Store, config: &Config, github: &FakeGitHub) {
+fn import(store: &Store, config: &Config, github: &FakeCodeHost) {
     crate::import::github(store, config, github, REPO, &[], false, "surveyor").unwrap();
 }
 
@@ -22,7 +22,7 @@ fn import(store: &Store, config: &Config, github: &FakeGitHub) {
 /// The first poll after it, under `after`, acts on all three.
 fn acted_on_after_a_second_import(after: &Config) {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     pass_time(&clock, &github);
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
@@ -68,7 +68,7 @@ fn the_same_after_an_import_with_only_label_removed() {
 #[test]
 fn the_first_poll_reads_only_what_changed_since_the_import_began() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     pass_time(&clock, &github);
     for number in [1, 2] {
         github.add_issue(issue(number, "member", &["yard"]));
@@ -87,7 +87,7 @@ fn the_first_poll_reads_only_what_changed_since_the_import_began() {
 #[test]
 fn with_a_ticket_before_the_import_and_no_saved_place_only_older_tickets_are_read() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     pass_time(&clock, &github);
     github.add_issue(issue(1, "member", &["yard"]));
     github.add_issue(issue(2, "member", &["yard"]));
@@ -107,7 +107,7 @@ fn with_a_ticket_before_the_import_and_no_saved_place_only_older_tickets_are_rea
 #[test]
 fn an_import_stopped_and_run_again_opens_no_topic_for_old_comments() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     pass_time(&clock, &github);
     for number in [1, 2] {
         github.add_issue(issue(number, "member", &["yard"]));
@@ -138,7 +138,7 @@ fn an_import_stopped_and_run_again_opens_no_topic_for_old_comments() {
 #[test]
 fn a_dry_run_records_nothing_for_the_poll() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     pass_time(&clock, &github);
     crate::import::github(&store, &config(), &github, REPO, &[], true, "surveyor").unwrap();
     assert_eq!(store.poll_import(REPO, Some("yard")).unwrap(), None);
@@ -147,7 +147,7 @@ fn a_dry_run_records_nothing_for_the_poll() {
 #[test]
 fn a_poll_that_stops_partway_goes_on_from_where_it_got_to() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     for number in [1, 2, 3] {
         pass_time(&clock, &github);
         github.add_issue(issue(number, "member", &["yard"]));
@@ -166,7 +166,7 @@ fn a_poll_that_stops_partway_goes_on_from_where_it_got_to() {
 #[test]
 fn only_label_changed_with_no_import_after_it_reads_from_the_first_issue() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     pass_time(&clock, &github);
     github.add_issue(issue(1, "member", &["yard"]));
     github.set_issue_state(IssueNumber(1), IssueState::Closed);
@@ -184,7 +184,7 @@ fn only_label_changed_with_no_import_after_it_reads_from_the_first_issue() {
 #[test]
 fn a_pause_stops_a_running_poll_and_the_import_after_it_maps_the_rest() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     for number in [1, 2] {
         pass_time(&clock, &github);
         github.add_issue(issue(number, "member", &["yard"]));

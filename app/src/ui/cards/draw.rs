@@ -35,8 +35,8 @@ fn md(words: &str, key: String, k: &Kit) -> El {
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
             .selectable(true)
-            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-                let _ = tx.open_url(url);
+            .on_link_tx(|st: &mut State, url: &str, tx: &mut Tx| {
+                crate::platform::open_url(st, tx, url);
             }),
         words,
         style,
@@ -514,7 +514,7 @@ fn note_field(t: &Thread, p: &Post, live: bool, k: &Kit) -> Option<El> {
         .placeholder("Note")
         .auto_grow(1, 5)
         .width(None)
-        .read_only(!live)
+        .read_only(!live || out_for(t, post))
         .return_inserts_newline(true)
         .on_edit(note_edits(id, post))
         .on_change(move |st: &mut State, _: &mut Tx| crate::ui::thread::keep_notes(st, id));

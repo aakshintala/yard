@@ -511,6 +511,54 @@ fn a_build_directory_under_the_target_is_cleaned_with_it() {
     assert_eq!(run(&a, &nested), "B", "a linked b's build of the crate");
 }
 
+/// t-2115: the app's live tests make `<target>/yard-live` to hold their lock
+/// before cargo runs there, and cargo writes `CACHEDIR.TAG` only into a
+/// directory it makes itself.
+#[test]
+fn a_build_directory_made_before_cargo_ran_is_cleaned_too() {
+    let root = scratch("made-before-cargo");
+    let (a, b, target) = (root.join("a"), root.join("b"), root.join("target"));
+    let nested = target.join("yard-live");
+    tree(&b, "A", None);
+    tree(&a, "B", None);
+    age(&a.join("src/main.rs"));
+    build(&b, &target);
+    fs::create_dir_all(&nested).unwrap();
+    assert_eq!(run(&b, &nested), "A");
+    assert!(!nested.join("CACHEDIR.TAG").exists());
+    build(&a, &target);
+    assert_eq!(run(&a, &nested), "B", "a linked b's build of the crate");
+}
+
+/// t-2115: a nested target directory is one with cargo's tag or with a
+/// profile directory of either cargo layout, which a build killed half way
+/// has already made. A profile directory is not looked into, nor a symlink
+/// followed.
+#[test]
+fn a_nested_target_directory_is_known_by_its_tag_or_a_profile() {
+    let root = scratch("recognised");
+    let target = root.join("target");
+    let file = |path: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    };
+    file("target/tagged/CACHEDIR.TAG");
+    file("target/untagged/release/.cargo-lock");
+    file("target/fingerprinted/debug/.fingerprint/same");
+    file("target/debug/.cargo-lock");
+    file("target/debug/inside/CACHEDIR.TAG");
+    file("target/plain/notes/file");
+    file("elsewhere/debug/.cargo-lock");
+    let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+    link(root.join("elsewhere"), target.join("linked")).unwrap();
+    link(root.join("elsewhere/debug"), target.join("plain/debug")).unwrap();
+    assert_eq!(
+        nested_targets(&target),
+        ["fingerprinted", "tagged", "untagged"].map(|name| target.join(name))
+    );
+}
+
 /// A tree like `tree`, whose binary prints what its workspace library crate
 /// `shared` (same name and version in every tree) says.
 pub(crate) fn shared_tree(dir: &Path, says: &str) {

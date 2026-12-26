@@ -89,10 +89,14 @@ mod moves;
 mod own_samples;
 mod passes;
 mod progress;
+mod slot_wait;
+use progress::TickRunning;
 pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
 mod serving;
+mod share;
+pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
 mod watch;
 pub use admits::{
@@ -519,7 +523,7 @@ impl Dispatcher {
         // What `yard status` says of a tick that runs long: each step names
         // itself before it starts, and the drop, on any end, clears it.
         let shared = self.shared.clone();
-        let progress = shared.tick.begin(self.clock.monotonic());
+        let progress = shared.tick.begin(self.clock.clone());
         self.passes.retain(|pass| !pass.is_finished());
         progress.step("taking the config in force");
         self.take_config()?;
@@ -659,7 +663,9 @@ impl Dispatcher {
         progress.step("deleting old records");
         self.delete_old_saves(now);
         self.delete_old_outputs(now);
+        progress.step("keeping the session logs");
         self.keep_session_log();
+        progress.step("deleting old spans");
         self.delete_old_spans(now);
         progress.step("stopping jobs again whose stop failed");
         self.stop_again();
@@ -683,8 +689,7 @@ impl Dispatcher {
         if let Err(error) = self.evict_for_fixes() {
             eprintln!("yardd: evicting for a red main's fix: {error}");
         }
-        progress.step("launching tickets");
-        let launched = self.launch();
+        let launched = self.launch(&progress);
         progress.step("reading the free lanes");
         // After the launch: a lane a merge freed and this launch refilled
         // is full here, so it never starts the idle clock (t-1235).
@@ -701,8 +706,7 @@ impl Dispatcher {
         if let Err(error) = self.watch_idle() {
             eprintln!("yardd: idle watch: {error}");
         }
-        progress.step("starting role activations");
-        self.activate();
+        self.activate(&progress);
         progress.step("finishing the edits of posts");
         self.finish_edits();
         backup?;

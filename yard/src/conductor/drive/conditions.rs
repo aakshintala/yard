@@ -314,7 +314,7 @@ impl Conductor<'_> {
             return Ok(pending);
         };
         let known = self
-            .github
+            .code_host
             .for_ticket(ticket.id)
             .pending_runs(&ticket.repo, &head.0)?;
         for check in &mut pending {

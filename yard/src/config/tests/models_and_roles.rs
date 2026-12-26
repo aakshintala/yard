@@ -325,6 +325,24 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
     assert!(error.contains("unknown field `delegate`"), "{error}");
 }
 
+/// Grok Build's harness is `grok`; `cursor`, the name it had, is refused
+/// with a message that says so.
+#[test]
+fn grok_is_taken_and_cursor_is_refused_naming_it() {
+    let with = |name: &str| {
+        testing::full("yard.db")
+            + &format!("\n[harness.{name}]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n")
+    };
+    Config::parse(&with("grok"), Path::new("")).unwrap();
+    let error = Config::parse(&with("cursor"), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[harness.cursor]: yard has no driver for harness \"cursor\": use \"grok\""),
+        "{error}"
+    );
+}
+
 /// `[jobs] path` is required, and nothing falls back to `yardd`'s own
 /// `PATH`: a file without it, or with it empty, does not load, and the
 /// refusal names the key, the file and this process's `PATH` as a line
@@ -426,6 +444,25 @@ fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
     let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
     let error = crate::config::testing::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
+}
+
+#[test]
+fn role_tools_load_and_reject_empty_lists_and_names() {
+    let full = testing::full("yard.db");
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+    let load = |more: &str| crate::config::testing::parse(&table(more), Path::new(""));
+    assert_eq!(load("").unwrap().role("flywheel").tools, None);
+    assert_eq!(
+        load("tools = [\"Bash\", \"WebFetch\"]")
+            .unwrap()
+            .role("flywheel")
+            .tools,
+        Some(vec!["Bash".into(), "WebFetch".into()])
+    );
+    for value in ["[]", "[\"\"]", "[\"  \"]"] {
+        let error = load(&format!("tools = {value}")).unwrap_err().to_string();
+        assert!(error.contains("tools"), "{error}");
+    }
 }
 
 #[test]
@@ -732,6 +769,24 @@ fn review_family_is_different_unless_the_file_says_prefer_different() {
         error.contains("different") && error.contains("prefer_different"),
         "{error}"
     );
+}
+
+#[test]
+fn wake_cache_validates_keys_reasons_and_values() {
+    let parse = |entry: &str| {
+        Config::parse(
+            &(testing::full("yard.db") + &format!("\n[roles.surveyor.wake_cache]\n{entry}\n")),
+            Path::new(""),
+        )
+    };
+    assert!(parse("post = \"5m\"\ntopic = \"1h\"\npark.questions = \"5m\"").is_ok());
+    for bad in [
+        "unknown = \"5m\"",
+        "park.not_a_reason = \"5m\"",
+        "post = \"10m\"",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
 }
 
 /// `[roles.<n>.wake_models]` entries are checked as `model` is, and name

@@ -85,7 +85,12 @@ pub(super) struct Proof {
 }
 
 /// Reads the thread of each row of `page` that may be the send `u` and whose text was cut.
-pub(super) fn prove(fetch: &dyn crate::client::Fetch, origin: &str, page: &Page, u: &Unsure) -> Proof {
+pub(super) fn prove(
+    fetch: &dyn crate::client::Fetch,
+    origin: &str,
+    page: &Page,
+    u: &Unsure,
+) -> Proof {
     let mut proof = Proof::default();
     for r in page
         .topics
@@ -188,8 +193,10 @@ fn sent_landed(
         // An upload failed: its chip says why and offers Retry.
         None => {}
         Some(Ok(())) => {
-            c.draft = c.blank();
-            keep(st);
+            if c.draft.sending(&c.names).text == text {
+                c.draft = c.blank();
+                keep(st);
+            }
             attach::sent(st, Target::NewThread, &up.all());
             load(st, None);
         }

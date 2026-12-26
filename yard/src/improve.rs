@@ -311,8 +311,9 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             // kind to owner is a standalone post.
             let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Post);
             // A proposed charter edit: a decision whose body is a diff that
-            // applies to a charter, to the role that ratifies it or, for a change to
-            // `## May decide`, to owner, never to itself.
+            // applies to a charter, to the role that ratifies it or, for an
+            // edit giving more power in `## May decide`, to owner, never to
+            // itself.
             let charter_edit = *kind == PostKind::Decision
                 && to != role
                 && store
@@ -489,7 +490,7 @@ mod tests {
         assert!(post("switchyard", "post", diff).is_some());
         assert!(post("switchyard", "question", diff).is_some());
         assert!(post(ROLE, "decision", diff).is_some());
-        // A change to `## May decide` goes to owner; any other post there is
+        // An edit giving more power in `## May decide` goes to owner; any other post there is
         // as before.
         assert_eq!(post("owner", "decision", diff), None);
         assert!(post("owner", "decision", "--text=Raise the cap.").is_some());

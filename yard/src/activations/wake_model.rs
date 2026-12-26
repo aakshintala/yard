@@ -10,7 +10,7 @@
 
 use crate::brief::Owners;
 use crate::config::{Model, Role};
-use crate::store::{Activation, Store, StoreError, Subject, SubjectKind, Wake};
+use crate::store::{Activation, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
 use crate::types::Tier;
 
 /// The key a session holds once it is on the role's `model`.
@@ -70,6 +70,52 @@ fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
         .find(|(entry, _)| entry == key)
         .and_then(|(_, step)| step.get(Tier::Normal).first())
         .filter(|model| model.recorded() != normal.recorded())
+}
+
+/// The reason of this run, independently of its model or cache settings.
+pub(super) fn run_reason(
+    store: &Store,
+    row: &Activation,
+    subject: Subject,
+) -> Result<String, String> {
+    let failed = |error: StoreError| error.to_string();
+    // The improve runs of one tick are stamped with their stand-up, and are
+    // still `improve`.
+    if subject.kind == SubjectKind::Improve {
+        return Ok("improve".into());
+    }
+    if row.standup.is_some() {
+        return Ok("standup".into());
+    }
+    if let (SubjectKind::Post, Some(id)) = (subject.kind, subject.id) {
+        // The alert or its reminder itself. A run in its thread is `topic`.
+        if store.post_is_second_review(id).map_err(failed)? {
+            return Ok("second_review".into());
+        }
+        // An answer or decision in a thread wakes under its own post. A
+        // decision replies to a post there and carries no topic of its own.
+        let post = store.post(id).map_err(failed)?;
+        if post.topic.is_some() || (post.kind == PostKind::Decision && post.reply_to.is_some()) {
+            return Ok("topic".into());
+        }
+    }
+    Ok(match (subject.kind, subject.id, subject.wake) {
+        (SubjectKind::Post, _, _) => "post".into(),
+        (SubjectKind::Topic, _, _) => "topic".into(),
+        (SubjectKind::Alerts, _, _) => "alert".into(),
+        (SubjectKind::Status, _, _) => "status".into(),
+        // No `wake_cache` key: `status` is the note's own run (D-1797-2).
+        (SubjectKind::StatusPrep, _, _) => "status_prep".into(),
+        (SubjectKind::Park, Some(seq), _) => {
+            let event = crate::brief::park_event(store, seq).map_err(|e| e.to_string())?;
+            crate::store::stop_reason(&event.name, &event.payload)
+                .map(|r| format!("park.{r}"))
+                .unwrap_or_else(|| "unknown".into())
+        }
+        (SubjectKind::Due, _, Some(Wake::Post | Wake::Event | Wake::Ticket)) => "wake_on".into(),
+        (SubjectKind::Due, _, _) => "reminder".into(),
+        _ => "unknown".into(),
+    })
 }
 
 /// The `wake_models` key of the wake that queued `row`, or `None` for one

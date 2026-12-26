@@ -127,7 +127,7 @@ impl Conductor<'_> {
             authors,
             family_preference: None,
             builder: None,
-            tier: self.tier(ticket.id, Step::Check)?,
+            tier: self.tier(ticket.id, Step::Check, kind)?,
             repair: Some(CheckFailure {
                 tests: failure.tests.clone(),
                 running: failure.running.clone(),
@@ -358,7 +358,7 @@ impl Conductor<'_> {
                     authors,
                     family_preference: None,
                     builder: None,
-                    tier: self.tier(ticket.id, Step::MergeMain)?,
+                    tier: self.tier(ticket.id, Step::MergeMain, JobKind::Fix)?,
                     repair: None,
                     conflict: Some(MergeConflict {
                         main: main.clone(),
@@ -490,7 +490,7 @@ impl Conductor<'_> {
                         if let Some(pr) = facts.pr {
                             let note = merge_note(&repairs);
                             let body = self.pr_body(ticket, Some(&note))?;
-                            self.github.for_ticket(ticket.id).set_pr_body(
+                            self.code_host.for_ticket(ticket.id).set_pr_body(
                                 &ticket.repo,
                                 pr,
                                 &body,
@@ -673,7 +673,7 @@ impl Conductor<'_> {
     /// section 4: a check still running is not red, and nor is one outside
     /// the list).
     pub(super) fn main_read(&self, ticket: &Ticket) -> Result<(Option<RedMain>, bool), PortError> {
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let ci = github.base_ci(&ticket.repo)?;
         if ci == BaseCi::Green {
             return Ok((None, false));
@@ -708,7 +708,7 @@ impl Conductor<'_> {
     /// `None` when none is red within [`crate::dispatcher::GREEN_LOOKBACK`] commits or the
     /// adapter cannot list them (order.md section 4).
     pub(super) fn newest_red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let settings = self.settings();
         let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
         let named = crate::ports::github::main_counted(&main_checks, &required_checks);
@@ -791,7 +791,7 @@ impl Conductor<'_> {
                 && (suspects.iter().all(|test| failed_on_base.contains(test))
                     || *base_timed_out) =>
             {
-                let github = self.github.for_ticket(ticket.id);
+                let github = self.code_host.for_ticket(ticket.id);
                 (github.base_ci(&ticket.repo)? == BaseCi::Green).then_some(failed_on_base)
             }
             _ => None,

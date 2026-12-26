@@ -487,6 +487,7 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     let settings = dir.join("settings.json");
     let stripped = Spec {
         startup: Some(harness::Startup {
+            tools: Some(vec!["Bash".into()]),
             system_file: Some(system.clone()),
             settings_file: Some(settings.clone()),
         }),
@@ -497,6 +498,7 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     assert_eq!(done.status, "DONE");
     let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
     assert!(argv.contains("--disable-slash-commands\n"), "{argv}");
+    assert!(argv.contains("--tools\nBash\n"), "{argv}");
     assert!(argv.contains("--strict-mcp-config\n"), "{argv}");
     let file = format!("--append-system-prompt-file\n{}\n", system.display());
     assert!(argv.contains(&file), "{argv}");

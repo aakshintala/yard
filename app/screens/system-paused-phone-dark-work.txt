@@ -13,8 +13,8 @@ system-tab-bar "" 0 171 390 48 bg=#000000 ink=#e0e0e0
 system-tabs "" 16 171 358 48 bg=#000000 ink=#e0e0e0 label="System"
 system-tab-overview "" 16 179 69 32 bg=#000000 ink=#e0e0e0 label="Overview"
 - "Overview" 26 189 49 12 bg=#000000 ink=#e0e0e0
-system-tab-work "" 89 179 48 32 bg=#000000 ink=#e0e0e0 label="Work"
-- "Work" 99 189 28 12 bg=#000000 ink=#e0e0e0
+system-tab-work "" 89 179 48 32 bg=#404040 ink=#e0e0e0 label="Work"
+- "Work" 99 189 28 12 bg=#404040 ink=#e0e0e0
 system-tab-machines "" 141 179 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
 - "Machines" 151 189 50 12 bg=#000000 ink=#e0e0e0
 - "2" 207 189 7 12 bg=#000000 ink=#e0e0e0

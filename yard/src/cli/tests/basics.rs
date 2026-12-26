@@ -843,3 +843,71 @@ fn yard_stats_pipeline_takes_a_date_as_midnight_in_the_owners_zone() {
     assert_eq!(value["trial"]["all"]["tickets"], 1);
     assert_eq!(value["baseline"]["all"]["tickets"], 1);
 }
+
+/// D-1993-2: with yardd down, `--direct` counts the lanes a share reads from
+/// the claims in the store: a parked ticket's claim holds none.
+#[test]
+fn direct_counts_a_lane_share_from_the_claims_in_the_store() {
+    let world = World::new("direct-share");
+    let path = world.dir.join("yard.toml");
+    let direct = |args: &[&str]| {
+        let base = ["yard", "--direct", "--config", path.to_str().unwrap()];
+        run(&Cli::try_parse_from(base.iter().chain(args)).unwrap()).unwrap()
+    };
+    let store = &world.store;
+    let make = |title: &str, milestone: &str| {
+        let id = crate::store::testing::ticket(store, title, &[]).id;
+        store.set_milestone(id, Some(milestone)).unwrap();
+        id
+    };
+    let held = make("held", "one");
+    let parked = make("parked", "app");
+    let host = world.config.service.host.clone();
+    for id in [held, parked] {
+        // `--direct` reads the real clock: the claim must still be live.
+        let long = std::time::Duration::from_secs(u64::from(u32::MAX));
+        store
+            .claim(id, &crate::service::holder(&host), long)
+            .unwrap();
+    }
+    store
+        .append_event(parked, "parked", &serde_json::json!({}))
+        .unwrap();
+    let other = make("other", "one");
+    let fix = make("fix", "app");
+
+    let ids = |out: Output| -> Vec<serde_json::Value> {
+        let rows = out.value.as_array().unwrap().clone();
+        rows.iter().map(|row| row["id"].clone()).collect()
+    };
+    let id = |ticket: crate::types::TicketId| serde_json::json!(ticket);
+    let today = direct(&["ticket", "ready"]);
+    let plain = direct(&["milestone", "list"]);
+    assert_eq!(ids(today), [id(other), id(fix)]);
+    assert!(!plain.text.contains("share"), "{}", plain.text);
+    assert!(plain.value[0].get("share").is_none(), "{}", plain.value);
+
+    let key = "repos.example/widgets.share_milestones";
+    direct(&["set", key, r#"["app", "upkeep"]"#, "--why", "test"]);
+    let key = "repos.example/widgets.share_percent";
+    direct(&["set", key, "25", "--why", "test"]);
+
+    let listed = direct(&["milestone", "list"]);
+    assert!(
+        listed
+            .text
+            .contains("share: 25% of lanes for app, upkeep; it holds 0 of the 1 lanes held"),
+        "{}",
+        listed.text
+    );
+    assert!(
+        listed
+            .text
+            .contains("share names upkeep, which is no milestone of example/widgets"),
+        "{}",
+        listed.text
+    );
+    assert_eq!(listed.value[0]["share"]["lanes"], 0);
+    assert_eq!(listed.value[0]["share"]["repo_lanes"], 1);
+    assert_eq!(ids(direct(&["ticket", "ready"])), [id(fix), id(other)]);
+}

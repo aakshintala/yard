@@ -1,9 +1,9 @@
 home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
 home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
-side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
-- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
@@ -20,7 +20,8 @@ needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
 - "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
 working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
-- "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
+- "Coordinator" 48 434 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 438 5 12 bg=#000000 ink=#e0e0e0
 idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
 - "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
 working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
@@ -48,8 +49,8 @@ channel-list "" 301 89 790 470 bg=#000000 ink=#e0e0e0
 - "00:54" 437 239 31 12 bg=#000000 ink=#c0c0c0
 - "Thread 1" 355 259 720 22 bg=#000000 ink=#e0e0e0
 - "1 reply" 367 288 34 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 429 286 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 433 288 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 429 286 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 433 288 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:10" 451 288 81 12 bg=#000000 ink=#c0c0c0
 - "Reply" 324 383 29 12 bg=#000000 ink=#000000
 - "Coordinator" 355 318 74 20 bg=#000000 ink=#e0e0e0
@@ -57,16 +58,16 @@ mark-owner "" 429 286 16 16 bg=#000000 ink=#e0e0e0
 - "Thread 2" 355 342 720 22 bg=#000000 ink=#e0e0e0
 file-801 "" 355 368 72 72 bg=#000000 ink=#e0e080 label="Image, screen-801.png"
 - "1 reply" 367 446 34 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 429 444 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 433 446 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 429 444 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 433 446 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:10" 451 446 81 12 bg=#000000 ink=#c0c0c0
 - "Reply" 324 503 29 12 bg=#000000 ink=#000000
 - "Coordinator" 355 476 74 20 bg=#000000 ink=#e0e0e0
 - "00:56" 437 480 30 12 bg=#000000 ink=#c0c0c0
 - "Thread 3" 355 500 720 22 bg=#000000 ink=#e0e0e0
 - "1 reply" 367 529 34 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 429 527 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 433 529 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 429 527 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 433 529 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:10" 451 529 81 12 bg=#000000 ink=#c0c0c0
 new-replies "" 566 101 147 24 bg=#000000 ink=#e0e0e0 label="3 unread threads"
 - "3 unread threads" 595 103 106 20 bg=#000000 ink=#e0e0e0

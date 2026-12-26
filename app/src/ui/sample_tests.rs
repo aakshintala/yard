@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rune::Runtime;
 
 use crate::sample::{ORIGIN, Sample, prefs};
-use crate::ui_tests::{device_for, headless, texts};
+use crate::ui_tests::{device_for, launched, texts};
 
 use super::{State, channel, settings, thread, ticket, tickets};
 
@@ -30,10 +30,31 @@ fn shows(rt: &mut Runtime<State>, words: &str) {
 }
 
 #[test]
+fn sample_home_starts_its_read_on_launch() {
+    let size = (1200.0, 900.0);
+    let app = super::app(Arc::new(Sample), prefs(), device_for(size));
+    let mut rt = launched(app, size);
+    let start = Instant::now();
+    loop {
+        rt.frame(0.0);
+        let mut started = false;
+        rt.update(|st, _| started = st.attempt > 0);
+        if started {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "Home must start its first read on launch"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn settings_tickets_a_ticket_a_channel_and_a_thread_open_on_the_sample_data() {
     let size = (1200.0, 900.0);
     let app = super::app(Arc::new(Sample), prefs(), device_for(size));
-    let mut rt = headless(app, size);
+    let mut rt = launched(app, size);
 
     // Home, with the General channel beside it.
     shows(&mut rt, "Fiber cutover");
