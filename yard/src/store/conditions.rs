@@ -1097,14 +1097,21 @@ impl Store {
         Ok(deleted)
     }
 
-    /// The names of the conditions `ticket` holds.
+    /// The names of the conditions `ticket` holds, oldest first. Reads only
+    /// that ticket's: no other condition or holder.
     pub fn conditions_held(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .open_conditions()?
-            .into_iter()
-            .filter(|open| open.tickets.contains(&ticket))
-            .map(|open| open.name)
-            .collect())
+        let mut statement = self.conn.prepare_cached(
+            "SELECT c.key, c.role FROM condition_holders h JOIN conditions c ON c.key = h.key
+             WHERE h.ticket = ?1 ORDER BY c.opened_at, c.key",
+        )?;
+        let names = statement
+            .query_map([ticket.0], |row| {
+                let key: String = row.get(0)?;
+                let role: Option<String> = row.get(1)?;
+                Ok(read_name(&key, role.as_deref()))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(names)
     }
 
     /// Every open condition, oldest first.
@@ -1951,6 +1958,28 @@ mod tests {
         assert_eq!(
             detail.as_deref(),
             Some(format!("Out: {} ({small}); {} ({deep}).", now["p"], now["p-y"]).as_str())
+        );
+    }
+
+    #[test]
+    fn the_conditions_a_ticket_is_held_by_are_its_own_oldest_first() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        store
+            .condition_set("main:example/widgets", &[a, b], None)
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        store.condition_set("disk", &[a], None).unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        store.condition_set("other", &[b], None).unwrap();
+        assert_eq!(
+            store.conditions_held(a).unwrap(),
+            ["main:example/widgets", "disk"]
+        );
+        assert_eq!(
+            store.conditions_held(b).unwrap(),
+            ["main:example/widgets", "other"]
         );
     }
 }

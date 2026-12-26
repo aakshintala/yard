@@ -32,7 +32,7 @@ impl Dispatcher {
             if ticket.state != TicketState::Open {
                 continue;
             }
-            let events = self.store.events(ticket.id)?;
+            let events = self.store.history(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let evicted = park.is_some_and(|park| park.payload["reason"] == "evicted");
             if stopped(&events) != Some("parked") || !evicted {
@@ -69,7 +69,7 @@ impl Dispatcher {
             }
             const GONE: &str = "the evicted park it read is gone";
             let still = || {
-                let events = self.store.events(ticket.id).map_err(|e| e.to_string())?;
+                let events = self.store.history(ticket.id).map_err(|e| e.to_string())?;
                 let last = events.iter().rev().find(|event| event.name == "parked");
                 match stopped(&events) == Some("parked") && last.map(|park| park.seq) == parked_at {
                     true => Ok(()),
@@ -180,7 +180,7 @@ impl Dispatcher {
         let mut out = Vec::new();
         let mut fits = HashMap::new();
         for (_, ticket) in fixes {
-            let events = self.store.events(ticket.id)?;
+            let events = self.store.history(ticket.id)?;
             // A held or pinned fix has one host, an unplaced one any; either
             // must be one the fix can start on now.
             let named = self

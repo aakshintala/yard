@@ -149,6 +149,12 @@ fn upper_median(mut values: Vec<f64>) -> f64 {
     values[values.len() / 2]
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many cost rows this thread has folded into a spend.
+    static ROWS_FOLDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Fold a ticket's rows into what it spent. A job never started (no handle)
 /// spent nothing.
 fn brake_spend<'a>(
@@ -157,6 +163,8 @@ fn brake_spend<'a>(
 ) -> BrakeSpend {
     let mut spend = BrakeSpend::default();
     for row in rows {
+        #[cfg(test)]
+        ROWS_FOLDED.with(|folded| folded.set(folded.get() + 1));
         spend.tokens += row.tokens.unwrap_or(0);
         match row.cost_usd {
             Some(cost) => {
@@ -315,11 +323,20 @@ impl Store {
                 Ok((row.get(0)?, effective_tier(row, 1)?))
             })?
             .collect::<Result<_, _>>()?;
+        // Grouped once: a scan of every row for each merged ticket grows with
+        // the product of the two.
+        let mut of_ticket: std::collections::HashMap<i64, Vec<&CostRow>> = Default::default();
+        for row in &rows {
+            of_ticket.entry(row.ticket).or_default().push(row);
+        }
         let merged = merged
             .into_iter()
-            .map(|(id, tier)| MergedSpend {
-                tier,
-                spend: brake_spend(rows.iter().filter(|row| row.ticket == id), &medians),
+            .map(|(id, tier)| {
+                let own = of_ticket.get(&id).into_iter().flatten().copied();
+                MergedSpend {
+                    tier,
+                    spend: brake_spend(own, &medians),
+                }
             })
             .collect();
         Ok(RepoSpends { medians, merged })
@@ -961,5 +978,26 @@ mod tests {
         let opened = Store::open(&copy, clock).unwrap();
         assert_eq!(opened.list_tickets().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repos_spends_fold_each_cost_row_once() {
+        let (store, _) = store();
+        for n in 0..5 {
+            let id = ticket(&store, &format!("merged {n}"), &[]).id;
+            let run = store.start_run(id, "h").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            store
+                .finish_job(job.id, JobState::Succeeded, "log", Some(100))
+                .unwrap();
+            store.end_run(run, "wait").unwrap();
+            store
+                .append_event(id, "merge.done", &json!({"pr": 1, "commit": "m"}))
+                .unwrap();
+        }
+        ROWS_FOLDED.with(|folded| folded.set(0));
+        let spends = store.repo_spends("example/widgets").unwrap();
+        assert_eq!(spends.merged.len(), 5);
+        assert_eq!(ROWS_FOLDED.with(std::cell::Cell::get), 5);
     }
 }

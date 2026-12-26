@@ -46,7 +46,7 @@ impl Dispatcher {
             if ticket.state != TicketState::Open {
                 continue;
             }
-            let events = self.store.events(ticket.id)?;
+            let events = self.store.history(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let host_fit = park.is_some_and(|park| park.payload["reason"] == "host_fit");
             if stopped(&events) != Some("parked") || !host_fit {
@@ -66,7 +66,7 @@ impl Dispatcher {
             // the same one must still stand inside the unpark's transaction.
             const GONE: &str = "the host_fit park it read is gone";
             let still = || {
-                let events = self.store.events(ticket.id).map_err(|e| e.to_string())?;
+                let events = self.store.history(ticket.id).map_err(|e| e.to_string())?;
                 let last = events.iter().rev().find(|event| event.name == "parked");
                 match stopped(&events) == Some("parked") && last.map(|park| park.seq) == parked_at {
                     true => Ok(()),
@@ -97,7 +97,7 @@ impl Dispatcher {
                     if ticket.state != TicketState::Open {
                         continue;
                     }
-                    let Ok(events) = self.store.events(ticket.id) else {
+                    let Ok(events) = self.store.history(ticket.id) else {
                         continue;
                     };
                     if stopped(&events).is_some() {
@@ -201,7 +201,7 @@ impl Dispatcher {
     /// `ticket`'s tiers now, as its passes read them.
     pub(super) fn tiers(&self, ticket: &Ticket) -> Result<Tiers, StoreError> {
         // A row that does not parse is logged and counted, and left out.
-        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
+        let events = crate::conductor::event_read::lenient(&self.store.history(ticket.id)?);
         let facts = Facts::fold(&events);
         Ok(Tiers {
             set: ticket.tier,
@@ -273,7 +273,7 @@ impl Dispatcher {
         &self,
         ticket: &Ticket,
     ) -> Result<Option<(JobKind, String)>, StoreError> {
-        let events = crate::conductor::event_read::strict(&self.store.events(ticket.id)?)?;
+        let events = crate::conductor::event_read::strict(&self.store.history(ticket.id)?)?;
         let facts = Facts::fold(&events);
         let shape = self.config.shape(ticket);
         let step = match place(shape, &facts, None).position {
@@ -441,7 +441,7 @@ impl Dispatcher {
             if self.store.ticket(*id)?.state != TicketState::Open {
                 continue;
             }
-            let events = self.store.events(*id)?;
+            let events = self.store.history(*id)?;
             if stopped(&events).is_none() && pinned(&events, &self.config).as_deref() == Some(host)
             {
                 waiting.push(*id);

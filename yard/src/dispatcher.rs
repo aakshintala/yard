@@ -220,6 +220,9 @@ pub struct Dispatcher {
     last_output_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// For each job log stored from this host, the next line to store and the
+    /// byte it starts at.
+    log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
     /// When each connected host's free-lane count last rose from 0, as the
@@ -305,6 +308,7 @@ impl Dispatcher {
             last_span_delete: None,
             last_output_delete: None,
             last_watch: None,
+            log_read: Default::default(),
             last_pr_refresh: None,
             lanes_free_since: HashMap::new(),
             idle_pending: BTreeSet::new(),
@@ -517,8 +521,16 @@ impl Dispatcher {
         }
     }
 
-    /// One look for work. Returns the tickets it launched a pass for.
+    /// One look for work. Returns the tickets it launched a pass for. Its
+    /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        self.store.keep_histories();
+        let launched = self.run_tick();
+        self.store.drop_histories();
+        launched
+    }
+
+    fn run_tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         // What `yard status` says of a tick that runs long: each step names
         // itself before it starts, and the drop, on any end, clears it.
         let shared = self.shared.clone();

@@ -64,7 +64,7 @@
 //! Edit it for: What a builtin job writes (`docs/design/harness.md`).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -1146,23 +1146,48 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// the line. One that is not JSON keeps its number as an `unreadable`
 /// event. No file is no lines.
 pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
+    let (lines, eof, _) = read_events_at(dir, 0, from, max)?;
+    Ok((lines, eof))
+}
+
+/// [`read_events`] from the line that starts at byte `at`, or after `skip`
+/// lines from there, reading nothing before `at`. Also returns the byte where
+/// the first line not returned starts. A file now shorter than `at` has no
+/// lines.
+pub fn read_events_at(
+    dir: &Path,
+    at: u64,
+    skip: u64,
+    max: u64,
+) -> io::Result<(Vec<Value>, bool, u64)> {
     let ended = dir.join("exit").is_file();
-    read_lines(dir, from, max, ended)
+    read_lines(dir, at, skip, max, ended)
 }
 
 /// `read_events` that always leaves a line with no newline for the next
 /// read, ended job or not. A worker host's runner uses it: its caller
 /// learns of the line from the `partial` flag and decides (t-620).
 pub fn read_whole_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
-    read_lines(dir, from, max, false)
+    let (lines, eof, _) = read_lines(dir, 0, from, max, false)?;
+    Ok((lines, eof))
 }
 
-fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<Value>, bool)> {
-    let text = match fs::read(dir.join(EVENTS)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+fn read_lines(
+    dir: &Path,
+    at: u64,
+    skip: u64,
+    max: u64,
+    ended: bool,
+) -> io::Result<(Vec<Value>, bool, u64)> {
+    let mut text = Vec::new();
+    match fs::File::open(dir.join(EVENTS)) {
+        Ok(mut file) => {
+            file.seek(io::SeekFrom::Start(at))?;
+            file.read_to_end(&mut text)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
-    };
+    }
     let whole = match ended {
         true => text.len(),
         false => text
@@ -1172,11 +1197,18 @@ fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<V
     };
     let mut lines = Vec::new();
     let mut bytes = 0u64;
-    let complete = text[..whole].split_inclusive(|b| *b == b'\n');
-    for line in complete.skip(usize::try_from(from).unwrap_or(usize::MAX)) {
-        if !lines.is_empty() && bytes >= max {
-            return Ok((lines, false));
+    let mut next = at;
+    let mut skipped = 0;
+    for line in text[..whole].split_inclusive(|b| *b == b'\n') {
+        if skipped < skip {
+            skipped += 1;
+            next += line.len() as u64;
+            continue;
         }
+        if !lines.is_empty() && bytes >= max {
+            return Ok((lines, false, next));
+        }
+        next += line.len() as u64;
         bytes += line.len() as u64;
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         lines.push(
@@ -1184,7 +1216,7 @@ fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<V
                 .unwrap_or_else(|_| json!({"kind": "unreadable", "text": ""})),
         );
     }
-    Ok((lines, true))
+    Ok((lines, true, next))
 }
 
 /// The result `run` kept, when it has written one.
