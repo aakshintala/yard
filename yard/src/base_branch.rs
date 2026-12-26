@@ -165,6 +165,12 @@ mod tests {
         ),
         // SQLite's main database, not a branch.
         ("store/search.rs", "*db != \"main\"", "database"),
+        (
+            "store/work.rs",
+            "context.database_name == Some(\"main\")",
+            "database",
+        ),
+        ("store/work.rs", "c\"main\",", "database"),
         // The red-main hold's and condition's kind, not a branch.
         (
             "store/tickets.rs",
