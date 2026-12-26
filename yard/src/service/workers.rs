@@ -467,13 +467,13 @@ impl Listener {
     }
 
     fn connection_store<'a>(&self, store: &'a mut Option<Store>) -> Result<&'a Store, StoreError> {
-        if store.is_none() {
-            *store = Some(Store::open_configured(
+        match store {
+            Some(opened) => Ok(opened),
+            empty @ None => Ok(empty.insert(Store::open_configured(
                 &self.config.get(),
                 Arc::new(SystemClock),
-            )?);
+            )?)),
         }
-        Ok(store.as_ref().expect("connection store was just opened"))
     }
 
     /// Check a file token at each heartbeat without reopening the store.
