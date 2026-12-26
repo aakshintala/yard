@@ -22,7 +22,9 @@ pub(super) fn default_max_bytes() -> usize {
 
 /// Whether `name` is a key of `[roles]` and not a role's name.
 pub(super) fn is_key(name: &str) -> bool {
-    AUTHORITY_KEYS.contains(&name) || super::STANDUP_KEYS.contains(&name)
+    AUTHORITY_KEYS.contains(&name)
+        || super::STANDUP_KEYS.contains(&name)
+        || super::sweep::SWEEP_KEYS.contains(&name)
 }
 
 /// The authority part's heading, as a brief renders it.

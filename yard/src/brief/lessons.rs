@@ -116,7 +116,7 @@ pub(super) fn commitments(
     about: &About,
 ) -> Result<Part, BriefError> {
     let mut list = match subject.wake {
-        Some(Wake::Reminders) => Vec::new(),
+        Some(Wake::Reminders | Wake::Sweep) => Vec::new(),
         _ => live_commitments(store, name)?,
     };
     list.sort_by_key(|commitment| {

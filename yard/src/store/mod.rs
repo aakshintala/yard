@@ -164,6 +164,8 @@ pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
+mod role_sweeps;
+pub use role_sweeps::{SweepCost, SweepItem};
 mod sessions;
 mod settings;
 pub use headline_writes::{Write, WriteKind};

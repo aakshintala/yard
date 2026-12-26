@@ -27,21 +27,23 @@ pub fn reminders_over(store: &Store, role: &Role, batch: i64) -> Result<Vec<i64>
 pub(super) fn entries(store: &Store, batch: i64) -> Result<Vec<String>, BriefError> {
     store
         .current_reminders(batch)?
-        .into_iter()
-        .map(|one| {
-            let repeating = match one.repeat {
-                true => " (repeating)",
-                false => "",
-            };
-            Ok(format!(
-                "{}{repeating} when {}: {}\n{}\n",
-                one.name(),
-                crate::store::shown_trigger(&one.trigger),
-                plain(one.text.trim_end()),
-                ticket_facts(store, &one)?
-            ))
-        })
+        .iter()
+        .map(|one| entry(store, one))
         .collect()
+}
+
+pub(super) fn entry(store: &Store, one: &Commitment) -> Result<String, BriefError> {
+    let repeating = match one.repeat {
+        true => " (repeating)",
+        false => "",
+    };
+    Ok(format!(
+        "{}{repeating} when {}: {}\n{}\n",
+        one.name(),
+        crate::store::shown_trigger(&one.trigger),
+        plain(one.text.trim_end()),
+        ticket_facts(store, one)?
+    ))
 }
 
 /// The line of the ticket a timed reminder is about: its state, step and last

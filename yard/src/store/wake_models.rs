@@ -250,6 +250,9 @@ impl Store {
         let Some(id) = subject.id else {
             return Ok(());
         };
+        if subject.wake == Some(Wake::Sweep) {
+            return self.hand_over_part(row, id);
+        }
         // A batch no sweep made: its boundary is one no clock reaches.
         const SWEEP_AT: &str = "-600000 * (COALESCE(MAX(id), 0) + 1)";
         let next = if subject.kind == SubjectKind::Alerts {

@@ -247,6 +247,8 @@ pub struct ParkRouting {
     /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md
     /// section 4).
     pub standup: crate::config::Standup,
+    /// `[roles] sweep_minutes` and `sweep_max_members` (roles.md section 2a).
+    pub sweep: crate::config::Sweep,
 }
 
 impl Default for ParkRouting {
@@ -275,6 +277,7 @@ impl Default for ParkRouting {
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
             standup: crate::config::Standup::default(),
+            sweep: crate::config::Sweep::default(),
         }
     }
 }

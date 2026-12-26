@@ -10,7 +10,9 @@
 
 use crate::brief::Owners;
 use crate::config::{Model, Role};
-use crate::store::{Activation, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
+use crate::store::{
+    Activation, PostKind, Store, StoreError, Subject, SubjectKind, SweepItem, Wake,
+};
 use crate::types::Tier;
 
 /// The key a session holds once it is on the role's `model`.
@@ -87,6 +89,17 @@ pub(super) fn choose<'a>(
     let Some(wake) = wake_key(store, row, subject)? else {
         return Ok(on_normal());
     };
+    // A part of the shared sweep goes by all its members' keys.
+    if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
+        return Ok(match part_choice(store, role, batch, normal)? {
+            Some((model, _)) => Choice {
+                model,
+                key: wake,
+                ..on_normal()
+            },
+            None => on_normal(),
+        });
+    }
     if cheaper(role, &wake, normal).is_none() {
         return Ok(on_normal());
     }
@@ -179,6 +192,36 @@ fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
         .filter(|model| model.recorded() != normal.recorded())
 }
 
+/// The cheaper model part `batch` of the shared sweep runs on, when the key
+/// of every member that may leave the role's model names the same one, and
+/// the members added with `--normal-model`, which leave the part for a run of
+/// their own on the role's model.
+pub(super) fn part_choice<'a>(
+    store: &Store,
+    role: &'a Role,
+    batch: i64,
+    normal: &Model,
+) -> Result<Option<(&'a Model, Vec<SweepItem>)>, String> {
+    let failed = |error: StoreError| error.to_string();
+    if store.part_is_normal(batch).map_err(failed)? {
+        return Ok(None);
+    }
+    let (marked, others): (Vec<_>, Vec<_>) = store
+        .current_sweep_items(batch)
+        .map_err(failed)?
+        .into_iter()
+        .partition(SweepItem::normal_model);
+    let mut models = others
+        .iter()
+        .map(|item| cheaper(role, item.wake_key(), normal));
+    let Some(Some(first)) = models.next() else {
+        return Ok(None);
+    };
+    Ok(models
+        .all(|model| model.is_some_and(|model| model.recorded() == first.recorded()))
+        .then_some((first, marked)))
+}
+
 /// The reason of this run, independently of its model or cache settings.
 pub(super) fn run_reason(
     store: &Store,
@@ -220,6 +263,21 @@ pub(super) fn run_reason(
                 .unwrap_or_else(|| "unknown".into())
         }
         (SubjectKind::Due, _, Some(Wake::Post | Wake::Event | Wake::Ticket)) => "wake_on".into(),
+        // One of only alerts, or only reminders, is what it is without the
+        // shared sweep; a mixed one has its own reason.
+        (SubjectKind::Due, Some(batch), Some(Wake::Sweep)) => {
+            let mut keys = store
+                .current_sweep_items(batch)
+                .map_err(failed)?
+                .iter()
+                .map(SweepItem::wake_key)
+                .collect::<Vec<_>>();
+            keys.dedup();
+            match keys.as_slice() {
+                [one] => (*one).into(),
+                _ => "sweep".into(),
+            }
+        }
         (SubjectKind::Due, _, _) => "reminder".into(),
         _ => "unknown".into(),
     })
@@ -277,6 +335,12 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
                     false => key("reminder"),
                 }
             }
+            Some(Wake::Sweep) => store
+                .current_sweep_items(id)
+                .map_err(failed)?
+                .iter()
+                .find(|item| !item.normal_model())
+                .map(|item| item.wake_key().to_string()),
             Some(Wake::Post) => match asks_more(id)? {
                 true => None,
                 false => key("wake_on"),
