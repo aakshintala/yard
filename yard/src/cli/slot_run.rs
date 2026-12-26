@@ -117,6 +117,25 @@ fn run_with(
     give_back: &dyn Fn(&str),
     waiting: Option<Wait>,
 ) -> Result<Output, CliError> {
+    // Pin the running build before any wait, including on macOS where
+    // current_exe may name a file that a deploy subsequently replaces.
+    #[cfg(target_os = "macos")]
+    let executable = {
+        let file = std::fs::File::open(std::env::current_exe().map_err(CliError::Exe)?)
+            .map_err(CliError::Exe)?;
+        // Reserve fd 3 for the liveness pipe.
+        // SAFETY: fcntl duplicates an open descriptor and returns a new one.
+        let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 4) };
+        if fd == -1 {
+            return Err(CliError::Exe(std::io::Error::last_os_error()));
+        }
+        // SAFETY: the returned descriptor is new and owned here.
+        unsafe { std::fs::File::from_raw_fd(fd) }
+    };
+    #[cfg(target_os = "macos")]
+    let exe = PathBuf::from(format!("/dev/fd/{}", executable.as_raw_fd()));
+    #[cfg(target_os = "linux")]
+    let exe = PathBuf::from("/proc/self/exe");
     // A cap too long for the clock to add is no cap.
     let deadline = (max_wait > 0)
         .then(|| now().checked_add(Duration::from_secs(max_wait)))
@@ -267,7 +286,6 @@ fn run_with(
     };
     let key = field("key")?;
     let timeout = taken["timeout_secs"].as_u64().unwrap_or(0);
-    let exe = std::env::current_exe().map_err(CliError::Exe)?;
     // The caller's end of the liveness pipe closes when this process ends.
     let (alive, caller) = match std::io::pipe() {
         Ok(ends) => ends,
@@ -297,10 +315,18 @@ fn run_with(
                 false
             }
         });
+    #[cfg(target_os = "macos")]
+    let executable_fd = executable.as_raw_fd();
+    #[cfg(target_os = "macos")]
+    guard.env("YARD_SLOT_EXECUTABLE_FD", executable_fd.to_string());
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
         guard.pre_exec(move || {
+            #[cfg(target_os = "macos")]
+            if libc::fcntl(executable_fd, libc::F_SETFD, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -1050,8 +1076,15 @@ const FREER_PID_ENV: &str = "YARD_TEST_FREER_PID";
 
 /// Start the detached freer of `key`.
 fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
+    #[cfg(target_os = "linux")]
+    let exe = PathBuf::from("/proc/self/exe");
+    #[cfg(target_os = "macos")]
+    let exe = match std::env::var("YARD_SLOT_EXECUTABLE_FD") {
+        Ok(fd) if fd.parse::<i32>().is_ok() => PathBuf::from(format!("/dev/fd/{fd}")),
+        _ => match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(_) => return,
+        },
     };
     let mut freer = Process::new(exe);
     freer
