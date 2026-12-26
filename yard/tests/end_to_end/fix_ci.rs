@@ -124,6 +124,75 @@ fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
 /// A test that fails its rerun too, with a closed flake ticket of its own,
 /// opens that ticket again as the fix job starts (t-1213, D-1213-1).
 #[test]
+fn build_failed_log_does_not_reopen_or_group_the_test() {
+    let world = World::new();
+    let flake = world
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Flaky test: widgets::count".to_string(),
+            body: String::new(),
+            kind: TicketKind::Bug,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({"pr":42,"commit":"fix-commit"}),
+        )
+        .unwrap();
+    world.store.close_ticket(flake).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    world.code_host.add_failed_log(
+        &sha("c1"),
+        "test",
+        "error: could not compile widget\ntest widgets::count ... FAILED",
+    );
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["test"], 2))
+        .unwrap();
+    world.run(ticket);
+    let failures = payloads(&world, ticket, "wait_ci.failed");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        failures[0]["build_failed"],
+        serde_json::json!(["widgets::count"])
+    );
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(payloads(&world, flake, "flake.sighted").is_empty());
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .append_event(other, "wait_ci.failed", &failures[0])
+        .unwrap();
+    assert!(
+        world
+            .store
+            .group_failures(REPO, 24 * 60 * 60 * 1000)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
     let world = World::new();
     let flake = NewTicket {
@@ -249,6 +318,44 @@ fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     // The blocked round counts.
     let report = world.store.rounds_report(Timestamp(0)).unwrap();
     assert_eq!(report.fix_ci_rounds, 1);
+}
+
+#[test]
+fn repeated_fix_ci_suspicions_keep_the_build_failed_exclusion() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 1))
+        .unwrap();
+    world.code_host.add_failed_log(
+        &sha("c1"),
+        "ci",
+        "error: could not compile widget\ntest widgets::count ... FAILED",
+    );
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 2))
+        .unwrap();
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
+        .unwrap();
+    world.run(ticket);
+    let failures = payloads(&world, ticket, "wait_ci.failed");
+    assert!(failures.len() >= 3, "{failures:?}");
+    for failure in failures {
+        assert_eq!(
+            failure["build_failed"],
+            serde_json::json!(["widgets::count"])
+        );
+    }
 }
 
 #[test]

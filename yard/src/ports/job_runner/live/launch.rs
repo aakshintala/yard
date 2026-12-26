@@ -616,7 +616,12 @@ impl LiveJobRunner {
                 // With no named tests, a build error is still a failed check,
                 // not evidence that the check itself is flaky.
                 let first_log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-                if crate::ports::job_runner::test_report::build_failed_output(&first_log) {
+                let no_named_report = self
+                    .report(key)
+                    .is_none_or(|report| report.failed().is_empty());
+                if no_named_report
+                    && crate::ports::job_runner::test_report::build_failed_output(&first_log)
+                {
                     self.stop_base(key)?;
                     return Ok(Some(JobState::Failed));
                 }

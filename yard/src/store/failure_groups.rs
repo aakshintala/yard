@@ -108,6 +108,19 @@ impl Store {
         Ok(posts)
     }
 
+    /// The test names recorded for a shared failure-group alert.
+    pub fn failure_group_tests(&self, post: i64) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT json_extract(e.payload, '$.test') FROM events e INDEXED BY events_failures \
+             WHERE {FAILURE_EVENTS} AND e.name = 'ci.failure_grouped' \
+             AND json_extract(e.payload, '$.post') = ?1 ORDER BY e.seq",
+        ))?;
+        let tests = statement
+            .query_map([post], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(tests)
+    }
+
     /// Each test that failed on a ticket of `repo` since `since`, with the
     /// tickets it failed on, by [`crate::conductor::test_identity`].
     fn failed_tests(
@@ -405,6 +418,29 @@ mod tests {
                     "wait_ci.failed",
                     &json!({
                         "commit": "c1", "new": ["builds_program", "real_failure"],
+                        "build_failed": ["builds_program"]
+                    }),
+                )
+                .unwrap();
+        }
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].body.contains("real_failure"));
+        assert!(!posts[0].body.contains("builds_program"));
+    }
+
+    #[test]
+    fn build_failed_names_in_tests_are_excluded_from_grouping() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        for id in [a, b] {
+            store
+                .append_event(
+                    id,
+                    "wait_ci.failed",
+                    &json!({
+                        "tests": ["builds_program", "real_failure"],
                         "build_failed": ["builds_program"]
                     }),
                 )

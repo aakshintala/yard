@@ -259,11 +259,6 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                     .contains(&(binary.clone(), test.clone()))
                 {
                     failures.build_failed.push(id(binary, test));
-                    if *outcome == Outcome::Failed {
-                        failures
-                            .other
-                            .push(format!("{named}: build failed in {binary} {test}"));
-                    }
                 }
                 match outcome {
                     Outcome::Failed => {
@@ -364,7 +359,10 @@ pub fn judge(
     for test in failed {
         if is_target(targets, &test.test) {
             new.push(format!("{test}{FIXES_MAIN_TARGET}"));
-        } else if mode == CiVerdict::KnownFailing && main.contains(test) {
+        } else if mode == CiVerdict::KnownFailing
+            && main.contains(test)
+            && !failures.build_failed.contains(test)
+        {
             forgiven.push(test.clone());
         } else {
             new.push(test.to_string());

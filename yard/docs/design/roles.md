@@ -581,7 +581,7 @@ Sweeps run at fixed 10-minute clock boundaries (:00, :10, :20, :30, :40, :50),
 not ten minutes after an alert. At a sweep, recheck pending alerts, resolve those
 whose causes cleared (including an undelivered alert whose ticket closed), and
 queue one `alerts` activation per role with any left. Its frozen membership
-lists each alert's ticket, kind and post id. Alerts arriving while a batch is
+lists each alert's ticket, kind and post id. A shared CI failure-group alert also lists every grouped test in its entry, including names moved to the post's detail by the board's display budget (pipeline.md, "One failure on many tickets"). Alerts arriving while a batch is
 queued or running never join it; they wait for the next sweep.
 
 Immediately before launch recheck only those members: omit cleared or answered

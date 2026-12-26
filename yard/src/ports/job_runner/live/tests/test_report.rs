@@ -95,6 +95,22 @@ fn lookalike_result_lines_in_test_output_give_the_reports_verdict() {
 }
 
 #[test]
+fn readable_report_overrules_build_marker_in_check_log() {
+    let script = format!(
+        "if [ ! -e .ran ]; then touch .ran\necho 'build failed'\n{}exit 101; fi\n{}exit 0\n",
+        write_report(&junit(&["widgets::ordinary"], &[])),
+        write_report(&junit(&[], &["widgets::ordinary"]))
+    );
+    let (state, output) = report_check("report-log-build-marker", &script, None);
+    let JobOutput::Check { failed, flaky, .. } = output else {
+        panic!("expected a check")
+    };
+    assert_eq!(state, Some(JobState::Succeeded));
+    assert!(failed.is_empty());
+    assert_eq!(flaky, ["widgets::ordinary"]);
+}
+
+#[test]
 fn build_failure_is_not_a_flake_when_rerun_passes() {
     let first = "<testsuites><testsuite><testcase name=\"builds\"><failure>yard did not build: error: could not compile</failure></testcase><testcase name=\"independent\"><failure>boom</failure></testcase></testsuite></testsuites>\n";
     let script = format!(

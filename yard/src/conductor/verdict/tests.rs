@@ -160,11 +160,22 @@ error: could not compile `yard`</failure></testcase>
         [id("yard", "builds_program"), id("yard", "retried_build")]
     );
     assert!(failures.tests.contains(&id("yard", "real_failure")));
-    assert!(
-        failures
-            .other
-            .iter()
-            .any(|item| item.contains("build failed in"))
+    assert!(failures.other.is_empty());
+    let judged = judge(
+        &failures,
+        &std::collections::BTreeSet::from([id("yard", "builds_program")]),
+        &[],
+        CiVerdict::KnownFailing,
+        FlakePolicy::PassOnRerun,
+    );
+    let Verdict::Failure { new, .. } = judged else {
+        panic!("build failure must fail the verdict")
+    };
+    assert_eq!(
+        new.iter()
+            .filter(|entry| entry.contains("builds_program"))
+            .count(),
+        1
     );
     assert!(
         !main_failing(&[head], &test_jobs())
