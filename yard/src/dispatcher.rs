@@ -227,6 +227,8 @@ pub struct Dispatcher {
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
     lanes_free_since: HashMap<String, Timestamp>,
+    /// Full build-slot snapshots and when that unchanged set was first seen.
+    build_blockages: HashMap<String, (BTreeMap<u32, (String, Option<i64>)>, Timestamp)>,
     /// Idle conditions present after the last claim attempt and after two
     /// consecutive claim attempts, respectively. Watch reads alone never
     /// advance this guard.
@@ -308,6 +310,7 @@ impl Dispatcher {
             last_watch: None,
             last_pr_refresh: None,
             lanes_free_since: HashMap::new(),
+            build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),

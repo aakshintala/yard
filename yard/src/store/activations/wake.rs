@@ -262,6 +262,17 @@ impl Store {
         {
             return Ok(());
         }
+        // A sustained build blockage is informational: it must not start or
+        // queue a role session, including from its later clearing reply.
+        if post.sender == YARDD {
+            let root = match post.topic {
+                Some(id) => self.post(id)?,
+                None => post.clone(),
+            };
+            if root.body.contains("Wait build-blockage:") {
+                return Ok(());
+            }
+        }
         if let Some(root) = post.topic
             && self.standup_of_topic(root)?.is_some()
         {

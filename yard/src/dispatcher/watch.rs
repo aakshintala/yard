@@ -6,6 +6,7 @@
 //! |---|---|
 //! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
+//! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
 //! Each holds no ticket: the watch opens one, alerts it at once, and closes
@@ -29,7 +30,7 @@ pub const CHURN_MERGES: usize = 3;
 const WATCH_SECS: u64 = 60;
 
 /// The condition kinds the watch owns.
-const KINDS: [&str; 3] = ["stall", "churn", "idle"];
+const KINDS: [&str; 4] = ["stall", "churn", "idle", "build-blockage"];
 
 /// Whether condition `name` is one of the watch's.
 pub fn watched(name: &str) -> bool {
@@ -556,6 +557,53 @@ impl Dispatcher {
     /// Each watch condition that holds now, with its detail.
     fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
+        self.build_blockages
+            .retain(|host, _| self.config.hosts.contains_key(host));
+        for host in self.config.hosts.keys() {
+            let slots = self.shared.slots(host);
+            let cap = slots.cap() as usize;
+            let numbers = slots.numbers();
+            let name = format!("build-blockage:{host}");
+            if cap == 0 || numbers.len() < cap {
+                self.build_blockages.remove(host);
+                continue;
+            }
+            let ledger = self.store.slot_holds(host)?;
+            let snapshot: BTreeMap<_, _> = numbers
+                .into_iter()
+                .map(|(number, key)| {
+                    let started = ledger
+                        .iter()
+                        .find(|hold| hold.key == key)
+                        .and_then(|hold| hold.started_ms);
+                    (number, (key, started))
+                })
+                .collect();
+            let entry = self
+                .build_blockages
+                .entry(host.clone())
+                .or_insert_with(|| (snapshot.clone(), now));
+            if entry.0 != snapshot {
+                // End the old alert before starting a new holder set's clock.
+                self.store.condition_close(&name)?;
+                *entry = (snapshot, now);
+            }
+            if now.0.saturating_sub(entry.1.0) >= 120 * 60_000 {
+                let detail = entry
+                    .0
+                    .iter()
+                    .map(|(number, (key, started))| {
+                        let since = started.unwrap_or(entry.1.0).min(entry.1.0);
+                        format!(
+                            "slot {number}: {key}, held {} minutes",
+                            now.0.saturating_sub(since) / 60_000
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                holds.insert(name, detail);
+            }
+        }
         // A ticket another condition holds waits on what that one's alert
         // names: no stall of its own while that condition is young. Past
         // [`STALL_MINUTES`] the ticket is stuck beyond what the alert said.
@@ -594,6 +642,11 @@ impl Dispatcher {
                 continue;
             }
             let wait = waits.iter().find(|wait| wait.ticket == id);
+            // An unparked ticket waiting for a build slot is not stalled:
+            // the host-level blockage is the only notice for this wait.
+            if !running.contains(&id) && wait.is_some_and(|wait| wait.reason == "build_slot") {
+                continue;
+            }
             // A ticket waiting only on a merge hold (ship order, an overlap
             // ahead) runs no job and waits on that hold: no stall (t-1227).
             // The hold's clear is a ticket event, so the clock restarts there.

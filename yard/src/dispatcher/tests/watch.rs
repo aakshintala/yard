@@ -1530,7 +1530,14 @@ fn a_running_job_quiet_for_45_minutes_stalls_whatever_the_checks_show() {
 #[test]
 fn sustained_full_build_slots_alert_the_chief() {
     let (mut watched, _dir) = Watched::new("watch-build-blockage");
-    let host = watched.dispatcher.config.hosts.keys().next().unwrap().clone();
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
     let slots = watched.dispatcher.shared.slots(&host);
     slots.set_clock(watched.fake.clone());
     slots.set_cap(1);
@@ -1539,7 +1546,11 @@ fn sustained_full_build_slots_alert_the_chief() {
     watched.tick_after(119);
     assert!(watched.alerts().is_empty());
     watched.tick_after(1);
-    assert_eq!(slots.in_use(), 1, "the same command must still fill the host");
+    assert_eq!(
+        slots.in_use(),
+        1,
+        "the same command must still fill the host"
+    );
     assert_eq!(slots.numbers().values().next().unwrap(), "blocked-command");
     let alerts = watched.alerts();
     assert_eq!(
@@ -1549,4 +1560,179 @@ fn sustained_full_build_slots_alert_the_chief() {
     );
     assert!(alerts[0].contains(&host));
     assert!(alerts[0].contains("blocked-command"));
+    assert!(alerts[0].contains("120 minutes"));
+    watched.tick_after(60);
+    assert_eq!(watched.alerts().len(), 1, "only one alert per blockage");
+    slots.free_key("blocked-command");
+    watched.tick_after(1);
+    assert!(!watched.open().contains(&format!("build-blockage:{host}")));
+    slots.reserve("next-command", None);
+    watched.tick_after(1);
+    watched.tick_after(120);
+    assert_eq!(watched.alerts().len(), 2, "a new blockage alerts again");
+}
+
+#[test]
+fn blockage_alert_goes_to_the_chief_without_starting_a_role() {
+    let dir = TempDir::new("disp", "watch-blockage-chief");
+    let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"))
+        .replace(
+            "[roles.surveyor]\nactivations = false",
+            "[roles.surveyor]\nactivations = false\nchief = true",
+        );
+    let config = crate::config::testing::parse(&text, dir.path()).unwrap();
+    let mut watched = Watched::with(config, "watch-blockage-chief");
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.set_clock(watched.fake.clone());
+    slots.set_cap(1);
+    slots.reserve("command", None);
+    watched.tick_after(0);
+    watched.tick_after(120);
+    let posts = watched
+        .store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "surveyor",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|post| post.addressee == "surveyor" && post.body.contains("build-blockage:"))
+            .count(),
+        1
+    );
+    assert!(
+        watched
+            .store
+            .activations(Some("surveyor"), None)
+            .unwrap()
+            .is_empty()
+    );
+    slots.free_key("command");
+    watched.tick_after(1);
+    assert!(
+        watched
+            .store
+            .activations(Some("surveyor"), None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn blockage_fallback_does_not_activate_the_receiving_role() {
+    let dir = TempDir::new("disp", "watch-blockage-fallback");
+    let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"))
+        .replace(
+            "[roles.flywheel]\nactivations = false",
+            "[roles.flywheel]\nactivations = true",
+        );
+    let config = crate::config::testing::parse(&text, dir.path()).unwrap();
+    let mut watched = Watched::with(config, "watch-blockage-fallback");
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.set_clock(watched.fake.clone());
+    slots.set_cap(1);
+    slots.reserve("command", None);
+    watched.tick_after(0);
+    watched.tick_after(120);
+    assert_eq!(watched.alerts().len(), 1);
+    assert!(
+        watched
+            .store
+            .activations(Some("flywheel"), None)
+            .unwrap()
+            .is_empty()
+    );
+    slots.free_key("command");
+    watched.tick_after(1);
+    assert!(
+        watched
+            .store
+            .activations(Some("flywheel"), None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_open_pr_waiting_for_a_build_slot_is_not_stalled() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-slot-wait");
+    watched.tick_after(0);
+    let id = ticket(&watched.store, "waiting", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 7}))
+        .unwrap();
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::BuildSlot).cause("full"))
+        .unwrap();
+    watched.fake.advance(Duration::from_secs(180 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    assert!(watched.alerts().is_empty());
+}
+
+#[test]
+fn a_zero_build_cap_is_not_a_blockage() {
+    let (mut watched, _dir) = Watched::new("watch-build-zero");
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    watched.dispatcher.shared.slots(&host).set_cap(0);
+    watched.tick_after(0);
+    watched.tick_after(180);
+    assert!(watched.alerts().is_empty());
+}
+
+#[test]
+fn a_changed_holder_restarts_the_blockage_clock() {
+    let (mut watched, _dir) = Watched::new("watch-build-change");
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.set_clock(watched.fake.clone());
+    slots.set_cap(1);
+    slots.reserve("first", None);
+    watched.tick_after(0);
+    watched.tick_after(119);
+    slots.free_key("first");
+    slots.reserve("second", None);
+    watched.tick_after(1);
+    assert!(watched.alerts().is_empty());
+    watched.tick_after(120);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].contains("second"));
 }
