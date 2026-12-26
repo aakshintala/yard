@@ -581,7 +581,7 @@ impl Store {
                             &row.role,
                             subject,
                             row.ticket,
-                            row.uncapped,
+                            row.uncapped || self.owner_post_uncapped(None, Some(id))?,
                             YARDD,
                             Some(id),
                             row.standup,

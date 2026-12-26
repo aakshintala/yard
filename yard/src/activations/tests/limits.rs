@@ -75,6 +75,75 @@ fn undelivered_owner_post_starts_followup_at_cap() {
 }
 
 #[test]
+fn in_flight_reply_rearms_after_end_only_owner_is_uncapped() {
+    for sender in ["owner", "surveyor"] {
+        let h = capped_harness();
+        let root = h.post("owner", ROLE, PostKind::Post, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.store
+            .declare_activation_end(first, &Declare::Settled, "Done.")
+            .unwrap();
+        h.post(sender, ROLE, PostKind::Post, Some(root));
+        let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+        h.store.mark_sending(send.id, true).unwrap();
+        h.store
+            .end_activation(first, Exit::Job { succeeded: true }, &Ended::default())
+            .unwrap();
+        assert_eq!(h.store.pending_sends().unwrap().len(), 1);
+        assert_eq!(h.row(first).state, ActivationState::Ended);
+        h.store.answer_send(send.id, harness::Sent::Ended).unwrap();
+        let [next] = h
+            .rows()
+            .into_iter()
+            .filter(|row| row.state == ActivationState::Queued)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(next.uncapped, sender == "owner", "{sender}");
+        assert_eq!(h.tick().len(), usize::from(sender == "owner"), "{sender}");
+    }
+}
+
+#[test]
+fn owner_post_in_retried_capped_run_starts_retry_at_cap() {
+    for exit in [
+        Exit::Job { succeeded: true },
+        Exit::Job { succeeded: false },
+        Exit::Timeout,
+        Exit::Compacted,
+        Exit::Interrupted,
+    ] {
+        let h = harness("max_tokens_per_day = 100");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        let [first] = h.tick().try_into().unwrap();
+        assert!(!h.row(first).uncapped);
+        h.post("owner", ROLE, PostKind::Post, Some(root));
+        assert_eq!(h.store.pending_sends().unwrap().len(), 1);
+        h.store
+            .end_activation(
+                first,
+                exit,
+                &Ended {
+                    tokens: Some(100),
+                    ..Ended::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+        let [next] = h
+            .rows()
+            .into_iter()
+            .filter(|row| row.retry_of == Some(first))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert!(next.uncapped, "{exit:?}");
+        assert_eq!(h.tick(), vec![next.id], "{exit:?}");
+    }
+}
+
+#[test]
 fn role_reply_does_not_gain_owner_exemption() {
     let h = capped_harness();
     let root = h.post("owner", ROLE, PostKind::Post, None);
