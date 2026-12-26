@@ -5,16 +5,16 @@ channel-counts "4 threads, 1 needs you" 68 57 711 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 787 30 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 0 77 899 504 bg=#e0e0e0 ink=#202020
 - "2 Dec" 434 -20 30 12 empty
-- "Reply" 43 36 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 36 5 28 28 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 46 13 8 12 bg=#e0e0e0 ink=#e0e0e0
-- "You" 74 5 24 20 bg=#e0e0e0 ink=#e0e0e0
-- "needs you" 111 9 55 12 bg=#e0e0e0 ink=#e0e0e0
-- "11:10" 180 9 24 12 bg=#e0e0e0 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 74 29 790 22 bg=#e0e0e0 ink=#202020
-- "+3" 150 61 14 12 bg=#e0e0e0 ink=#808080
-- "8 replies" 169 61 45 12 bg=#e0e0e0 ink=#808080
-- "Last reply 12:06" 221 61 83 12 bg=#e0e0e0 ink=#e0e0e0
+- "Reply" 43 36 29 12 under the header
+mark-owner "" 36 5 28 28 under the header
+- "Y" 46 13 8 12 under the header
+- "You" 74 5 24 20 under the header
+- "needs you" 111 9 55 12 under the header
+- "11:10" 180 9 24 12 under the header
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 74 29 790 22 under the header
+- "+3" 150 61 14 12 under the header
+- "8 replies" 169 61 45 12 under the header
+- "Last reply 12:06" 221 61 83 12 under the header
 - "Reply" 43 126 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 36 95 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 46 103 8 12 bg=#e0e0e0 ink=#202020
