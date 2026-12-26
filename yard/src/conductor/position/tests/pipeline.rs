@@ -1137,6 +1137,23 @@ fn placement_after_answer_runs_the_placed_step() {
     assert_eq!(at(&events, None), Position::Run(Step::Build));
 }
 
+#[test]
+fn answer_after_placement_runs_questions_then_the_placed_step() {
+    let mut events = vec![
+        claimed(),
+        parked(Step::Questions, ParkReason::Question),
+        placed_at("build"),
+        Event::QuestionAnswered {
+            by: "surveyor".to_string(),
+            then: Some("questions".to_string()),
+        },
+        unparked(None),
+    ];
+    assert_eq!(at(&events, None), Position::Run(Step::Questions));
+    events.push(asked(&[]));
+    assert_eq!(at(&events, None), Position::Run(Step::Build));
+}
+
 fn placed_at(node: &str) -> Event {
     Event::TicketPlaced {
         after_job: None,
