@@ -4,6 +4,69 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use super::*;
+
+#[test]
+fn role_home_and_forbidden_group_are_reported() {
+    struct RoleAccounts {
+        fake: Fake,
+        home: PathBuf,
+    }
+    impl Accounts for RoleAccounts {
+        fn user(&self, name: &str) -> Option<(u32, u32)> {
+            self.fake.user(name)
+        }
+        fn group(&self, name: &str) -> Option<u32> {
+            match name {
+                "role-user" => Some(10),
+                "yard-clients" => Some(11),
+                "yard" => Some(12),
+                "yard-worker" => Some(13),
+                _ => None,
+            }
+        }
+        fn user_name(&self, uid: u32) -> Option<String> {
+            self.fake.user_name(uid)
+        }
+        fn group_name(&self, gid: u32) -> Option<String> {
+            Some(gid.to_string())
+        }
+        fn home(&self, _: &str) -> Option<PathBuf> {
+            Some(self.home.clone())
+        }
+        fn groups(&self, _: &str) -> Option<Vec<u32>> {
+            Some(vec![10, 11, 12])
+        }
+    }
+    let dir = temp_dir("role-checks");
+    let (mut config, worker, credentials) = the_box(&dir);
+    config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("surveyor")
+        .unwrap()
+        .account = Some("role-user".into());
+    let home = dir.join("role-home");
+    fs::create_dir(&home).unwrap();
+    mode(&home, 0o755);
+    let result = lines(
+        &config,
+        Some(&worker),
+        &credentials,
+        &RoleAccounts {
+            fake: Fake::new(),
+            home,
+        },
+    );
+    let found = outcomes(&result);
+    assert!(matches!(found["role surveyor home"], Outcome::Mismatch(_)));
+    assert!(matches!(
+        found["role surveyor groups"],
+        Outcome::Mismatch(_)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 use crate::ports::clock::fake::FakeClock;
 use crate::store::Store;
 use crate::types::Timestamp;
@@ -40,6 +103,12 @@ impl Accounts for Fake {
     }
     fn user_name(&self, uid: u32) -> Option<String> {
         (uid == self.uid).then(|| self.name.clone())
+    }
+    fn home(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
+    fn groups(&self, _name: &str) -> Option<Vec<u32>> {
+        None
     }
     fn group_name(&self, gid: u32) -> Option<String> {
         (gid == self.gid).then(|| "yard-clients".to_string())
@@ -393,6 +462,12 @@ fn the_socket_yardd_binds_with_its_group_passes() {
         }
         fn user_name(&self, uid: u32) -> Option<String> {
             self.0.user_name(uid)
+        }
+        fn home(&self, name: &str) -> Option<PathBuf> {
+            System.home(name)
+        }
+        fn groups(&self, name: &str) -> Option<Vec<u32>> {
+            System.groups(name)
         }
         fn group_name(&self, gid: u32) -> Option<String> {
             (gid == self.0.gid).then(|| self.1.clone())

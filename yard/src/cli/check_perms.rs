@@ -35,6 +35,12 @@ pub trait Accounts {
     fn group(&self, name: &str) -> Option<u32>;
     fn user_name(&self, uid: u32) -> Option<String>;
     fn group_name(&self, gid: u32) -> Option<String>;
+    fn home(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
+    fn groups(&self, _name: &str) -> Option<Vec<u32>> {
+        None
+    }
 }
 
 /// The system's users and groups.
@@ -52,6 +58,12 @@ impl Accounts for System {
     }
     fn group_name(&self, gid: u32) -> Option<String> {
         crate::accounts::group_name(gid)
+    }
+    fn home(&self, name: &str) -> Option<PathBuf> {
+        crate::accounts::home(name)
+    }
+    fn groups(&self, name: &str) -> Option<Vec<u32>> {
+        crate::accounts::groups(name)
     }
 }
 
@@ -97,6 +109,7 @@ impl std::fmt::Display for Line {
 /// Who a path must belong to.
 enum Owner {
     User(&'static str),
+    Named(String),
     /// Any `yard-role-<name>`.
     Role,
 }
@@ -105,6 +118,7 @@ impl Owner {
     fn shown(&self) -> String {
         match self {
             Owner::User(name) => name.to_string(),
+            Owner::Named(name) => name.clone(),
             Owner::Role => format!("{ROLE_PREFIX}<name>"),
         }
     }
@@ -316,6 +330,77 @@ pub fn lines(
         ),
         None => skipped(label, None, format!("{ROLE_PREFIX}<name> 0600"), "not set"),
     });
+    for (name, role) in config.roles.iter().flatten() {
+        let Some(account) = &role.account else {
+            continue;
+        };
+        let label = format!("role {name} home");
+        match accounts.home(account) {
+            Some(home) => out.push(check(
+                plain(&label, &home, Owner::Named(account.clone()), 0o700),
+                accounts,
+            )),
+            None => out.push(Line {
+                label,
+                path: None,
+                expected: format!("{account} 0700"),
+                outcome: Outcome::CannotCheck(format!("no home for {account}")),
+            }),
+        }
+        let label = format!("role {name} runner socket");
+        let socket = role.runner_socket().expect("account has a runner socket");
+        match accounts.group(account) {
+            Some(gid) => out.push(check(
+                Want {
+                    group: Some((gid, account.clone())),
+                    socket: true,
+                    ..plain(&label, &socket, Owner::Named(account.clone()), 0o660)
+                },
+                accounts,
+            )),
+            None => out.push(Line {
+                label,
+                path: Some(socket),
+                expected: format!("{account}:{account} 0660"),
+                outcome: Outcome::CannotCheck(format!("no group {account}")),
+            }),
+        }
+        let label = format!("role {name} groups");
+        let expected = format!("{account}, yard-clients only");
+        let outcome = match (
+            accounts.groups(account),
+            accounts.group(account),
+            accounts.group("yard-clients"),
+            accounts.group("yard"),
+            accounts.group("yard-worker"),
+        ) {
+            (Some(groups), Some(own), Some(clients), Some(yard), Some(worker)) => {
+                if groups.contains(&own)
+                    && groups.contains(&clients)
+                    && !groups.contains(&yard)
+                    && !groups.contains(&worker)
+                    && groups.iter().all(|g| *g == own || *g == clients)
+                {
+                    Outcome::Ok
+                } else {
+                    Outcome::Mismatch(format!(
+                        "groups {:?}",
+                        groups
+                            .iter()
+                            .map(|g| accounts.group_name(*g).unwrap_or_else(|| g.to_string()))
+                            .collect::<Vec<_>>()
+                    ))
+                }
+            }
+            _ => Outcome::CannotCheck("cannot resolve account or required groups".to_string()),
+        };
+        out.push(Line {
+            label,
+            path: None,
+            expected,
+            outcome,
+        });
+    }
     out
 }
 
@@ -332,6 +417,10 @@ fn check(want: Want, accounts: &dyn Accounts) -> Line {
     };
     let uid = match &want.owner {
         Owner::User(name) => match accounts.user(name) {
+            Some((uid, _)) => Some(uid),
+            None => return line(Outcome::CannotCheck(format!("no {name} user"))),
+        },
+        Owner::Named(name) => match accounts.user(name) {
             Some((uid, _)) => Some(uid),
             None => return line(Outcome::CannotCheck(format!("no {name} user"))),
         },

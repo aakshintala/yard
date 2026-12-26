@@ -3,6 +3,65 @@
 use super::*;
 
 #[test]
+fn enforce_requires_distinct_accounts_for_activated_roles() {
+    let base = testing::full("yard.db")
+        .replace("enforce = \"off\"", "enforce = \"on\"")
+        .replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+        .replacen(
+            "[service]\n",
+            "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+            1,
+        );
+    let active = base.replace(
+        "[roles.surveyor]\nactivations = false",
+        "[roles.surveyor]\nactivations = true",
+    );
+    let parse = |text: &str| Config::parse(text, Path::new("etc"));
+    assert!(
+        parse(&active)
+            .unwrap_err()
+            .to_string()
+            .contains("[roles.surveyor]")
+    );
+    let own = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let with = |account: &str| {
+        active.replace(
+            "[roles.surveyor]\n",
+            &format!("[roles.surveyor]\naccount = \"{account}\"\n"),
+        )
+    };
+    assert!(
+        parse(&with(&own))
+            .unwrap_err()
+            .to_string()
+            .contains("yardd's user")
+    );
+    let valid = with("yard-test-role-a");
+    assert!(parse(&valid).is_ok());
+    let shared = valid.replace(
+        "[roles.flywheel]\nactivations = false",
+        "[roles.flywheel]\nactivations = true\naccount = \"yard-test-role-a\"",
+    );
+    assert!(
+        parse(&shared)
+            .unwrap_err()
+            .to_string()
+            .contains("also used")
+    );
+    assert!(
+        parse(&shared.replace(
+            "account = \"yard-test-role-a\"\nratifier = \"surveyor\"",
+            "account = \"yard-test-role-b\"\nratifier = \"surveyor\""
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
 fn parks_stale_hours_defaults_to_4_and_0_fails_the_load() {
     let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
