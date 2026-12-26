@@ -38,6 +38,72 @@ pub fn user(name: &str) -> Option<(u32, u32)> {
     }
 }
 
+/// A user's home directory, from the system account database.
+pub fn home(name: &str) -> Option<std::path::PathBuf> {
+    let name = CString::new(name).ok()?;
+    let mut size = START;
+    loop {
+        let mut buf = vec![0 as libc::c_char; size];
+        // SAFETY: zeroed passwd is filled by getpwnam_r before use.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: all pointers are valid and the buffer has the stated size.
+        let code = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                &raw mut entry,
+                buf.as_mut_ptr(),
+                size,
+                &raw mut found,
+            )
+        };
+        if code == libc::ERANGE && size < MOST {
+            size *= 2;
+            continue;
+        }
+        if code != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: pw_dir points into the live buffer and is NUL terminated.
+        return Some(std::path::PathBuf::from(
+            unsafe { CStr::from_ptr(entry.pw_dir) }
+                .to_string_lossy()
+                .into_owned(),
+        ));
+    }
+}
+
+/// All of a user's primary and supplementary group IDs.
+pub fn groups(name: &str) -> Option<Vec<u32>> {
+    let (_, gid) = user(name)?;
+    let name = CString::new(name).ok()?;
+    #[cfg(target_os = "macos")]
+    type GroupId = libc::c_int;
+    #[cfg(not(target_os = "macos"))]
+    type GroupId = libc::gid_t;
+    let mut count: libc::c_int = 32;
+    loop {
+        let capacity = count;
+        let mut groups = vec![0 as GroupId; count as usize];
+        // SAFETY: the array holds count entries and name is NUL terminated.
+        let result = unsafe {
+            libc::getgrouplist(
+                name.as_ptr(),
+                gid as GroupId,
+                groups.as_mut_ptr(),
+                &raw mut count,
+            )
+        };
+        if result >= 0 {
+            groups.truncate(count as usize);
+            return Some(groups.into_iter().map(|gid| gid as u32).collect());
+        }
+        if count <= capacity || count as usize > MOST {
+            return None;
+        }
+    }
+}
+
 /// A group's gid, by name.
 pub fn group(name: &str) -> Option<u32> {
     let name = CString::new(name).ok()?;

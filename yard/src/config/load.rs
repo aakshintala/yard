@@ -1153,6 +1153,38 @@ impl Config {
                 config.service.host
             )));
         }
+        if config.identity.enforce == Enforce::On {
+            let mut accounts = BTreeMap::new();
+            for (name, role) in config
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+            {
+                let account = role.account.as_deref().ok_or_else(|| serde::de::Error::custom(format!(
+                    "[roles.{name}] has activations on with no account: set account to a distinct role user, or turn enforce down"
+                )))?;
+                // SAFETY: geteuid has no preconditions.
+                let own = unsafe { libc::geteuid() };
+                if crate::accounts::user(account).is_some_and(|(uid, _)| {
+                    uid == own
+                        || crate::accounts::user("yard")
+                            .is_some_and(|(yard_uid, _)| uid == yard_uid)
+                }) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] account {account:?} is yardd's user: set account to a distinct role user, or turn enforce down"
+                    )));
+                }
+                let key = crate::accounts::user(account)
+                    .map(|(uid, _)| format!("uid:{uid}"))
+                    .unwrap_or_else(|| format!("name:{account}"));
+                if let Some(first) = accounts.insert(key, name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] account {account:?} is also used by [roles.{first}]: set account to a distinct role user, or turn enforce down"
+                    )));
+                }
+            }
+        }
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
         }

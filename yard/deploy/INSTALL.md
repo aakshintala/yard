@@ -586,6 +586,10 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 | `/run/yard-runner/runner.send`: a job's send socket, one a job | `runner` in `worker.toml`, extension `send` | `yard-lane`, group `yard-worker` | 0750, sockets 0660 |
 | `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |
 | A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
+| A role account's home | account database for `[roles.<name>] account` | the role account | 0700 |
+| A role's runner socket | `[roles.<name>] runner`, or the account's default socket | the role account and its own group | 0660 |
+
+For each configured role account, `yard check-perms` also checks that its only groups are its own and `yard-clients`, and that it is not in `yard` or `yard-worker`.
 
 `yard check-perms` does not check the lane user's home; section 9's `stat -f` and `ls` checks do it by hand. `yardd` makes the store 0600, and the socket and `/run/yard` (0711 with `socket_group`, else 0750) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.
 
@@ -848,6 +852,8 @@ sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host
 It adds both services to the helper's `services` and puts the gate on them, so a deploy moves the review worker to the new build. Until then no deploy restarts them, so one that waits for `worker:review` is undone on every host.
 
 ## A role's own runner
+
+**Before upgrading a host already using `enforce = "on"`:** every role with activations on must have its own distinct `account`, different from yardd's user and every other activated role's account. Set up each account and runner below and check its home is 0700 and its groups are its own and `yard-clients`, never `yard` or `yard-worker`. Run `sudo yard check-perms` with the new build before switching; if the accounts are not ready, turn enforcement down before upgrading (the new build cannot load the old config with enforcement on). To remove an account later, turn enforcement down first. The chief's own session is not counted.
 
 **Every step here needs the owner's yes:** it makes an account and a group, adds `yard` to the group and installs a unit that keeps running. No session uses the runner until the role's `account` is set, the last step below (`docs/design/identities.md`, section 3, A Unix user per role).
 
