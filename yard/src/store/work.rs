@@ -4,6 +4,16 @@
 //! `testing::count_work` keeps its own hooks and units; do not combine the two
 //! counters on a connection in one measurement. `search::run_query` opens its
 //! own raw connection, outside these hooks.
+//!
+//! D-2100-3: writes are a signal, not a statement count. Each authorizer
+//! Insert/Delete/Update on the store's own tables adds one; multi-column UPDATEs
+//! and upserts may add more than one. Zero means no write was prepared. Temporary
+//! tables and SQLite's schema tables are excluded.
+//!
+//! Event content must be read with a plain SELECT, never through a UNION:
+//! SQLite reports only the first arm's column origins, so UNION content is not
+//! counted correctly. Each result row counts once for each of `events` and
+//! `session_events` it carries content from; a self-join's row counts once.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_int, c_uint, c_void};
@@ -25,7 +35,7 @@ struct Database {
     event_rows: AtomicUsize,
 }
 
-/// Exact SQL VM steps (not thousands), prepared SELECTs, prepared writes and
+/// Exact SQL VM steps (not thousands), prepared SELECTs, write signals and
 /// event content rows returned to Rust. Read only after participating threads end.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Taken {
@@ -112,10 +122,10 @@ pub(super) fn install(conn: &mut Connection) {
                 AuthAction::Select => {
                     prepared.selects.fetch_add(1, Relaxed);
                 }
-                AuthAction::Insert { .. }
-                | AuthAction::Update { .. }
-                | AuthAction::Delete { .. }
-                    if context.database_name == Some("main") =>
+                AuthAction::Insert { table_name }
+                | AuthAction::Update { table_name, .. }
+                | AuthAction::Delete { table_name }
+                    if context.database_name == Some("main") && !schema_table(table_name) =>
                 {
                     prepared.writes.fetch_add(1, Relaxed);
                 }
@@ -152,6 +162,17 @@ pub(super) fn install(conn: &mut Connection) {
             ffi::SQLITE_OK
         );
     }
+}
+
+fn schema_table(name: &str) -> bool {
+    [
+        "sqlite_master",
+        "sqlite_schema",
+        "sqlite_temp_master",
+        "sqlite_temp_schema",
+    ]
+    .iter()
+    .any(|schema| name.eq_ignore_ascii_case(schema))
 }
 
 unsafe extern "C" fn free_state(context: *mut c_void) {

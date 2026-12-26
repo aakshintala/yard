@@ -178,6 +178,71 @@ fn prepared_writes_include_triggers_and_empty_deletes_but_not_temp_tables() {
     assert_eq!(work.taken().writes, 5);
 }
 
+#[test]
+fn a_two_column_update_signals_a_write() {
+    let mut store = open(Path::new(":memory:"));
+    store
+        .conn
+        .execute_batch(
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, first TEXT, second TEXT);
+         INSERT INTO target VALUES (1, 'old', 'old');",
+        )
+        .unwrap();
+    let work = count_operation(&mut store);
+    store
+        .conn
+        .execute(
+            "UPDATE target SET first = 'new', second = 'new' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    assert!(work.taken().writes >= 1);
+}
+
+#[test]
+fn an_upsert_signals_a_write() {
+    let mut store = open(Path::new(":memory:"));
+    store
+        .conn
+        .execute_batch(
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, first TEXT, second TEXT);
+         INSERT INTO target VALUES (1, 'old', 'old');",
+        )
+        .unwrap();
+    let work = count_operation(&mut store);
+    store
+        .conn
+        .execute(
+            "INSERT INTO target VALUES (1, 'new', 'new')
+         ON CONFLICT(id) DO UPDATE SET first = excluded.first, second = excluded.second",
+            [],
+        )
+        .unwrap();
+    assert!(work.taken().writes >= 1);
+}
+
+#[test]
+fn creating_tables_does_not_signal_schema_writes() {
+    let mut store = open(Path::new(":memory:"));
+    let work = count_operation(&mut store);
+    store
+        .conn
+        .execute_batch("CREATE TABLE target (id INTEGER PRIMARY KEY, value TEXT)")
+        .unwrap();
+    assert_eq!(work.taken().writes, 0);
+    store
+        .conn
+        .execute_batch("CREATE TEMP TABLE scratch (id INTEGER)")
+        .unwrap();
+    assert_eq!(work.taken().writes, 0);
+    // Creating an index also updates SQLite's schema, not the store's rows.
+    store
+        .conn
+        .execute_batch("CREATE INDEX target_value ON target (value)")
+        .unwrap();
+    assert_eq!(work.taken().writes, 0);
+}
+
 fn histories(store: &Store) {
     store
         .conn
@@ -217,6 +282,37 @@ fn event_content_rows_count_before_rust_filters_and_once_for_multiple_columns() 
         .unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(work.taken().event_rows, 5);
+}
+
+#[test]
+fn a_self_join_counts_once_per_result_row_and_each_event_table_counts_once() {
+    let mut store = open(Path::new(":memory:"));
+    histories(&store);
+    let work = count_operation(&mut store);
+    let mut statement = store
+        .conn
+        .prepare("SELECT e1.payload, e2.payload FROM events e1 CROSS JOIN events e2")
+        .unwrap();
+    let rows: Vec<(String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(work.taken().event_rows, rows.len());
+
+    let before = work.taken().event_rows;
+    let mut statement = store
+        .conn
+        .prepare("SELECT e.payload, s.text, s.meta FROM events e CROSS JOIN session_events s")
+        .unwrap();
+    let rows: Vec<(String, String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(work.taken().event_rows - before, rows.len() * 2);
 }
 
 #[test]
