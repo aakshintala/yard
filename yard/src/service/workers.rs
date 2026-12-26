@@ -502,8 +502,24 @@ impl Listener {
             }
             Message::LogAppend { job, from, events } => {
                 match self.log_append(log_store, host, &job, from, &events) {
-                    Ok((next, closed)) => {
-                        let _ = connection.send(&Message::LogNext { job, next, closed });
+                    Ok(Some((next, closed))) => {
+                        let _ = connection.send(&Message::LogNext {
+                            job,
+                            next,
+                            closed,
+                            refused: false,
+                        });
+                    }
+                    Ok(None) => {
+                        eprintln!(
+                            "yardd: storing {host}'s session log of {job}: {job} did not run on {host}"
+                        );
+                        let _ = connection.send(&Message::LogNext {
+                            job,
+                            next: 0,
+                            closed: false,
+                            refused: true,
+                        });
                     }
                     Err(error) => {
                         eprintln!("yardd: storing {host}'s session log of {job}: {error}")
@@ -656,7 +672,7 @@ impl Listener {
         job: &str,
         from: u64,
         events: &[serde_json::Value],
-    ) -> Result<(u64, bool), String> {
+    ) -> Result<Option<(u64, bool)>, String> {
         if store.is_none() {
             let opened = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                 .map_err(|e| e.to_string())?;
@@ -688,14 +704,14 @@ impl Listener {
                 }
             };
         if !theirs {
-            return Err(format!("{job} did not run on {host}"));
+            return Ok(None);
         }
         let stored = match events.is_empty() {
             true => store.log_next(job),
             false => store.log_append(job, from, events),
         };
         let closed = stored.and_then(|next| Ok((next, store.job_ticket_closed(job)?)));
-        closed.map_err(|e| e.to_string())
+        closed.map(Some).map_err(|e| e.to_string())
     }
 
     /// The keys of `jobs`, as a `register` lists them, that the worker must

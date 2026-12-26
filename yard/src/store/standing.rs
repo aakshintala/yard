@@ -1,9 +1,12 @@
-//! Each role's standing topic with the owner (roles.md section 10, "The
-//! standing topic with the owner"; ticket R17): one topic of kind `dm` per
-//! configured role, opened by `yardd`, never closed, and one session.
+//! Which threads are Direct between the owner and one role (roles.md section
+//! 10), and what the old `dm` sessions are told. A Direct thread is an
+//! ordinary topic in no channel, recorded in `direct_splits`.
+//!
+//! Edit it for: what makes a thread Direct.
 
 use rusqlite::{OptionalExtension, params};
 
+#[cfg(test)]
 use super::commitments::YARDD;
 use super::{NewPost, OWNER, Post, PostKind, Store, StoreError};
 
@@ -13,8 +16,7 @@ pub const STANDING_RESTORE_LINE: &str = "This is your standing topic with the ow
      matter still open in it, open a topic of its own (with the ticket when there is one) and \
      name that topic here.";
 
-/// Whether an unchannelled thread that is in no standing topic and was split
-/// from none is Direct with `role`, by its subscribers: the owner and that
+/// Whether an unchannelled thread not recorded as Direct is Direct with `role`, by its subscribers: the owner and that
 /// role only, and not a triage note that tags a role (console-api.md, The
 /// board). The console's Direct view and the shelf both go by it.
 pub fn direct_by_subscribers(
@@ -31,119 +33,14 @@ pub fn direct_by_subscribers(
         && !(triage_note && tags.iter().any(|name| name != OWNER))
 }
 
-/// The standing topic's root: a quiet note from `yardd` to the role, so it
-/// asks nothing and starts nothing. It is `yardd`'s: a post sent as the
-/// owner is only one the owner wrote, and roles read those as instructions.
-fn root_body(role: &str) -> String {
-    format!(
-        "The standing topic between the owner and {role} (roles.md section 10): the owner's \
-         notes to {role} with no ticket land here, and a matter that grows gets a topic of its own."
-    )
-}
-
 impl Store {
-    /// Open the standing topic of each role of `roles` that has none yet.
-    /// `yardd` opens none (t-1928): only tests of an old store call it.
-    /// Returns the roots opened.
-    pub fn open_standing_topics(&self, roles: &[&str]) -> Result<Vec<i64>, StoreError> {
-        let mut opened = Vec::new();
-        for role in roles {
-            if self.standing_topic(role)?.is_none() {
-                opened.push(self.open_standing_topic(role)?);
-            }
-        }
-        Ok(opened)
-    }
-
-    /// Open `role`'s standing topic: its root is a quiet note from `yardd`
-    /// to the role, and its members are the owner and the role, the two of
-    /// them. Starts no activation. Refused when the role has one already.
-    pub fn open_standing_topic(&self, role: &str) -> Result<i64, StoreError> {
-        super::posts::check_name(role)?;
-        let tx = self.join()?;
-        if let Some(topic) = self.standing_topic(role)? {
-            return Err(StoreError::Board(format!(
-                "{role} has a standing topic with the owner already: topic {topic}"
-            )));
-        }
-        let root = self.insert_post(Post {
-            id: 0,
-            at: self.now(),
-            sender: YARDD.to_string(),
-            addressee: role.to_string(),
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: None,
-            body: root_body(role),
-            topic: None,
-            tags: Vec::new(),
-            fyi: Vec::new(),
-            decision: None,
-            detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
-            turn: false,
-            revision: 1,
-            edited: false,
-        })?;
-        // The topic is between the owner and the role: `yardd` only opened
-        // it, and is never subscribed.
-        self.subscribe(root.id, OWNER)?;
-        self.conn.execute(
-            "INSERT INTO standing_topics (role, topic, at) VALUES (?1, ?2, ?3)",
-            params![role, root.id, root.at.0],
-        )?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
-        Ok(root.id)
-    }
-
-    /// The root of `role`'s standing topic, if it has one.
-    pub fn standing_topic(&self, role: &str) -> Result<Option<i64>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT topic FROM standing_topics WHERE role = ?1",
-                [role],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
     /// The role a Direct thread is with, while it is in no channel: one opened
-    /// as Direct, or moved out of an old standing topic.
+    /// as Direct, or migrated from an old conversation.
     pub fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT s.role FROM direct_splits s JOIN posts p ON p.id = s.root WHERE s.root = ?1 AND p.work IS NULL",
             [topic], |row| row.get(0),
         ).optional()?)
-    }
-
-    /// The role thread `topic` is Direct with: an old standing topic's, or
-    /// that of a Direct thread in no channel.
-    pub(super) fn direct_thread_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
-        match self.standing_role(topic)? {
-            Some(role) => Ok(Some(role)),
-            None => self.split_direct_role(topic),
-        }
-    }
-
-    /// The role whose standing topic has root `topic`, if it is one.
-    pub fn standing_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT role FROM standing_topics WHERE topic = ?1",
-                [topic],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    pub fn is_standing_topic(&self, topic: i64) -> Result<bool, StoreError> {
-        Ok(self.standing_role(topic)?.is_some())
     }
 
     /// Run `f` with the Direct rule off: a topic it opens is not recorded as
@@ -196,17 +93,14 @@ impl Store {
 
     /// The role an owner's reply with no tag in a Direct thread is for, to tag
     /// so the post is sent to it, not only reaching it as a subscriber.
-    pub(super) fn standing_owed(
+    pub(super) fn direct_owed(
         &self,
         new: &NewPost,
         tags: &[String],
     ) -> Result<Option<String>, StoreError> {
         match (new.sender == OWNER, new.kind, new.reply_to, tags.is_empty()) {
             (true, PostKind::Post, Some(id), true) => match self.topic_root(id) {
-                Ok(root) => match self.standing_role(root.id)? {
-                    Some(role) => Ok(Some(role)),
-                    None => self.split_direct_role(root.id),
-                },
+                Ok(root) => self.split_direct_role(root.id),
                 Err(_) => Ok(None),
             },
             _ => Ok(None),
@@ -230,21 +124,11 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::super::MIGRATIONS;
+    use super::super::standing_migration::legacy_standing_topic;
     use super::super::testing::store;
     use super::*;
 
     const FIX: &str = "202612141600_standing_topic_sender";
-
-    fn sent_as_owner(store: &Store) -> i64 {
-        store
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM posts WHERE sender = ?1",
-                [OWNER],
-                |row| row.get(0),
-            )
-            .unwrap()
-    }
 
     fn note(from: &str, to: &str) -> NewPost {
         NewPost {
@@ -260,7 +144,6 @@ mod tests {
     #[test]
     fn a_note_between_the_owner_and_a_role_opens_its_own_direct_thread() {
         let (store, _) = store();
-        let old = store.open_standing_topic("flywheel").unwrap();
         for (new, tags) in [
             (note(OWNER, "flywheel"), vec![]),
             // The CLI also tags a lone `--to` role.
@@ -273,7 +156,6 @@ mod tests {
             let role = store.split_direct_role(post.id).unwrap();
             assert_eq!(role.as_deref(), Some("flywheel"), "{tags:?}");
         }
-        assert!(store.topic(old).unwrap().replies.is_empty());
         // One between two roles, and a note to be triaged, are not Direct.
         let roles = store.new_post(&note("flywheel", "surveyor")).unwrap();
         assert_eq!(store.split_direct_role(roles.id).unwrap(), None);
@@ -330,35 +212,17 @@ mod tests {
     }
 
     #[test]
-    fn owner_reply_in_a_direct_split_tags_and_resubscribes_its_role() {
+    fn owner_reply_in_a_direct_thread_tags_and_resubscribes_its_role() {
         let (store, _) = store();
-        let standing = store.open_standing_topic("flywheel").unwrap();
-        let message = NewPost {
-            sender: OWNER.to_string(),
-            addressee: None,
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: Some(standing),
-            body: "A matter to split".to_string(),
-        };
-        let top = store.new_post(&message).unwrap();
-        store.unsubscribe_topic(standing, "flywheel").unwrap();
-        let split = store.split_dm_thread(top.id, OWNER).unwrap().unwrap();
-        assert_eq!(
-            store.split_direct_role(split).unwrap().as_deref(),
-            Some("flywheel")
-        );
-        assert!(
-            !store
-                .subscriptions(split)
-                .unwrap()
-                .iter()
-                .any(|(name, _)| name == "flywheel")
-        );
+        let message = note(OWNER, "flywheel");
+        let root = store.new_post(&message).unwrap().id;
+        store.unsubscribe_topic(root, "flywheel").unwrap();
+        assert!(!store.is_subscribed(root, "flywheel").unwrap());
 
         let reply = store
             .new_post(&NewPost {
-                reply_to: Some(split),
+                reply_to: Some(root),
+                addressee: None,
                 body: "Please continue".to_string(),
                 ..message
             })
@@ -367,7 +231,7 @@ mod tests {
         assert_eq!(reply.tags, vec!["flywheel"]);
         assert!(
             store
-                .subscriptions(split)
+                .subscriptions(root)
                 .unwrap()
                 .iter()
                 .any(|(name, _)| name == "flywheel")
@@ -383,24 +247,9 @@ mod tests {
     }
 
     #[test]
-    fn opening_standing_topics_writes_no_post_sent_as_the_owner() {
-        let (store, _) = store();
-        let opened = store
-            .open_standing_topics(&["flywheel", "surveyor"])
-            .unwrap();
-        assert_eq!(opened.len(), 2);
-        assert_eq!(sent_as_owner(&store), 0);
-        for root in opened {
-            assert_eq!(store.post(root).unwrap().sender, YARDD);
-        }
-    }
-
-    #[test]
     fn the_migration_leaves_no_standing_topic_opened_by_the_owner() {
         let (store, _) = store();
-        let roots = store
-            .open_standing_topics(&["flywheel", "surveyor"])
-            .unwrap();
+        let roots = ["flywheel", "surveyor"].map(|role| legacy_standing_topic(&store, role));
         // As the first build wrote them, beside a note the owner wrote.
         store
             .conn

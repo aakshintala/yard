@@ -21,10 +21,8 @@ fn direct_snapshot(
     role: &str,
     before: Option<i64>,
 ) -> Result<Option<Value>, StoreError> {
-    let standing = store.standing_topic(role)?;
     let mut unread = channel::Unread::new(store, roles, Some(channel::Channel::Role(role.into())))?;
-    let is_direct =
-        |thread: &Thread| thread.direct_with(role) || Some(thread.topic.root.id) == standing;
+    let is_direct = |thread: &Thread| thread.direct_with(role);
     let mut activity_threads = BTreeMap::new();
     for thread in live_threads(store)? {
         unread.add(&thread);
@@ -86,13 +84,8 @@ fn direct_snapshot(
     roots.truncate(STARTED_PAGE);
     let next_before = roots.last().filter(|_| more).copied();
     roots.reverse();
-    let ordinary: Vec<_> = roots
-        .iter()
-        .copied()
-        .filter(|root| Some(*root) != standing)
-        .collect();
     let mut threads: BTreeMap<_, _> = store
-        .direct_topics(&ordinary)?
+        .direct_topics(&roots)?
         .into_iter()
         .map(|row| {
             let root = row.topic.root.id;
@@ -107,10 +100,7 @@ fn direct_snapshot(
                     reacted: row.reacted,
                     triage_note: row.triage_note,
                     standup: store.standup_state(root)?,
-                    dm: None,
                     marks: store.unread_marks_in(root)?,
-                    standing: None,
-                    inside: false,
                 },
             ))
         })
@@ -126,9 +116,10 @@ fn direct_snapshot(
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
     Ok(Some(json!({
-        "role": role, "standing": standing,
-        "threads": dm::standing_threads(store, standing)?,
-        "marked": dm::marked_messages(store, standing)?,
+        // Installed apps read `standing`, `threads` and `marked`; all are always empty.
+        "role": role, "standing": null,
+        "threads": [],
+        "marked": [],
         "topics": topics, "next_before": next_before,
         "activity": activity, "unread": unread.json(),
     })))

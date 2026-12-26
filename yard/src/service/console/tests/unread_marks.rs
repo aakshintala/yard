@@ -3,7 +3,7 @@
 
 use super::passkey::{Authenticator, enrolled_with, request};
 use super::seen::{
-    between_roles, inbox_unread, mark_inbox, message, open_work, owners_post, post, reply, seen,
+    between_roles, inbox_unread, mark_inbox, open_work, owners_post, post, reply, seen,
 };
 use super::tickets::json_of;
 use super::*;
@@ -67,14 +67,6 @@ fn nav_general(world: &World) -> u64 {
     json_of(world, "/api/nav")["general"]["unread"]
         .as_u64()
         .unwrap()
-}
-
-fn standing(world: &World) -> i64 {
-    world
-        .store
-        .open_standing_topics(&world.config.role_names())
-        .unwrap();
-    world.store.standing_topic("flywheel").unwrap().unwrap()
 }
 
 const EVAL: &str = "/api/topics?work=eval&state=any";
@@ -144,83 +136,6 @@ fn a_mark_makes_a_read_thread_unread_in_every_read_and_an_opening_clears_it() {
     unread(&world, &phone, root);
     look(&world, &phone, root, newest, None);
     assert_eq!(thread(&world, root)["marked"], json!(false));
-}
-
-#[test]
-fn a_thread_inside_a_direct_conversation_is_marked_alone() {
-    let (world, phone) = enrolled_with("unread-direct", false);
-    let standing = standing(&world);
-    let top = message(&world, standing, "A message");
-    let answer = message(&world, top, "In its thread");
-    let lone = message(&world, standing, "No reply");
-    let (_, value) = mark_inbox(&world, &phone.session, lone);
-    assert_eq!(value["marked"], 1, "{value}");
-    let direct = "/api/direct/flywheel";
-    assert_eq!(channel_unread(&world, direct), 0);
-
-    // By a reply's id, as `/seen` takes it: the fold with a mark alone.
-    unread(&world, &phone, answer);
-    let read = json_of(&world, direct);
-    assert_eq!(read["marked"], json!([top]), "{read}");
-    let fold = |read: &Value| {
-        let threads = read["threads"].as_array().unwrap();
-        let entry = threads.iter().find(|entry| entry["root"] == top).unwrap();
-        (entry["unread"].clone(), entry["marked"].clone())
-    };
-    assert_eq!(fold(&read), (json!(0), json!(true)), "{read}");
-    assert_eq!(channel_unread(&world, direct), 1);
-    assert_eq!(inbox_unread(&world), [standing]);
-    // With two new replies the fold counts them as before.
-    message(&world, top, "New");
-    let newest = message(&world, top, "Newer");
-    let read = json_of(&world, direct);
-    assert_eq!(fold(&read), (json!(2), json!(true)), "{read}");
-    assert_eq!(channel_unread(&world, direct), 1);
-    look(&world, &phone, top, newest, None);
-    assert_eq!(channel_unread(&world, direct), 0);
-
-    // A message with no reply is marked and opened the same way, and
-    // reading the conversation on screen keeps the mark.
-    unread(&world, &phone, lone);
-    let read = json_of(&world, direct);
-    assert_eq!(read["marked"], json!([lone]), "{read}");
-    assert_eq!(channel_unread(&world, direct), 1);
-    look(&world, &phone, standing, newest, Some(0));
-    assert_eq!(json_of(&world, direct)["marked"], json!([lone]));
-    let mark = thread(&world, lone)["mark"].as_i64().unwrap();
-    look(&world, &phone, lone, lone, Some(mark));
-    assert_eq!(json_of(&world, direct)["marked"], json!([]));
-    assert_eq!(channel_unread(&world, direct), 0);
-}
-
-#[test]
-fn a_direct_row_is_about_the_newest_marked_thread_unless_a_post_is_unread() {
-    let (world, phone) = enrolled_with("unread-direct-row", false);
-    let standing = standing(&world);
-    let older = message(&world, standing, "Older");
-    let in_older = message(&world, older, "Older, answered");
-    let newer = message(&world, standing, "Newer");
-    let in_newer = message(&world, newer, "Newer, answered");
-    let (_, value) = mark_inbox(&world, &phone.session, in_newer);
-    assert_eq!(value["marked"], 1, "{value}");
-    let entry = || json_of(&world, "/api/inbox")["unread"][0].clone();
-    let about = |entry: &Value| {
-        (
-            entry["last_id"].clone(),
-            entry["direct_thread"]["id"].clone(),
-        )
-    };
-
-    unread(&world, &phone, older);
-    assert_eq!(about(&entry()), (json!(in_older), json!(older)));
-    unread(&world, &phone, newer);
-    assert_eq!(about(&entry()), (json!(in_newer), json!(newer)));
-    look(&world, &phone, newer, in_newer, None);
-    assert_eq!(about(&entry()), (json!(in_older), json!(older)));
-    // A thread with an unread post decides, the marked one beside it.
-    let fresh = message(&world, newer, "Unread");
-    assert_eq!(about(&entry()), (json!(fresh), json!(newer)));
-    assert_eq!(inbox_unread(&world), [standing]);
 }
 
 #[test]
@@ -322,7 +237,8 @@ fn a_dismissal_clears_a_mark_and_a_mark_made_after_it_holds() {
 #[test]
 fn a_mark_is_refused_for_no_thread_a_conversation_and_no_session() {
     let (world, phone) = enrolled_with("unread-refused", false);
-    let standing = standing(&world);
+    let standing = crate::store::legacy_standing_topic(&world.store, "flywheel");
+    world.store.move_direct_threads().unwrap();
     let (code, _) = send(&world, &phone, "/api/topics/999999/unread", "");
     assert_eq!(code, "404");
     let path = format!("/api/topics/{standing}/unread");
@@ -344,59 +260,6 @@ fn a_mark_is_refused_for_no_thread_a_conversation_and_no_session() {
     let answer = request(world.addr, None, "POST", &path, "", None);
     assert_ne!(status(&answer), "200", "{answer}");
     assert_eq!(thread(&world, root)["marked"], json!(false));
-}
-
-#[test]
-fn each_marked_thread_inside_a_direct_conversation_counts() {
-    let (world, phone) = enrolled_with("unread-direct-count", false);
-    let standing = standing(&world);
-    let first = message(&world, standing, "First");
-    message(&world, first, "First, answered");
-    let second = message(&world, standing, "Second");
-    let lone = message(&world, standing, "No reply");
-    let (_, value) = mark_inbox(&world, &phone.session, lone);
-    assert_eq!(value["marked"], 1, "{value}");
-    let role = || {
-        json_of(&world, "/api/nav")["direct"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["role"] == "flywheel")
-            .unwrap()["unread"]
-            .as_u64()
-            .unwrap()
-    };
-    let page = || channel_unread(&world, "/api/direct/flywheel");
-    let mark_role = || seen(&world, Some(&phone.session), "role:flywheel", "").1["marked"].clone();
-    assert_eq!((role(), page()), (0, 0));
-
-    unread(&world, &phone, first);
-    unread(&world, &phone, second);
-    assert_eq!((role(), page()), (2, 2));
-    assert_eq!(mark_role(), json!(2));
-    assert_eq!((role(), page()), (0, 0));
-    assert_eq!(mark_role(), json!(0));
-
-    // A new post in a marked thread adds nothing; one outside them adds one.
-    unread(&world, &phone, first);
-    unread(&world, &phone, second);
-    message(&world, first, "New in the marked one");
-    assert_eq!((role(), page()), (2, 2));
-    message(&world, standing, "New beside them");
-    assert_eq!((role(), page()), (3, 3));
-    assert_eq!(mark_role(), json!(3));
-    assert_eq!((role(), page()), (0, 0));
-
-    // The Inbox's counts each mark it clears, and not one made after its read.
-    unread(&world, &phone, first);
-    unread(&world, &phone, second);
-    let mark = json_of(&world, "/api/inbox")["mark"].clone();
-    unread(&world, &phone, lone);
-    let through = world.store.last_post_id().unwrap();
-    let body = json!({ "through": through, "mark": mark }).to_string();
-    let (_, value) = seen(&world, Some(&phone.session), "inbox", &body);
-    assert_eq!(value["marked"], 2, "{value}");
-    assert_eq!((role(), page()), (1, 1));
 }
 
 #[test]

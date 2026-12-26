@@ -242,23 +242,6 @@ fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
     in_root(store.topic(post), root)
 }
 
-/// Refuses, with 409, a write that would change a whole Direct conversation (its title, its
-/// summary, the owner's subscription) when `id` names a message's thread inside it: those belong
-/// to the conversation, whose own id the write must name (console-api.md, Direct, D-998-1).
-fn whole_conversation(store: &Store, id: i64) -> Result<(), Refusal> {
-    match store.dm_thread(id) {
-        Ok(Some(_)) => Err(Refusal::new(
-            409,
-            format!(
-                "post {id} is in a thread of a Direct conversation, which has no title, summary \
-                 or subscription of its own: name the conversation"
-            ),
-        )),
-        Ok(None) | Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
 /// [`in_topic`] for the answer of the lookup.
 pub(super) fn in_root(
     found: Result<crate::store::Topic, StoreError>,
@@ -359,7 +342,7 @@ struct Reply {
     #[serde(default)]
     files: Vec<i64>,
     /// Whom the reply is to: in a Direct conversation, its role. `yardd`
-    /// stores a reply in a standing topic as to its role whatever this says
+    /// stores a reply in a Direct thread as to its role whatever this says
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
@@ -791,7 +774,6 @@ pub fn run(
         Target::Summary(id) => {
             let Summarise {} = parse(body)?;
             let id = post_id(id)?;
-            whole_conversation(store, id)?;
             let pressed = store
                 .press_summary(id, limits)
                 .map_err(|error| match error {
@@ -827,7 +809,6 @@ pub fn run(
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
             let id = post_id(id)?;
-            whole_conversation(store, id)?;
             let event = store.rename_topic(id, OWNER, &title)?;
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
@@ -858,7 +839,6 @@ pub fn run(
         Target::Unsubscribe(id) => {
             let Nothing {} = parse(body)?;
             let id = post_id(id)?;
-            whole_conversation(store, id)?;
             store.unsubscribe_topic(id, OWNER)?;
             Ok((json!({ "ok": true, "text": "Unsubscribed" }), None))
         }
@@ -883,9 +863,7 @@ pub fn run(
         }
         Target::Seen(id) => {
             let Seen { post, mark } = parse(body)?;
-            // A post's thread inside a Direct conversation has a mark of
-            // its own (D-998-1).
-            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
+            let topic = store.topic(post_id(id)?)?;
             let root = topic.root.id;
             // The post must be in the thread; a lower id than the one held
             // is accepted and changes nothing.
@@ -911,17 +889,15 @@ pub fn run(
             if !body.iter().all(u8::is_ascii_whitespace) {
                 let Nothing {} = parse(body)?;
             }
-            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
-            let root = topic.root.id;
-            if store.is_standing_topic(root)? || store.moved_role(root)?.is_some() {
+            let root = store.topic(post_id(id)?)?.root.id;
+            if store.moved_role(root)?.is_some() {
                 return Err(Refusal::coded(
                     409,
                     "standing",
                     "a Direct conversation cannot be marked unread; mark a thread in it",
                 ));
             }
-            let standing = super::topics::dm::standing_of(store, &topic)?;
-            store.mark_unread(root, standing)?;
+            store.mark_unread(root)?;
             Ok((json!({ "ok": true, "text": "Marked unread" }), None))
         }
         // The Inbox's Unread. A channel with that slug, opened before it was
@@ -1196,8 +1172,8 @@ fn open_write(
             body: text,
         };
         let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
-        // A note to be triaged opens its own thread; a Direct one lands in
-        // the role's standing topic (roles.md section 10).
+        // A note to be triaged opens a thread that is not Direct; any other
+        // note to one role opens a Direct one (roles.md section 10).
         let post = match triaged {
             true => store.outside_standing(write)?,
             false => write()?,
@@ -1353,22 +1329,14 @@ fn reply_write(
     let reply_to = match reply_to {
         None => id,
         Some(quoted) => {
-            // In a Direct conversation a post names a thread: the one it is in, whose posts
-            // are the only ones to quote (D-998-1).
-            let scope = super::topics::dm::thread_of(store, id)?;
-            let root = scope.root.id;
-            let found = match super::topics::dm::standing_of(store, &scope)? {
-                Some(_) => root == quoted || scope.replies.iter().any(|post| post.id == quoted),
-                None => {
-                    // An app that read the conversation before its messages
-                    // became threads names its old root with the post.
-                    let moved = match store.moved_role(root)? {
-                        Some(role) => store.in_direct_with(quoted, &role)?,
-                        None => false,
-                    };
-                    moved || in_topic(store, root, quoted)?
-                }
+            let root = store.topic(id)?.root.id;
+            // An app that read the conversation before its messages
+            // became threads names its old root with the post.
+            let moved = match store.moved_role(root)? {
+                Some(role) => store.in_direct_with(quoted, &role)?,
+                None => false,
             };
+            let found = moved || in_topic(store, root, quoted)?;
             if !found {
                 return Err(Refusal::new(
                     400,
