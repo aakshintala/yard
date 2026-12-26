@@ -1,5 +1,8 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
+mod github;
+use github::github_status;
+
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -59,6 +62,10 @@ pub(super) fn record_gh_token(
         route: repo.to_string(),
         status: None,
         remaining: None,
+        rate_limit: None,
+        rate_reset: None,
+        rate_resource: None,
+        installation_token: None,
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
@@ -605,7 +612,9 @@ pub fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let (github, github_text) = github_status(&store)?;
     let value = json!({
+        "github": github,
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
@@ -781,6 +790,7 @@ pub fn status(
     if let Some(line) = crate::conductor::event_read::status_line() {
         text += &format!("\n{line}");
     }
+    text += &github_text;
     text += &host_lines.concat();
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");

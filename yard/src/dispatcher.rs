@@ -78,6 +78,7 @@ pub use backup::{BackupRun, BackupRuns};
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
 mod fix_first;
+mod github_usage;
 mod gone_close;
 mod hand_ci;
 mod hosts;
@@ -539,6 +540,10 @@ impl Dispatcher {
                 eprintln!("yardd: recording the tick: {error}");
             }
             return Ok(Vec::new());
+        }
+        progress.step("checking GitHub allowance");
+        if let Err(error) = github_usage::alert(&self.store, &self.config.alerts.github) {
+            eprintln!("yardd: checking GitHub allowance: {error}");
         }
         progress.step("freeing job and build slots");
         // The jobs a worker listed in that time are handled now.

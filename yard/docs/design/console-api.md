@@ -597,6 +597,8 @@ A role's row is one of its `decision` or `alert` posts, and yardd's own alert po
 
 ### GET /api/status
 
+The payload also includes `github`: entries for `agents` and `reviewer`, each `{app, allowance, routes}`. `allowance` is `{remaining, limit, reset}` with reset in Unix seconds, or null with no current figure. Only the newest complete installation-token `core` response supplies it, and it expires at reset. `routes` contains `{app, method, route, count}` for the last hour, aggregated in SQL, largest count first (ties by app, method, route). Retries count; `gh-token` handout rows do not. `yard status` text shows the same figures and route counts and explicitly says when no current allowance exists.
+
 The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since, unparks}`), `lanes` (`{in_use, cap}`, the lane cap's count) and `builds`. Any reader but a job's token (Passkey, Every read wants a reader). Fixture: `fixtures/status.json`.
 
 ### GET /api/system
@@ -1352,6 +1354,8 @@ The app reports a launch that ended badly (app.md, "How the app last ended"). No
 | Older posts | Reports sent before this stay the owner's posts |
 
 ### Alerts a role acts on
+
+A separate low-allowance warning goes through `alert_once` to every name of `[alerts] github` (default the chief), not through outage wait conditions or the six fault cards below. A dispatcher tick sends it strictly below a fifth of an App's current installation `core` limit. It names the App, remaining of limit, reset date and time in the owner's zone and the three largest method/routes in the last hour. Its persistent App/window key is included in its body, so restarts and further low responses do not repeat it. Nearby resets (within ten minutes) use the earliest logged matching installation `core` row's reset as the window, rather than rounding across a boundary. Each App and next hourly window alert independently; expired figures, other resources, App-signed answers and legacy nulls raise none. This warning holds no ticket and changes no request scheduling.
 
 Six cards describe faults a role repairs. They go to that role, and reach the owner only when the role cannot or does not take them. The sixth, a stale park, differs as A stale park (below) says.
 

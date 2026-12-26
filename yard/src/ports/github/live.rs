@@ -263,6 +263,9 @@ pub struct LiveGitHub {
 struct Attempt {
     status: Option<u16>,
     remaining: Option<i64>,
+    rate_limit: Option<i64>,
+    rate_reset: Option<i64>,
+    rate_resource: Option<String>,
     result: Result<(Answer, Option<Duration>), PortError>,
 }
 

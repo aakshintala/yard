@@ -17,6 +17,11 @@ pub struct GithubCall {
     pub status: Option<u16>,
     /// The rate limit left after the call, when GitHub said.
     pub remaining: Option<i64>,
+    /// Limit, reset in Unix seconds, resource, and authentication kind.
+    pub rate_limit: Option<i64>,
+    pub rate_reset: Option<i64>,
+    pub rate_resource: Option<String>,
+    pub installation_token: Option<bool>,
     /// The ticket the call was made for; `None` for a call made for none.
     pub ticket: Option<TicketId>,
     /// Who the call was made for: the caller of `yard gh-token`. `None` for
@@ -28,11 +33,72 @@ pub struct GithubCall {
     pub outcome: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GithubAllowance {
+    pub app: String,
+    pub remaining: i64,
+    pub limit: i64,
+    /// Unix seconds, as GitHub reports it.
+    pub reset: i64,
+    pub window: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GithubRouteCount {
+    pub app: String,
+    pub method: String,
+    pub route: String,
+    pub count: i64,
+}
+
 impl Store {
+    /// Current installation core allowances; expired observations are not current.
+    pub fn github_allowances(&self) -> Result<Vec<GithubAllowance>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT g.app, g.remaining, g.rate_limit, g.rate_reset,
+             (SELECT h.rate_reset FROM github_calls h WHERE h.app = g.app
+              AND h.rate_resource = 'core' AND h.installation_token = 1
+              AND ABS(h.rate_reset - g.rate_reset) <= 600 ORDER BY h.id LIMIT 1)
+             FROM github_calls g JOIN
+             (SELECT MAX(id) id FROM github_calls WHERE rate_resource = 'core'
+              AND installation_token = 1 AND remaining IS NOT NULL
+              AND rate_limit IS NOT NULL AND rate_reset IS NOT NULL GROUP BY app) l
+             ON g.id = l.id WHERE g.rate_reset > ?1 ORDER BY g.app",
+        )?;
+        let rows = statement.query_map([self.now().0 / 1000], |row| {
+            Ok(GithubAllowance {
+                app: row.get(0)?,
+                remaining: row.get(1)?,
+                limit: row.get(2)?,
+                reset: row.get(3)?,
+                window: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Requests in the last hour, including retries but not token handouts.
+    pub fn github_route_counts(&self) -> Result<Vec<GithubRouteCount>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT app, method, route, COUNT(*) AS calls FROM github_calls
+             WHERE at >= ?1 AND method != 'gh-token'
+             GROUP BY app, method, route ORDER BY calls DESC, app, method, route",
+        )?;
+        let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
+            Ok(GithubRouteCount {
+                app: row.get(0)?,
+                method: row.get(1)?,
+                route: row.get(2)?,
+                count: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 self.now().0,
                 call.app,
@@ -42,7 +108,11 @@ impl Store {
                 call.remaining,
                 call.ticket.map(|ticket| ticket.0),
                 call.actor,
-                call.outcome
+                call.outcome,
+                call.rate_limit,
+                call.rate_reset,
+                call.rate_resource,
+                call.installation_token,
             ],
         )?;
         Ok(())
@@ -81,7 +151,7 @@ impl Store {
         since: Timestamp,
     ) -> Result<Vec<(Timestamp, GithubCall)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT at, app, method, route, status, remaining, ticket, actor, outcome FROM github_calls
+            "SELECT at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token FROM github_calls
              WHERE at >= ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([since.0], |row| {
@@ -96,6 +166,10 @@ impl Store {
                     ticket: row.get::<_, Option<i64>>(6)?.map(TicketId),
                     actor: row.get(7)?,
                     outcome: row.get(8)?,
+                    rate_limit: row.get(9)?,
+                    rate_reset: row.get(10)?,
+                    rate_resource: row.get(11)?,
+                    installation_token: row.get(12)?,
                 },
             ))
         })?;
@@ -118,6 +192,10 @@ mod tests {
             route: route.to_string(),
             status,
             remaining: status.map(|_| 4_999),
+            rate_limit: None,
+            rate_reset: None,
+            rate_resource: None,
+            installation_token: None,
             ticket: None,
             actor: None,
             outcome: None,
@@ -125,14 +203,61 @@ mod tests {
     }
 
     #[test]
+    fn route_counts_are_sql_grouped_ordered_and_only_last_hour_requests() {
+        let (store, clock) = store();
+        store.record_github_call(&call("/old", Some(200))).unwrap();
+        clock.advance(Duration::from_secs(3601));
+        for route in ["/b", "/a", "/a", "/c", "/a", "/b"] {
+            store.record_github_call(&call(route, Some(200))).unwrap();
+        }
+        let mut handout = call("/token", None);
+        handout.method = "gh-token".into();
+        store.record_github_call(&handout).unwrap();
+        let counts = store.github_route_counts().unwrap();
+        assert_eq!(
+            counts
+                .iter()
+                .map(|r| (r.route.as_str(), r.count))
+                .collect::<Vec<_>>(),
+            [("/a", 3), ("/b", 2), ("/c", 1)]
+        );
+    }
+
+    #[test]
+    fn only_installation_core_answers_change_current_allowance() {
+        let (store, clock) = store();
+        let mut answer = call("/a", Some(200));
+        answer.rate_limit = Some(5000);
+        answer.rate_reset = Some(3600);
+        answer.rate_resource = Some("core".into());
+        answer.installation_token = Some(true);
+        store.record_github_call(&answer).unwrap();
+        answer.remaining = Some(1);
+        answer.rate_resource = Some("graphql".into());
+        store.record_github_call(&answer).unwrap();
+        answer.rate_resource = Some("core".into());
+        answer.installation_token = Some(false);
+        store.record_github_call(&answer).unwrap();
+        store
+            .record_github_call(&call("/legacy", Some(200)))
+            .unwrap();
+        assert_eq!(store.github_allowances().unwrap()[0].remaining, 4999);
+        clock.advance(Duration::from_secs(3599));
+        assert!(store.github_allowances().unwrap().is_empty());
+    }
+
+    #[test]
     fn call_log_keeps_the_rate_limit_headers() {
         let (store, _) = store();
         store.record_github_call(&call("/a", Some(200))).unwrap();
-        let headers: (Option<i64>, Option<i64>, Option<String>) = store.conn.query_row(
-            "SELECT rate_limit, rate_reset, rate_resource FROM github_calls LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).unwrap();
+        let headers: (Option<i64>, Option<i64>, Option<String>) = store
+            .conn
+            .query_row(
+                "SELECT rate_limit, rate_reset, rate_resource FROM github_calls LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
         assert_eq!(headers, (None, None, None));
     }
 

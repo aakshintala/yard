@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// Only installation core responses describe the installation's allowance.
+pub(super) enum RequestAuth<'a> {
+    Installation(&'a str),
+    App(&'a str),
+}
+
 impl LiveGitHub {
     /// The key of `app`. The agents App has none in a worker, and neither
     /// has one with no `[github]`.
@@ -32,13 +38,27 @@ impl LiveGitHub {
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
         let token = self.token(app, repo)?;
-        let answer = self.send(app, &token, method, route, path, body)?;
+        let answer = self.send(
+            app,
+            RequestAuth::Installation(&token),
+            method,
+            route,
+            path,
+            body,
+        )?;
         if answer.status != 401 {
             return Ok(answer);
         }
         self.caches().tokens.remove(&(app, repo.to_string()));
         let token = self.token(app, repo)?;
-        self.send(app, &token, method, route, path, body)
+        self.send(
+            app,
+            RequestAuth::Installation(&token),
+            method,
+            route,
+            path,
+            body,
+        )
     }
 
     /// A request authenticated with a JWT as `app`. Each JWT is signed just
@@ -57,11 +77,11 @@ impl LiveGitHub {
             .as_ref()
             .map_err(|why| failed(format!("the key for App {}: {why}", config.app_id)))?;
         let sign = || auth::jwt(app.name(), config.app_id, key_path, self.clock.as_ref());
-        let answer = self.send(app, &sign()?, method, route, path, body)?;
+        let answer = self.send(app, RequestAuth::App(&sign()?), method, route, path, body)?;
         if answer.status != 401 {
             return Ok(answer);
         }
-        self.send(app, &sign()?, method, route, path, body)
+        self.send(app, RequestAuth::App(&sign()?), method, route, path, body)
     }
 
     /// The installation token for `app` on `repo`: the cached one until it is
@@ -186,12 +206,16 @@ impl LiveGitHub {
     pub(super) fn send(
         &self,
         app: App,
-        bearer: &str,
+        auth: RequestAuth<'_>,
         method: &'static str,
         route: &'static str,
         path: &str,
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
+        let (bearer, installation_token) = match auth {
+            RequestAuth::Installation(token) => (token, true),
+            RequestAuth::App(token) => (token, false),
+        };
         let url = format!("{}{path}", self.config.api.trim_end_matches('/'));
         let mut attempt = 0;
         // All the retries of one call sleep no longer than this in total, so a
@@ -223,6 +247,10 @@ impl LiveGitHub {
                 route: route.to_string(),
                 status: sent.status,
                 remaining: sent.remaining,
+                rate_limit: sent.rate_limit,
+                rate_reset: sent.rate_reset,
+                rate_resource: sent.rate_resource,
+                installation_token: Some(installation_token),
                 ticket: self.ticket.get(),
                 actor: self.actor.clone(),
                 outcome: None,
@@ -353,12 +381,18 @@ pub(super) fn attempt(
             return Attempt {
                 status: None,
                 remaining: None,
+                rate_limit: None,
+                rate_reset: None,
+                rate_resource: None,
                 result: Err(error),
             };
         }
     };
     let status = response.status().as_u16();
     let remaining = header(&response, "x-ratelimit-remaining");
+    let rate_limit = header(&response, "x-ratelimit-limit");
+    let rate_reset = header(&response, "x-ratelimit-reset");
+    let rate_resource = header(&response, "x-ratelimit-resource");
     let wait = rate_limit_wait(clock, &response);
     let header_wait = header_wait(clock, &response);
     let last_page = header::<String>(&response, "link").and_then(|link| last_page(&link));
@@ -401,6 +435,9 @@ pub(super) fn attempt(
     Attempt {
         status: Some(status),
         remaining,
+        rate_limit,
+        rate_reset,
+        rate_resource,
         result,
     }
 }
