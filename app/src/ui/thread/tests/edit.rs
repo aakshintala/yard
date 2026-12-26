@@ -88,6 +88,10 @@ fn menu(rt: &mut Runtime<State>, size: (f32, f32), key: &str) {
     // What shows of it: a list's top row may be partly under the header.
     let [x, y, w, h] = crate::ui_tests::element(rt, key).unwrap().visible;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
+    menu_at(rt, size, x, y);
+}
+
+fn menu_at(rt: &mut Runtime<State>, size: (f32, f32), x: f32, y: f32) {
     if size == PHONE {
         rt.touch(1, TouchPhase::Started, x, y, 0.0);
         for _ in 0..45 {
@@ -637,7 +641,29 @@ fn edit_on_a_channel_entry_opens_its_thread_with_the_box_in_the_edit() {
         }
         frames(&mut rt);
         assert!(has(&rt, "edited-75"), "{size:?}: the entry says it was edited");
-        menu(&mut rt, size, "edited-75");
+        let head = crate::ui_tests::element(&rt, "acts-entry-80").unwrap().visible;
+        let head_point = (head[0] + head[2] - 40.0, head[1] + 18.0);
+        for key in ["new-replies", "mark-all-read"] {
+            if let Some(e) = crate::ui_tests::element(&rt, key) {
+                let [x, y, w, h] = e.visible;
+                assert!(!(head_point.0 >= x && head_point.0 < x + w && head_point.1 >= y && head_point.1 < y + h), "{size:?} {key}: {:?}", e.visible);
+            }
+        }
+        menu_at(&mut rt, size, head_point.0, head_point.1);
+        assert!(has(&rt, "menu-copy"), "{size:?}: {:?}", texts(&rt));
+        crate::ui_tests::press(&mut rt, rune::Key::Escape);
+        frames(&mut rt);
+        let [x, y, w, h] = crate::ui_tests::element(&rt, "acts-entry-75").unwrap().visible;
+        let bubble = crate::ui_tests::element(&rt, "replies-75").unwrap().visible;
+        let point = (x + w - 40.0, bubble[1] + bubble[3] / 2.0);
+        let inside = |r: [f32; 4], (px, py): (f32, f32)| px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3];
+        assert!(inside([x, y, w, h], point));
+        for key in ["new-replies", "mark-all-read", "replies-75", "edited-75"] {
+            if let Some(e) = crate::ui_tests::element(&rt, key) {
+                assert!(!inside(e.visible, point), "{size:?} {key} {:?} {point:?}", e.visible);
+            }
+        }
+        menu_at(&mut rt, size, point.0, point.1);
         assert!(has(&rt, "menu-edit"), "{size:?}: {:?}", texts(&rt));
         crate::ui_tests::tap(&mut rt, "menu-edit");
         frames(&mut rt);

@@ -189,17 +189,11 @@ fn a_channel_draws_one_entry_per_thread_in_started_order() {
         rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
         "the first row is cut by the list's top edge"
     );
-    // A row cut by the list's edge draws differently on the Mac and on Linux (the ink under
-    // the cut), so both drawings are compared on the Mac alone. The structure holds on both.
-    if cfg!(target_os = "macos") {
-        compare(&mut rt, "channel-phone");
-    } else {
-        crate::access_tests::check(&mut rt, "channel-phone");
-        // Linux compares no drawing here, but the render still goes out as a PNG with the others.
-        if let Some(dir) = crate::shots::dir() {
-            crate::shots::write(&mut rt, &dir, "channel-phone");
-        }
-    }
+    crate::access_tests::check(&mut rt, "channel-phone");
+    let mut rt = opened(&fake, (PHONE.0, 1600.0), "channel-identities");
+    rt.update(|st, _| st.device.phone = true);
+    assert!(rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1], "no row is cut at the top");
+    compare(&mut rt, "channel-phone");
 
     // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
     // Mac and on Linux, and this drawing is compared on both.

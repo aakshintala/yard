@@ -58,7 +58,7 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
     if r.replies == 0 && !r.needs_you() && !r.marked {
         return None;
     }
-    let new = r.new_replies();
+    let new = if r.replies == 0 { r.marked } else { r.new_replies() };
     let words = match r.replies {
         0 => "Open thread".to_owned(),
         1 => "1 reply".to_owned(),
@@ -435,12 +435,16 @@ mod tests {
             row["replies"] = 0.into();
             row["owes"] = if owes { json!(["owner"]) } else { json!([]) };
             row["marked"] = marked.into();
-            row["unread"] = marked.into();
+            row["unread"] = (marked || owes).into();
             let body = json!({ "topics": [row] }).to_string();
             fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
             let rt = opened(&fake, PHONE, "channel-eval");
             assert_eq!(crate::ui_tests::has(&rt, "replies-500"), expected);
             assert_eq!(crate::ui_tests::has(&rt, "new-500"), marked);
+            if expected {
+                let label = element(&rt, "replies-500").unwrap().label.unwrap_or_default();
+                assert_eq!(label.contains("Unread"), marked, "{label}");
+            }
         }
     }
 
