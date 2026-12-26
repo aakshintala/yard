@@ -46,6 +46,13 @@ elif cmd == 'dseditgroup':
 elif cmd == 'install':
     for path in a[7:]: s['dirs'][path] = a[1:7]
 elif cmd == 'sudo':
+    if '-g' in a:
+        print('sudo: group selection not permitted', file=sys.stderr)
+        rc = 1
+    else:
+        user, group, mode, path = a[-4:]
+        s['dirs'][path] = ['-o', user, '-g', group, '-m', mode]
+elif cmd == 'perl':
     user, group, mode, path = a[-4:]
     s['dirs'][path] = ['-o', user, '-g', group, '-m', mode]
 p.write_text(json.dumps(s, sort_keys=True))
@@ -59,7 +66,7 @@ class Installer(unittest.TestCase):
         self.path = Path(self.tmp.name)
         self.state = self.path / 'state.json'
         self.save({'users': {}, 'groups': {}, 'members': {}, 'dirs': {}, 'calls': []})
-        for name in ('id', 'dscl', 'dseditgroup', 'install', 'sudo'):
+        for name in ('id', 'dscl', 'dseditgroup', 'install', 'sudo', 'perl'):
             path = self.path / name
             path.write_text(STUB)
             path.chmod(0o755)
@@ -86,8 +93,11 @@ class Installer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         s = self.load()
         account_calls = [c for c in s['calls'] if c[0] == 'sudo']
-        self.assertEqual(len(account_calls), 9)
-        self.assertTrue(all(c[1] == '-u' and c[3] == '-g' for c in account_calls))
+        self.assertEqual(len(account_calls), 8)
+        self.assertTrue(all(c[1] == '-u' and '-g' not in c[1:4] for c in account_calls))
+        group_calls = [c for c in s['calls'] if c[0] == 'perl']
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(group_calls[0][-4:], ['yard-lane', 'yard-worker', '0750', '/var/lib/yard-lane/run'])
         self.assertEqual(set(s['users']), {'yard-worker', 'yard-lane'})
         self.assertEqual(set(s['groups']), {'yard-worker', 'yard-lane'})
         self.assertEqual(s['dirs']['/var/lib/yard-lane/run'], ['-o', 'yard-lane', '-g', 'yard-worker', '-m', '0750'])
@@ -100,6 +110,15 @@ class Installer(unittest.TestCase):
             result = self.run_installer('--home', '--role', 'alpha', '--role', 'beta')
             self.assertEqual(result.returncode, 0, result.stderr)
             s = self.load()
+            account_calls = [c for c in s['calls'] if c[0] in ('sudo', 'perl')]
+            # Calls from prior runs stay in the trace.
+            account_calls = account_calls[-13:]
+            self.assertEqual(len(account_calls), 13)
+            self.assertEqual({c[-1] for c in account_calls if c[:3] == ['sudo', '-u', 'yard-review-run']},
+                             {'/var/lib/yard-review-run/' + d for d in ('clones', 'worktrees', 'jobs', 'tmp')})
+            self.assertTrue(all('-g' not in c[1:4] for c in account_calls if c[0] == 'sudo'))
+            self.assertEqual([c[-4:] for c in account_calls if c[0] == 'perl'],
+                             [['yard-lane', 'yard-worker', '0750', '/var/lib/yard-lane/run']])
             s.pop('calls')
             if _ == 0: first = s
             else: self.assertEqual(s, first)
@@ -170,13 +189,13 @@ class Installer(unittest.TestCase):
 
     def test_account_folder_creates_and_preserves_a_correct_folder(self):
         sudo = self.path / 'sudo'
-        sudo.write_text('#!/bin/sh\nshift 4\nexec "$@"\n')
+        sudo.write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$3" != -g ] || exit 1\nshift 2\nexec "$@"\n')
         stat = self.path / 'stat'
         stat.write_text('''#!/usr/bin/env python3
 import os, sys
 kind, path = sys.argv[2:]
 if kind == '%Su': print('account')
-elif kind == '%Sg': print('group')
+elif kind == '%Sg': print('account')
 elif kind == '%Lp': print(format(os.stat(path).st_mode & 0o7777, 'o'))
 ''')
         stat.chmod(0o755)
@@ -184,7 +203,7 @@ elif kind == '%Lp': print(format(os.stat(path).st_mode & 0o7777, 'o'))
         helper = text[text.index('account_folder() {'):text.index('# The first id from 450')]
         path = self.path / 'folder'
         env = dict(os.environ, PATH=str(self.path) + os.pathsep + os.environ['PATH'])
-        cmd = ['sh', '-c', helper + '\naccount_folder account group 0700 "$1"', 'sh', str(path)]
+        cmd = ['sh', '-c', helper + '\naccount_folder account account 0700 "$1"', 'sh', str(path)]
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
@@ -196,6 +215,14 @@ elif kind == '%Lp': print(format(os.stat(path).st_mode & 0o7777, 'o'))
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+
+    def test_socket_credential_drop_compiles(self):
+        text = SCRIPT.read_text()
+        program = text.split("    perl -e '\n", 1)[1].split("\n    ' --", 1)[0]
+        result = subprocess.run(['/usr/bin/perl', '-c', '-e', program], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(program.index('POSIX::setgid($gid)'), program.index('POSIX::setuid($uid)'))
+        self.assertLess(program.index('POSIX::setuid($uid)'), program.index('exec @command'))
 
     def test_all_account_directories_reject_links_and_files(self):
         lib = self.path / 'lib'

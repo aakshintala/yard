@@ -100,7 +100,7 @@ fi
 
 # Create and maintain paths inside an account's home as that account.
 account_folder() {
-  sudo -u "$1" -g "$2" sh -c '
+  folder_command='
     set -eu
     user=$1 group=$2 mode=$3 path=$4
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
@@ -116,7 +116,34 @@ account_folder() {
     fi
     if [ "$(stat -f %Sg "$path")" != "$group" ]; then chgrp "$group" "$path"; fi
     if [ "$(stat -f %Lp "$path")" != "${mode#0}" ]; then chmod "$mode" "$path"; fi
-  ' sh "$1" "$2" "$3" "$4"
+  '
+  if [ "$1" = "$2" ]; then
+    sudo -u "$1" sh -c "$folder_command" sh "$1" "$2" "$3" "$4"
+  else
+    # Set the socket folder's group before dropping the account's uid.
+    perl -e '
+      use POSIX ();
+      my ($user, $group, @command) = @ARGV;
+      my @user = getpwnam($user);
+      my @group = getgrnam($group);
+      @user && @group or die "install-users.sh: account lookup failed\n";
+      my ($uid, $gid) = ($user[2], $group[2]);
+      $uid != 0 && $gid != 0 or die "install-users.sh: invalid account ids\n";
+      defined POSIX::setgid($gid) or die "install-users.sh: setgid: $!\n";
+      $! = 0; $) = "$gid $gid"; $! and die "install-users.sh: groups: $!\n";
+      defined POSIX::setuid($uid) or die "install-users.sh: setuid: $!\n";
+      my $buffer = "\0" x (16 * 4);
+      my $count = syscall(79, 16, $buffer);
+      $count >= 0 && $count <= 16 or die "install-users.sh: getgroups: $!\n";
+      my @groups = unpack("L$count", $buffer);
+      $< == $uid && $> == $uid && $( == $gid &&
+        !grep { $_ != $gid } @groups or die "install-users.sh: credentials do not match\n";
+      $! = 0; $> = 0;
+      $> != 0 or die "install-users.sh: can regain uid 0\n";
+      defined POSIX::setgid(0) and die "install-users.sh: can regain gid 0\n";
+      exec @command; die "install-users.sh: exec: $!\n";
+    ' -- "$1" "$2" sh -c "$folder_command" sh "$1" "$2" "$3" "$4"
+  fi
 }
 
 # The first id from 450 that no user or group has: macOS keeps ids under 500
