@@ -492,3 +492,114 @@ fn a_second_review_takes_the_normal_model_beside_a_covered_thread() {
         assert!(moves(&h).is_empty());
     }
 }
+
+fn failed() -> Exit {
+    Exit::Job { succeeded: false }
+}
+
+/// What a job read back says of how it ended.
+fn job_end(failure: Option<&str>, repeated_error: bool) -> Ended {
+    Ended {
+        failure: failure.map(str::to_string),
+        repeated_error,
+        ..Ended::default()
+    }
+}
+
+/// End run `id` and take the one run that follows, on the normal model, with
+/// no restart beside it.
+fn replaced(h: &Harness, id: i64, exit: Exit, ended: &Ended) -> i64 {
+    h.store.end_activation(id, exit, ended).unwrap();
+    let next = started(h, NORMAL);
+    assert_eq!(h.row(next).retry_of, None);
+    next
+}
+
+#[test]
+fn each_automatic_sign_moves_the_thread_once_with_one_replacement_run() {
+    let clean = Exit::Job { succeeded: true };
+    for (exit, ended, reason) in [
+        (clean, job_end(None, true), "repeated_error"),
+        (failed(), job_end(Some("exit 1"), false), "run_failed"),
+        (Exit::Timeout, job_end(Some("timeout"), false), "run_failed"),
+        // Ended cleanly with nothing posted: unsettled.
+        (clean, Ended::default(), "run_failed"),
+        // The first sign stored stands.
+        (failed(), job_end(Some("exit 1"), true), "repeated_error"),
+    ] {
+        let h = threads();
+        let (root, id) = opened(&h);
+        let next = replaced(&h, id, exit, &ended);
+        let [moved] = moves(&h).try_into().unwrap();
+        assert_eq!(
+            (moved.root, moved.activation, moved.reason.as_str()),
+            (root, id, reason)
+        );
+        assert_eq!(h.store.thread_moved_records().unwrap().len(), 1);
+        // A second sign, on the normal model, moves nothing and restarts as
+        // any run does.
+        h.store
+            .end_activation(next, failed(), &job_end(Some("exit 1"), true))
+            .unwrap();
+        let again = started(&h, NORMAL);
+        assert_eq!(h.row(again).retry_of, Some(next));
+        assert_eq!(moves(&h).len(), 1);
+    }
+}
+
+#[test]
+fn a_hand_up_stays_the_reason_when_the_run_then_shows_trouble() {
+    let h = threads();
+    let (_, id) = opened(&h);
+    h.store.hand_up_activation(id, "A design.").unwrap();
+    replaced(&h, id, failed(), &job_end(Some("exit 1"), true));
+    let [moved] = moves(&h).try_into().unwrap();
+    assert_eq!(moved.reason, "asked");
+}
+
+#[test]
+fn a_harness_or_host_interruption_is_not_a_sign() {
+    let unlaunched = Ended {
+        tokens: Some(0),
+        ..Ended::default()
+    };
+    for (exit, ended) in [
+        (failed(), job_end(Some("limit"), false)),
+        (failed(), job_end(Some("cut"), false)),
+        (failed(), job_end(Some("lost"), false)),
+        (failed(), unlaunched),
+        (Exit::Interrupted, Ended::default()),
+        (Exit::Compacted, Ended::default()),
+    ] {
+        let h = threads();
+        let (_, id) = opened(&h);
+        h.store.end_activation(id, exit, &ended).unwrap();
+        // The usual restart, still on the cheaper model.
+        let next = started(&h, SONNET);
+        assert_eq!(h.row(next).retry_of, Some(id), "{exit:?} {ended:?}");
+        assert!(moves(&h).is_empty(), "{exit:?} {ended:?}");
+    }
+}
+
+#[test]
+fn a_stopped_run_starts_nothing_whatever_it_showed() {
+    let h = threads();
+    let (_, id) = opened(&h);
+    h.store
+        .end_activation(id, Exit::Stopped, &job_end(Some("stopped"), true))
+        .unwrap();
+    assert!(h.tick().is_empty());
+    assert!(moves(&h).is_empty());
+}
+
+#[test]
+fn a_failed_run_that_had_answered_hands_its_post_to_the_next_brief() {
+    let mut h = threads();
+    let (root, id) = opened(&h);
+    let said = answer(&mut h, id, root);
+    replaced(&h, id, failed(), &job_end(Some("exit 1"), false));
+    let told = brief(&h);
+    assert!(told.contains("# Handed to the normal model"), "{told}");
+    assert!(told.contains(&format!("P-{said}:")), "{told}");
+    assert!(told.contains("say plainly what you correct"), "{told}");
+}

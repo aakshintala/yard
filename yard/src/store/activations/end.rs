@@ -121,6 +121,10 @@ pub struct Ended {
     /// How many of its owner messages, counted from the last, the session
     /// was not seen to take; None when the job did not say.
     pub owner_unread: Option<u32>,
+    /// How the job's harness ended when not well, as `Usage::failure` says.
+    pub failure: Option<String>,
+    /// One shell command failed twice with the same error text.
+    pub repeated_error: bool,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -490,8 +494,10 @@ impl Store {
             }
             _ => None,
         };
-        // A run that handed up, or was sent what needs the normal model, is
-        // followed by one run on it, in place of any restart or resume.
+        // A run that handed up, was sent what needs the normal model, or
+        // showed trouble in an owner's thread is followed by one run on it,
+        // in place of any restart or resume.
+        self.move_on_trouble(&row, reason, ended)?;
         let hand = self.hand_over(id)?;
         if hand.moves() {
             self.move_session_to_normal(id)?;
@@ -639,6 +645,42 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Move `row`'s owner thread up when its run on a cheaper model showed
+    /// trouble (roles.md section 10, "Owner threads"): a repeated command
+    /// failure, or an end `failed`, `timeout` or `unsettled` that neither
+    /// the harness nor the host caused.
+    fn move_on_trouble(
+        &self,
+        row: &Activation,
+        reason: EndReason,
+        ended: &Ended,
+    ) -> Result<(), StoreError> {
+        let id = row.id;
+        if reason == EndReason::Stopped
+            || !self.hand_over(id)?.wake_model
+            || self.owner_thread_of(id)?.is_none()
+        {
+            return Ok(());
+        }
+        // A usage limit, a harness process that died, a lost lease, or a
+        // launch that used nothing is not the model's doing.
+        let interrupted = matches!(ended.failure.as_deref(), Some("limit" | "cut" | "lost"))
+            || (reason == EndReason::Failed && ended.tokens == Some(0));
+        let failed = !interrupted
+            && matches!(
+                reason,
+                EndReason::Failed | EndReason::Timeout | EndReason::Unsettled
+            );
+        let sign = match (ended.repeated_error, failed) {
+            (true, _) => "repeated_error",
+            (false, true) => "run_failed",
+            (false, false) => return Ok(()),
+        };
+        self.conn
+            .execute("UPDATE activations SET to_normal = 1 WHERE id = ?1", [id])?;
+        self.record_run_move(id, sign)
     }
 
     /// `row` ended badly twice: raise its role's failed-twice alert, or add

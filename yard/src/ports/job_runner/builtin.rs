@@ -63,6 +63,8 @@
 //!
 //! Edit it for: What a builtin job writes (`docs/design/harness.md`).
 
+mod repeated_error;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -373,6 +375,7 @@ pub fn run(
     // from the finished run; one a compaction followed is the context
     // after it.
     let mut compactions = 0u32;
+    let mut repeated = repeated_error::RepeatedError::default();
     let mut after_compaction: Option<u64> = None;
     // A session that does not get the job's environment is told in its
     // prompt how to end the job; the token stays in a file it is pointed at.
@@ -422,6 +425,7 @@ pub fn run(
         if let (Event::Compacted { .. }, Some(restore)) = (event, &restore) {
             drop(handle.post(restore));
         }
+        repeated.watch(event);
         match event {
             Event::Session(id) => {
                 if let Err(error) = supervise::write_atomic(&session, id) {
@@ -544,6 +548,7 @@ pub fn run(
             refused.load(Ordering::SeqCst),
             compactions,
             last_context,
+            repeated.seen,
         )
         .to_string(),
     )?;
@@ -839,6 +844,7 @@ fn record(
     sends_refused: u32,
     compactions: u32,
     last_context: Option<u64>,
+    repeated_error: bool,
 ) -> Value {
     let usage = &finished.usage;
     json!({
@@ -864,6 +870,7 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
+            "repeatedError": repeated_error,
             // Only Claude Code says which messages it took.
             "ownerUnread": (harness == "claude").then_some(finished.last.owner_unread),
             "cut": cut(finished),

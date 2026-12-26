@@ -25,8 +25,8 @@ pub struct ThreadMove {
     /// The run that moved it: the one that handed up or was sent what needs
     /// the normal model, else the first run that needed it.
     pub activation: i64,
-    /// `asked`, `corrected`, or `required` for work that needs the normal
-    /// model whatever a run says.
+    /// `asked`, `corrected`, `repeated_error`, `run_failed`, or `required`
+    /// for work that needs the normal model whatever a run says.
     pub reason: String,
     pub from_model: String,
     pub to_model: String,

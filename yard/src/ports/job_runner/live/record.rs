@@ -348,6 +348,10 @@ pub(super) fn usage(record: &Value) -> Usage {
             .and_then(|n| u32::try_from(n).ok()),
         last_context: count("/yard/lastContext"),
         owner_unread: count("/yard/ownerUnread").and_then(|n| u32::try_from(n).ok()),
+        repeated_error: record
+            .pointer("/yard/repeatedError")
+            .and_then(Value::as_bool)
+            == Some(true),
         // The runner measures it beside the record, not in it.
         worktree_build_mb: None,
         build: super::super::BuildMeasure::default(),

@@ -1279,7 +1279,14 @@ With `owner_threads` set, a role starts the owner's new threads on a cheaper mod
 - The first run on `model` after cheaper ones is given what they posted in the thread and told to say plainly what it corrects (`briefs/thread-moved.md`).
 - A session whose entry is gone from the settings, or whose role has the setting turned off, runs on `model`.
 
-Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands: it is recorded when the run hands up or is sent what needs `model`, not when the run ends.
+Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, `required` for an answer, decision, ratification or second review that needs `model`, `repeated_error` or `run_failed`. Two signs make one move, and the first stored stands: a hand-up and what needs `model` are recorded when they happen, the two below when the run ends, a `repeated_error` before a `run_failed`.
+
+A cheaper run that shows trouble moves the thread without asking (t-2231). The signs are:
+
+- `repeated_error`: the same `Bash` command failed twice in the run with the same error text. The job's supervisor reads this from the harness's own events, since the session log cuts and redacts them; the command alone is compared, not the description beside it. The run goes on to its end.
+- `run_failed`: the run ended `failed`, `timeout` or `unsettled`, whether or not it had posted.
+
+Either way the run is followed by one run on `model`, as a hand-up's is, in place of any restart or resume, and the new brief holds what the cheaper run posted. These are not the model's trouble and move nothing as a `run_failed`: a usage limit, a harness process cut off, a lost host, a `yardd` restart, a compaction, and a failed launch that used no tokens. Any other error the harness reports fails the run and is a sign. A stopped run moves nothing and starts nothing.
 
 ### Two kinds of state
 

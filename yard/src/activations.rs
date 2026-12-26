@@ -298,6 +298,8 @@ fn read_cut(
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
         owner_unread: result.usage.owner_unread,
+        failure: result.usage.failure,
+        repeated_error: result.usage.repeated_error,
     };
     Ok(((ended, seen), result.cut))
 }
