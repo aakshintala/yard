@@ -113,7 +113,7 @@ fn fetch(
     let mut script = vec![(read.as_str(), pull)];
     script.extend(checks.iter().map(|(line, name)| (line.as_str(), *name)));
     let r = replay(test, &script);
-    let snapshot = r.h.github.fetch_pr(REPO, PrNumber(pr)).unwrap();
+    let snapshot = r.h.code_host.fetch_pr(REPO, PrNumber(pr)).unwrap();
     (r, snapshot)
 }
 
@@ -131,7 +131,7 @@ fn open_pr_returns_the_open_pr_github_lists_for_the_branch() {
         ],
     );
     assert_eq!(
-        r.h.github.open_pr(&open_pr_request()).unwrap(),
+        r.h.code_host.open_pr(&open_pr_request()).unwrap(),
         PrNumber(84)
     );
     r.done();
@@ -147,7 +147,7 @@ fn open_pr_opens_one_when_github_lists_none() {
         ],
     );
     assert_eq!(
-        r.h.github.open_pr(&open_pr_request()).unwrap(),
+        r.h.code_host.open_pr(&open_pr_request()).unwrap(),
         PrNumber(1347)
     );
     r.done();
@@ -165,7 +165,7 @@ fn open_pr_that_github_says_already_exists_returns_the_existing_one() {
         ],
     );
     assert_eq!(
-        r.h.github.open_pr(&open_pr_request()).unwrap(),
+        r.h.code_host.open_pr(&open_pr_request()).unwrap(),
         PrNumber(84)
     );
     r.done();
@@ -181,7 +181,7 @@ fn find_pr_returns_a_merged_pr_when_the_branch_has_no_open_one() {
         )],
     );
     assert_eq!(
-        r.h.github.find_pr(REPO, "yard/t-1", None).unwrap(),
+        r.h.code_host.find_pr(REPO, "yard/t-1", None).unwrap(),
         Some(PrNumber(78))
     );
     r.done();
@@ -198,7 +198,9 @@ fn find_pr_drops_a_pr_created_before_the_ticket() {
     );
     let since = crate::store::parse_stamp("2026-12-02T23:21:00Z").unwrap();
     assert_eq!(
-        r.h.github.find_pr(REPO, "yard/t-1", Some(since)).unwrap(),
+        r.h.code_host
+            .find_pr(REPO, "yard/t-1", Some(since))
+            .unwrap(),
         None
     );
     r.done();
@@ -216,7 +218,9 @@ fn find_pr_keeps_a_pr_created_in_the_tickets_own_second() {
     let since = crate::store::parse_stamp("2026-12-02T23:20:00Z").unwrap();
     let since = Timestamp(since.0 + 500);
     assert_eq!(
-        r.h.github.find_pr(REPO, "yard/t-1", Some(since)).unwrap(),
+        r.h.code_host
+            .find_pr(REPO, "yard/t-1", Some(since))
+            .unwrap(),
         Some(PrNumber(78))
     );
     r.done();
@@ -236,7 +240,7 @@ fn find_pr_rejects_missing_or_unreadable_creation_times_with_a_cutoff() {
             )],
         );
         let error =
-            r.h.github
+            r.h.code_host
                 .find_pr(REPO, "yard/t-1", Some(Timestamp(1_500)))
                 .unwrap_err();
         assert!(
@@ -259,7 +263,9 @@ fn find_pr_filters_old_open_prs_before_selecting_open_else_latest() {
     );
     let since = crate::store::parse_stamp("2026-12-02T23:20:00Z").unwrap();
     assert_eq!(
-        r.h.github.find_pr(REPO, "yard/t-1", Some(since)).unwrap(),
+        r.h.code_host
+            .find_pr(REPO, "yard/t-1", Some(since))
+            .unwrap(),
         Some(PrNumber(79))
     );
     r.done();
@@ -342,7 +348,7 @@ fn a_failed_actions_check_carries_the_run_and_attempt_of_its_job() {
             ),
         ],
     );
-    let read = r.h.github.checks(REPO, FAILED_HEAD).unwrap();
+    let read = r.h.code_host.checks(REPO, FAILED_HEAD).unwrap();
     let run = Some(RunAttempt {
         run: 46989628195,
         attempt: 1,
@@ -375,7 +381,7 @@ fn a_failed_check_whose_job_github_cannot_find_has_no_run() {
             ),
         ],
     );
-    let read = r.h.github.checks(REPO, FAILED_HEAD).unwrap();
+    let read = r.h.code_host.checks(REPO, FAILED_HEAD).unwrap();
     assert_eq!(read, [check("check", CheckState::Failed)]);
     r.done();
 }
@@ -401,7 +407,7 @@ fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
     ]);
     script.extend(checks.iter().map(|(l, n)| (l.as_str(), *n)));
     let r = replay("base-green", &script);
-    assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Green);
+    assert_eq!(r.h.code_host.base_ci(REPO).unwrap(), BaseCi::Green);
     r.done();
 }
 
@@ -421,7 +427,7 @@ fn base_ci_is_pending_while_github_lists_no_checks() {
     ];
     script.extend(checks.iter().map(|(l, n)| (l.as_str(), *n)));
     let r = replay("base-empty", &script);
-    assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Pending);
+    assert_eq!(r.h.code_host.base_ci(REPO).unwrap(), BaseCi::Pending);
     r.done();
 }
 
@@ -463,7 +469,7 @@ fn rerun(test: &str, answer: &'static str) -> Rerun {
     let script: Vec<(&str, &str)> = script.iter().map(|(l, n)| (l.as_str(), *n)).collect();
     let r = replay(test, &script);
     let rerun =
-        r.h.github
+        r.h.code_host
             .rerun_failed(REPO, &CommitSha(TEST_HEAD.to_string()))
             .unwrap();
     r.done();
@@ -497,7 +503,7 @@ const MERGE_HEAD: &str = "550c163ddf842297ef7c7acb8507c1bb90b2d9de";
 
 fn merge(test: &str, answer: &str) -> Result<CommitSha, PortError> {
     let r = replay(test, &[(MERGE, answer)]);
-    let merged = r.h.github.merge(
+    let merged = r.h.code_host.merge(
         REPO,
         PrNumber(72),
         &CommitSha(MERGE_HEAD.to_string()),
@@ -530,7 +536,7 @@ fn a_409_on_merge_is_a_moved_head_and_a_405_is_not_mergeable() {
 fn the_review_status_is_posted() {
     let line = format!("POST /repos/example/widgets/statuses/{MERGE_HEAD}");
     let r = replay("status", &[(line.as_str(), "status_posted.json")]);
-    r.h.github
+    r.h.code_host
         .post_status(
             REPO,
             &CommitSha(MERGE_HEAD.to_string()),
@@ -553,7 +559,7 @@ fn a_resolution_is_posted_on_an_issue_with_no_comments() {
             (COMMENT, "comment_posted.json"),
         ],
     );
-    r.h.github
+    r.h.code_host
         .post_resolution(REPO, IssueNumber(74), MARKER, "Resolved by #78.")
         .unwrap();
     r.done();
@@ -562,7 +568,7 @@ fn a_resolution_is_posted_on_an_issue_with_no_comments() {
 #[test]
 fn a_resolution_the_agents_app_already_posted_is_not_posted_again() {
     let r = replay("resolved", &[(COMMENTS, "comments_resolution.json")]);
-    r.h.github
+    r.h.code_host
         .post_resolution(REPO, IssueNumber(74), MARKER, "Resolved by #78.")
         .unwrap();
     r.done();
@@ -584,7 +590,7 @@ fn close_pr_comments_then_closes() {
             ("PATCH /repos/example/widgets/pulls/48", "pull_closed.json"),
         ],
     );
-    r.h.github
+    r.h.code_host
         .close_pr(
             REPO,
             PrNumber(48),
@@ -604,7 +610,7 @@ fn close_issue_closes_it() {
             "issue_closed.json",
         )],
     );
-    r.h.github
+    r.h.code_host
         .close_issue(REPO, IssueNumber(74), IssueClose::Completed)
         .unwrap();
     r.done();

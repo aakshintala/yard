@@ -192,8 +192,8 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
     let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
-    world.github.open_with(CheckState::Pending);
-    let pr = world.github.open_pr(&open_pr(&worktree, "c0")).unwrap();
+    world.code_host.open_with(CheckState::Pending);
+    let pr = world.code_host.open_pr(&open_pr(&worktree, "c0")).unwrap();
     // The record as the incident left it: a fix at A checked at A, while the
     // worktree was at B, then B pushed again and again.
     let mut events = vec![
@@ -243,8 +243,8 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
         append(&world, ticket, event);
     }
     world.git.set_head(sha("B"));
-    let pending = FakeGitHub::snapshot(&sha("B"), CheckState::Pending);
-    world.github.set_pr(pr, pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&sha("B"), CheckState::Pending);
+    world.code_host.set_pr(pr, pending).unwrap();
 
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -1352,8 +1352,8 @@ fn commit_by_hand_at_the_merge_step(merge: MergeMain) {
     );
     assert!(!record.contains(&"wait_ci.merged_main".to_string()));
 
-    let green = FakeGitHub::snapshot(&sha("x9"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("x9"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 
     // Both reviews ran again on x9 before the merge approved it.
@@ -1370,7 +1370,7 @@ fn commit_by_hand_at_the_merge_step(merge: MergeMain) {
         .filter(|(at, name)| *name == "review.done" && Some(*at) > moved && Some(*at) < merged);
     assert_eq!(reviews.count(), 2);
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("x9"), ReviewStatus::Approved)]
     );
 }

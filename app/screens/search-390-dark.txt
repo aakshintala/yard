@@ -1,0 +1,40 @@
+search "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "Search" 68 14 306 21 bg=#000000 ink=#e0e0e0
+search-capsule "" 16 48 358 36 bg=#404040 ink=#e0e0e0
+search-field "" 28 50 334 32 bg=#404040 ink=#e0e0e0
+- "box" 40 56 310 21 bg=#404040 ink=#e0e0e0 label="Search"
+chip-kind "" 16 92 52 24 bg=#000000 ink=#e0e0e0 label="Kind"
+- "Kind" 28 94 28 20 bg=#000000 ink=#e0e0e0
+chip-in "" 76 92 35 24 bg=#000000 ink=#e0e0e0 label="In"
+- "In" 88 94 11 20 bg=#000000 ink=#e0e0e0
+chip-from "" 120 92 56 24 bg=#000000 ink=#e0e0e0 label="From"
+- "From" 132 94 32 20 bg=#000000 ink=#e0e0e0
+search-list "" 0 125 390 653 bg=#000000 ink=#e0e0e0
+result-30 "" 0 125 390 96 bg=#000000 ink=#e0e0e0 label="Moving the merge queue to the box"
+- "Moving the merge queue to the box" 16 135 289 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 10:52" 313 135 61 20 bg=#000000 ink=#e0e0e0
+- "Fiber cutover · 4 matches" 16 157 358 12 bg=#000000 ink=#e0e0e0
+- "You: Can the merge queue run on the box now, or is the box still too small?" 16 171 358 40 bg=#000000 ink=#e0e0e0
+result-50 "" 0 222 390 116 bg=#000000 ink=#e0e0e0 label="Socket test fails on the box only"
+- "Socket test fails on the box only" 16 232 288 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 10:00" 312 232 62 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests · 2 matches" 16 254 358 12 bg=#000000 ink=#e0e0e0
+- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 16 268 358 60 bg=#000000 ink=#e0e0e0
+result-t-56 "" 0 339 390 54 bg=#000000 ink=#e0e0e0 label="t-56 Show a version skew between the box and a Mac lane host"
+- "t-56 Show a version skew between the box and a Mac lane host" 16 349 286 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 08:00" 310 349 64 20 bg=#000000 ink=#e0e0e0
+- "Ticket · open" 16 371 358 12 bg=#000000 ink=#e0e0e0
+search-sign-in "" 0 393 390 52 bg=#000000 ink=#e0e0e0
+- "Sign in to search sessions" 16 393 358 20 bg=#000000 ink=#e0e0e0
+- "Sign in" 28 423 42 20 bg=#202020 ink=#e0e0e0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#000000 ink=#e0e0e0 label="Home"
+- "Home" 45 813 31 12 bg=#000000 ink=#e0e0e0
+bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#002020 ink=#80c0e0 label="Search"
+- "Search" 311 813 37 12 bg=#002020 ink=#80c0e0

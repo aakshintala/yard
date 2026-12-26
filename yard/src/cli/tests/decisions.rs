@@ -1079,7 +1079,7 @@ fn read_decisions_by_with_topic_is_refused() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };
@@ -1198,7 +1198,7 @@ fn session_list_show_and_search_print_the_log_by_reader() {
         let env = Env {
             store: &store,
             config: &world.config,
-            github: &world.github,
+            code_host: &world.code_host,
             jobs: &world.jobs,
             git: &world.git,
         };

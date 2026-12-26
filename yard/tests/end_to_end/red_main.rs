@@ -5,7 +5,7 @@ use super::*;
 
 /// The PR at `head` with each check in `failed` failed on Actions run 1.
 fn failing(head: &str, failed: &[&str]) -> yard::ports::github::PrSnapshot {
-    let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Failed);
+    let mut snapshot = FakeCodeHost::snapshot(&sha(head), CheckState::Failed);
     let check = snapshot.checks[0].clone();
     snapshot.checks = failed
         .iter()
@@ -21,7 +21,7 @@ fn failing(head: &str, failed: &[&str]) -> yard::ports::github::PrSnapshot {
 /// with main red at `m-red`, failing `on_main`.
 fn failing_on_red_main(world: &World, failed: &[&str], on_main: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(
         world.run(ticket).outcome,
         Outcome::Wait {
@@ -29,9 +29,9 @@ fn failing_on_red_main(world: &World, failed: &[&str], on_main: &[&str]) -> Tick
             ..
         }
     ));
-    world.github.set_main_red("m-red", on_main);
+    world.code_host.set_main_red("m-red", on_main);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", failed))
         .unwrap();
     ticket
@@ -51,7 +51,7 @@ fn a_head_failing_only_what_fails_on_a_red_main_waits_and_is_checked_again_once_
     // Waiting again changes nothing: no rerun, fix or park.
     let outcome = world.run(ticket).outcome;
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     // The wait holds `main:<repo>` for the ticket (D-147-1).
@@ -60,7 +60,7 @@ fn a_head_failing_only_what_fails_on_a_red_main_waits_and_is_checked_again_once_
     assert_eq!(main.map(|c| c.tickets.clone()), Some(vec![ticket]));
 
     // Main is green with its fix: merged in, checked, pushed and waited on.
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert_eq!(drive(&world, ticket), Outcome::Done);
     assert_eq!(
@@ -72,7 +72,7 @@ fn a_head_failing_only_what_fails_on_a_red_main_waits_and_is_checked_again_once_
         ]
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
 }
 
@@ -85,8 +85,8 @@ fn a_head_waiting_on_a_red_main_keeps_waiting_while_a_newer_main_commit_runs_its
 
     // A push to main starts its run: the live read of the new head lists
     // no failed check while that run is unfinished, and main reads pending.
-    world.github.set_main_red("m-new", &[]);
-    world.github.set_base(BaseCi::Pending);
+    world.code_host.set_main_red("m-new", &[]);
+    world.code_host.set_base(BaseCi::Pending);
     let outcome = world.run(ticket).outcome;
     assert!(
         matches!(
@@ -102,7 +102,7 @@ fn a_head_waiting_on_a_red_main_keeps_waiting_while_a_newer_main_commit_runs_its
 
     // Main goes green with its fix: merged in, checked again, no rerun,
     // fix job or park.
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert_eq!(drive(&world, ticket), Outcome::Done);
     assert_eq!(
@@ -113,7 +113,7 @@ fn a_head_waiting_on_a_red_main_keeps_waiting_while_a_newer_main_commit_runs_its
             "push.done"
         ]
     );
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
@@ -124,7 +124,7 @@ fn a_head_first_failing_what_fails_on_main_waits_while_a_newer_main_commit_runs(
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(
         world.run(ticket).outcome,
         Outcome::Wait {
@@ -134,28 +134,28 @@ fn a_head_first_failing_what_fails_on_main_waits_while_a_newer_main_commit_runs(
     ));
     // Main's newest commit is still running its push run and lists no
     // failed check; the commit before it is red on `ci`.
-    world.github.set_main_red("m-new", &[]);
-    world.github.set_base(BaseCi::Pending);
-    world.github.set_history(vec![
+    world.code_host.set_main_red("m-new", &[]);
+    world.code_host.set_base(BaseCi::Pending);
+    world.code_host.set_history(vec![
         (sha("m-new"), CommitCi::Running("in_progress".to_string())),
         (sha("m-red"), CommitCi::Ended("failure (ci)".to_string())),
     ]);
-    world.github.set_commit_failed("m-red", &["ci"]);
+    world.code_host.set_commit_failed("m-red", &["ci"]);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"]))
         .unwrap();
 
     // The ticket never waited on main before, and still waits now.
     let outcome = world.run(ticket).outcome;
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 
     // A check that did not fail on main's newest red commit is the head's.
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci", "lint"]))
         .unwrap();
     let outcome = world.run(ticket).outcome;
@@ -179,14 +179,14 @@ fn a_second_check_failing_on_main_later_joins_what_the_head_waits_on() {
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
 
     // `lint` fails on main too now, and on the head.
-    world.github.set_main_red("m-red-2", &["ci", "lint"]);
+    world.code_host.set_main_red("m-red-2", &["ci", "lint"]);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci", "lint"]))
         .unwrap();
     let outcome = world.run(ticket).outcome;
     assert!(waits_main_red(&outcome, "ci, lint"), "{outcome:?}");
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn a_head_failing_a_check_that_passes_on_a_red_main_goes_on_as_on_a_green_one() 
         on: Wait::Rerun,
     };
     assert_eq!(world.run(ticket).outcome, rerun);
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn only_main_checks_count_as_what_fails_on_a_red_main() {
     let ticket = failing_on_red_main(&world, &["ci"], &["ci", "lint"]);
     let outcome = main_checks(&world).run(ticket).unwrap().outcome;
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_agai
     };
     world.jobs.script(JobKind::Fix, JobState::Failed, blocked);
     // Main turns red once the fix round is under way.
-    world.github.set_main_red("m-red", &["ci"]);
+    world.code_host.set_main_red("m-red", &["ci"]);
 
     let outcome = drive(&world, ticket);
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
@@ -277,7 +277,7 @@ fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_agai
 
     // Green: main is merged in and the check runs on the merge, with no
     // second repair and no new round.
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert_eq!(drive(&world, ticket), Outcome::Done);
     let record = world.record(ticket);
@@ -304,7 +304,7 @@ fn a_local_failure_the_base_shares_while_main_is_red_waits_for_main_and_is_check
     // host is not at fault: no host ticket, no fix and no park.
     let output = local_failure(&["widgets::on_main"], &["widgets::on_main"]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
-    world.github.set_main_red("m-red", &["ci"]);
+    world.code_host.set_main_red("m-red", &["ci"]);
 
     let outcome = drive(&world, ticket);
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
@@ -321,7 +321,7 @@ fn a_local_failure_the_base_shares_while_main_is_red_waits_for_main_and_is_check
             .all(|t| !t.title.starts_with("Host fails"))
     );
 
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert_eq!(drive(&world, ticket), Outcome::Done);
     let record = world.record(ticket);
@@ -354,7 +354,7 @@ fn repair_due_on_red_main(world: &World) -> TicketId {
     world
         .jobs
         .script(JobKind::Fix, JobState::Succeeded, JobOutput::None);
-    world.github.set_main_red("m-red", &["ci"]);
+    world.code_host.set_main_red("m-red", &["ci"]);
     ticket
 }
 
@@ -412,8 +412,8 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
 
     // Main has a new commit whose checks are still running, none failed
     // yet: it is not green, so the ticket keeps waiting.
-    world.github.set_main_red("m-new", &[]);
-    world.github.set_base(BaseCi::Pending);
+    world.code_host.set_main_red("m-new", &[]);
+    world.code_host.set_base(BaseCi::Pending);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     let outcome = world.run(ticket).outcome;
     assert!(
@@ -433,7 +433,7 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
             .contains(&"wait_ci.merged_main_before_rerun".to_string())
     );
 
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     assert_eq!(drive(&world, ticket), Outcome::Done);
     assert!(
         world
@@ -459,8 +459,8 @@ fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others
 
     // `nightly` failed on main's new head and another check still runs: GitHub
     // reads it as pending, and no check of `main_checks` failed.
-    world.github.set_main_red("m-new", &["nightly"]);
-    world.github.set_base(BaseCi::Pending);
+    world.code_host.set_main_red("m-new", &["nightly"]);
+    world.code_host.set_base(BaseCi::Pending);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     drive_with(&world, &conductor, ticket);
     assert!(
@@ -475,11 +475,11 @@ fn a_head_failing_what_failed_on_a_main_still_running_other_checks_waits_for_it(
     let world = World::new();
     let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
     // GitHub reports a main with one failed and one running check as pending.
-    world.github.set_base(BaseCi::Pending);
+    world.code_host.set_base(BaseCi::Pending);
 
     let outcome = world.run(ticket).outcome;
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
 }
 
@@ -498,7 +498,7 @@ fn a_ticket_that_stops_waiting_on_main_while_main_stays_red_stops_holding_its_co
 
     // Main's newest red commit now fails `lint` and passes `ci`, so the
     // head's `ci` failure is its own again and goes the normal way.
-    world.github.set_main_red("m-red-2", &["lint"]);
+    world.code_host.set_main_red("m-red-2", &["lint"]);
     let rerun = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
@@ -1197,7 +1197,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
     let by = Some("worker:review".to_string());
@@ -1217,7 +1217,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
-        assert_eq!(world.github.statuses(), [], "{written:?}");
+        assert_eq!(world.code_host.statuses(), [], "{written:?}");
         // Its record is kept with its real actor, and the head is reviewed
         // again, which is the second review this runner refuses.
         let actors = review_actors(&world, ticket);
@@ -1243,7 +1243,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
-        assert_eq!(world.github.statuses(), [], "{refused}");
+        assert_eq!(world.code_host.statuses(), [], "{refused}");
         assert_eq!(review_actors(&world, ticket), [], "{refused}");
     }
 }
@@ -1276,7 +1276,7 @@ fn a_ticket_reviewed_before_trust_on_is_reviewed_again_on_the_same_head() {
     let reviews = reviews.iter().filter(|kind| **kind == JobKind::Review);
     assert_eq!(reviews.count(), 2);
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
 }
@@ -1364,7 +1364,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
             .all(|actor| *actor == by)
     );
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
 }
@@ -1431,7 +1431,7 @@ fn a_pass_that_read_before_trust_on_does_not_post_after_it() {
         trusted.load(Ordering::SeqCst),
         "the pass never reached the post"
     );
-    assert_eq!(world.github.statuses(), []);
+    assert_eq!(world.code_host.statuses(), []);
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
     let fenced = named(&world, ticket, "review.pass_fenced");
     assert_eq!(fenced.len(), 1, "{fenced:?}");
@@ -1467,7 +1467,7 @@ fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_revi
     );
     // Posted under the counter it read; not merged after trust-on.
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
@@ -1496,7 +1496,7 @@ fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_revi
     assert!(at("review.asked_again") < at("review.done"));
     assert!(at("review.done") < at("merge.done"));
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [
             (sha("c1"), ReviewStatus::Approved),
             (sha("c1"), ReviewStatus::Approved)
@@ -1558,5 +1558,5 @@ fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
             .all(|row| row.name != "merge.done"),
         "no merge sent before the head was reviewed again"
     );
-    assert_eq!(world.github.statuses().len(), 2);
+    assert_eq!(world.code_host.statuses().len(), 2);
 }

@@ -80,10 +80,6 @@ pub(super) fn reload_held(
     // holds) is not used, and `setting.ignored` says so once.
     crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
-    // A role added has its standing topic with the owner (roles.md section 10).
-    store
-        .open_standing_topics(&new.role_names())
-        .map_err(|error| error.to_string())?;
     store
         .record_config_reloaded(by, &changed, &new.role_names())
         .map_err(|error| error.to_string())?;
@@ -873,7 +869,7 @@ pub(crate) mod tests {
             text.replacen("check = \"cargo test\"", "check = \"make verify\"", 1)
         });
         super::reload(&live, &store, &shared, "admin").unwrap();
-        let github = crate::ports::github::fake::FakeGitHub::new();
+        let github = crate::ports::github::fake::FakeCodeHost::new();
         let git = crate::ports::git::fake::FakeGit::new();
         // The production pass wiring, over fake git and GitHub; only what a
         // local start runs is wrapped, to record the check's order.
@@ -930,7 +926,7 @@ pub(crate) mod tests {
         };
         let fake = std::rc::Rc::new(crate::ports::job_runner::fake::FakeJobRunner::new());
         let checks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let github = crate::ports::github::fake::FakeGitHub::new();
+        let github = crate::ports::github::fake::FakeCodeHost::new();
         let git = crate::ports::git::fake::FakeGit::new();
         assert!(!shared.wake.raised());
         let report = lanes.pass_on(

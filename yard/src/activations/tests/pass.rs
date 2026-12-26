@@ -24,15 +24,19 @@ fn subscribed() -> (Harness, i64) {
     (h, root)
 }
 
-/// The owner's note to `to`, with no ticket: it lands in `to`'s standing
-/// topic, addressed to that role.
+/// The owner's note to `to`: with no ticket, in `to`'s old standing topic,
+/// addressed to that role.
 fn note_to(h: &Harness, to: &str, ticket: Option<TicketId>) -> crate::store::Post {
+    let reply_to = match ticket {
+        Some(_) => None,
+        None => h.store.standing_topic(to).unwrap(),
+    };
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: Some(to.to_string()),
         kind: PostKind::Post,
         ticket,
-        reply_to: None,
+        reply_to,
         body: "A couple of pieces of feedback from the mobile app:".to_string(),
     };
     h.store.new_post_placed(&new, &[], None, None).unwrap()

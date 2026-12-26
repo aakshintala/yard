@@ -39,7 +39,7 @@ impl Server {
         let issued = |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
         let redactor = Redactor::from_config(&self.config.get(), Box::new(issued));
         let github = Redacting {
-            github: &*github,
+            code_host: &*github,
             redactor: &redactor,
         };
         crate::cli::move_out(&request.command, &store, &self.config.get(), &*git, &github)

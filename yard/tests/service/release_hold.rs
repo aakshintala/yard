@@ -24,7 +24,7 @@ fn release_run(
     conclusion: Option<&str>,
     jobs: &[(&str, &str)],
 ) {
-    let github = world.lanes.github.lock().unwrap();
+    let github = world.lanes.code_host.lock().unwrap();
     github.put_workflow_run(
         "release.yml",
         yard::ports::github::WorkflowRun {
@@ -249,7 +249,7 @@ fn a_green_run_that_skipped_the_named_jobs_does_not_end_the_hold() {
 
     // A rerun of the first that passes, with its work done, ends it.
     {
-        let github = world.lanes.github.lock().unwrap();
+        let github = world.lanes.code_host.lock().unwrap();
         github.put_workflow_run(
             "release.yml",
             yard::ports::github::WorkflowRun {
@@ -317,10 +317,10 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_fix_as
         .last()
         .cloned()
         .unwrap();
-    let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    let failed = FakeCodeHost::snapshot(&head, CheckState::Failed);
     world
         .lanes
-        .github
+        .code_host
         .lock()
         .unwrap()
         .set_pr(yard::types::PrNumber(1), failed)
@@ -329,16 +329,16 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_fix_as
     world.tick();
     // It goes on as on any day: its failed checks are rerun, not waited on.
     assert_eq!(
-        world.lanes.github.lock().unwrap().reruns(),
+        world.lanes.code_host.lock().unwrap().reruns(),
         std::slice::from_ref(&head)
     );
     assert_ne!(waits_with(&world, a).0, "main_red");
     // The rerun fails too: a fix_ci round starts, as on a green day, and
     // it never waits on the release run or on main.
-    let failed = FakeGitHub::snapshot_at(&head, CheckState::Failed, 2);
+    let failed = FakeCodeHost::snapshot_at(&head, CheckState::Failed, 2);
     world
         .lanes
-        .github
+        .code_host
         .lock()
         .unwrap()
         .set_pr(yard::types::PrNumber(1), failed)
@@ -416,7 +416,12 @@ fn with_main_red_and_the_release_run_red_an_unmarked_ticket_merges_once_both_cle
 #[test]
 fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_last_state() {
     let mut world = release_world("release-unread", "");
-    world.lanes.github.lock().unwrap().fail_workflow_reads(true);
+    world
+        .lanes
+        .code_host
+        .lock()
+        .unwrap()
+        .fail_workflow_reads(true);
     world.pending_ci();
     let a = world.ticket("a", TicketKind::Task);
     held_at_merge(&mut world, a);
@@ -441,7 +446,7 @@ fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_l
     // The first read succeeds and finds the nightly green.
     world
         .lanes
-        .github
+        .code_host
         .lock()
         .unwrap()
         .fail_workflow_reads(false);
@@ -474,7 +479,12 @@ fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_l
     world.clock.advance(RELEASE_READ);
     let b = world.ticket("b", TicketKind::Task);
     held_at_merge(&mut world, b);
-    world.lanes.github.lock().unwrap().fail_workflow_reads(true);
+    world
+        .lanes
+        .code_host
+        .lock()
+        .unwrap()
+        .fail_workflow_reads(true);
     release_run(
         &world,
         3,
@@ -498,6 +508,6 @@ fn a_repo_with_no_release_hold_makes_neither_read_and_merges_as_before() {
     world.clock.advance(RELEASE_READ);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
-    assert_eq!(world.lanes.github.lock().unwrap().workflow_reads(), 0);
+    assert_eq!(world.lanes.code_host.lock().unwrap().workflow_reads(), 0);
     assert_eq!(world.ask(&["status"]).value["release"], json!([]));
 }

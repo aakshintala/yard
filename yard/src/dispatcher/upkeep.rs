@@ -39,7 +39,7 @@ impl Dispatcher {
     /// yardd's local owner-side runner, regardless of lane worker connectivity.
     /// With no role that activates, still record the ends of the jobs the
     /// chief or an `owner` token ran, and of kept helpers (harness.md, section 1; t-1211).
-    pub(super) fn activate(&mut self) {
+    pub(super) fn activate(&mut self, progress: &TickRunning<'_>) {
         // Slot worktrees belong to their build hosts, independently of the
         // service host's connection or the current activation configuration.
         let remove = |host: &str, repo: &str, ticket| {
@@ -47,13 +47,16 @@ impl Dispatcher {
                 .remove_scratch_checkout(host, repo, ticket)
                 .map_err(|error| error.to_string())
         };
+        progress.step("sweeping slot helpers");
         for failure in crate::activations::sweep_slot_helpers(&self.store, &remove) {
             eprintln!("yardd: activations: {failure}");
         }
+        progress.step("rechecking the alerts");
         if let Err(error) = self.recheck_watch() {
             eprintln!("yardd: rechecking alerts: {error}");
             return;
         }
+        progress.step("starting role activations");
         let activating = !self.config.activating_roles().is_empty();
         let callers = || {
             self.store

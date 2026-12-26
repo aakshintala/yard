@@ -68,7 +68,7 @@ pub(crate) struct Posted {
 /// made (for a ticket, or for none), the repo and its flake policy.
 pub(crate) struct Decider<'a> {
     pub store: &'a Store,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub repo: &'a str,
     pub flake: FlakePolicy,
 }
@@ -108,10 +108,10 @@ impl Conductor<'_> {
         // The status GitHub shows is yardd's own, perhaps of an older read.
         snapshot.checks.retain(|check| check.name != CI_CONTEXT);
         let last = self.last_verdict(ticket.id, &snapshot.head)?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let decider = Decider {
             store: self.store,
-            github: &github,
+            code_host: &github,
             repo: &ticket.repo,
             flake: self.settings().flake(),
         };
@@ -133,7 +133,7 @@ impl Conductor<'_> {
         pr: Option<PrNumber>,
     ) -> Result<(), ConductorError> {
         let had_note = self.forgiven_note(ticket.id)?.is_some();
-        self.github.for_ticket(ticket.id).post_ci_status(
+        self.code_host.for_ticket(ticket.id).post_ci_status(
             &ticket.repo,
             &CommitSha(posted.head.clone()),
             &posted.state,
@@ -172,7 +172,7 @@ impl Conductor<'_> {
             && (had_note || !posted.forgiven.is_empty())
         {
             let body = self.pr_body(ticket, None)?;
-            self.github
+            self.code_host
                 .for_ticket(ticket.id)
                 .set_pr_body(&ticket.repo, pr, &body)?;
         }
@@ -232,7 +232,7 @@ impl Decider<'_> {
         head: &CommitSha,
         last: Option<&Posted>,
     ) -> Result<(Posted, bool), ConductorError> {
-        let github = self.github;
+        let github = self.code_host;
         let repo = self.repo;
         let mut posted = Posted {
             head: head.0.clone(),
@@ -348,7 +348,7 @@ impl Decider<'_> {
     /// commits, the head whose push runs all finished (order.md section 4).
     /// The last verdict's list stands while main's decided head is the same.
     fn main_list(&self, gate: &CiVerdictGate, last: Option<&Posted>) -> Result<MainList, String> {
-        let (github, repo) = (self.github, self.repo);
+        let (github, repo) = (self.code_host, self.repo);
         let commits = github
             .base_commits(repo, MAIN_DEPTH)
             .map_err(|error| format!("main's commits: {error}"))?;

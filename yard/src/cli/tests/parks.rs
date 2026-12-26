@@ -120,7 +120,7 @@ pub(super) fn red_main_fix(name: &str, findings: &[(&str, Cause)], blocks_main: 
         &["--by", "surveyor", "--fixes-main", "--why", "x fails"],
     );
     world.store.set_milestone(TicketId(1), Some("v1")).unwrap();
-    world.github.set_main_red("main-1", &["ci"]);
+    world.code_host.set_main_red("main-1", &["ci"]);
     let review = JobOutput::Review {
         findings: findings
             .iter()
@@ -200,7 +200,9 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
         )],
         &[],
     );
-    world.github.set_base(crate::ports::github::BaseCi::Green);
+    world
+        .code_host
+        .set_base(crate::ports::github::BaseCi::Green);
     world
         .jobs
         .script(JobKind::Fix, JobState::Failed, JobOutput::None);
@@ -216,7 +218,7 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
     let findings = world.store.findings(TicketId(1)).unwrap();
     assert!(findings[0].unasked);
 
-    world.github.set_main_red("main-1", &["ci"]);
+    world.code_host.set_main_red("main-1", &["ci"]);
     let unpark = ["unpark", "t-1", "--by", "surveyor", "--why", "go on"];
     world.yard(&unpark).unwrap();
     drive(&world);
@@ -284,7 +286,9 @@ fn with_main_green_or_the_mark_cleared_the_normal_rounds_apply() {
             &[],
         );
         match case {
-            "green" => world.github.set_base(crate::ports::github::BaseCi::Green),
+            "green" => world
+                .code_host
+                .set_base(crate::ports::github::BaseCi::Green),
             _ => {
                 let clear = ["ticket", "fixes-main", "t-1", "--by", "surveyor", "--clear"];
                 world.yard(&clear).unwrap();
@@ -903,7 +907,7 @@ fn a_no_ci_job_park_takes_exactly_one_of_a_ci_job_and_a_waiver() {
             let env = Env {
                 store: &world.store,
                 config: &world.config,
-                github: &world.github,
+                code_host: &world.code_host,
                 jobs: &world.jobs,
                 git: &world.git,
             };
@@ -1236,11 +1240,11 @@ fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
 
     let merged = drive_ticket(&world, TicketId(2));
     assert_eq!(merged.code, EXIT_DONE, "{}", merged.text);
-    let body = world.github.body(PrNumber(1)).unwrap();
+    let body = world.code_host.body(PrNumber(1)).unwrap();
     assert!(body.starts_with("Refs #1"), "{body}");
     assert!(!body.contains("Closes"), "{body}");
-    assert!(world.github.closing_references(PrNumber(1)).is_empty());
-    assert!(world.github.closed_issues().is_empty());
+    assert!(world.code_host.closing_references(PrNumber(1)).is_empty());
+    assert!(world.code_host.closed_issues().is_empty());
 
     // The sighting ends the hold; the diagnosis runs again.
     world
@@ -1278,10 +1282,10 @@ fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
     assert!(brief.contains("- the parser"), "{brief}");
     assert!(brief.contains("- t-2 (PR #1)"), "{brief}");
     assert!(!diagnoses[0].brief.contains("Earlier diagnoses"));
-    let fix = world.github.body(PrNumber(2)).unwrap();
+    let fix = world.code_host.body(PrNumber(2)).unwrap();
     assert!(fix.starts_with("Closes #1"), "{fix}");
     assert_eq!(
-        world.github.closing_references(PrNumber(2)),
+        world.code_host.closing_references(PrNumber(2)),
         [IssueNumber(1)]
     );
 }

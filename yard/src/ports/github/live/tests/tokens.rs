@@ -145,8 +145,8 @@ fn instances_sharing_a_cache_make_one_token() {
     let second = harness(&stub, "cache-2");
     let cache = TokenCache::default();
     let (one, two) = (
-        first.github.with_cache(cache.clone()),
-        second.github.with_cache(cache),
+        first.code_host.with_cache(cache.clone()),
+        second.code_host.with_cache(cache),
     );
 
     one.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -262,7 +262,7 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
         Vec::new(),
     );
     let github = crate::ports::github::redact::Redacting {
-        github: &h.github,
+        code_host: &h.code_host,
         redactor: &redactor,
     };
     // The first call makes the token; the second carries it in its text.
@@ -304,7 +304,7 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
     ]);
     let h = harness(&stub, "retired-token");
     let cache = TokenCache::default();
-    let github = h.github.with_cache(cache.clone());
+    let code_host = h.code_host.with_cache(cache.clone());
     let minutes = |n: u64| Duration::from_secs(n * 60);
     let redactor = crate::ports::github::redact::Redactor::new(
         Vec::new(),
@@ -319,11 +319,11 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
         )
     };
 
-    github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
+    code_host.set_pr_body(REPO, PrNumber(7), "first").unwrap();
     h.clock.advance(minutes(50));
-    github.set_pr_body(REPO, PrNumber(7), "renewed").unwrap();
+    code_host.set_pr_body(REPO, PrNumber(7), "renewed").unwrap();
     assert_eq!(cleaned(), "[redacted] [redacted] later-shape-3");
-    github.set_pr_body(REPO, PrNumber(7), "dropped").unwrap();
+    code_host.set_pr_body(REPO, PrNumber(7), "dropped").unwrap();
     assert_eq!(cleaned(), "[redacted] [redacted] [redacted]");
 
     // The first was made 70 minutes ago, the second 20.
