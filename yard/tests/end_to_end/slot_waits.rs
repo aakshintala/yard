@@ -642,6 +642,34 @@ fn a_build_cap_of_zero_waits_past_the_time_bound_and_resumes_when_it_returns() {
 }
 
 #[test]
+fn a_build_cap_of_zero_with_a_slot_still_held_waits_and_keeps_the_waits_start() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    blocked(&world, ticket, Some("full"));
+    let since = world.store.slot_wait(ticket).unwrap().unwrap().since_ms;
+    assert!(since.is_some());
+    world.store.note_build_cap("test-host", 0).unwrap();
+    world.clock.advance(Duration::from_secs(2 * 60 * 60 + 1));
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "a draining host must only wait: {:?}",
+        report.outcome
+    );
+    assert_eq!(
+        world.store.slot_wait(ticket).unwrap().unwrap().since_ms,
+        since
+    );
+}
+
+#[test]
 fn slots_taken_after_a_closed_host_reopens_give_the_ticket_its_turn() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
