@@ -423,6 +423,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             test_threads: 4,
             test_slots: 0,
             test_slot_threads: None,
+            ci_released: None,
         }
     );
     let github = config.github.as_ref().unwrap();

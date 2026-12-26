@@ -1294,7 +1294,11 @@ fn main_reading_waits_for_the_backup_it_started() {
         let released = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
         end.store(true, Ordering::SeqCst);
         released
-            .map(|()| path.clone())
+            .map(|()| backup::Written {
+                path: path.clone(),
+                used: Default::default(),
+                already_missing: Default::default(),
+            })
             .map_err(|_| DispatchError::Backup {
                 path: path.clone(),
                 source: std::io::Error::other("never released"),

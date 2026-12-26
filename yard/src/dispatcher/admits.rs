@@ -22,7 +22,10 @@ use super::*;
 /// under the worker's `capacity`); a held ticket that was unparked and has not run since needs a
 /// free lane and no sweep sharing its repo too. A held ticket stopped by a
 /// park or a spend stop, or unparked and waiting, takes no lane and keeps no
-/// repo to itself until its pass starts. The spend brake may stop it here.
+/// repo to itself until its pass starts. One waiting on GitHub's checks
+/// without a lane ([`Standing::Released`]) needs neither: its pass takes the
+/// lane back itself when it goes past reading ([`take_lane_back`]). The spend
+/// brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
@@ -156,23 +159,43 @@ pub fn admission(
     let held = store.held_by(&holder(&host))?;
     let in_flight = in_flight(store, config, shared, Some(id))?;
     // A ticket this host does not hold, or one unparked and waiting, takes a
-    // lane and its repo's share with a sweep when its pass starts.
+    // lane and its repo's share with a sweep when its pass starts. One
+    // released to wait on GitHub's checks starts nothing here, so no cap,
+    // hold or sweep refuses it (worker.md section 6a).
     let starting = !held.contains(&id)
-        || standing(store, id)? == Standing::Waiting
-        || shared.lock().harness_resumed.contains(&id);
+        || match standing(store, id)? {
+            Standing::Released => false,
+            Standing::Waiting => true,
+            Standing::Parked | Standing::Taking => shared.lock().harness_resumed.contains(&id),
+        };
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
+        // A ticket waiting on checks without a lane whose pass is running
+        // may yet take one back: until that pass returns, new work counts it.
+        let waiting_checks = hosts::released(store, config, Some(id))?;
+        let reading = {
+            let state = shared.lock();
+            let here = waiting_checks.iter().filter(|(on, _)| *on == host);
+            here.filter(|(_, other)| state.running.contains(&other.id))
+                .count()
+        };
+        let unsettled = used + reading;
         // A close ends the ticket's work and starts none, so a ceiling at
         // or below the lanes in use never keeps it from stopping its job.
         // The fix for a red main does not wait behind the cap a role set:
         // one per repo may start over it, while the host is under its
         // worker's `capacity` (`docs/design/order.md`, section 4).
         let released = released_workflow_edit(store, id, &events)?;
+        // A ticket waiting on checks without a lane still has its repo's
+        // share: a sweep sees it, and so does the rule of one fix over the
+        // cap per repo.
+        let mut sharing = in_flight.clone();
+        sharing.extend(waiting_checks);
         let over_cap = may_pass_cap(
-            config, shared, &ticket, released, &in_flight, &host, used, lanes,
+            config, shared, &ticket, released, &sharing, &host, used, lanes,
         );
-        if used >= lanes as usize && !closing && !over_cap {
+        if unsettled >= lanes as usize && !closing && !over_cap {
             return Ok(Err(Refusal::LaneCap { host, lanes }));
         }
         // The free lanes other repos hold with a ticket waiting are not this
@@ -180,7 +203,7 @@ pub fn admission(
         // the cap passes them too.
         if !closing && !over_cap {
             let held = held_from(store, config, shared, &host, &ticket.repo, &in_flight)?;
-            if held > 0 && used + held as usize >= lanes as usize {
+            if held > 0 && unsettled + held as usize >= lanes as usize {
                 return Ok(Err(Refusal::Reserved { host, lanes, held }));
             }
         }
@@ -222,7 +245,7 @@ pub fn admission(
                 .note_guarded(limit, placed_here.then_some(id));
             return Ok(Err(Refusal::Guard { host, limit, why }));
         }
-        if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {
+        if sweep_conflict(&ticket, sharing.iter().map(|(_, other)| other)) {
             return Ok(Err(Refusal::Sweep {
                 host,
                 repo: ticket.repo,
@@ -400,11 +423,14 @@ pub(super) fn host_lanes_between(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaneUse {
     /// The tickets that take a lane: running ones, and held ones neither
-    /// parked nor unparked and waiting for a run.
+    /// parked nor unparked and waiting for a run, less `released`.
     pub taking: Vec<TicketId>,
     /// The held tickets that take no lane: parked, or unparked with no run
     /// started since.
     pub held_parked: Vec<TicketId>,
+    /// The held tickets waiting on GitHub's checks without a lane, a pass
+    /// that only reads GitHub running or not (worker.md section 6a).
+    pub released: Vec<TicketId>,
 }
 
 /// How the lane cap counts `held` (the host's live claims) and `running`
@@ -413,7 +439,8 @@ pub struct LaneUse {
 /// counts against the cap and shares its repo with a sweep: a parked ticket
 /// gave its lane up, and an unparked one has not taken one again. A ticket in
 /// `resumed` (let go of a harness wait, not yet admitted) takes no lane
-/// until its pass runs, as in [`in_flight`]. The console and `yard status`
+/// until its pass runs, as in [`in_flight`]. One [`Standing::Released`] takes
+/// none even while its pass runs, until the pass takes it back. The console and `yard status`
 /// count lanes here through [`host_lanes`], which reads all of these at one
 /// instant; `admit` and placement count them with [`in_flight`], which
 /// judges each ticket the same way.
@@ -429,11 +456,15 @@ pub(super) fn lanes_in_use(
         if Some(*other) == exclude
             || lanes.taking.contains(other)
             || lanes.held_parked.contains(other)
+            || lanes.released.contains(other)
         {
             continue;
         }
-        if running.contains(other)
-            || (!resumed.contains(other) && standing(store, *other)? == Standing::Taking)
+        let standing = standing(store, *other)?;
+        if standing == Standing::Released {
+            lanes.released.push(*other);
+        } else if running.contains(other)
+            || (!resumed.contains(other) && standing == Standing::Taking)
         {
             lanes.taking.push(*other);
         } else {
@@ -459,6 +490,11 @@ pub(super) enum Standing {
     /// `host:<name>:harness` condition: it needs a lane, and takes none until
     /// its pass starts.
     Waiting,
+    /// It waits on GitHub's checks and gave its lane up (worker.md section
+    /// 6a): claimed, not stopped, its open row `ci` or `ci_queued` with no
+    /// lane. The row is the only record, so a restart counts it the same. It
+    /// needs no free lane: its pass takes one back, over the cap if need be.
+    Released,
 }
 
 pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
@@ -474,6 +510,14 @@ pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreErr
         .is_some_and(|wait| wait.since_ms.is_some())
     {
         return Ok(Standing::Waiting);
+    }
+    let open = store.open_wait(id)?;
+    if open
+        .as_ref()
+        .is_some_and(|open| !open.holds_lane && waits::on_checks(&open.reason))
+        && store.is_claimed(id)?
+    {
+        return Ok(Standing::Released);
     }
     let unpark = events
         .iter()
@@ -495,7 +539,7 @@ pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreErr
     // without a lane too. The stored row says so, so a restart of yardd, a
     // status and the console count it as admission does. Every row of a
     // ticket that takes a lane holds one.
-    let no_model = store.open_wait(id)?.is_some_and(|open| !open.holds_lane);
+    let no_model = open.is_some_and(|open| !open.holds_lane);
     match unpark {
         _ if harness || no_model => Ok(Standing::Waiting),
         Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),

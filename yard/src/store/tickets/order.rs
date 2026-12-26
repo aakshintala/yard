@@ -17,6 +17,9 @@ use super::super::{parsed, text};
 use super::{COLUMNS, HELD, Store, StoreError, Ticket, TicketState, ticket_from};
 use crate::types::{Priority, TicketId, Timestamp};
 
+#[cfg(test)]
+static READY_READS: std::sync::Mutex<Option<BTreeMap<String, usize>>> = std::sync::Mutex::new(None);
+
 /// A ticket's priority as the ready list reads it (`docs/design/order.md`,
 /// section 3): the highest of its own and that of every open ticket it
 /// blocks, through any number of edges. Computed at read, stored nowhere.
@@ -268,10 +271,30 @@ impl Store {
         Ok(blockers)
     }
 
+    /// Count ready-list reads for this database across store connections in a test.
+    #[cfg(test)]
+    pub(crate) fn count_ready_reads(&self, start: bool) -> usize {
+        let mut counts = READY_READS.lock().unwrap();
+        let counts = counts.get_or_insert_with(BTreeMap::new);
+        let key = self.gate_key();
+        if start {
+            counts.insert(key, 0);
+            0
+        } else {
+            counts.remove(&key).unwrap_or(0)
+        }
+    }
+
     /// The ready list: open tickets with no live claim and no hold. A blocker
     /// excludes a ticket unless it has a pushed head. Ordered by
     /// [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
+        #[cfg(test)]
+        if let Some(counts) = READY_READS.lock().unwrap().as_mut()
+            && let Some(count) = counts.get_mut(&self.gate_key())
+        {
+            *count += 1;
+        }
         Ok(self
             .ready_ordered()?
             .into_iter()

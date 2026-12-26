@@ -25,6 +25,19 @@ pub(super) fn free_bytes(dir: &Path) -> Option<u64> {
         .or_else(|| crate::gauges::free_bytes(dir))
 }
 
+thread_local! {
+    /// Run by a discard on this thread between its two transactions.
+    static BETWEEN_DISCARDS: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn between_discards() {
+    BETWEEN_DISCARDS.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
+}
+
 pub(super) fn after_scan() {
     AFTER_SCAN.with(|hook| {
         if let Some(hook) = hook.borrow().as_ref() {
@@ -791,6 +804,58 @@ fn discard_uploads_drops_only_the_posts_own_waiting_uploads() {
     assert!(store.file(kept.id).unwrap().is_some());
     assert!(store.file(theirs.id).unwrap().is_some());
     assert!(store.file(posted.id).unwrap().unwrap().post.is_some());
+}
+
+#[test]
+fn a_discard_never_deletes_the_bytes_of_an_upload_that_reuses_them() {
+    let world = world("discard-race");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    let store = &world.store;
+    let row = store.add_file("a.txt", b"reused", "r", &limits()).unwrap();
+    // Between the second count and the unlink, an upload of the same bytes on
+    // a connection that does not wait for a lock is refused as busy.
+    let refused = std::rc::Rc::new(std::cell::RefCell::new(None));
+    AFTER_SCAN.with(|hook| {
+        let (db, clock, refused) = (db.clone(), clock.clone(), refused.clone());
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let upload = handle(&db, &clock);
+            upload.conn.busy_timeout(Duration::ZERO).unwrap();
+            *refused.borrow_mut() = Some(upload.add_file("again.txt", b"reused", "r", &limits()));
+        }));
+    });
+    store.discard_uploads(&[row.id], "r").unwrap();
+    AFTER_SCAN.with(|hook| *hook.borrow_mut() = None);
+    let refused = refused.borrow_mut().take().expect("the hook ran");
+    assert!(
+        refused.is_err(),
+        "an upload finished during the unlink: {refused:?}"
+    );
+    let again = store
+        .add_file("again.txt", b"reused", "r", &limits())
+        .unwrap();
+    assert!(!store.file(again.id).unwrap().unwrap().missing);
+}
+
+#[test]
+fn an_upload_between_a_discards_transactions_keeps_its_bytes() {
+    let world = world("discard-between");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    let store = &world.store;
+    let row = store.add_file("a.txt", b"reused", "r", &limits()).unwrap();
+    let uploaded = std::rc::Rc::new(std::cell::Cell::new(None));
+    BETWEEN_DISCARDS.with(|hook| {
+        let uploaded = uploaded.clone();
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let upload = handle(&db, &clock);
+            let again = upload.add_file("again.txt", b"reused", "r", &limits());
+            uploaded.set(Some(again.unwrap().id));
+        }));
+    });
+    store.discard_uploads(&[row.id], "r").unwrap();
+    BETWEEN_DISCARDS.with(|hook| *hook.borrow_mut() = None);
+    let id = uploaded.get().expect("the hook ran");
+    assert!(store.file(row.id).unwrap().is_none());
+    assert!(!store.file(id).unwrap().unwrap().missing);
 }
 
 /// t-606: discarding inside a transaction that then rolls back loses

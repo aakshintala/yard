@@ -60,7 +60,9 @@ fn a_restart_ends_open_rows_at_the_last_sight_and_the_time_down_is_in_no_row() {
     let (store, clock) = running();
     let one = ticket(&store, "one", &[]).id;
     let two = ticket(&store, "two", &[]).id;
-    store.wait_set(one, &Waiting::new(Reason::Ci)).unwrap();
+    store
+        .wait_set(one, &Waiting::new(Reason::Ci).holding(true))
+        .unwrap();
     clock.advance(secs(10));
     store.yardd_ticked().unwrap();
     // A row opened after the last tick, then a crash.
@@ -84,6 +86,46 @@ fn a_restart_ends_open_rows_at_the_last_sight_and_the_time_down_is_in_no_row() {
         store.open_wait(one).unwrap().unwrap().since,
         Timestamp(118_000)
     );
+}
+
+/// The row of a ticket waiting on GitHub's checks without a lane is the only
+/// record of that, so a restart opens it again, from the first tick on. One
+/// on another reason, or holding its lane, only ends.
+#[test]
+fn a_restart_opens_again_the_row_of_a_ticket_on_checks_without_a_lane() {
+    let (store, clock) = running();
+    let rows = [
+        Waiting::new(Reason::CiQueued).on("box").holding(false),
+        Waiting::new(Reason::Ci).on("box").holding(true),
+        Waiting::new(Reason::LaneCap).on("box").holding(false),
+    ];
+    let ids = rows.map(|row| {
+        let id = ticket(&store, "one", &[]).id;
+        store.wait_set(id, &row).unwrap();
+        id
+    });
+    clock.advance(secs(10));
+    store.start_yardd_run().unwrap();
+    // A second restart before any tick keeps it too.
+    store.start_yardd_run().unwrap();
+    let open = store.open_wait(ids[0]).unwrap().unwrap();
+    assert_eq!(
+        (open.reason.as_str(), open.holds_lane),
+        ("ci_queued", false)
+    );
+    assert_eq!(open.host.as_deref(), Some("box"));
+    assert_eq!(store.open_wait(ids[1]).unwrap(), None);
+    assert_eq!(store.open_wait(ids[2]).unwrap(), None);
+    clock.advance(secs(5));
+    // No run has recorded the time since the restart: it is not held time.
+    let report = store.held_report(Timestamp(0)).unwrap();
+    let queued = |held: &HeldStat| held.reason == "ci_queued";
+    assert!(!report.held.iter().any(queued), "{:?}", report.held);
+    // The 10s yardd was down and the 5s since.
+    assert_eq!(report.unseen_secs, 15);
+    store.yardd_ticked().unwrap();
+    let open = store.open_wait(ids[0]).unwrap().unwrap();
+    assert_eq!(open.since, store.now());
 }
 
 #[test]
