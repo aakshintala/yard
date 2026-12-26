@@ -13,7 +13,7 @@ Write machines, paths and people so that nothing private is committed: a machine
 3. CI on the exact head commit, plus a review from a different model family, gates the merge.
 4. Pull requests are squash merged, so a branch's own history is disposable.
 
-Design lands before the code it changes: the doc PR merges first, then a ticket carries the build's checklist. A design decision made while building is written into its doc in the same PR, so the repo holds the reason.
+A ticket that states the behaviour is built with its design document updated in the same pull request, so the repo holds the reason. Only a ticket whose own text says its design must be agreed first waits for a document to merge.
 
 ## Owning docs
 
