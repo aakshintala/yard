@@ -843,8 +843,7 @@ impl Conductor<'_> {
         };
         let events = rows.into_iter().map(read).collect::<Result<Vec<_>, _>>()?;
         Ok(super::super::position::with_verify_inputs(
-            &self.store,
-            events,
+            self.store, events,
         )?)
     }
 
