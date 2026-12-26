@@ -53,20 +53,28 @@ fn seek_retries_on_the_frame_clock_with_bounded_requests() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");
     fake.fail_reads("/api/topics?work=identities&state=any&order=started&before=6", Some(500));
-    rt.update(|st, _| fail_seek(st));
+    rt.update(|st, _| {
+        let reach = find(st).unwrap().reach.get();
+        fail_seek(st);
+        find(st).unwrap().seek_reach = reach;
+        st.due = Some(f64::INFINITY);
+    });
     for (n, wait) in [1.0, 2.0, 10.0, 10.0].into_iter().enumerate() {
-        rt.update(|st, tx| {
-            let due = find(st).unwrap().seek_due.unwrap();
-            assert!(due - st.clock <= wait && due - st.clock > wait - 0.2);
-            for frame in 1..60 {
-                st.clock = due - wait + wait * f64::from(frame) / 60.0;
-                unread::seek(st, tx);
-                assert!(!find(st).unwrap().older, "retry before deadline");
-            }
-            st.clock = due;
-            unread::seek(st, tx);
-            assert!(find(st).unwrap().older, "retry {n} at deadline");
+        let (due, now) = read(&mut rt, |st| {
+            let c = st.screens.iter().find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c),
+                _ => None,
+            }).unwrap();
+            (c.seek_due.unwrap(), st.clock)
         });
+        assert!(due - now <= wait + 0.00001 && due - now > wait - 0.2);
+        let step = (due - now - 0.01) / 60.0;
+        for _ in 0..60 {
+            rt.frame(step);
+            assert!(!channel(&mut rt, |c| c.older), "retry before deadline");
+        }
+        rt.frame(0.02);
+        assert!(channel(&mut rt, |c| c.older), "retry {n} at deadline");
         // Let the real fake response land before issuing another read.
         until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older && c.seek_fails == (n + 2) as u32)));
     }
