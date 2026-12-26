@@ -243,15 +243,19 @@ pub(crate) fn watch(
     let mut last = clock.now();
     let mut ended = Ended::Exited;
     let mut killed: Option<Instant> = None;
-    let mut exited = false;
-    let mut drained = true;
+    // Bound the drain after observing the leader's exit even if a descendant
+    // keeps a pipe busy. Allow a tick for output already in flight.
+    let mut exit_seen: Option<Instant> = None;
     // False once both pipes have closed. The harness may close them and
     // run on, so the windows and the stop flag are still checked, once a
     // tick, until it exits.
     let mut open = true;
     loop {
+        if exit_seen.is_some_and(|at| at.elapsed() >= TICK) {
+            break;
+        }
         let got = if open {
-            rx.recv_timeout(TICK)
+            rx.recv_timeout(exit_seen.map_or(TICK, |at| TICK.saturating_sub(at.elapsed())))
         } else {
             std::thread::sleep(TICK);
             Err(mpsc::RecvTimeoutError::Timeout)
@@ -275,29 +279,14 @@ pub(crate) fn watch(
             }
             Ok(Pipe::Unreadable) => stream.unreadable(),
             Ok(Pipe::Stderr) => last = clock.now(),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // The harness has exited and a whole tick passed with
-                // nothing left in its pipes: the run is over even if a pipe
-                // has not closed.
-                if exited && drained {
-                    break;
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
         }
-        if !exited {
-            if has_exited(pid) {
-                exited = true;
-                // One more quiet tick after the exit is seen, so output
-                // written just before it is still read.
-                drained = false;
-                continue;
-            }
-        } else {
-            drained = true;
+        if exit_seen.is_none() && has_exited(pid) {
+            exit_seen = Some(Instant::now());
         }
         let now = clock.now();
-        if exited {
+        if exit_seen.is_some() {
             continue;
         }
         // A call waiting on the owner is not idleness.
