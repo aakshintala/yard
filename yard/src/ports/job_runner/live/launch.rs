@@ -206,7 +206,7 @@ impl LiveJobRunner {
             && spec.repair.is_none()
         {
             let rules = crate::briefs::Briefs::from(briefs.shared.clone())
-                .read("tests.md")
+                .read(TESTS_BRIEF)
                 .map_err(failed)?;
             template = format!("{}\n\n{template}", rules.trim_end());
         }
