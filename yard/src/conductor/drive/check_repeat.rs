@@ -211,7 +211,12 @@ fn error_failure(line: &str) -> Option<String> {
         "test failed",
         "process didn't exit",
     ];
-    (!rest.is_empty() && !summary.iter().any(|s| rest.starts_with(s)))
+    let cargo_targets_summary = rest.split_once(' ').is_some_and(|(count, suffix)| {
+        !count.is_empty()
+            && count.bytes().all(|b| b.is_ascii_digit())
+            && matches!(suffix, "target failed:" | "targets failed:")
+    });
+    (!rest.is_empty() && !cargo_targets_summary && !summary.iter().any(|s| rest.starts_with(s)))
         .then(|| format!("error:{}", rest.trim()))
 }
 
@@ -271,6 +276,18 @@ mod tests {
         let output = failed_check(&["a", "b"], "exit 101");
         let log = "---- a stdout ----\ncard differs from /repo/app/screens/card.txt; run with UPDATE_SCREENS=1\n---- b stdout ----\nthe phone layout changed at line 12\n";
         assert!(local_fix_first(&output, log, &patterns));
+        for summary in ["error: 1 target failed:", "error: 2 targets failed:"] {
+            assert!(local_fix_first(
+                &output,
+                &format!("{log}\n{summary}\n"),
+                &patterns
+            ));
+        }
+        assert!(!local_fix_first(
+            &output,
+            &format!("{log}\nerror: targets failed: unexpectedly\n"),
+            &patterns
+        ));
         assert!(!local_fix_first(
             &output,
             &log.replace("---- b stdout ----", "---- a stdout ----"),

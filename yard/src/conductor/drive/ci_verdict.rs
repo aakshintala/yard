@@ -99,7 +99,7 @@ impl Conductor<'_> {
                 flake: self.settings().flake(),
             };
             return decider
-                .main_list(&gate, None)
+                .main_list_complete(&gate)
                 .is_ok_and(|(_, _, _, failing)| {
                     failing.iter().all(|case| !tests.contains(&case.test))
                 });
@@ -410,6 +410,20 @@ impl Decider<'_> {
         gate: &CiVerdictGate,
         last: Option<&Posted>,
     ) -> Result<MainList, String> {
+        self.main_list_inner(gate, last, false)
+    }
+
+    /// A local repair needs proof that no test result on main is missing.
+    fn main_list_complete(&self, gate: &CiVerdictGate) -> Result<MainList, String> {
+        self.main_list_inner(gate, None, true)
+    }
+
+    fn main_list_inner(
+        &self,
+        gate: &CiVerdictGate,
+        last: Option<&Posted>,
+        require_complete: bool,
+    ) -> Result<MainList, String> {
         let (github, repo) = (self.code_host, self.repo);
         let commits = github
             .base_commits(repo, MAIN_DEPTH)
@@ -450,6 +464,9 @@ impl Decider<'_> {
                 ));
             }
             let reads = read_runs(github, repo, &runs, gate, None)?;
+            if require_complete && !ci::read_failures(&reads, &gate.test_jobs)?.other.is_empty() {
+                return Err("main has failures without complete test results".to_string());
+            }
             let failing = ci::main_failing(&reads, &gate.test_jobs)?;
             if let Err(error) = self.note_masked(repo, &commits[index..], &failing) {
                 eprintln!("yardd: checking {repo}'s masked failures: {error}");
