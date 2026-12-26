@@ -40,7 +40,17 @@ pub fn reload(
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    reload_held(&hold(), live, store, shared, by)
+    reload_with_ignored(live, store, shared, by).map(|(changed, _)| changed)
+}
+
+/// Reload and return the newly ignored set values as well as changed keys.
+pub fn reload_with_ignored(
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
+    reload_held_with_ignored(&hold(), live, store, shared, by)
 }
 
 /// The one-reload-at-a-time lock. A caller that changes the config's files
@@ -54,12 +64,22 @@ pub(super) fn hold() -> MutexGuard<'static, ()> {
 
 /// [`reload`], for a caller that holds [`hold`]'s guard.
 pub(super) fn reload_held(
-    _held: &MutexGuard<'static, ()>,
+    held: &MutexGuard<'static, ()>,
     live: &Live,
     store: &Store,
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
+    reload_held_with_ignored(held, live, store, shared, by).map(|(changed, _)| changed)
+}
+
+fn reload_held_with_ignored(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
     let old = live.get();
     let path = old
         .source
@@ -78,7 +98,8 @@ pub(super) fn reload_held(
     // The stored `yard set` values are checked against the new file as a
     // start checks them: each one it no longer allows (a model it no longer
     // holds) is not used, and `setting.ignored` says so once.
-    crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
+    let (_, ignored) =
+        crate::settings::at_start_with_ignored(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
     store
         .record_config_reloaded(by, &changed, &new.role_names())
@@ -97,7 +118,7 @@ pub(super) fn reload_held(
     // The next tick takes the new config at once (pipeline.md, "Tick
     // cadence").
     shared.wake.raise();
-    Ok(changed)
+    Ok((changed, ignored))
 }
 
 /// What a start checks of the file alone, after its load: its time zone,
@@ -280,7 +301,7 @@ pub(crate) mod tests {
         let held = live.clone();
         match reload(&server) {
             Response::Ok(output) => {
-                assert_eq!(output.value, json!({"changed": []}));
+                assert_eq!(output.value, json!({"changed": [], "ignored": []}));
                 assert_eq!(output.text, "config reloaded: no key changed");
             }
             Response::Error(error) => panic!("{error}"),
@@ -295,7 +316,7 @@ pub(crate) mod tests {
         ]);
         match reload(&server) {
             Response::Ok(output) => {
-                assert_eq!(output.value, json!({ "changed": keys }));
+                assert_eq!(output.value, json!({ "changed": keys, "ignored": [] }));
                 assert!(!output.text.contains("make verify"), "{}", output.text);
             }
             Response::Error(error) => panic!("{error}"),
@@ -333,7 +354,7 @@ pub(crate) mod tests {
         match reload(&server) {
             Response::Ok(output) => assert_eq!(
                 output.value,
-                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"]})
+                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"], "ignored": []})
             ),
             Response::Error(error) => panic!("{error}"),
         }
@@ -355,7 +376,10 @@ pub(crate) mod tests {
         });
         match reload(&server) {
             Response::Ok(output) => {
-                assert_eq!(output.value, json!({"changed": ["service.own_repo"]}))
+                assert_eq!(
+                    output.value,
+                    json!({"changed": ["service.own_repo"], "ignored": []})
+                )
             }
             Response::Error(error) => panic!("{error}"),
         }
@@ -386,7 +410,7 @@ pub(crate) mod tests {
         match reload(&server) {
             Response::Ok(output) => assert_eq!(
                 output.value,
-                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"]})
+                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"], "ignored": []})
             ),
             Response::Error(error) => panic!("{error}"),
         }
@@ -1170,17 +1194,136 @@ pub(crate) mod tests {
     #[test]
     fn reload_reports_a_newly_ignored_set_value() {
         let dir = TempDir::new("reload", "ignored-output");
-        let pool = |text: String| text + "\n[[models.pool]]\nmodel = \"model-a\"\nfamily = \"family-a\"\n";
+        let pool =
+            |text: String| text + "\n[[models.pool]]\nmodel = \"model-a\"\nfamily = \"family-a\"\n";
         let path = write(&dir, pool);
         let live = live(&path);
         let server = server(&live);
-        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock)).unwrap();
-        store.set_setting("models.fix", Some(r#"["model-a-large", "model-a"]"#), "admin", "t", |_| Ok(())).unwrap();
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        store
+            .set_setting(
+                "models.fix",
+                Some(r#"["model-a-large", "model-a"]"#),
+                "admin",
+                "t",
+                |_| Ok(()),
+            )
+            .unwrap();
         write(&dir, |text| pool(text).replace("model-a-large", "model-a"));
         match reload(&server) {
-            Response::Ok(output) => assert!(output.text.contains("model-a-large"), "reload output: {}", output.text),
+            Response::Ok(output) => assert!(
+                output.text.contains("model-a-large"),
+                "reload output: {}",
+                output.text
+            ),
             Response::Error(error) => panic!("{error}"),
         }
+    }
+
+    #[test]
+    fn ignored_values_are_reported_once_per_transition_and_alerted_together() {
+        let dir = TempDir::new("reload", "ignored-transitions");
+        let chief = |text: String| {
+            text.replace(
+                "[roles.flywheel]\nactivations = false",
+                "[roles.flywheel]\nactivations = false\nchief = true",
+            )
+        };
+        let path = write(&dir, chief);
+        let live = live(&path);
+        let server = server(&live);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        for key in ["models.fix", "models.build"] {
+            store
+                .set_setting(key, Some(r#"["model-a-large"]"#), "admin", "t", |_| Ok(()))
+                .unwrap();
+        }
+        write(&dir, |text| {
+            chief(text)
+                + "\n[roles.surveyor.wake_models]\npost = { model = \"model-a-large\", family = \"family-a\", effort = \"high\" }\n"
+        });
+        let output = match reload(&server) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{error}"),
+        };
+        for key in ["models.fix", "models.build"] {
+            assert!(output.text.contains(key), "{}", output.text);
+        }
+        let ignored = output.value["ignored"].as_array().unwrap();
+        assert_eq!(ignored.len(), 2);
+        for item in ignored {
+            let reason = item["reason"].as_str().unwrap();
+            assert!(reason.contains("model-a-large"), "{reason}");
+            assert!(output.text.contains(reason), "{}", output.text);
+        }
+        let posts = store.posts_after(0).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "flywheel");
+        let body = format!(
+            "{}\n{}",
+            posts[0].body,
+            posts[0].detail.as_deref().unwrap_or("")
+        );
+        for key in ["models.fix", "models.build"] {
+            assert!(body.contains(key), "{body}");
+        }
+        assert!(body.contains("model-a-large"), "{body}");
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(output.value["ignored"], json!([])),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(store.posts_after(0).unwrap().len(), 1);
+        write(&dir, chief);
+        assert!(matches!(reload(&server), Response::Ok(_)));
+        write(&dir, |text| {
+            chief(text)
+                + "\n[roles.surveyor.wake_models]\npost = { model = \"model-a-large\", family = \"family-a\", effort = \"high\" }\n"
+        });
+        match reload(&server) {
+            Response::Ok(output) => {
+                assert_eq!(output.value["ignored"].as_array().unwrap().len(), 2)
+            }
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(store.posts_after(0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn start_alerts_the_owner_when_there_is_no_chief() {
+        let dir = TempDir::new("reload", "start-ignored");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        store
+            .set_setting(
+                "models.fix",
+                Some(r#"["missing-model"]"#),
+                "admin",
+                "t",
+                |_| Ok(()),
+            )
+            .unwrap();
+        crate::settings::at_start(&live.get(), &store).unwrap();
+        let posts = store.posts_after(0).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "owner");
+        let body = format!(
+            "{}\n{}",
+            posts[0].body,
+            posts[0].detail.as_deref().unwrap_or("")
+        );
+        assert!(
+            body.contains("models.fix") && body.contains("missing-model"),
+            "{body}"
+        );
+        store
+            .ignore_setting("models.fix", "an earlier reason")
+            .unwrap();
+        crate::settings::at_start(&live.get(), &store).unwrap();
+        assert_eq!(store.posts_after(0).unwrap().len(), 1);
     }
 
     /// settings.md ticket 3: a stored model list naming a model the new file
