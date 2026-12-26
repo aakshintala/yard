@@ -855,6 +855,12 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM((COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
                                  + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))
+                 -- One share for each of its matches in a sweep's part.
+                 * MAX(1, (SELECT count(*) FROM role_batch_members m
+                           WHERE 'S-' || m.batch = subject_id AND m.launched = 1
+                             AND ((m.kind = 'reminder' AND m.item = ?4)
+                               OR (m.kind = 'fire'
+                                   AND (SELECT body FROM posts WHERE id = m.item) LIKE ?3))))
                  / MAX(1, (SELECT count(*) FROM reminder_batch_members
                            WHERE 'R-' || batch = subject_id),
                           (SELECT count(*) FROM role_batch_members

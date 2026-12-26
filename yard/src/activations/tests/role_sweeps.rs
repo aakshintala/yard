@@ -522,3 +522,22 @@ fn a_parts_tokens_go_only_to_the_members_it_was_launched_with() {
     assert_eq!(h.store.commitment_tokens(&kept).unwrap(), 600);
     assert_eq!(h.store.commitment_tokens(&closed).unwrap(), 0);
 }
+
+#[test]
+fn a_repeating_reminder_takes_a_share_for_each_match_in_the_part() {
+    let h = shared("", 10);
+    let every = h
+        .store
+        .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
+        .unwrap();
+    ticket(&h.store, "one", &[]);
+    ticket(&h.store, "two", &[]);
+    let [id] = boundary(&h).try_into().unwrap();
+    let usage = Ended {
+        tokens_in: Some(600),
+        ..Ended::default()
+    };
+    let exit = Exit::Job { succeeded: true };
+    h.store.end_activation(id, exit, &usage).unwrap();
+    assert_eq!(h.store.commitment_tokens(&every).unwrap(), 600);
+}
