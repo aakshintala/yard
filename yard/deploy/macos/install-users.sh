@@ -81,6 +81,71 @@ if [ "$home_mode" = true ]; then
   fi
 fi
 
+# Check every managed path before changing accounts or folders.
+check_folder() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+    echo "install-users.sh: not a directory: $1" >&2
+    exit 1
+  fi
+}
+check_folder /var/lib/yard-worker/log
+for dir in clones worktrees jobs tmp log .config .config/yard run; do
+  check_folder "/var/lib/yard-lane/$dir"
+done
+if [ "$home_mode" = true ]; then
+  for dir in clones worktrees jobs tmp; do
+    check_folder "/var/lib/yard-review-run/$dir"
+  done
+fi
+
+# Create and maintain paths inside an account's home as that account.
+account_folder() {
+  folder_command='
+    set -eu
+    user=$1 group=$2 mode=$3 path=$4
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+      echo "install-users.sh: not a directory: $path" >&2
+      exit 1
+    fi
+    if [ ! -d "$path" ]; then
+      mkdir -m "$mode" "$path"
+    fi
+    if [ "$(stat -f %Su "$path")" != "$user" ]; then
+      echo "install-users.sh: wrong owner: $path" >&2
+      exit 1
+    fi
+    if [ "$(stat -f %Sg "$path")" != "$group" ]; then chgrp "$group" "$path"; fi
+    if [ "$(stat -f %Lp "$path")" != "${mode#0}" ]; then chmod "$mode" "$path"; fi
+  '
+  if [ "$1" = "$2" ]; then
+    sudo -u "$1" sh -c "$folder_command" sh "$1" "$2" "$3" "$4"
+  else
+    # Set the socket folder's group before dropping the account's uid.
+    perl -e '
+      use POSIX ();
+      my ($user, $group, @command) = @ARGV;
+      my @user = getpwnam($user);
+      my @group = getgrnam($group);
+      @user && @group or die "install-users.sh: account lookup failed\n";
+      my ($uid, $gid) = ($user[2], $group[2]);
+      $uid != 0 && $gid != 0 or die "install-users.sh: invalid account ids\n";
+      defined POSIX::setgid($gid) or die "install-users.sh: setgid: $!\n";
+      $! = 0; $) = "$gid $gid"; $! and die "install-users.sh: groups: $!\n";
+      defined POSIX::setuid($uid) or die "install-users.sh: setuid: $!\n";
+      my $buffer = "\0" x (16 * 4);
+      my $count = syscall(79, 16, $buffer);
+      $count >= 0 && $count <= 16 or die "install-users.sh: getgroups: $!\n";
+      my @groups = unpack("L$count", $buffer);
+      $< == $uid && $> == $uid && $( == $gid &&
+        !grep { $_ != $gid } @groups or die "install-users.sh: credentials do not match\n";
+      $! = 0; $> = 0;
+      $> != 0 or die "install-users.sh: can regain uid 0\n";
+      defined POSIX::setgid(0) and die "install-users.sh: can regain gid 0\n";
+      exec @command; die "install-users.sh: exec: $!\n";
+    ' -- "$1" "$2" sh -c "$folder_command" sh "$1" "$2" "$3" "$4"
+  fi
+}
+
 # The first id from 450 that no user or group has: macOS keeps ids under 500
 # for system accounts and uses some of 300 to 449 itself.
 free_id() {
@@ -135,16 +200,16 @@ done
 install -d -o root -g wheel -m 0755 /var/lib /etc/yard
 # The worker's home: its token, lease, bare repositories and git config.
 install -d -o yard-worker -g yard-worker -m 0750 /var/lib/yard-worker
-install -d -o yard-worker -g yard-worker -m 0700 /var/lib/yard-worker/log
+account_folder yard-worker yard-worker 0700 /var/lib/yard-worker/log
 # The lane user's home, 0710 in the worker's group so the worker reads the
 # lanes disk's free space and lists nothing (section 2).
 install -d -o yard-lane -g yard-worker -m 0710 /var/lib/yard-lane
 for dir in clones worktrees jobs tmp log .config .config/yard; do
-  install -d -o yard-lane -g yard-lane -m 0700 "/var/lib/yard-lane/$dir"
+  account_folder yard-lane yard-lane 0700 "/var/lib/yard-lane/$dir"
 done
 # The runner's socket directory: /var/run is emptied at boot and launchd makes
 # no runtime directory, so it lives in the lane user's home.
-install -d -o yard-lane -g yard-worker -m 0750 /var/lib/yard-lane/run
+account_folder yard-lane yard-worker 0750 /var/lib/yard-lane/run
 
 if [ "$home_mode" = true ]; then
   make_user yard /usr/bin/false /var/lib/yard
@@ -182,7 +247,7 @@ if [ "$home_mode" = true ]; then
   install -d -o yard-review -g yard-review -m 0750 /var/lib/yard-review
   install -d -o yard-review-run -g yard-review-run -m 0700 /var/lib/yard-review-run
   for dir in clones worktrees jobs tmp; do
-    install -d -o yard-review-run -g yard-review-run -m 0700 "/var/lib/yard-review-run/$dir"
+    account_folder yard-review-run yard-review-run 0700 "/var/lib/yard-review-run/$dir"
   done
   if [ -n "$roles" ]; then install -d -o root -g wheel -m 0755 /var/lib/yard-role-run; fi
   for role in $roles; do
