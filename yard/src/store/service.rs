@@ -66,10 +66,10 @@ pub struct JobCostMedians {
 }
 
 impl JobCostMedians {
-    fn from_rows(rows: &[CostRow]) -> Self {
+    fn from_rows(rows: &CostRows) -> Self {
         let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
         let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
-        for row in rows {
+        for row in rows.iter() {
             let Some(cost) = row.cost_usd else { continue };
             by_step.entry(row.kind.clone()).or_default().push(cost);
             if let Some(tier) = &row.tier {
@@ -149,10 +149,23 @@ fn upper_median(mut values: Vec<f64>) -> f64 {
     values[values.len() / 2]
 }
 
+/// A query's cost rows. Read them through [`CostRows::iter`], which tests
+/// count, so a scan of all of them for each ticket shows.
+struct CostRows(Vec<CostRow>);
+
+impl CostRows {
+    fn iter(&self) -> impl Iterator<Item = &CostRow> {
+        self.0.iter().inspect(|_| {
+            #[cfg(test)]
+            ROWS_VISITED.with(|visited| visited.set(visited.get() + 1));
+        })
+    }
+}
+
 #[cfg(test)]
 thread_local! {
-    /// How many cost rows this thread has folded into a spend.
-    static ROWS_FOLDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many cost rows this thread has visited.
+    static ROWS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Fold a ticket's rows into what it spent. A job never started (no handle)
@@ -163,8 +176,6 @@ fn brake_spend<'a>(
 ) -> BrakeSpend {
     let mut spend = BrakeSpend::default();
     for row in rows {
-        #[cfg(test)]
-        ROWS_FOLDED.with(|folded| folded.set(folded.get() + 1));
         spend.tokens += row.tokens.unwrap_or(0);
         match row.cost_usd {
             Some(cost) => {
@@ -275,11 +286,7 @@ impl Store {
 
     /// The model jobs (any but a check) of the tickets `filter` picks, a
     /// clause on `tickets` with one parameter.
-    fn cost_rows(
-        &self,
-        filter: &str,
-        value: &dyn rusqlite::ToSql,
-    ) -> Result<Vec<CostRow>, StoreError> {
+    fn cost_rows(&self, filter: &str, value: &dyn rusqlite::ToSql) -> Result<CostRows, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT tickets.id, jobs.kind, jobs.tier, jobs.tokens, jobs.cost_usd,
                     COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL,
@@ -302,8 +309,8 @@ impl Store {
                     started_at: row.get(7)?,
                 })
             })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CostRows(rows))
     }
 
     /// The upper median cost of `repo`'s jobs by step and tier, and what
@@ -326,7 +333,7 @@ impl Store {
         // Grouped once: a scan of every row for each merged ticket grows with
         // the product of the two.
         let mut of_ticket: std::collections::HashMap<i64, Vec<&CostRow>> = Default::default();
-        for row in &rows {
+        for row in rows.iter() {
             of_ticket.entry(row.ticket).or_default().push(row);
         }
         let merged = merged
@@ -981,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repos_spends_fold_each_cost_row_once() {
+    fn a_repos_spends_visit_each_cost_row_a_fixed_number_of_times() {
         let (store, _) = store();
         for n in 0..5 {
             let id = ticket(&store, &format!("merged {n}"), &[]).id;
@@ -995,9 +1002,10 @@ mod tests {
                 .append_event(id, "merge.done", &json!({"pr": 1, "commit": "m"}))
                 .unwrap();
         }
-        ROWS_FOLDED.with(|folded| folded.set(0));
+        ROWS_VISITED.with(|visited| visited.set(0));
         let spends = store.repo_spends("example/widgets").unwrap();
         assert_eq!(spends.merged.len(), 5);
-        assert_eq!(ROWS_FOLDED.with(std::cell::Cell::get), 5);
+        // Once for the medians and once to group them by ticket.
+        assert_eq!(ROWS_VISITED.with(std::cell::Cell::get), 10);
     }
 }

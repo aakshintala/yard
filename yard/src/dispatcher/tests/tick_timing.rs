@@ -158,6 +158,41 @@ fn a_tick_reads_a_large_ticket_history_at_most_once() {
 }
 
 #[test]
+fn a_tick_logs_one_line_only_when_a_history_does_not_fit() {
+    let (mut config, _dir) = config("tick-history-limit");
+    config.roles = None;
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().paused = true;
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+    dispatcher.backup_write = Some(Arc::new(|_: &backup::Copier, _: Timestamp| Ok(no_copy())));
+    let lines: Lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    dispatcher.log_unplaced_to(move |line| sink.lock().unwrap().push(line.to_string()));
+
+    let ticket = ticket(&dispatcher.store, "history limit", &[]);
+    dispatcher.tick().unwrap();
+    assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
+
+    let text = "x".repeat(crate::memory::PASS_HISTORY_LIMIT_BYTES);
+    dispatcher
+        .store
+        .append_event(
+            ticket.id,
+            "diagnostic_padding",
+            &serde_json::json!({ "text": text }),
+        )
+        .unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [
+            "yardd: dispatcher: histories that did not fit the pass limit of 16 MiB and were read again: 1"
+        ]
+    );
+}
+
+#[test]
 fn a_tick_over_a_second_logs_the_step_that_took_the_time() {
     let mut rig = rig("tick-timing-slow", false);
     rig.dispatcher.tick().unwrap();
