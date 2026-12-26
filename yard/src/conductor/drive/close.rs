@@ -516,7 +516,9 @@ impl Conductor<'_> {
             .retried
             .into_iter()
             .filter(|(k, c, rule)| {
-                *k == kind && *c == facts.head && rule != QUOTA && rule != CONTEXT_FULL
+                *k == kind
+                    && *c == facts.head
+                    && ![QUOTA, CONTEXT_FULL, GAVE_UP].contains(&rule.as_str())
             })
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();

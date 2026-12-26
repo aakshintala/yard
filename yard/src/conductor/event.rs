@@ -1189,7 +1189,9 @@ pub enum Event {
     /// once more; or it failed on its provider's limit (`rule` `quota`), and
     /// the conductor starts it on the next entry of its list; or its context
     /// filled up (`rule` `context_full`), and the conductor starts it once
-    /// with reading limits, one such retry per step since the last unpark.
+    /// with reading limits, one such retry per step since the last unpark;
+    /// or a build ended `blocked` of kind `other` with nothing changed
+    /// (`rule` `gave_up`), and the build moves once to the next model.
     /// `commit` is the head it ran on, absent before the build: the other
     /// rules give one retry per kind and commit.
     #[serde(rename = "job.retried")]
@@ -1204,6 +1206,16 @@ pub enum Event {
         /// may still be running (`docs/design/parks.md`, section 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         may_still_run: Option<String>,
+        /// Under `gave_up`: the entry the job ran on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Under `gave_up`: what the job said when it quit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Under `gave_up`: the entry the build moves to; none when the
+        /// others are out for now and the ticket waits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
     },
     /// The start of a job that picks no model (a check): `revision` is the
     /// ticket revision its brief was built from, read in the transaction that

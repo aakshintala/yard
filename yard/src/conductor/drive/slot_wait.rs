@@ -4,8 +4,10 @@
 use super::*;
 
 impl Conductor<'_> {
-    /// Recheck the recorded host on each pass. Merely seeing a free slot
-    /// does not reset the consecutive count: a command must claim one.
+    /// Recheck the recorded host on each pass. The ticket goes on when a
+    /// slot is free or has changed hands since the wait began, for it has no
+    /// place in the slot queue until its job runs. Neither resets the
+    /// consecutive count: a command must claim a slot.
     pub(super) fn continue_slot_wait(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
         let Some(wait) = self.store.slot_wait(spec.ticket)? else {
             return Ok(());
@@ -43,14 +45,28 @@ impl Conductor<'_> {
                     .hosts
                     .get(&host)
                     .map(|host| host.builds)
-            })
-            .unwrap_or(0);
-        let free = self.store.slot_holds(&host)?.len() < cap as usize;
-        if free {
-            self.store.resume_slot_wait(self.held(spec.ticket))?;
-            return Ok(());
+            });
+        // A closed host (a deploy's drain, or a role's cap of 0) is not a
+        // full one: the time spent at 0 is never held against the ticket.
+        if cap == Some(0) {
+            return Err(Halt::Wait(step, Wait::BuildSlot(host)));
         }
-        if self.store.now().0.saturating_sub(since) >= 2 * 60 * 60 * 1_000 {
+        // With no cap known anywhere there is no slot to wait out or take.
+        let mut unstarted = false;
+        if let Some(cap) = cap {
+            let holds = self.store.slot_holds(&host)?;
+            let turned_over = holds
+                .iter()
+                .any(|hold| hold.started_ms.is_some_and(|at| at > since));
+            if holds.len() < cap as usize || turned_over {
+                self.store.resume_slot_wait(self.held(spec.ticket))?;
+                return Ok(());
+            }
+            // A slot granted and not yet claimed has no command to date: a
+            // later pass sees when it started.
+            unstarted = holds.iter().any(|hold| hold.started_ms.is_none());
+        }
+        if !unstarted && self.store.now().0.saturating_sub(since) >= 2 * 60 * 60 * 1_000 {
             return Err(self.slot_wait_park(
                 step,
                 &host,

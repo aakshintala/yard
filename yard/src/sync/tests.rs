@@ -1298,6 +1298,52 @@ fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
 }
 
 #[test]
+fn github_tokens_are_removed_by_shape_as_well_as_by_value_in_synced_issues() {
+    use crate::ports::github::redact::{Redacting, Redactor};
+    let token = format!("ghs_{}", "a1B2".repeat(9));
+    let (store, _clock) = store();
+    let code_host = FakeCodeHost::new();
+    code_host.hold_tokens(&[&token]);
+    let id = made_in_yard(&store, "Public");
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some(&format!("It holds {token}.")),
+                by: "surveyor",
+                running: false,
+            },
+        )
+        .unwrap();
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    let redacting = Redacting {
+        code_host: &code_host,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| redacting.clean(text);
+    publish(&store, &config(), &redacting, REPO, &clean).unwrap();
+    poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+    code_host.hold_tokens(&[]);
+    poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+    let body = code_host.issue(IssueNumber(1)).unwrap().body;
+    assert!(
+        body.contains("[redacted]") && !body.contains(&token),
+        "{body}"
+    );
+    assert!(code_host.issue_writes().is_empty());
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-"))
+    );
+    assert_eq!(replaced_notices(&store), 0);
+}
+
+#[test]
 fn an_edit_of_one_field_before_triage_keeps_yards_edit_of_the_other() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();

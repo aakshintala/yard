@@ -319,6 +319,33 @@ fn a_quota_retry_never_takes_an_entry_it_has_tried() {
     assert_eq!(JobRunner::pick(&runner, &spec).unwrap().chosen, None);
 }
 
+/// models.md section 3: the entry that quit a ticket's build with nothing
+/// changed is passed over. With the rest only out of quota nothing runs,
+/// and the job waits rather than going back to it.
+#[test]
+fn a_build_pick_skips_the_entry_that_gave_up() {
+    let setup = Setup::new("pick-gave-up");
+    let list = [entry("a-1", "a"), entry("b-1", "b")];
+    let mut spec = setup.spec(JobKind::Build);
+    spec.quota.gave_up = Some("a-1".to_string());
+    assert_eq!(pick_from(&list, &spec).chosen.unwrap().model, "b-1");
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted".to_string());
+    let none = pick_from(&list, &spec);
+    assert_eq!(none.chosen, None);
+    assert_eq!(
+        none.skipped,
+        [
+            (
+                "a-1".to_string(),
+                "a-1 gave up on this ticket's build".to_string()
+            ),
+            ("b-1".to_string(), "p-b depleted".to_string()),
+        ]
+    );
+}
+
 /// F-1240, F-1243: the retry of a job that never reached a model stays on
 /// the entry that job ran on, though its provider has since been marked
 /// out and an entry before it has come back; an entry the ticket's marks

@@ -214,6 +214,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
             "wip.saved",
             "questions.done",
             "build.baseline",
+            "build.start_state",
             "job.started"
         ]
     );
