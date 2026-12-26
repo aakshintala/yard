@@ -91,6 +91,34 @@ fn stream(name: &str) -> String {
 }
 
 #[test]
+fn an_exited_harness_finishes_despite_a_noisy_descendant() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    // Finite noise keeps failure bounded and leaves no persistent process.
+    std::fs::write(
+        dir.join("1.sh"),
+        "(i=0; while [ $i -lt 80 ]; do echo noise >&2; sleep 0.05; i=$((i+1)); done) &\nexit 0\n",
+    )
+    .unwrap();
+    let mut s = spec(&dir);
+    s.deadline = Some((Instant::now() + Duration::from_millis(500)).into());
+    s.grace = Duration::from_millis(100);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let done = harness::run(&s, &Handle::default(), &mut |_| {});
+        tx.send(done).unwrap();
+    });
+    let completed = rx.recv_timeout(Duration::from_secs(2));
+    worker.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        completed.is_ok(),
+        "exited harness still waiting after deadline: {completed:?}"
+    );
+}
+
+#[test]
 fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     let _serial = serial();
     let dir = fake();
