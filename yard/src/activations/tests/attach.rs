@@ -4,6 +4,16 @@
 use super::*;
 
 #[test]
+fn post_trigger_does_not_start_beside_an_attached_session() {
+    let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
+    let root = h.post(ROLE, "owner", PostKind::Post, None);
+    h.store.attach_topic(root, ROLE).unwrap();
+    h.post("owner", "", PostKind::Post, Some(root));
+    let started = h.tick();
+    assert!(started.is_empty(), "started {started:?}: {:?}", h.rows());
+}
+
+#[test]
 fn a_reply_in_an_attached_topic_starts_nothing_until_the_heartbeat_is_stale() {
     let h = harness("attach_stale_secs = 60");
     let root = h.post("owner", "surveyor", PostKind::Post, None);
