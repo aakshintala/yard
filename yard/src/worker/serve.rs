@@ -47,6 +47,8 @@ impl Worker {
             rotates_begun: AtomicU64::new(0),
             #[cfg(test)]
             acks_taken: AtomicU64::new(0),
+            #[cfg(test)]
+            log_looks: AtomicU64::new(0),
             path: None,
             ceiling: Mutex::new(Ceiling::of(&config)),
             hup: Arc::new(AtomicBool::new(false)),
@@ -937,6 +939,8 @@ impl Worker {
                     return;
                 }
                 worker.ship_logs_once(&link);
+                #[cfg(test)]
+                worker.log_looks.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(worker.log_every);
             }
         });
