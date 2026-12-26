@@ -82,7 +82,8 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(75), "{stderr}");
     assert!(
-        stderr.contains("no build slot within 2 s; run it again"),
+        stderr
+            .contains("no build slot within 2 s; the machine is fine, run the same command again"),
         "{stderr}"
     );
     assert!(took < Duration::from_secs(20), "it waited {took:?}");
@@ -107,7 +108,8 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(75), "{stderr}");
     assert!(
-        stderr.contains("no build slot within 1 s; run it again"),
+        stderr
+            .contains("no build slot within 1 s; the machine is fine, run the same command again"),
         "{stderr}"
     );
 
