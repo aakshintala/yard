@@ -329,6 +329,19 @@ mod tests {
     }
 
     #[test]
+    fn shared_failures_on_same_tickets_raise_one_alert() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        failed(&store, a, &["test_one", "test_two"]);
+        failed(&store, b, &["test_one", "test_two"]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].body.contains("test_one"));
+        assert!(posts[0].body.contains("test_two"));
+    }
+
+    #[test]
     fn one_test_failing_on_two_tickets_alerts_the_repos_role_once_per_window() {
         let (store, clock) = store();
         let a = ticket(&store, "a", &[]).id;
