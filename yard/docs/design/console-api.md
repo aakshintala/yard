@@ -30,7 +30,7 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 | Page | What it does |
 |---|---|
 | `/enrol` | Trades a one-time code for a passkey on this device. Designed and not built: it takes the code from a scanned QR code and then signs this browser in (Passkey, Enrol by QR code) |
-| `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
+| `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), then the outage line under it when `GET /api/status` gives an `outage` (read on load and once a minute; hidden when it is null or the read fails; the line's source is identities.md, "Sleep and restarts"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser for the files it does not draw itself |
 
 `/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. The viewer has no index page, so the address is printed and not linked (D-1128-3). It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, a font, an icon or a script from another page, so nothing the old page served is kept for them.
@@ -597,7 +597,7 @@ A role's row is one of its `decision` or `alert` posts, and yardd's own alert po
 
 ### GET /api/status
 
-The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since, unparks}`), `lanes` (`{in_use, cap}`, the lane cap's count) and `builds`. Any reader but a job's token (Passkey, Every read wants a reader). Fixture: `fixtures/status.json`.
+The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since, unparks}`), `lanes` (`{in_use, cap}`, the lane cap's count), `builds` and `outage` (`{from, to, text}`, times in ms, or null: the last gap of more than an hour without yardd, shown for 24 hours after it ends; the rule is identities.md, "Sleep and restarts", and `text` is the line `/pause` and `yard status` show). Any reader but a job's token (Passkey, Every read wants a reader). Fixture: `fixtures/status.json`.
 
 ### GET /api/system
 

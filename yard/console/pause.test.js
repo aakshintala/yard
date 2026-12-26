@@ -12,8 +12,8 @@ const reply = (status, j) => ({ ok: status >= 200 && status < 300, status, json:
 
 /* The page as yardd serves it: signed in it holds the state line and the buttons, else only #signin.
    `answer(path, body, headers)` stands in for yardd; `confirms` answers each confirm() in turn. */
-function boot({ signedIn = true, answer, confirms = [], system }) {
-  const ids = signedIn ? ["#state", "#why", "#reason", "#pause", "#resume", "#status"] : ["#signin", "#status"];
+function boot({ signedIn = true, answer, confirms = [], system, outage = null, statusFails = false }) {
+  const ids = signedIn ? ["#state", "#outage", "#why", "#reason", "#pause", "#resume", "#status"] : ["#signin", "#status"];
   const els = {};
   for (const id of ids) els[id] = { textContent: "", value: "", hidden: false, disabled: false, addEventListener(n, f) { this[n] = f; } };
   const calls = [], asked = [], loc = { reloaded: 0, reload() { this.reloaded++; } };
@@ -29,6 +29,10 @@ function boot({ signedIn = true, answer, confirms = [], system }) {
     confirm: text => { asked.push(text); return confirms.shift(); },
     fetch: async (p, opt = {}) => {
       if (p === "/api/system") return reply(200, { launching: sys });
+      if (p === "/api/status") {
+        if (statusFails) throw new Error("connection refused");
+        return reply(200, { outage });
+      }
       const body = typeof opt.body === "string" ? JSON.parse(opt.body) : null;
       calls.push([p, body, opt.headers]);
       const r = answer(p, body, opt.headers);
@@ -52,6 +56,28 @@ const challenges = handle => (p, body, headers) => {
 
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
+
+test("the outage line shows as yardd gives it, is hidden with no outage, and is read again each minute", async () => {
+  const text = "Nothing ran from 2026-12-02 12:26 am PST to 2026-12-02 1:26 am PST.";
+  const shown = boot({ system: RUNNING, outage: { from: 1, to: 2, text }, answer: () => assert.fail("no write") });
+  await settle();
+  assert.equal(shown.els["#outage"].textContent, text);
+  assert.equal(shown.els["#outage"].hidden, false);
+  assert.ok(shown.timers.some(([, ms]) => ms === 60000), "read again once a minute");
+  const none = boot({ system: RUNNING, outage: null, answer: () => assert.fail("no write") });
+  await settle();
+  assert.equal(none.els["#outage"].hidden, true);
+  assert.equal(none.els["#outage"].textContent, "");
+});
+
+test("a failed outage read hides the line and leaves the state line and buttons working", async () => {
+  const page = boot({ system: RUNNING, statusFails: true, answer: () => assert.fail("no write") });
+  await settle();
+  assert.equal(page.els["#outage"].hidden, true);
+  assert.equal(page.els["#state"].textContent, "Running");
+  assert.equal(page.els["#pause"].hidden, false);
+});
+
 
 test("the state line reads Running, or who paused, since when and why", async () => {
   const page = boot({ system: RUNNING, answer: () => assert.fail("no write") });
@@ -139,9 +165,9 @@ test("Resume shows yardd's reasons and sends confirm only once the owner says ye
 test("the open page reads the state again, so another's pause or resume shows", async () => {
   const page = boot({ system: RUNNING, answer: () => assert.fail("no write") });
   await settle();
-  assert.equal(page.timers.length, 1);
+  assert.equal(page.timers.length, 2, "the state's read and the outage's");
   page.set(PAUSED);
-  page.timers[0][0]();
+  page.timers.find(([, ms]) => ms === 5000)[0]();
   await settle();
   assert.equal(page.els["#state"].textContent, "Paused by you since 09:05: the app is down");
   assert.equal(page.els["#pause"].hidden, true);
