@@ -322,6 +322,8 @@ fn launch_round_trips() {
         owner_messages: Vec::new(),
         token_limit: None,
         measure_build: false,
+        resume_session: None,
+        policy: None,
     };
     assert!(
         serde_json::to_value(&order)
@@ -473,6 +475,14 @@ fn test_calls_round_trip() {
 #[test]
 fn tokens_round_trips() {
     let key = "t-0-activation-1-1".to_string();
+    round_trip(
+        Message::Session {
+            id: 8,
+            key: key.clone(),
+            ended: true,
+        },
+        "session",
+    );
     round_trip(Message::Tokens { id: 8, key }, "tokens");
 }
 

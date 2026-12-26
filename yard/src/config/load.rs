@@ -1000,6 +1000,9 @@ impl Config {
             if let Some(path) = &mut role.charter {
                 resolve(path);
             }
+            if let Some(path) = &mut role.runner {
+                resolve(path);
+            }
             role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
         }

@@ -144,6 +144,15 @@ pub struct Role {
     /// Cache lifetimes by the wake of each run.
     #[serde(default)]
     pub wake_cache: WakeCache,
+    /// The account this role's sessions and plain helpers run in, through
+    /// that account's own runner (roles.md section 7). Unset: `yardd` starts
+    /// them as its own children.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// The socket of `account`'s runner, where it is not
+    /// [`Role::runner_socket`]'s default.
+    #[serde(default)]
+    pub runner: Option<PathBuf>,
 }
 
 /// Cache settings by wake, including topics independently of posts.
@@ -297,6 +306,8 @@ impl Default for Role {
             prompt_cache: None,
             wake_models: WakeModels::default(),
             wake_cache: WakeCache::default(),
+            account: None,
+            runner: None,
         }
     }
 }
@@ -377,6 +388,18 @@ pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
+    /// The socket of this role's own runner: `runner`, or where systemd puts
+    /// the account's (`deploy/systemd/yard-role-runner@.service`). `None`
+    /// for a role that sets no `account`.
+    pub fn runner_socket(&self) -> Option<PathBuf> {
+        let account = self.account.as_ref()?;
+        Some(
+            self.runner
+                .clone()
+                .unwrap_or_else(|| Path::new("/run").join(account).join("runner.sock")),
+        )
+    }
+
     /// The prompt cache lifetime a Claude Code activation of the role runs
     /// with: `5m` when the role sets it, else `1h` (roles.md section 1).
     pub fn prompt_cache_setting(&self) -> &'static str {
@@ -514,6 +537,19 @@ impl Role {
                     "[roles.{name}] wake_cache.{key} is {value:?}: it is \"5m\" or \"1h\""
                 ));
             }
+        }
+        if let Some(account) = &self.account
+            && (account.is_empty() || account.contains('/') || account.trim() != account)
+        {
+            return Err(format!(
+                "[roles.{name}] account is {account:?}: it is the name of a user of this host"
+            ));
+        }
+        if self.runner.is_some() && self.account.is_none() {
+            return Err(format!(
+                "[roles.{name}] runner is set without account: it is the socket of the \
+                 account's runner"
+            ));
         }
         if self.max_parallel == 0 {
             return Err(format!(

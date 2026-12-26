@@ -74,6 +74,8 @@ impl LiveJobRunner {
             owner_messages: Vec::new(),
             token_limit: spec.token_limit,
             measure_build: false,
+            resume_session: None,
+            policy: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -304,7 +306,7 @@ impl LiveJobRunner {
             // leaves no inputs behind, so the fresh start under this key is
             // not bound to the resume's order.
             if let Some(from) = &order.resume {
-                self.resumable_id(from)?;
+                self.resumable(from, order)?;
             }
             self.write_order(key, order)?;
             if order.kind == JobKind::Helper {

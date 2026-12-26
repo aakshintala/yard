@@ -13,6 +13,7 @@ pub mod pin;
 pub mod placed;
 pub mod reading;
 pub mod remote;
+pub mod role;
 pub mod scans;
 pub mod slots;
 pub mod split;
@@ -1041,6 +1042,10 @@ impl JobRunner for FreshJobs<'_> {
         self.launching(|runner| runner.pick(spec))
     }
 
+    fn ready(&self, key: &str) -> Result<(), PortError> {
+        self.launching(|runner| runner.ready(key))
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.launching(|runner| runner.start(key, spec))
     }
@@ -1182,6 +1187,14 @@ pub trait JobRunner {
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         let _ = spec;
         None
+    }
+
+    /// Whether a job keyed `key` can be started now: an error when the
+    /// runner it would go to cannot be reached, naming it. Asked before an
+    /// activation is recorded as started. Default: yes.
+    fn ready(&self, key: &str) -> Result<(), PortError> {
+        let _ = key;
+        Ok(())
     }
 
     /// Start a job under `key`, the caller's own name for this attempt. The

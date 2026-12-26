@@ -1193,6 +1193,23 @@ fn start(
     let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
+    // A role with an account of its own runs there: its token is good only
+    // from that account, and a runner that cannot be reached fails the start
+    // before anything is recorded of it (roles.md section 7).
+    let account = match &role.account {
+        Some(account) => Some(
+            crate::accounts::user(account)
+                .ok_or_else(|| {
+                    format!(
+                        "[roles.{}] account {account}: this host has no such user",
+                        row.role
+                    )
+                })?
+                .0,
+        ),
+        None => None,
+    };
+    jobs.ready(&key).map_err(|error| error.to_string())?;
     mark_started(
         store,
         row.id,
@@ -1218,11 +1235,12 @@ fn start(
         .now()
         .plus(Duration::from_secs((role.activation_max_minutes + 1) * 60));
     store
-        .issue_activation_token(
+        .issue_activation_token_for(
             row.id,
             &row.role,
             &crate::service::actor::hash(&token),
             expires,
+            account,
         )
         .map_err(|error| error.to_string())?;
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);

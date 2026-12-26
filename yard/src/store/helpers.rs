@@ -430,6 +430,52 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The running helper jobs started without `--slot`, kept ones too,
+    /// oldest first, each with the role it is of: its activation's, or its
+    /// caller. These run in the role's account (roles.md section 7).
+    pub fn running_plain_helpers(&self) -> Result<Vec<(JobId, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT j.id, COALESCE(a.role, j.caller, '') FROM jobs j
+             LEFT JOIN activations a ON a.id = j.parent
+             WHERE j.kind = ?1 AND j.state IS NULL AND j.slot_repo IS NULL
+             ORDER BY j.id",
+        )?;
+        let rows = statement.query_map([text(&JobKind::Helper)?], |row| {
+            Ok((JobId(row.get(0)?), row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The role whose activation or helper the job keyed `key` is, or the
+    /// caller of a helper run outside any activation; `None` for a key that
+    /// is neither's.
+    pub fn role_of_job(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let helper: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(a.role, j.caller) FROM jobs j
+                 LEFT JOIN activations a ON a.id = j.parent
+                 WHERE j.key = ?1 AND j.kind = ?2",
+                params![key, text(&JobKind::Helper)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(role) = helper {
+            return Ok(role);
+        }
+        let Some(id) = key
+            .rsplit_once('-')
+            .and_then(|(_, id)| id.parse::<i64>().ok())
+        else {
+            return Ok(None);
+        };
+        match self.activation(id) {
+            Ok(row) if row.job_key() == key => Ok(Some(row.role)),
+            Ok(_) | Err(StoreError::NoActivation(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Record that the worktree of the `--slot` helper `id` was removed.
     pub fn slot_helper_removed(&self, id: JobId) -> Result<(), StoreError> {
         self.conn.execute(
@@ -536,5 +582,45 @@ mod tests {
                 .place_helper(placed.id, "example/widgets", "box")
                 .is_err()
         );
+    }
+
+    /// The jobs that hold a role's account: its plain helpers, a kept one
+    /// after its activation too, and no `--slot` one.
+    #[test]
+    fn running_plain_helpers_leave_out_slot_helpers_and_ended_ones() {
+        let (store, activation) = as_running_activation(store().0, "coordinator");
+        let plain = store.new_helper("model-a").unwrap();
+        let (kept, _) = store.new_kept_helper("model-a", 3).unwrap();
+        let placed = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(placed.id, "example/widgets", "box")
+            .unwrap();
+        let called = store.new_caller_helper("chief", "model-a").unwrap();
+        let role = |name: &str| name.to_string();
+        assert_eq!(
+            store.running_plain_helpers().unwrap(),
+            [
+                (plain.id, role("coordinator")),
+                (kept.id, role("coordinator")),
+                (called.id, role("chief")),
+            ]
+        );
+        let ended = (None, &Usage::default());
+        store
+            .finish_helper(plain.id, JobState::Failed, "", ended, None)
+            .unwrap();
+        assert_eq!(store.running_plain_helpers().unwrap().len(), 2);
+
+        // The role is known by the key, the ended one's too.
+        let of = |key: &str| store.role_of_job(key).unwrap();
+        for key in [&plain.key, &kept.key, &placed.key] {
+            assert_eq!(of(key).as_deref(), Some("coordinator"));
+        }
+        assert_eq!(of(&called.key).as_deref(), Some("chief"));
+        let session = store.activation(activation).unwrap().job_key();
+        assert_eq!(of(&session).as_deref(), Some("coordinator"));
+        for key in ["t-0-activation-1-99", "t-5-build-1-0", "none"] {
+            assert_eq!(of(key), None, "{key}");
+        }
     }
 }
