@@ -4,6 +4,27 @@
 use super::*;
 
 #[test]
+fn repair_brief_does_not_advertise_an_unavailable_full_log() {
+    let setup = Setup::new("repair-unavailable-log");
+    let runner = LiveJobRunner::new(setup.config());
+    let missing = setup.config().state.join("missing-check-log");
+    assert!(!missing.exists());
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["example::fails".to_string()],
+            running: None,
+            log: missing.to_string_lossy().into_owned(),
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        !prompt.contains(missing.to_str().unwrap()),
+        "repair brief advertises a full log that cannot be read: {prompt}"
+    );
+}
+
+#[test]
 fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for kind in [
