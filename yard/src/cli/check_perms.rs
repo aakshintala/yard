@@ -348,7 +348,9 @@ pub fn lines(
             }),
         }
         let label = format!("role {name} runner socket");
-        let socket = role.runner_socket().expect("account has a runner socket");
+        let Some(socket) = role.runner_socket() else {
+            continue;
+        };
         match accounts.group(account) {
             Some(gid) => out.push(check(
                 Want {
