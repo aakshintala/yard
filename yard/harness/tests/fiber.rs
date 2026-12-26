@@ -251,6 +251,7 @@ fn pinned_tools_reach_fiber_session() {
     s.env.extend([
         ("YARD_TOOLS".into(), "/state/job/tools".into()),
         ("PATH".into(), "/state/job/tools/bin:/usr/bin:/bin".into()),
+        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
     ]);
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "DONE");
@@ -259,7 +260,8 @@ fn pinned_tools_reach_fiber_session() {
     let env = start["args"]["env"].as_array().cloned().unwrap_or_default();
     assert!(
         env.contains(&json!("YARD_TOOLS=/state/job/tools"))
-            && env.contains(&json!("PATH=/state/job/tools/bin:/usr/bin:/bin")),
+            && env.contains(&json!("PATH=/state/job/tools/bin:/usr/bin:/bin"))
+            && env.contains(&json!("PYTHONDONTWRITEBYTECODE=1")),
         "pinned tools missing from Fiber start.env: {}",
         start["args"]
     );

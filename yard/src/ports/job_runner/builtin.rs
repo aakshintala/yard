@@ -127,6 +127,50 @@ fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// Forward a pin without leaking the supervisor's PATH to unpinned jobs.
+/// Fiber keeps its initial environment across resumes, so its session link
+/// points through the current job's tools link, not directly to a version.
+fn pinned_tools_env(
+    get: impl Fn(&str) -> Option<String>,
+    fiber_mark: Option<&Path>,
+) -> io::Result<Vec<(String, String)>> {
+    let Some(tools) = get("YARD_TOOLS") else {
+        return Ok(Vec::new());
+    };
+    let original = Path::new(&tools);
+    let session_link = fiber_mark.map(|mark| mark.join("fiber-tools"));
+    if let Some(link) = &session_link {
+        crate::worker::tools::replace_link(original, link)?;
+    }
+    let effective = session_link.as_deref().unwrap_or(original);
+    let mut env = vec![(
+        "YARD_TOOLS".into(),
+        effective.to_string_lossy().into_owned(),
+    )];
+    if let Some(path) = get("PATH") {
+        let path = if session_link.is_some() {
+            let entries = std::env::split_paths(&path).map(|entry| {
+                if entry == original.join("bin") {
+                    effective.join("bin")
+                } else {
+                    entry
+                }
+            });
+            std::env::join_paths(entries)
+                .map_err(io::Error::other)?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path
+        };
+        env.push(("PATH".into(), path));
+    }
+    if let Some(value) = get("PYTHONDONTWRITEBYTECODE") {
+        env.push(("PYTHONDONTWRITEBYTECODE".into(), value));
+    }
+    Ok(env)
+}
+
 /// Run the job in `dir` on its builtin harness and return how it ended, as
 /// `exit` records it: `0` when the harness ran to its end (the record
 /// says how it went), [`TIMED_OUT`], [`LOST`] or [`STOPPED`].
@@ -174,6 +218,12 @@ pub fn run(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let fiber_mark = if driver == harness::Driver::Fiber {
+        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+        record_fiber_mark(dir, from.as_deref())?
+    } else {
+        None
+    };
     let mut spec = harness::Spec {
         driver,
         program: picked.program.clone(),
@@ -186,16 +236,10 @@ pub fn run(
                 ("DELEGATE_JOB_ID".into(), key.clone()),
                 ("DELEGATE_JOB_CHAIN".into(), key),
             ];
-            // Fiber's hub constructs its own environment. Only forward the
-            // runner's PATH when it names a pinned tools link.
-            if let Ok(tools) = std::env::var("YARD_TOOLS") {
-                env.push(("YARD_TOOLS".into(), tools));
-                for name in ["PATH", "PYTHONDONTWRITEBYTECODE"] {
-                    if let Ok(value) = std::env::var(name) {
-                        env.push((name.into(), value));
-                    }
-                }
-            }
+            env.extend(pinned_tools_env(
+                |name| std::env::var(name).ok(),
+                fiber_mark.as_deref().map(Path::new),
+            )?);
             // The host's limit (worker.md section 6c) is in the
             // supervisor's environment. A Fiber session does not get that
             // environment, so the driver reads it here.
@@ -315,11 +359,8 @@ pub fn run(
         spec.env.push(window);
     }
     // What a Fiber session starts is known by this mark at the job's end.
-    if driver == harness::Driver::Fiber {
-        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
-        if let Some(mark) = record_fiber_mark(dir, from.as_deref())? {
-            spec.env.push((FIBER_MARK.into(), mark));
-        }
+    if let Some(mark) = fiber_mark {
+        spec.env.push((FIBER_MARK.into(), mark));
     }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
@@ -1206,6 +1247,67 @@ pub fn session(dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_tools_are_forwarded_and_follow_resumes_and_retools() {
+        let root = crate::testing::TempDir::new("builtin", "fiber-tools");
+        let first = root.join("first");
+        let second = root.join("second");
+        let v1 = root.join("v1");
+        let v2 = root.join("v2");
+        for dir in [&first, &second, &v1, &v2] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(v1.join("tool"), "v1").unwrap();
+        fs::write(v2.join("tool"), "v2").unwrap();
+        let pin1 = first.join("tools");
+        let pin2 = second.join("tools");
+        std::os::unix::fs::symlink(&v1, &pin1).unwrap();
+        std::os::unix::fs::symlink(&v1, &pin2).unwrap();
+        let values = |pin: &Path| {
+            vec![
+                ("YARD_TOOLS", pin.to_string_lossy().into_owned()),
+                ("PATH", format!("{}:/usr/bin", pin.join("bin").display())),
+                ("PYTHONDONTWRITEBYTECODE", "1".to_string()),
+            ]
+        };
+        let initial = values(&pin1);
+        let env = pinned_tools_env(
+            |name| {
+                initial
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.clone())
+            },
+            Some(&first),
+        )
+        .unwrap();
+        let alias = first.join("fiber-tools");
+        assert!(env.contains(&("YARD_TOOLS".into(), alias.to_string_lossy().into_owned())));
+        assert!(env.contains(&(
+            "PATH".into(),
+            format!("{}:/usr/bin", alias.join("bin").display())
+        )));
+        assert!(env.contains(&("PYTHONDONTWRITEBYTECODE".into(), "1".into())));
+        let resumed = values(&pin2);
+        pinned_tools_env(
+            |name| {
+                resumed
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.clone())
+            },
+            Some(&first),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(alias.join("tool")).unwrap(), "v1");
+        crate::worker::tools::replace_link(&v2, &pin2).unwrap();
+        fs::remove_dir_all(&v1).unwrap();
+        assert_eq!(fs::read_to_string(alias.join("tool")).unwrap(), "v2");
+        let unpinned =
+            pinned_tools_env(|name| (name == "PATH").then(|| "/usr/bin".into()), None).unwrap();
+        assert!(unpinned.is_empty());
+    }
 
     /// Three users: the supervisor's own, the one a role runner named and
     /// another role's. `ctl` and the send socket both ask this.
