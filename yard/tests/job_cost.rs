@@ -532,6 +532,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
         provider: format!("model:{model}"),
         quota_key: None,
         harness: Some(harness.to_string()),
+        equal: false,
     };
     let harness = |prefix: &str| Harness {
         program: "true".to_string(),

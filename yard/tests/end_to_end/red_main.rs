@@ -612,6 +612,8 @@ fn a_first_job_that_waited_on_critical_quota_waits_again_on_the_next_pass() {
             source: "feed".to_string(),
             service: None,
             label: None,
+            period_minutes: None,
+            left_hundredths: None,
         })
         .unwrap();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -680,6 +682,8 @@ fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
             source: "feed".to_string(),
             service: None,
             label: None,
+            period_minutes: None,
+            left_hundredths: None,
         })
         .unwrap();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -719,6 +723,8 @@ fn a_limit_with_no_reset_in_its_message_takes_the_feeds_reset() {
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
+        left_hundredths: None,
     };
     let feed = [
         reading("p-h", 40, 9_000_000),
@@ -768,6 +774,8 @@ fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
+        left_hundredths: None,
     };
     world
         .store
@@ -787,6 +795,7 @@ fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
             quota_key: Some(quota_key.to_string()),
             display: None,
             harness: None,
+            equal: false,
         };
         yard::config::Step(yard::config::Tiers {
             small: vec![listed.clone()],
@@ -838,6 +847,7 @@ fn a_single_entry_with_no_provider_that_hits_a_limit_waits_and_fails_no_second_j
         provider: "model:m-1".to_string(),
         quota_key: None,
         harness: None,
+        equal: false,
     };
     world
         .jobs

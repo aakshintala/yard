@@ -106,6 +106,7 @@ impl Lanes for RefusesReview {
         _: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
         Some(crate::ports::job_runner::Pick {
+            paces: Vec::new(),
             chosen: None,
             skipped: vec![(
                 "reviewer".to_string(),
@@ -302,6 +303,7 @@ impl Lanes for RefusesSteps {
     ) -> Option<crate::ports::job_runner::Pick> {
         let refused = self.refusing.contains(&(host.to_string(), kind));
         Some(crate::ports::job_runner::Pick {
+            paces: Vec::new(),
             chosen: None,
             skipped: match refused {
                 true => vec![(

@@ -531,9 +531,14 @@ fn list<E: serde::de::Error>(value: toml::Value) -> Result<Vec<Model>, E> {
         value => value.try_into::<Model>().map(|model| vec![model]),
     }
     .map_err(E::custom)?;
-    match list.is_empty() {
-        true => Err(E::custom("a model list with no entry")),
-        false => Ok(list),
+    match list.first() {
+        None => Err(E::custom("a model list with no entry")),
+        Some(first) if first.equal => Err(E::custom(format!(
+            "the first entry of a model list, {:?}, is marked equal: \
+             the mark means equal to the entry before it",
+            first.model
+        ))),
+        Some(_) => Ok(list),
     }
 }
 
@@ -602,6 +607,12 @@ pub struct Model {
     /// `not-harness:<name>` mark only (move.md section 9).
     #[serde(default, deserialize_with = "harness_name")]
     pub harness: Option<String>,
+    /// As good as the entry before it on its list: among such neighbours a
+    /// pick takes the one whose subscription has most to spare
+    /// (`docs/design/models.md`, section 3). It is the list's, not the
+    /// model's: a first entry has none, nor has a pool row.
+    #[serde(default)]
+    pub equal: bool,
 }
 
 impl Model {
