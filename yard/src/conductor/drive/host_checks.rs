@@ -420,6 +420,11 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.as_str(),
             _ => "",
         };
+        if exit.trim() == "exit 75"
+            && let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)?
+        {
+            return Ok(wait);
+        }
         let short = &pushed.0[..pushed.0.len().min(7)];
         let name = &check.name;
         let host = &check.host;
