@@ -1006,6 +1006,12 @@ impl Conductor<'_> {
                     logs: vec![log],
                 }))
             }
+            Some(_) if branch_text && facts.repaired => Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: self.check_failed_seen(&result.output, true),
+                logs: vec![result.log],
+            })),
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }

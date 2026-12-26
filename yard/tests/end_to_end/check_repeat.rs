@@ -320,6 +320,29 @@ fn a_shared_scan_does_not_exempt_a_branch_formatting_failure() {
     );
 }
 
+#[test]
+fn a_shared_scan_does_not_exempt_formatting_after_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let log = format!("{HERMETIC}{FMT_DIFF}");
+    for _ in 0..2 {
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["scan:hermetic"], &["scan:hermetic"]),
+            &log,
+        );
+    }
+    let outcome = world.run(ticket);
+    assert!(
+        matches!(outcome.outcome, Outcome::Park(ref report) if report.reason == ParkReason::JobFailed),
+        "{outcome:?}"
+    );
+    let record = world.record(ticket);
+    assert_eq!(times(&world, ticket, "check.repaired"), 1, "{record:?}");
+    assert!(!record.contains(&"check.done".to_string()), "{record:?}");
+}
+
 /// A scan main fails too is not the branch's to repair: it goes the way of
 /// any failure main has, here a host ticket while main's CI is green.
 #[test]

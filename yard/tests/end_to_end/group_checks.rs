@@ -542,6 +542,29 @@ fn a_format_failure_on_a_branch_behind_main_goes_to_a_check_only_fix_with_no_mer
     assert_no_repair(&world, ticket);
 }
 
+#[test]
+fn a_shared_scan_does_not_exempt_grouped_formatting() {
+    for red in [false, true] {
+        let world = grouped_world();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.code_host.set_base(BaseCi::Green);
+        if red {
+            world.code_host.set_main_red("m-red", &["ci"]);
+        }
+        let log = "local-check: fmt: cargo fmt --check\nDiff in /lane/yard/src/widgets.rs:12:\n-\nlocal-check: fmt failed 2s\n";
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["scan:hermetic"], &["scan:hermetic"]),
+            log,
+        );
+        let outcome = world.run(ticket);
+        assert_eq!(outcome, done());
+        assert_eq!(times(&world, ticket, "check.fixed"), 1);
+        assert_eq!(count(&world, JobKind::Fix), 1);
+    }
+}
+
 /// The PR conflicts with main, and a merge repair resolves it.
 #[test]
 fn a_repaired_merge_that_fails_the_check_gets_check_only_fixes_then_job_failed() {
