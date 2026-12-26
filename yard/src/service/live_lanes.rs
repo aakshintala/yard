@@ -67,6 +67,16 @@ impl Lanes for LiveLanes {
             return self.stop_where_placed(&store, &repo, ticket, keys, shared);
         }
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
+        for job in store.unfinished_jobs(ticket)? {
+            if keys.is_none_or(|keys| keys.contains(&job.key))
+                && store
+                    .job_host(&job.key)?
+                    .as_deref()
+                    .is_some_and(|job_host| job_host != host)
+            {
+                return self.stop_where_placed(&store, &repo, ticket, keys, shared);
+            }
+        }
         let jobs = self.jobs(
             host,
             live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?.jobs,
@@ -520,8 +530,15 @@ impl Lanes for LiveLanes {
             .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
-        let host = &ticket_host(&store, &self.config.get(), ticket)?;
-        let jobs = self.jobs(host, live.jobs)?;
+        let host = store
+            .job_host(key)?
+            .unwrap_or(ticket_host(&store, &self.config.get(), ticket)?);
+        let lane_jobs = self.jobs(&host, live.jobs)?;
+        let jobs = ReviewRouter {
+            lanes: &*lane_jobs,
+            review: self.review_jobs(&self.config.get(), &repo)?,
+            store: &store,
+        };
         // Asked before the stop, which leaves a worker a tombstone under the
         // key. A job launched on this host that it does not have is gone
         // (t-857); one not launched yet may be launching, and one sent to the

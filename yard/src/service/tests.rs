@@ -272,6 +272,36 @@ fn a_pass_store_can_start_roles_even_when_its_lane_worker_is_disconnected() {
 }
 
 #[test]
+fn stopping_a_cross_host_check_contacts_its_execution_host() {
+    use crate::ports::job_runner::JobKind;
+    let dir = temp_dir("stop-cross-host-check");
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let id = crate::store::testing::ticket(&store, "t", &[]).id;
+    store
+        .append_event(
+            id,
+            dispatcher::PLACED,
+            &serde_json::json!({"host": config.service.host}),
+        )
+        .unwrap();
+    let run = store.start_run(id, &config.service.host).unwrap();
+    let job = store.new_job(run, id, JobKind::Check).unwrap();
+    store.set_job_host(job.id, "missing-check-host").unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let lanes = LiveLanes {
+        config: config.into(),
+        yard: PathBuf::from("yard"),
+        workers: Arc::new(Workers::default()),
+        tokens: TokenCache::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    assert!(
+        matches!(lanes.stop_job(id, &job.key), Err(ConductorError::Port(PortError::HostDown { host })) if host == "missing-check-host")
+    );
+}
+
+#[test]
 fn a_ticket_placed_on_a_host_gone_from_the_config_is_stopped_and_adopted_nowhere() {
     let dir = temp_dir("gone-host");
     let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
