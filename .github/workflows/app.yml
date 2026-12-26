@@ -39,10 +39,20 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           skip=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) \
+          diff_ok=false
+          if files=$(git diff --name-only HEAD^1 HEAD); then
+            diff_ok=true
+          fi
+          if [ "$EVENT" = pull_request ] && [ "$diff_ok" = true ] \
             && ! printf '%s\n' "$files" | grep -qE '^(app/|yard/|\.github/workflows/app\.yml$)'; then
             skip=true
           fi
+          release=true
+          if [ "$EVENT" = pull_request ] && [ "$skip" = false ] && [ "$diff_ok" = true ] \
+            && ! printf '%s\n' "$files" | grep -qE '^(app/(build-web\.sh|Cargo\.toml|Cargo\.lock)|\.github/workflows/app\.yml)$'; then
+            release=false
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
           printf 'changed:\n%s\nskip: %s\n' "$files" "$skip"
       # The libraries Rune loads at run time on Linux (its README, "Linux system packages").
@@ -59,6 +69,8 @@ jobs:
           workspaces: app
           # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
           save-if: ${{ github.event_name == 'push' }}
+      - if: steps.scope.outputs.skip != 'true'
+        run: python3 tests/test_web_build.py
       - if: steps.scope.outputs.skip != 'true'
         run: cargo fmt --check
       # Timed, with the size of the build directory after: on a cache miss these are the cold numbers.
@@ -89,7 +101,7 @@ jobs:
       # or moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
         run: bash ../yard/scripts/quarantine-skips.sh app --check-listed target/nextest/ci/binaries.json
-      # The web build: its release bundle, opened in the runner's Chrome, has to draw the sample
+      # The web build, opened in the runner's Chrome, has to draw the sample
       # Home with no error in the browser's console. wasm-bindgen's command has to be the version
       # Cargo.lock holds; `ring` compiles with the runner's clang.
       - id: bindgen
@@ -104,7 +116,11 @@ jobs:
       - if: steps.scope.outputs.skip != 'true'
         run: |
           start=$(date +%s)
-          ./build-web.sh "$RUNNER_TEMP/web"
+          if [ "${{ steps.scope.outputs.release }}" = true ]; then
+            ./build-web.sh "$RUNNER_TEMP/web"
+          else
+            ./build-web.sh --quick "$RUNNER_TEMP/web"
+          fi
           CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
           echo "web: $(( $(date +%s) - start )) s"
       # A skipped job reports zero tests, as yard.yml does for a docs-only change.
