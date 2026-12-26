@@ -66,7 +66,7 @@ impl Gated<'_> {
             Ok(false) => Ok(()),
             Ok(true) => {
                 // A check that waits for a build slot waits no longer.
-                self.slots.free_key(key);
+                self.slots.free_key_reason(key, "stop");
                 let message = format!(
                     "the spend brake stopped {} before its {} job; yard unpark lets it run",
                     spec.ticket, spec.kind
@@ -357,7 +357,7 @@ impl JobRunner for Gated<'_> {
         self.slots.stop(self.jobs, key)?;
         self.slots.free_test(key);
         if let Some(review) = self.review_slots {
-            review.free_key(key);
+            review.free_key_reason(key, "stop");
         }
         Ok(())
     }
@@ -540,9 +540,9 @@ impl Gated<'_> {
             // this read withdraws the key from these slots itself.
             if self.job_stopped(spec, key)? {
                 self.slots.withdraw(key);
-                self.slots.free_key(key);
+                self.slots.free_key_reason(key, "stop");
                 if let Some(review) = self.review_slots {
-                    review.free_key(key);
+                    review.free_key_reason(key, "stop");
                 }
                 return Err(stopped_job(spec.kind));
             }

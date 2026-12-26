@@ -26,7 +26,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 ## 3. A thread
 
-1. From flow 2, `tap entry-<id>` (shot).
+1. From flow 2, `swipe entry-<id> 100` to Reply (shot).
    - Expected: "Thread" with its place in a pill, Back and ⋯ (console-api.md, The phone, under 900px); posts, the rail and the reply box (console-api.md, The thread; The thread's rail). Drawing: `thread-390.txt`, `thread-rail-iphone.txt`.
 2. `tap thread-more` (shot): Rename, Move, Summarise and Unsubscribe as a sheet of rows (app.md, Thread and post controls; console-api.md, The thread's bar). `back`.
 3. `store note <id> A reply from flywheel`, `frames 620`.
@@ -76,7 +76,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 1. `store work qa-panes`, `store thread qa-panes Pane thread`, `frames 620`, `size mac` (shot).
    - Expected: the left column, then content panes as cards with 8-point gaps (app.md, On the Mac). Drawing: `home-mac.txt`, `channel-1200.txt`.
-2. `tap channel-qa-panes`, `tap entry-<id>` (shot).
+2. `tap channel-qa-panes`, then `swipe entry-<id> 100` to Reply (shot).
    - Expected: at 1100 points the thread sits beside its channel when the left column plus 320 plus 460 plus 16 fits, else covers it (app.md, On the Mac; console-api.md, The thread beside its channel, from 900px). Drawing: `thread-1000.txt`, `thread-1200.txt`.
 3. `back`: Escape closes the thread first.
 4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).

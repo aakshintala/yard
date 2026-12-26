@@ -89,7 +89,6 @@ mod moves;
 mod own_samples;
 mod passes;
 mod progress;
-mod slot_wait;
 use progress::TickRunning;
 pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;

@@ -195,7 +195,7 @@ pub fn take_run(
     };
     match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
-            host_slots.free_key(&key);
+            host_slots.free_key_reason(&key, "caller gone");
             Ok(output(
                 json!({ "held": "gone", "why": "the caller left" }),
                 format!("slot {slot} given back: the caller left"),
@@ -394,7 +394,7 @@ pub fn free(
 ) -> Result<Output, CliError> {
     owned(store, &holder.into(), key)?;
     for host in hosts(config) {
-        shared.slots(host).free_key(key);
+        shared.slots(host).free_key_reason(key, "guard asked");
     }
     let measure = crate::ports::job_runner::BuildMeasure {
         peak_mem_mb,
