@@ -345,12 +345,26 @@ Every activation of ours runs on Claude Code today, with a stripped launch (t-11
 |---|---|
 | `--disable-slash-commands` | The skill listing |
 | `--strict-mcp-config` | Every MCP server: none is named |
+| `--tools <names>` | All tools not named by the role's optional `tools` list; unset keeps defaults |
+| `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | Claude Code's automatic memory block |
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
 | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
 | `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
 | `--settings <job dir>/settings.json` | Nothing: it gives the auto-mode reviewer the owner's rules and the authority file (roles.md section 1, t-1207), and holds `cleanupPeriodDays` |
 
-All of these are launch flags and environment of the one process. None changes `~/.claude/settings.json`, a credential or a permission. Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions. The agent listing stays, parked for the owner: OPEN whether to take out the Agent tool (`--tools`, `--disallowedTools`). It is a permission change, which t-1164 may not make, and roles.md section 7 lets a role use subagents. The option is to drop the Agent tool from every activation and let a role that needs a subagent ask for it; until the owner decides, the listing is paid on every activation.
+All of these are launch flags and environment of the one process. None changes `~/.claude/settings.json`, a credential or a permission. Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions. The Agent tool is unnecessary for roles: helper jobs run through `yard job run` (roles.md section 7). With Bash only, a session under the auto-mode rules read a public documentation page using curl with a timeout and output limited to 3000 bytes, without denial (D-2097-1).
+
+On 2026-12-25, one run each as the service user with Claude Code 2.1.354, Opus 5.6 low, live flags and an 18,816-byte brief gave these total first-call token counts (D-2097-1):
+
+| Launch | With brief | Without brief |
+|---|---:|---:|
+| Default, 24 tools | 29,438 | 22,575 |
+| Bash | 12,142 | 5,279 |
+| Bash, WebFetch | 12,552 | not measured |
+| Bash, auto memory disabled | 11,259 | not measured |
+| Default, auto memory disabled | 28,555 | not measured |
+
+The default tool set and accompanying text cost 17,296 tokens over Bash; the empty automatic memory block costs another 883. These are single-run measurements, not a growth guarantee.
 
 One settings file. Checked against the installed CLI (2.1.347): with two `--settings` flags only the last one is in force, the other's `autoMode` entries missing from `claude auto-mode config`; so an activation gets one file. `yardd` sends the built `autoMode` as the order's `auto_mode_settings`, and the worker writes it with `cleanupPeriodDays` (from `[session_log] keep_days`) as `settings.json` and passes no other `--settings`. A resume carries the same settings, since its reviewer needs them too. Every other job keeps the `--settings` that holds `cleanupPeriodDays` alone. With no user-scope `autoMode`, a `--settings` list replaces Claude Code's default list of that name rather than adding to it; the rules file's text, which is the owner's, decides what is kept.
 
@@ -448,7 +462,7 @@ For these the authority file is only text in the prompt. Setup tells the person 
 | Grok Build | None known. | Unknown. yard's driver passes `--always-approve`, which sets no limit; `--help` lists a `--sandbox` option, not tried. UNVERIFIED |
 | Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
 | Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
-| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked. | `--mode auto` with the sandbox on and deny rules in its settings. A call needing approval is refused and the run goes on, exiting `0` with a notice on stderr, so the driver must read stderr. UNVERIFIED |
+| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked for a role. | For a role, sandbox and reviewer remain UNVERIFIED. On a lane, the sandbox and reviewer cannot start on these hosts; the uid is containment. The driver allows all six action types and denies `command(git push)` as a reminder only. A call left at Ask ends the run with an empty response and `denied_actions` even when status is `SUCCESS`; a deny-rule refusal instead lets it continue. |
 
 Two limits of these reviewers:
 
@@ -461,13 +475,13 @@ Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help*
 
 | Need | Claude Code | Fiber | Muse | Grok Build | Codex | Pi | Antigravity |
 |---|---|---|---|---|---|---|---|
-| Version read | 2.1.347 | 1.1.0 | docs at 1.5.5; driver tested on 1.4.28 | 2.0.25; driver tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | docs, 1.6.4 |
+| Version read | 2.1.347 | 1.1.0 | docs at 1.5.5; driver tested on 1.4.28 | 2.0.25; driver tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | 1.6.4; lane driver tested on it |
 | System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | UNVERIFIED: `run.system_prompt_append`, up to 64 KiB ([config][muse-config]) | UNVERIFIED: none tried; goes first in the prompt | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
-| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | UNVERIFIED: approval judge ([permissions][muse-perm]) | UNVERIFIED: none known | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | UNVERIFIED: `auto` mode, allow/ask/deny rules ([permissions][agy-perm]) |
-| Resume | Tested: `--resume` | Tested: through its hub | Tested: `muse exec --session-id` | Tested: `--resume` | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | UNVERIFIED: `--conversation <id>` ([headless][agy-headless]) |
-| Message while running | Tested: standard input | Tested: hub | Held; UNVERIFIED: `muse serve` or `muse attach --stdio` could take one ([messaging][muse-msg], [changelog][muse-log]) | Held, tested (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | UNVERIFIED: held; takes a turn only after the last one's result ([headless][agy-headless]) |
+| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | UNVERIFIED: approval judge ([permissions][muse-perm]) | UNVERIFIED: none known | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
+| Resume | Tested: `--resume` | Tested: through its hub | Tested: `muse exec --session-id` | Tested: `--resume` | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
+| Message while running | Tested: standard input | Tested: hub | Held; UNVERIFIED: `muse serve` or `muse attach --stdio` could take one ([messaging][muse-msg], [changelog][muse-log]) | Held, tested (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
 | Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Reported after the run (`harness/src/muse.rs`); UNVERIFIED: `PreCompact`, `SessionStart` hooks ([extending][muse-ext]) | Unseen (`harness/src/grok.rs`) | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
-| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested: run total; no cost | Tested: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | UNVERIFIED: tokens per step and total; no cost ([headless][agy-headless]) |
+| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested: run total; no cost | Tested: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
 | Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not documented | UNVERIFIED: not known | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
 | Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | UNVERIFIED: a private `XDG_CONFIG_HOME`; machine-wide rules always load, and it finds other tools' skills folders ([config][muse-config], [extending][muse-ext]) | UNVERIFIED: not known | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
 
@@ -476,7 +490,7 @@ Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help*
 - **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
 - **Pi**: it exits `0` on errors, so success is read from `stopReason`.
 - **Codex and Pi** have working drivers in [delegate], read at commit `06aa6f2`. They are a start for yard's, not proof for a role: delegate runs no activations.
-- **Antigravity**: `agy -p` was reported to hang with no terminal on 1.2.0 ([issue 318][agy-318]), so its ticket tries that first. Its own hooks let a call through when they fail, so a hook there is no boundary.
+- **Antigravity**: `agy -p` 1.6.4 works with piped output and no terminal. A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn. `denied_actions` or an empty response fails the run even on `SUCCESS`. The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'` bypass it. Its own hooks let a call through when they fail, so a hook there is no boundary.
 
 [muse-config]: https://dev.meta.ai/docs/muse-code/configuration.md
 [muse-perm]: https://dev.meta.ai/docs/muse-code/permissions.md
@@ -582,7 +596,7 @@ Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
-| Antigravity | A new driver, after trying `agy -p` with no terminal. | new `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Antigravity | Lane driver in `harness/src/antigravity.rs`, not yet exposed in config; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 
 The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
 

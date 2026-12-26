@@ -399,8 +399,8 @@ pub enum Event {
     #[serde(rename = "build.main_refreshed")]
     BuildMainRefreshed { commit: CommitSha },
     /// Before the check or the push, the worktree's head was `commit`, not the
-    /// head the record gives: someone committed there by hand. Or, at the
-    /// merge-main step, a new head that is not a merge of main. The fold takes
+    /// head the record gives, or a check placement had no recorded head. Or,
+    /// at the merge-main step, a new head that is not a merge of main. The fold takes
     /// `commit` as the head, not yet checked, and, unless a fix waits on its
     /// verify, forgets the reviews: both run again on it.
     #[serde(rename = "worktree.moved")]
