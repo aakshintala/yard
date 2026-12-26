@@ -87,11 +87,11 @@ app_skips_out="$(bash yard/scripts/quarantine-skips.sh app)" || exit 1
 while IFS= read -r arg; do [ -n "$arg" ] && skips+=("$arg"); done <<<"$yard_skips_out"
 while IFS= read -r arg; do [ -n "$arg" ] && app_skips+=("$arg"); done <<<"$app_skips_out"
 
-# The app is its own workspace, on its own toolchain: it builds beside the
-# slot's target directory, never in it, so neither rebuilds the other.
+# The app is its own workspace, on its own toolchain. Its separate target
+# stays inside the slot's target so the shared-tree guard also cleans it.
 app_env=()
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-  app_env=(env "CARGO_TARGET_DIR=${CARGO_TARGET_DIR%/}-app")
+  app_env=(env "CARGO_TARGET_DIR=${CARGO_TARGET_DIR%/}/app")
 fi
 
 failed=0

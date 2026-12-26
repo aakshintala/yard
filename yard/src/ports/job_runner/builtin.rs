@@ -186,6 +186,16 @@ pub fn run(
                 ("DELEGATE_JOB_ID".into(), key.clone()),
                 ("DELEGATE_JOB_CHAIN".into(), key),
             ];
+            // Fiber's hub constructs its own environment. Only forward the
+            // runner's PATH when it names a pinned tools link.
+            if let Ok(tools) = std::env::var("YARD_TOOLS") {
+                env.push(("YARD_TOOLS".into(), tools));
+                for name in ["PATH", "PYTHONDONTWRITEBYTECODE"] {
+                    if let Ok(value) = std::env::var(name) {
+                        env.push((name.into(), value));
+                    }
+                }
+            }
             // The host's limit (worker.md section 6c) is in the
             // supervisor's environment. A Fiber session does not get that
             // environment, so the driver reads it here.
