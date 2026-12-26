@@ -448,10 +448,15 @@ pub(crate) mod tests {
                 1,
             )
         });
+        let (told, first) = std::sync::mpsc::channel();
+        server.shared.tell_when_accounts_wait(told.clone());
         std::thread::scope(|scope| {
-            let reloading = scope.spawn(|| reload(&server));
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            assert!(!reloading.is_finished(), "the reload did not wait");
+            let reloading = scope.spawn(|| {
+                let response = reload(&server);
+                let _ = told.send("ended");
+                response
+            });
+            assert_eq!(first.recv().unwrap(), "waiting", "the reload did not wait");
             crate::store::testing::as_running_activation(store, "surveyor");
             drop(pending);
             match reloading.join().unwrap() {

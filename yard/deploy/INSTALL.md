@@ -916,7 +916,7 @@ sudo python3 deploy/copy-role-conversations.py <name> <old folder> <new folder>
 
 It copies that role's project folder only, from `~/.claude/projects` of `yardd`'s user (or `projects` under `--claude-config`) to `~/.claude/projects` of `yard-role-<name>`, owned by that account, directories 0700 and files 0600. It refuses a project folder that is a link, and copies no link inside one. It prints both folders, each file it copied and the totals.
 
-It can be run again: it adds what is missing and never replaces a file already there. If the role has run since the last copy, it prints `kept, differs from the original:` for each conversation or memory file that has changed. To take the newer one, delete that copy from the role's account, with the role's sessions still stopped, and run it again. Conversations held on another tool than Claude Code are not copied.
+It can be run again: it adds what is missing and never replaces a file already there. If the role has run since the last copy, it prints `kept, differs from the original:` for each conversation or memory file that has changed. To take the newer one, delete that copy from the role's account, with the role's sessions still stopped, and run it again. Conversations held on another tool than Claude Code are not copied: the first session on such a subject after the switch starts fresh with a full brief.
 
 ### Switching the role to its account
 
