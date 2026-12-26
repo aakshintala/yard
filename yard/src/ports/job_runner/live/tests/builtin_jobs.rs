@@ -619,3 +619,66 @@ fn an_order_with_a_ticket_still_reads() {
     let read: Order = serde_json::from_str(&text).unwrap();
     assert_eq!(read.ticket, Some(TicketId(3)));
 }
+
+/// Write the record of one finished slot wait of `secs` into a job's dir.
+fn record_wait(dir: &Path, secs: u64) {
+    let end = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let waits = dir.join("slot-waits");
+    fs::create_dir_all(&waits).unwrap();
+    let text = format!("{}\n{end}\n", end - u128::from(secs) * 1000);
+    fs::write(waits.join("recorded"), text).unwrap();
+}
+
+/// The runner's clock gives a job back the time it waited for a slot: its
+/// lock is older than its plain limit, and it is not stopped.
+#[test]
+fn the_runners_clock_leaves_out_a_slot_wait() {
+    let setup = Setup::new("wait-runner");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.job_timeout = Some(Duration::from_secs(3600));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    record_wait(&setup.job_dir(key), 600);
+    let lock = fs::File::options()
+        .write(true)
+        .open(setup.job_dir(key).join("lock"))
+        .unwrap();
+    lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(3700))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(200)).unwrap(),
+        None
+    );
+    fs::remove_file(setup.bin("claude.hold")).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+}
+
+/// The supervisor's clock does too, for a wait recorded after the launch.
+#[test]
+fn the_supervisors_clock_leaves_out_a_slot_wait() {
+    let setup = Setup::new("wait-supervisor");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.job_timeout = Some(Duration::from_secs(4));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    record_wait(&setup.job_dir(key), 100);
+    // Past the plain limit, within the limit and the wait.
+    std::thread::sleep(Duration::from_secs(5));
+    fs::remove_file(setup.bin("claude.hold")).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+}
