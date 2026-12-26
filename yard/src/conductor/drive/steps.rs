@@ -167,7 +167,10 @@ impl Conductor<'_> {
                             return Ok(());
                         }
                         MergeMain::Conflict { main, paths } => {
-                            self.append(ticket.id, &Event::BuildMainRefreshed { commit: before })?;
+                            // Past `before` when the merge had to commit a
+                            // stopped job's work first.
+                            let commit = self.git.current_head(worktree)?;
+                            self.append(ticket.id, &Event::BuildMainRefreshed { commit })?;
                             self.start_merge_repair(
                                 ticket.id,
                                 step,
@@ -510,7 +513,7 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let (failures, fix_first) = self.ci_failures(ticket, facts, pr, None)?;
+        let (failures, fix_first, build_failed) = self.ci_failures(ticket, facts, pr, None)?;
         // A stale quarantine entry is the branch's own to rename or delete:
         // no merge of main or rerun changes it, so it goes to the fix
         // (t-1252). The same for what `fix_first_pattern` names (t-1770).
@@ -541,7 +544,16 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        let lacks = self.lacks_fix(ticket, need(&facts.pushed, "a pushed commit")?, &failures)?;
+        let flake_failures: Vec<String> = failures
+            .iter()
+            .filter(|failure| !build_failed.contains(failure))
+            .cloned()
+            .collect();
+        let lacks = self.lacks_fix(
+            ticket,
+            need(&facts.pushed, "a pushed commit")?,
+            &flake_failures,
+        )?;
         if !lacks.is_empty() {
             self.store.reopen_failed_flakes_with_lacks(
                 ticket.id,
@@ -651,10 +663,27 @@ impl Conductor<'_> {
         // failures already: its unforgiven tests are the new failures, and
         // a failed check stays one, whatever main's own red names.
         let verdict = self.settings().ci_verdict().is_some();
-        let (new, jobs) = match verdict {
+        let (new, jobs, mut build_failed) = match verdict {
             true => self
                 .last_verdict(ticket.id, &commit)?
-                .map(|posted| (posted.new, posted.failures.other))
+                .map(|posted| {
+                    let excluded: Vec<String> = posted
+                        .new
+                        .iter()
+                        .filter(|entry| {
+                            let bare = entry
+                                .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
+                                .unwrap_or(entry);
+                            posted
+                                .failures
+                                .build_failed
+                                .iter()
+                                .any(|test| test.to_string() == bare)
+                        })
+                        .cloned()
+                        .collect();
+                    (posted.new, posted.failures.other, excluded)
+                })
                 .unwrap_or_default(),
             false => Default::default(),
         };
@@ -695,11 +724,20 @@ impl Conductor<'_> {
         // `ci_verdict` has them in `new`.
         let tests = match verdict {
             true => Vec::new(),
-            false => self.ci_failures(ticket, facts, pr, Some(&checks))?.0,
+            false => {
+                let (tests, _, excluded) = self.ci_failures(ticket, facts, pr, Some(&checks))?;
+                build_failed.extend(excluded);
+                tests
+            }
         };
         // A test whose flake ticket is closed has failed again, its rerun
         // included: that ticket opens again, not a new one.
-        let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
+        let failed: Vec<String> = new
+            .iter()
+            .chain(&tests)
+            .filter(|test| !build_failed.contains(test))
+            .cloned()
+            .collect();
         let lacks = self.lacks_fix(ticket, &commit, &failed)?;
         // A branch's own repeated failure is only noted there (D-1520-1).
         let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
@@ -720,6 +758,7 @@ impl Conductor<'_> {
                 rerun_failed,
                 new,
                 jobs,
+                build_failed,
                 tests,
             },
         )?;

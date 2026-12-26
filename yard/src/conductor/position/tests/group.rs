@@ -169,6 +169,7 @@ fn a_ci_fix_goes_through_the_group_and_is_verified() {
         rerun_failed: false,
         new: Vec::new(),
         jobs: Vec::new(),
+        build_failed: Vec::new(),
         tests: Vec::new(),
     });
     let mut fixed = round(1).remove(0);

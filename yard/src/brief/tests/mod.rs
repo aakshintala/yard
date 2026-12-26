@@ -617,9 +617,10 @@ fn the_preamble_carries_the_reaction_line() {
     assert_eq!(lines.len(), 1, "{lines:#?}");
     let line = lines[0];
     for said in [
-        "React +1 to agree instead of posting agreement",
-        "react as a person would, sparingly",
+        "React +1 to agree, sparingly",
         "`yard react <post> +1 --from <role>`",
+        "Thumbs up may wait until the next session",
+        "ask for a written go-ahead",
     ] {
         assert!(line.contains(said), "{said}\n{line}");
     }
@@ -865,7 +866,7 @@ fn the_built_preamble_says_when_to_quote_a_post() {
         .find(|line| line.contains("`--quote <id>`"))
         .unwrap();
     assert!(
-        quote.contains("only when the post you answer is not the latest in a long thread"),
+        quote.contains("only when answering an older post in a long thread"),
         "{quote}"
     );
 }

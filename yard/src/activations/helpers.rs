@@ -89,7 +89,7 @@ pub fn run_caller_helper(
         .map_err(|error| error.to_string())?;
     let worktree = match cwd {
         Some(cwd) => cwd.to_path_buf(),
-        None => charter_dir(config, caller),
+        None => own_dir(config, caller),
     };
     launch(
         store,
@@ -141,11 +141,15 @@ pub(super) fn admit_caller(
     Ok(())
 }
 
-/// Role `name`'s charter directory, else yard's state directory.
-fn charter_dir(config: &Config, name: &str) -> std::path::PathBuf {
-    config
-        .role(name)
-        .charter
+/// Where role `name`'s helper runs when it is given no folder: its charter
+/// directory, else yard's state directory. Empty for a role with an account
+/// of its own, whose runner then takes that account's folder.
+fn own_dir(config: &Config, name: &str) -> std::path::PathBuf {
+    let role = config.role(name);
+    if role.account.is_some() {
+        return std::path::PathBuf::new();
+    }
+    role.charter
         .as_ref()
         .and_then(|charter| charter.parent())
         .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf)
@@ -295,11 +299,7 @@ fn start_recorded(
         Start::Here { cwd, .. } => {
             let worktree = match cwd {
                 Some(cwd) => cwd.to_path_buf(),
-                None => role
-                    .charter
-                    .as_ref()
-                    .and_then(|charter| charter.parent())
-                    .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
+                None => own_dir(config, &row.role),
             };
             (worktree, None, None)
         }

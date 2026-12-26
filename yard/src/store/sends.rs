@@ -659,7 +659,13 @@ impl Store {
             }
             _ => {
                 let subject = activation.subject()?;
-                self.queue_activation(&activation.role, subject, activation.ticket, false, YARDD)?;
+                self.queue_activation(
+                    &activation.role,
+                    subject,
+                    activation.ticket,
+                    self.owner_post_uncapped(None, None)?,
+                    YARDD,
+                )?;
             }
         }
         Ok(())

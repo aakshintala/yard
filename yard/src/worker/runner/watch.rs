@@ -13,7 +13,9 @@ use crate::ports::job_runner::live::{BASE_SUFFIX, BASE_WAIT, check_key};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobState, split,
 };
-use crate::worker::protocol::{Ended, EventLines, FILES, JobDirState, JobFile, Message, RERUN_LOG};
+use crate::worker::protocol::{
+    Ended, EventLines, FILES, JobDirState, JobFile, Message, RERUN_LOG, SessionFacts,
+};
 use crate::worker::{failed, files_key, job_file, key_kind, key_ticket};
 
 /// How recent a check's `exit` must be for a check with no `base-wait` file
@@ -328,6 +330,22 @@ impl Runner {
         Ok(Answer::Value(
             reported.map_or(serde_json::Value::Null, Into::into),
         ))
+    }
+
+    /// What the model job `key` left on record ([`SessionFacts`]).
+    pub(super) fn session_facts(&self, key: &str, ended: bool) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let live = self.live(key);
+        let job = JobHandle(key.to_string());
+        let facts = SessionFacts {
+            can_resume: live.can_resume(&job),
+            harness: live.harness_name(key),
+            finished_at: live.finished_at(&job).map(|at| at.0),
+            compactions: live.compactions_confirmed(&job, ended)?,
+            supervisor_gone: live.supervisor_gone(key),
+        };
+        let value = serde_json::to_value(facts).map_err(|e| failed(e.to_string()))?;
+        Ok(Answer::Value(value))
     }
 
     pub(super) fn hub_answers(&self, key: &str, within_ms: u64) -> Result<Answer, PortError> {

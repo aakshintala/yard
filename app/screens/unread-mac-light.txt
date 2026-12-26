@@ -1,0 +1,73 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+inbox-title "Inbox" 316 52 45 21 bg=#e0e0e0 ink=#202020
+inbox-counts "" 369 52 111 21 bg=#e0e0e0 ink=#808080
+- "3 need you, 4 unread" 369 56 111 12 bg=#e0e0e0 ink=#808080
+- "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
+- "Hi" 350 125 753 20 bg=#e0e0e0 ink=#202020
+- "Design in General" 350 147 753 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 136 62 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 300 181 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 1078 175 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 1090 177 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 199 891 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 362 211 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 211 687 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 211 62 20 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 233 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 255 813 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 362 292 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 435 292 674 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:26" 1114 292 62 20 bg=#e0e0e0 ink=#808080
+- "The queue runs on the box from tonight." 362 314 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Moving the merge queue to the box" 362 336 813 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 316 373 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 330 385 8 12 bg=#e0e0e0 ink=#202020
+- "You" 362 373 24 20 bg=#e0e0e0 ink=#202020
+- "Direct" 390 373 722 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:10" 1116 373 59 20 bg=#e0e0e0 ink=#808080
+- "Only for the signed writes." 362 395 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Touch ID on every answer" 362 417 813 12 bg=#e0e0e0 ink=#606060
+- "Design" 362 454 43 20 bg=#e0e0e0 ink=#202020
+- "Direct" 409 454 701 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:53" 1114 454 61 20 bg=#e0e0e0 ink=#808080
+- "Filed t-1166: the Inbox row." 362 476 813 20 bg=#e0e0e0 ink=#202020

@@ -141,6 +141,56 @@ fn failing_head() -> RunRead {
 }
 
 #[test]
+fn a_failed_build_in_a_test_is_classified_without_hiding_other_tests() {
+    let xml = r#"<testsuites><testsuite name="yard">
+        <testcase name="builds_program"><failure>yard did not build:
+error: could not compile `yard`</failure></testcase>
+        <testcase name="real_failure"><failure>assertion failed</failure></testcase>
+        <testcase name="expected_output"><system-out>build failed</system-out></testcase>
+        <testcase name="retried_build"><flakyFailure><![CDATA[error: could not compile `yard`]]></flakyFailure></testcase>
+    </testsuite></testsuites>"#;
+    let head = run(
+        "failure",
+        "failure",
+        Some((xml.to_string(), binaries(&["yard"]))),
+    );
+    let failures = read_failures(std::slice::from_ref(&head), &test_jobs()).unwrap();
+    assert_eq!(
+        failures.build_failed,
+        [id("yard", "builds_program"), id("yard", "retried_build")]
+    );
+    assert!(failures.tests.contains(&id("yard", "real_failure")));
+    assert!(failures.other.is_empty());
+    let main = main_failing(&[head], &test_jobs()).unwrap();
+    assert!(main.contains(&id("yard", "builds_program")));
+    let Verdict::Success { forgiven } = judge(
+        &failures,
+        &main,
+        &[],
+        CiVerdict::KnownFailing,
+        FlakePolicy::PassOnRerun,
+    ) else {
+        panic!("both failures on main must be forgiven")
+    };
+    assert!(forgiven.contains(&id("yard", "builds_program")));
+    let Verdict::Failure { new, .. } = judge(
+        &failures,
+        &std::collections::BTreeSet::new(),
+        &[],
+        CiVerdict::KnownFailing,
+        FlakePolicy::PassOnRerun,
+    ) else {
+        panic!("the build failure must fail the verdict when absent on main")
+    };
+    assert_eq!(
+        new.iter()
+            .filter(|entry| entry.contains("builds_program"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn a_failure_main_has_now_is_forgiven_and_named() {
     let main = [id("yard", "store::tests::slow")];
     let got = verdict(&[failing_head()], &main, &[]);
