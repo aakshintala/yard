@@ -159,6 +159,27 @@ fn a_red_run_files_one_urgent_ticket_with_its_range_and_tests() {
     assert!(notes(&store, fix.id).is_empty());
 }
 
+/// Failure output must survive clean-up after the failed step.
+#[test]
+fn a_red_run_keeps_failure_output_before_long_cleanup() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    {
+        let mut log = lanes.log.lock().unwrap();
+        log.push_str("thread 'net::a' panicked: expected response 200, got 500\n");
+        log.push_str(&"Post job cleanup: git configuration removed\n".repeat(100));
+    }
+    let (mut dispatcher, store, _dir) = red_main("fix-cleanup", lanes);
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 1);
+    assert!(
+        filed[0].body.contains("expected response 200, got 500"),
+        "failure output missing from filed ticket: {}",
+        filed[0].body
+    );
+}
+
 /// A run still going files nothing: only a finished red run does.
 #[test]
 fn a_pending_run_files_nothing() {
