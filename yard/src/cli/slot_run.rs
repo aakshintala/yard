@@ -34,6 +34,7 @@ use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::build_tree;
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
+use crate::ports::job_runner::slot_waits::{self, Wait};
 use crate::ports::job_runner::slots::{
     self, SlotPaths, fill_check_env, mark_group, mark_guard, mark_guard_copying, unmark_group,
     unmark_guard,
@@ -76,9 +77,18 @@ pub fn run(
         .map(Path::as_os_str)
         .unwrap_or_default()
         .to_os_string();
-    run_with(job, command, max_wait, config, ask, &Instant::now, &|key| {
-        free_slot(key, &config_os, None)
-    })
+    // Time before the command starts is left out of the job's timeout.
+    let waiting = Wait::start(slot_waits_dir().as_deref());
+    run_with(
+        job,
+        command,
+        max_wait,
+        config,
+        ask,
+        &Instant::now,
+        &|key| free_slot(key, &config_os, None),
+        waiting,
+    )
 }
 
 /// How long past the cap a take may go unanswered before `yard slot run`
@@ -89,7 +99,14 @@ const ANSWER_GRACE: Duration = Duration::from_millis(300);
 /// gave no answer.
 const UNREACHABLE_PAUSE: Duration = Duration::from_secs(2);
 
-/// [`run`] with the clock it reads the cap by.
+/// Where the calling job records its slot waits.
+fn slot_waits_dir() -> Option<PathBuf> {
+    std::env::var_os(slot_waits::ENV).map(PathBuf::from)
+}
+
+/// [`run`] with the clock it reads the cap by, and the record of its wait,
+/// over when the guard is started or the run gives up.
+#[allow(clippy::too_many_arguments)]
 fn run_with(
     job: &str,
     command: &[String],
@@ -98,6 +115,7 @@ fn run_with(
     ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
     now: &dyn Fn() -> Instant,
     give_back: &dyn Fn(&str),
+    waiting: Option<Wait>,
 ) -> Result<Output, CliError> {
     // A cap too long for the clock to add is no cap.
     let deadline = (max_wait > 0)
@@ -267,7 +285,18 @@ fn run_with(
         .arg(config.map_or_else(PathBuf::new, Path::to_path_buf))
         .arg(taken.to_string())
         .args(command)
-        .stdin(Stdio::inherit());
+        .stdin(Stdio::inherit())
+        .env_remove(slot_waits::HANDED);
+    // The guard takes the wait over open: it has no gap while it starts.
+    let handed = waiting
+        .as_ref()
+        .is_some_and(|wait| match wait.hand_over(&mut guard) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("yard: could not hand the slot wait to the guard: {error}");
+                false
+            }
+        });
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
@@ -295,6 +324,10 @@ fn run_with(
             )));
         }
     };
+    match waiting {
+        Some(wait) if handed => wait.handed(),
+        ended => drop(ended),
+    }
     // Held open until this process ends: the guard reads its end of file as
     // the caller gone.
     let _caller = caller;
@@ -1116,6 +1149,13 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         eprintln!("yard slot-guard: no command");
         return 2;
     };
+    // The claim and the slot's directory are still the job's wait.
+    let handed = std::env::var(slot_waits::HANDED).ok();
+    let waiting = std::cell::RefCell::new(match handed.and_then(|fd| fd.parse().ok()) {
+        // SAFETY: `run` named the descriptor it passed for this alone.
+        Some(fd) => unsafe { Wait::adopt(fd) },
+        None => Wait::start(slot_waits_dir().as_deref()),
+    });
     let key = key.to_string_lossy().into_owned();
     let pid = vec!["--pid".to_string(), std::process::id().to_string()];
     let (gone, caller_gone) = mpsc::channel();
@@ -1222,6 +1262,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             // does not take in time fails the build: the command is stopped,
             // not left to run under the guard's pid alone.
             started: &|group| {
+                // The command runs: the wait is over.
+                waiting.take();
                 let Ok(group) = u32::try_from(group) else {
                     return false;
                 };
@@ -1414,6 +1456,7 @@ fn run_guarded(
     for name in SLOT_RUN_DROPPED_ENV {
         command.env_remove(name);
     }
+    command.env_remove(slot_waits::HANDED);
     match guard_with(
         command,
         timeout,
@@ -1609,6 +1652,7 @@ mod tests {
             &mut ask,
             &clock,
             &|_| {},
+            None,
         )
         .unwrap();
         assert_eq!(output.code, 75);
@@ -1697,6 +1741,7 @@ mod tests {
             &mut ask,
             &clock,
             &|_| {},
+            None,
         )
         .unwrap();
         assert!(calls > 1, "the full-slot timeout was not reported to yardd");
@@ -1730,6 +1775,7 @@ mod tests {
                 &mut ask,
                 &|| base + at.get(),
                 &|_| {},
+                None,
             )
             .unwrap();
             assert_eq!(output.code, 75);
@@ -1786,6 +1832,7 @@ mod tests {
                 &mut ask,
                 &|| base + at.get(),
                 &|key| given.borrow_mut().push(key.to_string()),
+                None,
             )
             .unwrap();
             assert_eq!(output.code, 75);
@@ -1823,6 +1870,7 @@ mod tests {
             &mut ask,
             &clock,
             &give_back,
+            None,
         )
         .unwrap();
         assert_eq!(output.code, 75);
@@ -1850,6 +1898,7 @@ mod tests {
             &mut ask,
             &clock,
             &|_| {},
+            None,
         )
         .unwrap();
         assert_eq!(output.code, 75);
@@ -1866,6 +1915,7 @@ mod tests {
             &mut early,
             &clock,
             &|_| {},
+            None,
         );
         assert!(matches!(early, Err(CliError::Service(_))));
     }

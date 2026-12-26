@@ -392,6 +392,11 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        // An activation's limit counts all of its time (D-2137-1).
+        match kind {
+            JobKind::Activation => command.env_remove(slot_waits::ENV),
+            _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
+        };
         if self.config.sender_uid.is_some() {
             command.env("YARD_URL", super::SOCKET_URL);
         }

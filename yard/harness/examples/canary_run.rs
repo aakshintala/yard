@@ -118,7 +118,7 @@ fn canary(request: &Value) -> Result<Value, String> {
         resume: None,
         idle: Duration::from_secs(300),
         tool_idle: Duration::from_secs(300),
-        deadline: Some(Instant::now() + deadline),
+        deadline: Some((Instant::now() + deadline).into()),
         grace: Duration::from_secs(5),
         owner_messages: Vec::new(),
         keep_days: None,

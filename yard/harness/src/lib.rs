@@ -334,16 +334,14 @@ impl Driver {
     }
 
     /// How long the model's prompt cache keeps a session's context after
-    /// its last turn, in seconds: Claude Code's `-p` writes an hour's
-    /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's. Antigravity's
-    /// unmeasured cache uses the five-minute default
-    /// (`docs/design/roles.md`, section 4).
-    pub fn cache_ttl_secs(self) -> u64 {
-        match self {
-            Driver::Claude => 60 * 60,
-            Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
-            Driver::Antigravity => 5 * 60,
+    /// its last turn, in seconds. Claude Code writes an hour's cache;
+    /// Fiber, Muse and Grok use the existing half-hour estimate, and
+    /// Antigravity and unknown tools use five minutes until measured.
+    pub fn default_cache_ttl_secs(name: &str) -> u64 {
+        match Self::named(name) {
+            Some(Driver::Claude) => 60 * 60,
+            Some(Driver::Fiber | Driver::Muse | Driver::Grok) => 30 * 60,
+            Some(Driver::Antigravity) | None => 5 * 60,
         }
     }
 
@@ -389,6 +387,47 @@ impl Driver {
     }
 }
 
+/// When the job is stopped whatever it is doing: at `at`, or later by what
+/// `extra` answers once `at` has come. `extra` is read again at each look,
+/// since what it counts may grow while the job runs.
+#[derive(Clone)]
+pub struct Deadline {
+    at: Instant,
+    extra: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
+}
+
+impl Deadline {
+    pub fn extended(at: Instant, extra: impl Fn() -> Duration + Send + Sync + 'static) -> Deadline {
+        Deadline {
+            at,
+            extra: Some(Arc::new(extra)),
+        }
+    }
+
+    /// The instant the job is stopped at, as it stands at `now`.
+    pub fn instant(&self, now: Instant) -> Instant {
+        match &self.extra {
+            Some(extra) if now >= self.at => self.at + extra(),
+            _ => self.at,
+        }
+    }
+}
+
+impl From<Instant> for Deadline {
+    fn from(at: Instant) -> Deadline {
+        Deadline { at, extra: None }
+    }
+}
+
+impl std::fmt::Debug for Deadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Deadline")
+            .field("at", &self.at)
+            .field("extended", &self.extra.is_some())
+            .finish()
+    }
+}
+
 /// What to run.
 #[derive(Debug, Clone)]
 pub struct Spec {
@@ -424,7 +463,7 @@ pub struct Spec {
     pub resume: Option<String>,
     pub idle: Duration,
     pub tool_idle: Duration,
-    pub deadline: Option<Instant>,
+    pub deadline: Option<Deadline>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
     /// Days the harness keeps this session's file, where it has a setting

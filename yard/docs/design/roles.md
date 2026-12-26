@@ -123,7 +123,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
-| `owner_threads` | absent | A reserved table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`. This slice validates the setting only: it does not yet change thread runs |
+| `owner_threads` | absent | A table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`, which does not apply to the threads this covers (section 10, "Owner threads") |
 | `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
@@ -138,6 +138,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `activation_max_minutes` | `30` | An activation running longer is stopped, end reason `timeout` |
 | `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to the role `[alerts] token_cap` names; console-api.md (Alerts a role acts on) says when the owner gets it. Required before the role may hold a repeating commitment |
 | `compact_window_tokens` | `150000` | The context size at which the harness compacts a session of this role (section 10) |
+| `command_output_max_chars` | unset | The characters of one command's output a session of this role reads inline, set as `BASH_MAX_OUTPUT_LENGTH` on each activation on Claude Code; unset leaves Claude Code's own limit. Past it Claude Code saves the output to a file in the session's directory and gives the model its path (`BASH_MAX_OUTPUT_LENGTH`, Claude Code's environment variables and tools reference). On a failed command only the start is kept, with no note or path (seen on Claude Code 2.1.354; `yard/eval/command_output_cap.py` checks it). Config load refuses a value under 4000 or over 150000. The brief's "Looking things up" says how to read the rest. Other harnesses ignore it. It does not apply to build or review jobs |
 | `compaction_hooks` | `true` | Whether the role's harness runs the two compaction hooks of section 10. `false` applies the rule there for a harness that cannot |
 | `wake_cache` | none | `[roles.<name>.wake_cache]` sets `5m` or `1h` by `reminder`, `alert`, `status`, `post`, `topic`, `wake_on`, or `park.<reason>`; an omitted key uses `prompt_cache`, never `post` for `topic`. Unknown keys, park reasons and values fail config load. The key is this run's wake, independent of its model (section 6) |
 | `prompt_cache` | unset, which is `"1h"` | `"5m"` or `"1h"`: the lifetime of the prompt cache a role's Claude Code activations write. `"5m"` sets `FORCE_PROMPT_CACHING_5M=1` on each of them, fresh and resumed; unset or `"1h"` sets nothing, so the harness keeps its one-hour cache (section 6, "The cache lifetime"). Refused at config load when the value is another, or when no model in the role's `model` step runs on `[harness.claude]`. Each activation's row records the lifetime it ran with (section 6, "Recorded per activation"), and a resume is judged by it: `5m` is 5 minutes, `1h` the harness's `cache_ttl_minutes` (pipeline.md section 4) |
@@ -289,7 +290,7 @@ Rules:
 - Each `met` commitment is one line of the role's next brief, in part 4, between the fired and the open ones; a resumed session's prompt carries it under "Commitments met", the one-line prompt of a restart included. The line is used up only when an activation whose brief or prompt carried it ends `settled` or `waiting`; after any other end it shows again (D-1475-1). Two activations briefed before either ends may both show it.
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
-- A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep, up to 10 minutes". With an event trigger: "--on-time works with at: or in: only; an event reminder starts its run when the event happens". A refused add stores nothing. Event reminders start their run when they fire.
+- A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476), with its alerts and event reminders when the shared sweep is on (section 3, The shared sweep; t-2202). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep". With an event trigger: "--on-time works with at: or in: only; an event reminder waits for the shared sweep, or with it off starts when the event happens". A refused add stores nothing.
 - A reminder that needs the role's `model` whatever `wake_models` says is marked: `yard commitment add --normal-model`, or `yard commitment mark <id> --normal-model` on an open or fired one (`--clear` undoes it). `add` and `list` show a marked one as ", normal model". Who may `mark` is who may `done` and `drop`.
 - A one-time timed reminder says what it stands in for: `yard commitment add` with `at:` or `in:` is refused without `--no-event "<what you are waiting for>"` (at most 400 bytes, not blank), and the refusal lists the event triggers to wait on instead. The text is kept in `commitments.no_event`, so `yard query` finds the events still missing. `--no-event` is refused on an event trigger and on `every:`; repeating reminders are unchanged (t-1581).
 
@@ -335,7 +336,7 @@ Table `commitments`:
 | `even_if_closed` | 1 when added with `--even-if-closed`, else 0 |
 | `on_time` | 1 when added with `--on-time`, else 0 |
 | `no_event` | For a one-time `at:` or `in:` one, what it waits for; NULL otherwise and on older rows |
-| `waiting_since` | For a timed one waiting for a sweep, ms: its fire or return; NULL otherwise |
+| `waiting_since` | For one waiting for a sweep (a timed one, or an event one with the shared sweep on), ms: its fire or return; NULL otherwise |
 | `clean_runs` | How many clean runs left this `at:` or `in:` one open |
 | `listed_at` | For a `met` one, ms: when an activation whose brief listed it ended cleanly; NULL until then. Table `commitment_listings` (`activation`, `commitment`) holds which activations' briefs listed which |
 | `created_at`, `created_by` | Ms; the actor |
@@ -548,6 +549,8 @@ Entries are not in `yard search` or `yard query` yet.
 
 ## 3. Activations
 
+A role can run `yard guide` to list the on-demand guides, or `yard guide <topic>` for `question`, `decision`, `query`, `lesson`, `channel`, `merge`, `flake` or `release`. Each includes guidance and command forms; `question` includes the keep-list procedure and worked cards, and `query` names the tables and the command for their current schema. The guides are built into the CLI and need no service. Existing activation guidance remains available. A refused question or decision post points to its guide without changing the refusal's meaning.
+
 An activation is one session `yardd` starts for one subject. Which model it
 runs on depends on what woke it, when the role sets `wake_models` (section 10,
 "The model of a session").
@@ -557,13 +560,17 @@ runs on depends on what woke it, when the role sets `wake_models` (section 10,
 | `topic` | Another name posts in a thread the role is subscribed to (a thread opened to the role, a post in one it is in, or a tag: console-api.md, Who gets a post), unless the post's `--fyi` names the role. A post by a configured role starts the role only when it concerns it: it names it (the root's addressee, an `--ask` or `--to`, or a root to `all`), it is a `--reply-to` of the role's question or decision, or of a post of the role's that names the writer, or the role's newest ended run that had the thread as its subject or posted in it ended with a declared wait on the writer (console-api.md, Who gets a post; t-1465) | Root post id | The topic's ticket |
 | `post` | A `post` from `owner`, or an `alert` (except batched yardd alerts, below) or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks`; a role's own stop starts no run of it (parks.md section 2, A role's own stop). A stop's `--until` trigger unparks with no run, and one that can no longer fire starts the taker (parks.md section 2, A stop can say when to unpark) | The `parked` event's seq | The ticket |
-| `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id (an event reminder, or `--on-time`), a reminder batch written `due:R-<batch id>` (the other timed ones), or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and goes to a sweep) | The trigger's ticket; none for a batch |
-| `alerts` | The fixed 10-minute sweep finds pending yardd alerts for the role (below) | Batch id | None; each member names its ticket |
+| `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id (an event reminder, or `--on-time`), a reminder batch written `due:R-<batch id>` (the other timed ones), a part of the shared sweep written `due:S-<part id>` (The shared sweep, below), or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and goes to a sweep) | The trigger's ticket; none for a batch |
+| `alerts` | With the shared sweep off, the fixed 10-minute sweep finds pending yardd alerts for the role (below) | Batch id | None; each member names its ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
 | `status` | The repo's status note is due, or `yard status --note <repo>` asks for one (The status note, below) | The note's id, written `status:<id>` | None |
 | `status_prep` | A status note is due or asked for, and its role has a park or a repeated failure to handle first (The status note, The preparation run) | The preparation run's id, written `status_prep:<id>` | None; its list names each ticket |
 
 ### Alert sweeps (t-1281, D-1281-1 and D-1281-3)
+
+This is how alerts are swept with `sweep_minutes = 0`. With it above 0, The
+shared sweep (below) replaces the clock and the batches; what counts as
+delivery is the same.
 
 Delivery is active in t-1283, on the storage prepared by t-1282.
 `alert_delivery` keeps each alert post, recipient role and answering reply;
@@ -606,6 +613,10 @@ $10.82; this is an estimate, not a measured post-deploy saving. Batching unrelat
 conversation subjects was rejected because a session is memory of one subject.
 
 ### Reminder sweeps (t-1476, D-1468-1)
+
+This is how timed reminders are swept with `sweep_minutes = 0`. With it above 0,
+The shared sweep (below) replaces the clock, the batches and the rule for what
+does not fit; the rest holds in both.
 
 Timed reminders that are not `--on-time` share the alert sweep's clock, timing
 and membership rules, in batches of their own (`reminder_batches`,
@@ -662,6 +673,76 @@ trigger's ticket.
 
 Commitments open before this followed the new rules without being added again.
 
+### The shared sweep (t-2202, slice 1 of t-2194; P-14338)
+
+One session handles the reminders and alerts that wait for a role, so ten small
+matters do not cost ten starts. Two keys of `[roles]` set it:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), and an event reminder starts when it fires |
+| `sweep_max_members` | `10` | Members of one session at most |
+
+**What waits.** Timed reminders, event reminders (each match of a repeating one
+is a member of its own) and the alerts that Alert sweeps batches.
+
+**What starts at once.** The owner's posts, answers and decisions, and a reminder
+one of them fires; a decision to ratify; a reminder added with `--on-time`; the
+alert of a red main (`main:`), of a red release run (`release:<repo>`) and of a
+failed listed workflow (`workflow:`); and an alert for a merge waiting on the
+role's second review, with its reminder. Parks, posts from roles, `wake_on`
+matches, status notes and `improve` start as they did.
+
+**A boundary.** `yardd` freezes what began waiting at or before it, the longest
+waiting first, in parts of at most `sweep_max_members`, and queues one `due`
+activation, `due:S-<part id>`, for each. A role's boundary is swept once: what
+comes later, or while a part is queued or running, waits for the next.
+
+**Just before a part starts:**
+
+1. Members closed, answered or cleared since leave it. With none left, no
+   session starts.
+2. Members that do not fit `subject_max_bytes` whole leave for a further part of
+   the same boundary, queued at once. At least one member always stays.
+3. The model is chosen from the members that stay (section 10, "The model of a
+   session"). When the part runs on a cheaper one, members marked
+   `--normal-model` leave together for a further part on `model`.
+
+Reminder sweeps leaves what does not fit to the next boundary; here that would
+be 15 minutes more for each full brief.
+
+**The run** treats each member on its own: a reminder is closed with `done` or
+`drop`, an alert is answered with `--reply-to`, and what it decides about a
+ticket is written on that ticket. A session is never resumed or restarted. After
+a compaction the part is put back whole.
+
+**What a run leaves.** A run that ends other than clean returns every open member
+to the next boundary. After a clean run, a member still open returns once; a
+second clean run that leaves it starts nothing more. An alert then stays open and
+follows its own time to the owner; a reminder stays `fired`, for the 24-hour
+missed rule. A repeating reminder's fire is delivered by the first clean run.
+
+**One member that needs `model`.** `yard activation hand-up --only <item> --why
+<line>` (`C-<n>` or `P-<n>`, repeatable) moves the named members of a cheaper run
+to a further part on `model`, at once, with the line; the run keeps the others.
+`C-<n>` of a repeating reminder names all its matches in the run; one match is
+named by the `P-<n>` of its "What matched".
+It is refused for an item that is not open in the run, and for all of them, which
+is a plain hand-up.
+
+**The record.** `role_batches` keeps each part's role, boundary, number, whether
+it is for `model`, its member count at launch and how it ended;
+`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches waiting. The cost of a
+part is the sum of its runs' `activations.cost_usd`, and `yard activation show`
+prints it with the member count. A run's tokens count in equal shares to the
+budgets of the members it was launched with; one that left before the launch
+takes none. The run's `wake_reason` is `reminder` or `alert` when all its
+members are one kind and `sweep` when they are mixed; `sweep` has no `wake_cache`
+key and uses `prompt_cache`.
+
+Turning the sweep off starts each waiting match at once and gives the waiting
+reminders and alerts to their own sweeps. Parts already queued still run.
+
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
 
 Each kind the owner's app or console writes to a role wakes it or is skipped on purpose (t-1153):
@@ -679,7 +760,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 
 A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
-An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, and the `release:<repo>` and `workflow:` alerts, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
+An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep, or the shared sweep when it is on (both above), except second-review alerts and their reminders, and the `release:<repo>` and `workflow:` alerts, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
 
 ### The brief
 
@@ -754,7 +835,7 @@ A role woken on a post it has nothing to add to, such as a thread another role o
 
 A role that keeps a park parked until another ticket lands, such as a fix ticket that must merge and deploy first, records that wait: `yard activation end --waiting-on <ticket> --why <one line>`, from its park activation's token (D-1174-1). The park stays parked, and a clean exit ends the activation `waiting`, so it is not resumed and raises no "failed twice" alert. That ticket's `merge.done`, or its close when it closes unmerged, wakes the role on the same park, as a `ticket:<id>:merged` commitment wakes it; the role's newest recorded wait on the park is the one that fires, so a later activation that recorded no wait (an unrelated post in the thread) leaves it standing and only a newer wait replaces it; a close after a merge wakes nothing more, and a park unparked or closed meanwhile wakes nothing. Any other post in the park's thread still starts an activation as usual: a role's when it concerns the taker (the `topic` row). The wait is refused on a ticket already merged or closed, with an error that says so and tells the role to act on the park now; on the parked ticket itself; on a park already unparked or closed; and from an activation whose subject is no park. Waiting is never inferred from blocker edges. The wait is stored on the activation (`wait_ticket`, `wait_why`; a second replaces the first), and `yard activation list` prints it with its reason. It writes no post. `--waiting-on` takes a ticket (`t-<n>`) for this wait, or a role or the owner for a declared end (above; t-1156); the last of the two commands stands, and a declared end clears the wait.
 
-Runs of alert batches and of timed reminders are outside this paragraph: what they leave returns to a later sweep (above). So is a status note's preparation run: a clean exit ends `settled`, whatever it left; it is never resumed or restarted, and no end of it raises the "second in a row" alert, since its note follows its first end (The status note, The preparation run). Any other `unsettled` activation is resumed once into the same session, not started fresh, since its session already holds what it read. The resume prompt is one line naming the subject and what would settle it: "t-1064's park is still open: unpark it, answer it, or post why you can't.", "P-812 is not answered yet: reply to it, or post why you can't.", or for a self-improvement run "Your improve report is not written yet: write it with the command your brief names, or post why you can't." (D-1074-1). A resume that fails (the session cannot be resumed, or was reset) starts fresh, with the earlier final text added to the subject, as any failed resume does, and that fresh start's end counts as the second in a row. A `timeout` or `failed` one's one restart resumes its session under the session-age rule (section 10, Sessions) and the usual rules for a resume, since the session already holds what it read and its helpers' output, with one line: "Your last session stopped (<reason>) before <what settles the subject>; carry on.", where the reason is `timeout after <activation_max_minutes> minutes` or `the job failed`, and what settles it is, for example, `t-1064's park was unparked or answered` or `P-812 was answered` (t-1084, under D-tokens-1). The line is the whole prompt when nothing came since the session's last prompt: no event on the subject while it ran or waited, no write to the store after its cursor (a decision another session recorded included); else the usual boundary prompt follows the line. A self-improvement run and a ticketless event commitment or wake firing are each their own session, so their restart is found by the retry link and resumes the earlier job the same way, with the line and no boundary prompt. Either restart, and that of an `unsettled` run, is the role's next run for section 3's "For your information" posts: when one is unshown, the usual boundary prompt follows the line, read from the earlier run's session, and `shown_seq` moves as at any boundary; a self-improvement run's and a status note's restart carry none (D-1464-1). The `met` commitments not yet listed follow either kind of line (section 2a). An owner's message the earlier run did not take follows either kind of line (section 10, "The owner's words"). Only a first `failed` end resumes: the failure of a restart, a resumed one included, restarts fresh, as any failed resume does (Resume, below), and a restart the rules do not let resume starts fresh with the final text. A `compacted` one lost its state and is started once more, fresh, with the earlier activation's final text added to the subject; an `interrupted` one is queued again when `yardd` starts and resumes its session, as after `waiting` or `settled`, when the usual rules for a resume allow (same model, a job the runner can resume, not past half the window without hooks), else it starts fresh. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names and starts nothing more; when that role is the failing role itself, the alert goes to the failing role's ratifier (section 2b) when it has one other than itself, else to the next role of the list that is not it, and the owner gets it only when there is neither or that role cannot be reached either (D-1156-1); console-api.md (Alerts a role acts on) says when the owner gets it. No alert is posted, and nothing more starts, when the activation's ticket is closed (except for a commitment subject, whose own state decides whether its work is over), its subject is closed or answered (a park unparked or closed, a thread resolved, a post replied to, a commitment done or dropped), or its subject is itself an alert: no alert is raised about an alert (D-1075-1). The alert is keyed by role and subject, or by role and ticket for a subject that is no park, post or thread. While one about a role is open, the role's further failures are added to it rather than alerted again, and it ends when an activation of the role ends well or it is closed (console-api.md, A role that keeps failing, t-1369); after that, two new failures in a row alert once more. Every `compacted` stop also posts an alert to the role listing that activation's writes; when it is the second in a row, the one alert carries both the failure and the writes. An `interrupted` activation is skipped in the "second in a row" count: it never alerts, it is no failure, and it does not reset the count either, so one real failure after the restart still alerts when the activation before the interrupted one ended without settling (D-1114-1, 3). The unsettled measure (section 9) does not count it.
+Runs of alert batches, of timed reminders and of the shared sweep are outside this paragraph: what they leave returns to a later sweep (above). So is a status note's preparation run: a clean exit ends `settled`, whatever it left; it is never resumed or restarted, and no end of it raises the "second in a row" alert, since its note follows its first end (The status note, The preparation run). Any other `unsettled` activation is resumed once into the same session, not started fresh, since its session already holds what it read. The resume prompt is one line naming the subject and what would settle it: "t-1064's park is still open: unpark it, answer it, or post why you can't.", "P-812 is not answered yet: reply to it, or post why you can't.", or for a self-improvement run "Your improve report is not written yet: write it with the command your brief names, or post why you can't." (D-1074-1). A resume that fails (the session cannot be resumed, or was reset) starts fresh, with the earlier final text added to the subject, as any failed resume does, and that fresh start's end counts as the second in a row. A `timeout` or `failed` one's one restart resumes its session under the session-age rule (section 10, Sessions) and the usual rules for a resume, since the session already holds what it read and its helpers' output, with one line: "Your last session stopped (<reason>) before <what settles the subject>; carry on.", where the reason is `timeout after <activation_max_minutes> minutes` or `the job failed`, and what settles it is, for example, `t-1064's park was unparked or answered` or `P-812 was answered` (t-1084, under D-tokens-1). The line is the whole prompt when nothing came since the session's last prompt: no event on the subject while it ran or waited, no write to the store after its cursor (a decision another session recorded included); else the usual boundary prompt follows the line. A self-improvement run and a ticketless event commitment or wake firing are each their own session, so their restart is found by the retry link and resumes the earlier job the same way, with the line and no boundary prompt. Either restart, and that of an `unsettled` run, is the role's next run for section 3's "For your information" posts: when one is unshown, the usual boundary prompt follows the line, read from the earlier run's session, and `shown_seq` moves as at any boundary; a self-improvement run's and a status note's restart carry none (D-1464-1). The `met` commitments not yet listed follow either kind of line (section 2a). An owner's message the earlier run did not take follows either kind of line (section 10, "The owner's words"). Only a first `failed` end resumes: the failure of a restart, a resumed one included, restarts fresh, as any failed resume does (Resume, below), and a restart the rules do not let resume starts fresh with the final text. A `compacted` one lost its state and is started once more, fresh, with the earlier activation's final text added to the subject; an `interrupted` one is queued again when `yardd` starts and resumes its session, as after `waiting` or `settled`, when the usual rules for a resume allow (same model, a job the runner can resume, not past half the window without hooks), else it starts fresh. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names and starts nothing more; when that role is the failing role itself, the alert goes to the failing role's ratifier (section 2b) when it has one other than itself, else to the next role of the list that is not it, and the owner gets it only when there is neither or that role cannot be reached either (D-1156-1); console-api.md (Alerts a role acts on) says when the owner gets it. No alert is posted, and nothing more starts, when the activation's ticket is closed (except for a commitment subject, whose own state decides whether its work is over), its subject is closed or answered (a park unparked or closed, a thread resolved (except that a stand-up's close does not answer a later owner's request to an ordinary run; stand-up turns keep their own rules), a post replied to after the post that started the run, a commitment done or dropped), or its subject is itself an alert: no alert is raised about an alert (D-1075-1). The alert is keyed by role and subject, or by role and ticket for a subject that is no park, post or thread. While one about a role is open, the role's further failures are added to it rather than alerted again, and it ends when an activation of the role ends well or it is closed (console-api.md, A role that keeps failing, t-1369); after that, two new failures in a row alert once more. Every `compacted` stop also posts an alert to the role listing that activation's writes; when it is the second in a row, the one alert carries both the failure and the writes. An `interrupted` activation is skipped in the "second in a row" count: it never alerts, it is no failure, and it does not reset the count either, so one real failure after the restart still alerts when the activation before the interrupted one ended without settling (D-1114-1, 3). The unsettled measure (section 9) does not count it.
 
 ### Rules for starts and stops
 
@@ -852,7 +933,7 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
   - When the subject can take no activation by then (the park is unparked, the ticket or thread closed, or the subject was a sweep that ended with its activation), an ordinary `due` activation starts instead, and its post names the job and the old subject.
   - Nothing starts while the activation that started the job runs, or while another of the role runs on that subject: the end waits for that activation to end.
   - Once an activation of the role has read the ended job with `yard job wait`, or run `yard job kill` on it, the commitment is `done` and starts nothing, also when the job had ended by itself before the kill. An activation its end had already queued, on the subject or a `due` one, is withdrawn, unless another event on the subject or another unread helper needs it, or it is a restart. A wait is a read only once its answer has been written to its client: when the job's text cannot be read, or the client left first, the commitment stays as it was, so the result is not lost. While one waits or kills, it holds the commitment for some seconds at a time (`held_until`), so a tick cannot start a second activation between the job's end and the read. A kill by admin is an end like any other.
-  - Its limit is `[jobs] job_timeout_secs`, whether or not its activation has ended. `yard activation stop` stops it too and drops the commitment; no other end does.
+  - Its limit is `[jobs] job_timeout_secs`, longer by its waits for build slots as any job's is (worker.md section 2), whether or not its activation has ended. `yard activation stop` stops it too and drops the commitment; no other end does.
   - A role has at most `max_parallel` kept helpers running. One more is refused, naming them.
   - Rejected: a higher `activation_max_minutes` for one role, which loosens the limit on all its activations and still holds the place.
 - Their tokens count against the role's `max_tokens_per_day`. An activation's `delegated_jobs` (a count) and `delegated_tokens` are sums over its helper rows: jobs of kind `helper` whose `parent` is the activation. A helper with no reported usage adds 0 to the day cap and leaves `delegated_tokens` marked unknown: the known rows add up, and the total says how many were not, never a silent 0. With no helpers both are 0. A harness subagent's tokens are already in the activation's own usage.
@@ -1033,7 +1114,7 @@ Each run chooses its cache key from its own wake, even on the normal model: a si
 
 Measured on 25 December UTC, with Claude Code 2.1.354, Sonnet 5.6 and subscription login, one run in each direction and a roughly 13,000-token system prompt: a 5-minute run read 13,662 tokens and wrote 585 after an hour-long run saved the prefix; an hour-long run read 658 and wrote 13,589 after only a 5-minute run saved it. Opus was not measured, nor whether a 5-minute read keeps the hour-long entry alive.
 
-The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1). Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Another harness's lifetime is unmeasured.
+The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1). Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Other tools' lifetimes are unmeasured; the defaults and override are in harness.md, "What a role needs from its tool". A tool that does not report compaction starts each activation fresh except for held messages and retries, as described there.
 
 Cheaper models by wake. A role may name a cheaper model for wakes that need less, such as a reminder that only checks whether something merged (`wake_models`, section 1; which model a run takes, section 10, "The model of a session"). A session that moves up to the role's `model` starts fresh, so it pays one full brief's cache write.
 
@@ -1226,7 +1307,7 @@ A session is a role's memory of one subject: one conversation in the harness tha
 
 | Subject | Its session |
 |---|---|
-| `alerts` | Each sweep batch has a new session, even with ticketed members; never resumed or reused across sweeps |
+| `alerts`, `due:R-`, `due:S-` | Each sweep batch has a new session, even with ticketed members; never resumed or reused across sweeps |
 | Any subject with a ticket | The ticket (except an `alerts` batch) |
 | A topic with no ticket | The topic |
 | A post with neither | The post |
@@ -1244,18 +1325,21 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 ### The model of a session
 
-A role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
+The owner's own threads have their own setting ("Owner threads", below). Elsewhere, a role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
 
 | Wake | Key |
 |---|---|
 | A fired commitment, timed or on an event, not marked `--normal-model`; a reminder batch with none marked | `reminder` |
 | A `wake_on` match with no commitment | `wake_on` |
 | An alert batch | `alert` |
+| A part of the shared sweep | each member's own, `reminder` or `alert`: see below |
 | A status note | `status` |
 | A park | `park.<reason>` |
 | Any other `post` or `topic` wake | `post` |
 
-Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a status note's preparation run (`status` is the note's own run), a stand-up, a marked reminder, and a batch holding one.
+Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a status note's preparation run (`status` is the note's own run), a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
+
+A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
 
 Three rules say when a session moves up and which owner posts count (D-1795-1):
 
@@ -1264,6 +1348,22 @@ Three rules say when a session moves up and which owner posts count (D-1795-1):
 3. A commitment or `wake_on` match fired by the owner's own answer or decision takes `model`, and one such member puts its whole batch there. The same trigger fired by a role's answer or decision keeps its `reminder` or `wake_on` key.
 
 A run already going keeps its model. A cheaper one hands its subject to `model`, by itself or because of what arrives while it runs (Boundaries, below).
+
+#### Owner threads
+
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+
+- A thread new to the role takes the entry `start` names, and its session holds the key `owner.<entry>`. `start = "opus"` is `model`.
+- A thread that already had a session of the role before the setting was turned on keeps that session and `model`. A Direct message from before threads had sessions of their own has none, so it is new when the owner next replies.
+- The owner's posts do not move a thread up by themselves, whether they wake it or arrive mid-run: rules 2 and 3 above do not apply. A mid-run one is sent as any other post, without the hand-over line, and starts no further run.
+- Other wakes of the thread keep its model. `wake_models` does not apply to it.
+- The owner's answer or decision, a decision to ratify and a second review still take `model`, idle or mid-run.
+- The thread moves up once and never back. The new run starts fresh, as any hand-up's does.
+- A run on a cheaper model is told to run `yard activation hand-up --corrected --why <line>` before answering when the owner's new post says an earlier answer was wrong (`briefs/owner-thread-run.md`). `yardd` does not judge the owner's words. Any other hand-up is for what `briefs/activation.md` names.
+- The first run on `model` after cheaper ones is given what they posted in the thread and told to say plainly what it corrects (`briefs/thread-moved.md`).
+- A session whose entry is gone from the settings, or whose role has the setting turned off, runs on `model`.
+
+Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands: it is recorded when the run hands up or is sent what needs `model`, not when the run ends.
 
 ### Two kinds of state
 
@@ -1292,9 +1392,9 @@ State reaches a live session at a boundary, with one exception: the posts of an 
 | A later activation | The boundary prompt: the pieces of the fixed part that changed; what is new on its subject (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
 | After a compaction | The brief again with a short subject header in place of part 6 (After a compaction, below) |
 
-**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with no `wake_models`. On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once. The queued run starts even when its batch, or its one timed reminder, has nothing left open: the line is still owed an answer. When it ends `timeout` or `failed`, its restart resumes it as any run's does. A resumed cheaper run, and one restored after a compaction, is told again that it is on a cheaper model.
+**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with neither `wake_models` nor `owner_threads`. `--corrected` says it is for an earlier answer the owner said was wrong ("Owner threads", above). On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once. The queued run starts even when its batch, or its one timed reminder, has nothing left open: the line is still owed an answer. When it ends `timeout` or `failed`, its restart resumes it as any run's does. A resumed cheaper run, and one restored after a compaction, is told again that it is on a cheaper model.
 
-**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above):
+**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above; in an owner thread, of the owner's posts only an answer or a decision):
 
 1. It is sent as any other post (harness.md section 2).
 2. With it goes one line from yard, outside the sender's text (`briefs/hand-over-message.md`): `model` takes this from here; do not answer or act on it and start nothing new; finish or leave the step in hand, and end with `yard activation hand-up`, saying what is done and what is half done.
@@ -1459,7 +1559,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 
 - `yard search <words> [--kind post|decision|journal|lesson|commitment] [--role <r>] [--ticket <id>] [--since <n>h|d]`: full-text search (SQLite FTS5) over the text of those records, newest first, 50 rows unless `--limit`.
 - `yard ticket show <ticket> --short` prints the ticket line and revision, blockers, holds and current wait, the last stop, last ticket edit and up to three recent event names and times, without its body. It points to the full ticket. The JSON value remains the full ticket, with or without `--short`.
-- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way. A role's `decisions` is also a view, of the same name, which holds none of the words of a record for another recorder only (identities.md section 4a); `main.decisions` is refused. A query that fails on an unknown column prints, after the error, the columns of each listed table its text names, in the form `--schema` prints; one that names no listed table, that fails on an unknown table, or that reads a table that is not listed (`sqlite_master`) prints one line with the names of the tables. The names are the ones `--schema` shows that caller, so a wrong guess costs one retry and no identity table is ever named there; the refusal of an identity table, and every other refusal and error, adds none (t-1798).
+- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way. A role's `decisions` is also a view, of the same name, which holds none of the words of a record for another recorder only (identities.md section 4a); `main.decisions` is refused. A query that fails to prepare on an unknown column is retried with query-only aliases: posts `text` (body), `ticket_id` (ticket), `created_at` (at), `author` and `from_role` (sender), `recipient` (addressee), `topic_id` (topic); events `id` (seq), `ticket` (ticket_id), `kind` and `type` (name), `data` (payload), `ts` and `created_at` (at); jobs `ticket` and `ticket_id` (the integer ticket number in its key, or NULL), `status` (state), `finished_at` (ended_at); tickets `status` (state), `issue` (github_issue); decisions `ticket` (ticket_id), `body` (text); findings `text` (body), `status` (state); reviews `ticket` (ticket_id); journal_own `ticket_id` (ticket). The first attempt preserves existing queries, including `SELECT *` and joins; both attempts share the deadline and the same access rules. The schema and unknown-column errors show aliases beside their stored names. A retry that needs an alias refuses a quoted whole ticket ID such as `'t-1815'`, asking for the integer instead; a pattern such as `'t-1815-%'` is not an ID. Stored columns do not change. A query that fails on an unknown column prints, after the error, the columns of each listed table its text names, in the form `--schema` prints; one that names no listed table, that fails on an unknown table, or that reads a table that is not listed (`sqlite_master`) prints one line with the names of the tables. The names are the ones `--schema` shows that caller, so a wrong guess costs one retry and no identity table is ever named there; the refusal of an identity table, and every other refusal and error, adds none (t-1798).
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
 

@@ -117,7 +117,7 @@ pub use hosts::{
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};
-pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
+pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
@@ -184,6 +184,9 @@ pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// A full host's slot numbers, holder keys and recorded start times.
+type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
+
 pub struct Dispatcher {
     /// The config file in force, which a reload replaces.
     live: crate::config::Live,
@@ -223,10 +226,14 @@ pub struct Dispatcher {
     last_watch: Option<Duration>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
+    last_main_read:
+        std::cell::RefCell<HashMap<String, (Duration, crate::ports::github::MainReading)>>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
     lanes_free_since: HashMap<String, Timestamp>,
+    /// Full build-slot snapshots and when that unchanged set was first seen.
+    build_blockages: HashMap<String, (BuildSlotSnapshot, Timestamp)>,
     /// Idle conditions present after the last claim attempt and after two
     /// consecutive claim attempts, respectively. Watch reads alone never
     /// advance this guard.
@@ -307,7 +314,9 @@ impl Dispatcher {
             last_output_delete: None,
             last_watch: None,
             last_pr_refresh: None,
+            last_main_read: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
+            build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),

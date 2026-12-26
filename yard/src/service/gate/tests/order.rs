@@ -250,10 +250,10 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
     slots.reserve("x", None);
     assert!(ask(&slots, "j.slot.1", &run()).is_err());
     clock.advance(Duration::from_secs(100));
-    assert!(ask(&slots, "older-check", &check()).is_err());
+    assert!(ask(&slots, "older-check", &of(2, check())).is_err());
     let again = waiting(&slots, "j.slot.2", run(), 1);
     slots.free_key("x");
-    assert!(ask(&slots, "older-check", &check()).is_err());
+    assert!(ask(&slots, "older-check", &of(2, check())).is_err());
     assert_eq!(again.join().unwrap(), Ok(1));
 
     // At once, too: yardd is not told that a run is over.
@@ -268,15 +268,45 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
 }
 
 #[test]
+fn a_ticket_resuming_in_a_new_job_keeps_its_first_unserved_slot_wait() {
+    let (slots, clock) = timed(1);
+    slots.reserve("holder", None);
+    let older = Need {
+        ticket: Some(TicketId(1)),
+        ..run()
+    };
+    let later = Need {
+        ticket: Some(TicketId(2)),
+        ..check()
+    };
+    assert_eq!(ask(&slots, "old-job.slot.1", &older), Err(HeldBack::Full));
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(ask(&slots, "later-check", &later), Err(HeldBack::Full));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("holder");
+    assert_eq!(ask(&slots, "new-job.slot.1", &older), Ok(1));
+}
+
+/// A run that names no ticket has its job's place alone.
+#[test]
 fn a_jobs_place_ends_five_minutes_after_its_last_ask() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);
-    assert!(ask(&slots, "j.slot.1", &run()).is_err());
+    let run = Need {
+        ticket: None,
+        ..run()
+    };
+    assert!(ask(&slots, "j.slot.1", &run).is_err());
     clock.advance(Duration::from_secs(300));
-    assert!(ask(&slots, "check", &check()).is_err());
+    assert!(ask(&slots, "check", &of(2, check())).is_err());
     clock.advance(Duration::from_secs(1));
     slots.free_key("x");
-    assert_eq!(ask(&slots, "j.slot.2", &run()), QUEUED);
+    assert_eq!(
+        ask(&slots, "j.slot.2", &run),
+        Err(HeldBack::Queued {
+            ticket: Some(TicketId(2))
+        })
+    );
 }
 
 /// The first of two runs of one job keeps the job's place; the second joins
@@ -417,4 +447,132 @@ fn an_absent_check_loses_a_rank_its_ticket_no_longer_has() {
         assert_eq!(ask_later(true), QUEUED);
         assert_eq!(ask_later(false), Ok(1));
     }
+}
+
+/// A ledger that answers only with each ticket's count of parks, unparks and
+/// closes.
+#[derive(Default)]
+struct Stops(std::sync::atomic::AtomicI64);
+impl HoldLedger for Stops {
+    fn kept(&self, _: &crate::store::SlotHold) -> Result<(), String> {
+        Ok(())
+    }
+    fn claimed(&self, _: &str, _: Option<u32>) -> Result<(), String> {
+        Ok(())
+    }
+    fn dropped(&self, _: &str) {}
+    fn stops(&self, ticket: TicketId) -> Option<i64> {
+        (ticket == TicketId(1)).then(|| self.0.load(Ordering::SeqCst))
+    }
+}
+
+/// `need` as ticket `id`'s.
+fn of(id: i64, need: Need) -> Need {
+    Need {
+        ticket: Some(TicketId(id)),
+        ..need
+    }
+}
+
+/// Ticket 1 waits, its job ends, and `between` happens; ticket 2 asks, and
+/// ticket 1 asks again from a new job: what it is told as the slot is free.
+fn back_after(
+    between: impl FnOnce(&BuildSlots, &Stops),
+) -> (Arc<BuildSlots>, Result<u32, HeldBack>) {
+    let (slots, clock) = timed(1);
+    let stops = Arc::new(Stops::default());
+    slots.keep_in("lane-host", stops.clone());
+    slots.reserve("x", None);
+    assert!(ask(&slots, "old.slot.1", &of(1, run())).is_err());
+    clock.advance(Duration::from_secs(1));
+    between(&slots, &stops);
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    clock.advance(Duration::from_secs(600));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("x");
+    let got = ask(&slots, "new.slot.1", &of(1, run()));
+    (slots, got)
+}
+
+#[test]
+fn a_tickets_place_outlasts_five_minutes_and_ends_when_it_parks_or_closes() {
+    assert_eq!(back_after(|_, _| {}).1, Ok(1));
+    let parked = back_after(|_, stops| {
+        stops.0.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(matches!(parked.1, Err(HeldBack::Queued { .. })));
+}
+
+#[test]
+fn a_tickets_place_ends_when_its_guard_claims_a_slot() {
+    let (slots, got) = back_after(|_, _| {});
+    assert_eq!(got, Ok(1));
+    assert_eq!(slots.claim("new.slot.1", None), Ok(true));
+    slots.free_key("new.slot.1");
+    slots.reserve("y", None);
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("y");
+    assert!(matches!(
+        ask(&slots, "next.slot.1", &of(1, run())),
+        Err(HeldBack::Queued { .. })
+    ));
+}
+
+/// Every freed slot has new arrivals asking first; the ticket that began to
+/// wait before them gets the next one it asks for.
+#[test]
+fn under_sustained_arrivals_a_returning_ticket_gets_the_next_freed_slot() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "old.slot.1", &of(1, run())).is_err());
+    for n in 0..20 {
+        clock.advance(Duration::from_secs(30));
+        let key = format!("later-{n}");
+        assert!(ask(&slots, &key, &of(2 + n, check())).is_err());
+    }
+    let again = waiting(&slots, "new.slot.1", of(1, run()), 1);
+    slots.free_key("x");
+    assert!(ask(&slots, "newest", &of(30, check())).is_err());
+    assert_eq!(again.join().unwrap(), Ok(1));
+}
+
+/// A run that began to wait before the ticket's claim asks again after it: the
+/// ticket's new place begins at that ask, not at the run's first.
+#[test]
+fn a_late_run_after_a_claim_begins_the_tickets_place_anew() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "j.slot.2", &of(1, run())), Ok(1));
+    assert_eq!(slots.claim("j.slot.2", None), Ok(true));
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("j.slot.2");
+    assert!(matches!(
+        ask(&slots, "k.slot.1", &of(1, run())),
+        Err(HeldBack::Queued {
+            ticket: Some(TicketId(2))
+        })
+    ));
+}
+
+/// The guard names its command's pid after a second run of the ticket began to
+/// wait: that run's wait is still the ticket's place.
+#[test]
+fn naming_the_pid_of_a_claimed_slot_keeps_a_place_begun_since() {
+    let (slots, clock) = timed(1);
+    assert_eq!(ask(&slots, "a.slot.1", &of(1, run())), Ok(1));
+    assert_eq!(slots.claim("a.slot.1", None), Ok(true));
+    assert!(ask(&slots, "b.slot.1", &of(1, run())).is_err());
+    assert_eq!(slots.claim("a.slot.1", Some(42)), Ok(true));
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    clock.advance(Duration::from_secs(600));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("a.slot.1");
+    assert_eq!(ask(&slots, "c.slot.1", &of(1, run())), Ok(1));
 }

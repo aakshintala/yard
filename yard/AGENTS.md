@@ -10,6 +10,10 @@ Read the module's `//!` header before editing it: it says what the file holds an
 
 Name yard's parts with the spec's vocabulary (`docs/spec.md`, section 3).
 
+## Read work
+
+A dispatcher pass or a console request reads one ticket's history at most once. `from`, `after`, filters and limits apply in SQL or by file position, never after loading. A console `GET` makes no writes, except a lookup record kept on purpose.
+
 ## Check
 
 From `yard/`:

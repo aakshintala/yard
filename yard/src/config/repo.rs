@@ -92,6 +92,10 @@ pub struct Repo {
     /// is; the local check does not read it.
     #[serde(default)]
     pub fix_first_pattern: Option<crate::ports::github::TestPatterns>,
+    /// Failed local test output lines that only a branch repair can clear.
+    /// Unset: the local check takes its usual path.
+    #[serde(default)]
+    pub local_fix_first_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check

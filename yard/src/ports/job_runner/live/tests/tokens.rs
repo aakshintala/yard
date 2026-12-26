@@ -214,6 +214,7 @@ fn in_process_jobs_under_a_yard_config() {
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/role:high".to_string(),
@@ -269,6 +270,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/role:high".to_string(),

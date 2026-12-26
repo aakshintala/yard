@@ -234,6 +234,10 @@ impl LiveGitHub {
             #[serde(default)]
             labels: Vec<String>,
         }
+        let key = (repo.to_string(), id);
+        if let Some((run, platform)) = self.caches().jobs.get(&key).cloned() {
+            return Ok((Some(run), platform));
+        }
         let what = format!("read Actions job {id}");
         let answer = self.call(
             App::Agents,
@@ -248,13 +252,20 @@ impl LiveGitHub {
         }
         let job: JobRun = answer.expect_ok(&what)?.json(&what)?;
         let platform = (!job.labels.is_empty()).then(|| job.labels.join("/"));
-        Ok((
-            Some(RunAttempt {
-                run: job.run_id,
-                attempt: job.run_attempt,
-            }),
-            platform,
-        ))
+        let run = RunAttempt {
+            run: job.run_id,
+            attempt: job.run_attempt,
+        };
+        let mut caches = self.caches();
+        // Bound memory even on long-running installations. Eviction only
+        // causes another read; it cannot change the answer.
+        if caches.jobs.len() >= 10_000
+            && let Some(oldest) = caches.jobs.keys().next().cloned()
+        {
+            caches.jobs.remove(&oldest);
+        }
+        caches.jobs.insert(key, (run, platform.clone()));
+        Ok((Some(run), platform))
     }
 
     /// Every page of the repo's issues in `state` (`open` or `closed`),

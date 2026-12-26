@@ -227,6 +227,58 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
     }
 
+    /// Take dirty work only once, before any job after a check placement.
+    fn commit_placed_author_work(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        worktree: &Worktree,
+    ) -> Result<bool, Halt> {
+        if facts.placed.as_deref() != Some("check") || facts.merge_repair.is_some() {
+            return Ok(false);
+        }
+        let after = self.placed_after(ticket, facts)?;
+        let jobs = self.store.jobs(ticket)?;
+        let events = self.store.events(ticket)?;
+        if events
+            .iter()
+            .rev()
+            .take_while(|e| e.name != "ticket.placed")
+            .any(|e| e.name == "worktree.moved")
+            || jobs.iter().any(|job| job.id > after)
+        {
+            return Ok(false);
+        }
+        let Some(job) = jobs.iter().rev().find(|job| job.id <= after) else {
+            return Ok(false);
+        };
+        if !matches!(job.kind, JobKind::Build | JobKind::Fix) || job.state.is_none() {
+            return Ok(false);
+        }
+        let stopped = events
+            .iter()
+            .any(|e| e.name == "job.stopped" && e.payload["job"] == job.id.0);
+        let completed = events.iter().any(|e| {
+            matches!(
+                e.name.as_str(),
+                "build.done" | "fix.done" | "check.fixed" | "check.repaired" | "check.unchanged"
+            ) && e.payload["job"] == job.id.0
+        });
+        let handoff_failed = self
+            .store
+            .handoff(job.id)?
+            .is_some_and(|h| h.outcome != "done");
+        if (job.state == Some(JobState::Failed) || stopped || handoff_failed || !completed)
+            && self.git.changed(worktree)?
+        {
+            let commit =
+                self.commit_job_work(ticket, job.id, worktree, "Save work before placed check")?;
+            self.append(ticket, &Event::WorktreeMoved { commit })?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// [`Self::step`]'s `Check` arm, in its own frame (t-470).
     pub(super) fn check_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun {
@@ -241,6 +293,9 @@ impl Conductor<'_> {
         // An imported ticket placed at a check may have no build or fix on
         // record. Capture its actual branch head before dispatching the check.
         if facts.head.is_none() {
+            if self.commit_placed_author_work(ticket.id, facts, worktree)? {
+                return Ok(());
+            }
             let commit = self.git.current_head(worktree)?;
             self.append(ticket.id, &Event::WorktreeMoved { commit })?;
             return Ok(());
@@ -328,6 +383,9 @@ impl Conductor<'_> {
         // A merge of main a pass made and died before recording is
         // recorded as such, so it keeps its repair grant.
         if self.unrecorded_head(ticket.id, worktree, commit)? {
+            return Ok(());
+        }
+        if self.commit_placed_author_work(ticket.id, facts, worktree)? {
             return Ok(());
         }
         let commit = commit.clone();
