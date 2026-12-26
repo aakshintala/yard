@@ -470,8 +470,28 @@ impl Decider<'_> {
                 ));
             }
             let reads = read_runs(github, repo, &runs, gate, None)?;
-            if require_complete && !ci::read_failures(&reads, &gate.test_jobs)?.other.is_empty() {
-                return Err("main has failures without complete test results".to_string());
+            if require_complete {
+                let failures = ci::read_failures(&reads, &gate.test_jobs)?;
+                let missing_job = gate.test_jobs.iter().any(|test| {
+                    !reads.iter().any(|run| {
+                        run.jobs.iter().any(|job| {
+                            job.name == test.job
+                                && matches!(job.conclusion.as_deref(), Some("success" | "failure"))
+                        })
+                    })
+                });
+                let unaccounted_run = reads.iter().any(|run| {
+                    !matches!(run.conclusion.as_deref(), Some("success" | "skipped"))
+                        && ci::read_failures(std::slice::from_ref(run), &gate.test_jobs)
+                            .is_ok_and(|failed| failed.tests.is_empty() && failed.other.is_empty())
+                });
+                if missing_job
+                    || unaccounted_run
+                    || !failures.other.is_empty()
+                    || !failures.build_failed.is_empty()
+                {
+                    return Err("main has failures without complete test results".to_string());
+                }
             }
             let failing = ci::main_failing(&reads, &gate.test_jobs)?;
             if let Err(error) = self.note_masked(repo, &commits[index..], &failing) {

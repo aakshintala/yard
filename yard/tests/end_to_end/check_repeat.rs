@@ -132,6 +132,54 @@ fn a_drawing_does_not_bypass_an_incomplete_main_report() {
     assert_eq!(merges(&record), 1, "{record:?}");
 }
 
+/// A missing declared job or an unaccounted failed run is not a clear main.
+#[test]
+fn a_drawing_does_not_bypass_missing_main_jobs_or_unaccounted_runs() {
+    use yard::ports::github::{CommitRun, RunAttempt};
+
+    for case in ["missing", "skipped", "failed_run"] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+        super::ci_verdict::main_at(&world, "main", 9, &[]);
+        match case {
+            "missing" => world
+                .code_host
+                .set_run_jobs(RunAttempt { run: 9, attempt: 1 }, &[]),
+            "skipped" => world.code_host.set_run_jobs(
+                RunAttempt { run: 9, attempt: 1 },
+                &[("test (linux)", "skipped")],
+            ),
+            _ => world.code_host.put_commit_run(
+                "main",
+                CommitRun {
+                    workflow: "other".into(),
+                    run: RunAttempt {
+                        run: 10,
+                        attempt: 1,
+                    },
+                    event: "push".into(),
+                    status: "completed".into(),
+                    conclusion: Some("failure".into()),
+                },
+            ),
+        }
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["ui::drawing"], &[]),
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+        );
+        let mut conductor = super::ci_verdict::verdict_conductor(&world);
+        conductor.repo_mut().local_fix_first_pattern = Some(
+            yard::ports::github::TestPatterns::One("(differs from)".into()),
+        );
+        conductor.run(ticket).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(merges(&record), 1, "{case}: {record:?}");
+    }
+}
+
 /// A clean wait_ci merge gets the same first repair rather than a job park.
 #[test]
 fn a_drawing_on_a_wait_ci_merge_is_repaired() {
