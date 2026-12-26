@@ -265,6 +265,29 @@ fn a_slot_that_is_free_at_the_time_bound_resumes_instead_of_parking() {
 }
 
 #[test]
+fn a_build_cap_of_zero_waits_past_the_time_bound_and_resumes_when_it_returns() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked(&world, ticket, Some("full"));
+    world.store.note_build_cap("test-host", 0).unwrap();
+    world.clock.advance(Duration::from_secs(2 * 60 * 60 + 1));
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "a closed host must only wait: {:?}",
+        report.outcome
+    );
+    world.store.note_build_cap("test-host", 1).unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
 fn claiming_a_slot_resets_the_count_before_another_timeout() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
