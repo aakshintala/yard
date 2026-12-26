@@ -117,7 +117,7 @@ pub use hosts::{
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};
-pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
+pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
@@ -223,6 +223,8 @@ pub struct Dispatcher {
     last_watch: Option<Duration>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
+    last_main_read:
+        std::cell::RefCell<HashMap<String, (Duration, crate::ports::github::MainReading)>>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
@@ -307,6 +309,7 @@ impl Dispatcher {
             last_output_delete: None,
             last_watch: None,
             last_pr_refresh: None,
+            last_main_read: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
