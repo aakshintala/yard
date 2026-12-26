@@ -24,6 +24,40 @@ const FMT_DIFF: &str = "local-check: fmt: cargo fmt --check\n\
     -\n\
     local-check: fmt failed 2s\n";
 
+/// A kept drawing made stale by main needs the branch repair, not another
+/// merge and full check.
+#[test]
+fn a_kept_drawing_goes_to_repair_without_another_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    let log = "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n";
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["ui::drawing"], &[]),
+        log,
+    );
+    let mut conductor = super::ci_verdict::verdict_conductor(&world);
+    let repo = conductor.repo_mut();
+    // Until the setting exists, keep the old defaults to expose the wrong
+    // merge rather than failing to compile the regression test.
+    let configured: yard::config::Repo = toml::from_str(
+        "base_branch = 'main'\ncheck = 'false'\nlocal_fix_first_pattern = '(differs from)'\n",
+    )
+    .unwrap_or_else(|_| yard::config::Repo::unnamed());
+    let gate = (repo.ci_verdict, repo.ci_test_jobs.clone());
+    *repo = configured;
+    repo.ci_verdict = gate.0;
+    repo.ci_test_jobs = gate.1;
+    conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert_eq!(merges(&record), 0, "{record:?}");
+    assert_eq!(record.iter().filter(|n| *n == "check.failed").count(), 1);
+    assert_eq!(from_failure(&record, 3), ["check.failed", "check.repaired", "check.done"]);
+}
+
 /// t-1194's loop: the check after a fix fails, main is merged in, the check
 /// fails again on the same test, and main has moved once more. The repeat
 /// goes to the repair with no second merge of main.
