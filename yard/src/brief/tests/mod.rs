@@ -634,6 +634,25 @@ fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
     }
 }
 
+/// t-2195: a cheaper run settles a ticket's own question when the ticket,
+/// a doc, the code or an earlier decision answers it, and hands up the
+/// rest. The old line, which handed up every ruling, must not come back.
+#[test]
+fn the_preamble_lets_a_cheaper_run_settle_its_own_ruling() {
+    let line = PREAMBLE
+        .lines()
+        .find(|line| line.contains("`yard activation hand-up --why <s>`"))
+        .expect("the hand-up line");
+    for said in [
+        "only when told you are on a cheaper model",
+        "Then settle a ticket's own question or ruling yourself when the ticket, a doc, the code or an earlier decision points to the answer.",
+        "Hand up, don't decide: a major decision, a question to the owner, a rule beyond the ticket, or a choice nothing settles.",
+    ] {
+        assert!(line.contains(said), "{said}\n{line}");
+    }
+    assert!(!line.contains("if the subject needs a ruling"), "{line}");
+}
+
 /// t-1417: what the owner's words bind, and that only yard's own frame
 /// carries them; the full rules are roles.md, section 10, "The owner's
 /// words".
