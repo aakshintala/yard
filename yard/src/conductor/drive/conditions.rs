@@ -520,10 +520,15 @@ impl Conductor<'_> {
             || (report.reason == ParkReason::Environment
                 && report.step == Step::Fix
                 && !facts.environment_findings().is_empty());
+        // A group's park names each member parked: one placed again, or a
+        // finding settled, since the read makes it stale.
+        let parks = group_parks(self.shape(ticket), facts);
+        let of_group = one_park(&parks)
+            .is_some_and(|park| (park.step, park.reason) == (report.step, report.reason));
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
-            if from_findings {
+            if from_findings || of_group {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
                     match Event::from_row(row) {
@@ -538,7 +543,8 @@ impl Conductor<'_> {
                         }
                     }
                 }
-                let placed = place(self.shape(ticket), &Facts::fold(&events), pr).position;
+                let latest = Facts::fold(&events);
+                let placed = place(self.shape(ticket), &latest, pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
                 // So does a spec gap park.
@@ -546,6 +552,7 @@ impl Conductor<'_> {
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
                         && match report.reason {
+                            _ if of_group => group_parks(self.shape(ticket), &latest) == parks,
                             ParkReason::FindingStuck => {
                                 now.seen == stuck_seen(self.shape(ticket), facts, |_| None)
                             }

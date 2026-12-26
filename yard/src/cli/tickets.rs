@@ -1001,7 +1001,8 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .iter()
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    let facts = conductor::Facts::fold(&events);
+    let effective = facts.tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;
     // The builds that quit with no edit, and where each moved (models.md
@@ -1090,6 +1091,16 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                 ),
             };
         }
+    }
+    // The members of its group still to end (console-api.md, "Running
+    // members"), when no park holds it.
+    let place = conductor::place(store.shape(&ticket), &facts, None).position;
+    if let conductor::Position::Run(step) = place
+        && store.is_claimed(id)?
+        && store.open_park(id)?.is_none()
+        && let Some(members) = conductor::members_at(store.shape(&ticket), &facts, step)
+    {
+        text += &format!("\nrunning: {members}");
     }
     // Why it waits now (worker.md section 6b).
     let waiting = store.shown_wait(id)?;

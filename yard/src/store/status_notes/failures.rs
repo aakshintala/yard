@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::trim::{Kind, Line, Reason, Section, Why};
 use super::{LINE_MAX, REPEATS, one_line};
-use crate::conductor::{Event, Facts, Shape, log_failures};
+use crate::conductor::{Event, Facts, log_failures};
 use crate::service::console::{doing_of, step_of};
 use crate::store::flakes::TICKET_REOPENED;
 use crate::store::{EventRow, Store, StoreError, TicketState, last_record};
@@ -211,7 +211,7 @@ impl Store {
                     })
                 })
                 .collect();
-            let shape = || Shape::from(&ticket);
+            let shape = || self.shape(&ticket);
             let facts = Facts::fold(&events);
             let step = step_of(shape(), &facts);
             // Back over the record to the event that moved it into the step.

@@ -542,6 +542,36 @@ impl Store {
         self
     }
 
+    /// The shape of `ticket` on its repo's pipeline for its kind; on the
+    /// built-in one in a store opened with no config.
+    pub fn shape(&self, ticket: &super::Ticket) -> crate::conductor::Shape {
+        let shape = crate::conductor::Shape::from(ticket);
+        let Some((loaded, settings)) = &self.pipelines else {
+            return shape;
+        };
+        let setting = settings.get(&ticket.repo).and_then(Option::as_ref);
+        shape.on(loaded.for_kind(setting, ticket.kind))
+    }
+
+    /// Where `ticket` is, in words that name the members of a `group` node
+    /// still to end; `None` when it is at no group.
+    pub fn members_at(&self, ticket: &super::Ticket) -> Result<Option<String>, StoreError> {
+        let shape = self.shape(ticket);
+        if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
+            return Ok(None);
+        }
+        let events = crate::conductor::event_read::lenient(&self.events(ticket.id)?);
+        let facts = crate::conductor::Facts::fold(&events);
+        Ok(
+            match crate::conductor::place(shape, &facts, None).position {
+                crate::conductor::Position::Run(step) => {
+                    crate::conductor::members_at(shape, &facts, step)
+                }
+                _ => None,
+            },
+        )
+    }
+
     /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
     pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
         self.forms = config.pipelines.forms.clone();

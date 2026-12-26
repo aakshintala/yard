@@ -89,6 +89,17 @@ Amended: owner 2026-12-19, one role per repo (the alerts' default roles).
 
 Rejected: a park after an outage wait has lasted too long. Parking an outage turns it into one park per waiting ticket, each needing an unpark, which is the failure this section removes. Build-slot waits follow the same rule.
 
+### 1b. Several parked members of a group
+
+The members of a `group` node run at the same time (pipeline.md section 1, "Groups"), so more than one can park on one head (t-1739, D-1736-1).
+
+- **The ticket parks after all have ended.** A member that parks is recorded as `member.parked` (`member`, `head` and the fields of `parked`) and stops no other. While another member runs, the ticket is not parked and starts no taker. A `stopped` park is the exception: it stops every running member and parks the ticket at once.
+- **One park.** The ticket shows one `parked`. Its reason, and so its taker, is the first of `spec_gap`, `finding_stuck`, `environment`, `job_failed`, then any other; ties go in `members` order. A finding that parks counts for each review that left one.
+- **`seen` names every parked member** under the line `parked members of the group:`, one entry each, first the one that gives the reason: `<member>: <reason>: <its own seen>`. The logs of all are attached. When a single member parked, its park stands as an ordinary one does.
+- **A park comes before the fix.** With one member parked and findings open from another, the park stands first and the fix starts after it.
+- **An unpark reruns only what has no result.** Results on the head are kept: a passed check, and a review that ended, with or without findings. The members that parked with a job run again. A `member.parked` holds only while its `head` is the head, and an unpark or a placement ends it.
+- **Findings outlive the unpark.** A plain unpark does not answer a finding that parks, so when the park named one and the unpark did not rule on it, the ticket parks for it next, by the rules of its reason and with that reason's taker.
+
 ## 2. Every park has one taker
 
 The `parked` event gains `for`: who takes it, a role in every case but the one the table marks. The conductor does not choose it; the store call that appends `parked` fills it by the rule below, so every park, whoever writes it, has one.

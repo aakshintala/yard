@@ -56,6 +56,8 @@ mod gave_up;
 mod group;
 #[path = "end_to_end/group_checks.rs"]
 mod group_checks;
+#[path = "end_to_end/group_parallel.rs"]
+mod group_parallel;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
 #[path = "../src/testing/hermetic.rs"]

@@ -8,7 +8,14 @@ impl Conductor<'_> {
     /// slot is free or has changed hands since the wait began, for it asks
     /// for none until its job runs; its place in the slot order is kept for
     /// then. Neither resets the consecutive count: a command must claim a slot.
-    pub(super) fn continue_slot_wait(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
+    /// A group's `member` is held only by a wait of its own kind of job: one
+    /// waiting for a slot does not hold back the others.
+    pub(super) fn continue_slot_wait(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        member: bool,
+    ) -> Result<(), Halt> {
         let Some(wait) = self.store.slot_wait(spec.ticket)? else {
             return Ok(());
         };
@@ -23,6 +30,9 @@ impl Conductor<'_> {
         else {
             return Ok(());
         };
+        if member && row.kind != spec.kind {
+            return Ok(());
+        }
         let Some((_, _, placed)) = self.store.job_placed(row.id)? else {
             return Ok(());
         };

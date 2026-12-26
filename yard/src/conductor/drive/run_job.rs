@@ -120,7 +120,7 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
-        match self.run_job_read(step, run, spec, on, retry, None)? {
+        match self.run_job_read(step, run, spec, on, retry, None, None)? {
             Some(ran) => Ok(ran),
             None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
         }
@@ -128,7 +128,11 @@ impl Conductor<'_> {
 
     /// [`Self::run_job`] for a review whose order was built from a record
     /// holding `read` placements: `None`, with no job reserved, when the
-    /// ticket has been placed since.
+    /// ticket has been placed since. The job of a group's `member` is not
+    /// waited for here: the first call ends in [`Halt::Running`] once it runs,
+    /// and the call made after it ended goes on from its end
+    /// (`group_run.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_job_read(
         &self,
         step: Step,
@@ -137,8 +141,38 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
         retry: bool,
         read: Option<u32>,
+        member: Option<&Member>,
     ) -> Result<Option<(JobId, JobState, JobResult, bool)>, Halt> {
-        self.continue_slot_wait(step, spec)?;
+        if let Some((running, ended)) = member.and_then(Member::take_ended) {
+            let state = ended
+                .map_err(|error| self.wait_failed(step, spec, running.job, &running.key, error))?;
+            return self.ended_job(step, &running, on, retry, state).map(Some);
+        }
+        let Some(running) = self.start_job(step, run, spec, on, read, member.is_some())? else {
+            return Ok(None);
+        };
+        if let Some(member) = member {
+            member.runs(running);
+            return Err(Halt::Running);
+        }
+        let state = self.wait_for_job(step, &running, on)?;
+        self.ended_job(step, &running, on, retry, state).map(Some)
+    }
+
+    /// Reserve and start `spec`'s job, or take up the one a dead pass left:
+    /// the first half of [`Self::run_job_read`]. `now` asks for a build
+    /// slot without waiting for one.
+    #[inline(never)]
+    fn start_job(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+        read: Option<u32>,
+        now: bool,
+    ) -> Result<Option<Box<Running>>, Halt> {
+        self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         // A job whose result this runner cannot give is not started: the
         // ticket stays at this step for `yardd` (D-474-1).
@@ -318,7 +352,7 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    let (handle, fresh) = self.start_or_park_stopped(step, &started, &job)?;
+                    let (handle, fresh) = self.start_or_park_stopped(step, &started, &job, now)?;
                     // The notes the brief carries are read once the job is
                     // launched on it; a lane's resume carries them in what
                     // is new. Another resume carries only its short ask, so
@@ -354,22 +388,66 @@ impl Conductor<'_> {
         if let Err(error) = self.store.wait_end(spec.ticket) {
             eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
         }
-        let key = job.key.clone();
-        let job = job.id;
+        Ok(Some(Box::new(Running {
+            key: job.key,
+            job: job.id,
+            handle,
+            spec: filled,
+        })))
+    }
+
+    /// Stop `running`, whose host or ticket a rule now bars from the work.
+    pub(super) fn refused_job(
+        &self,
+        running: &Running,
+        on: Option<&CommitSha>,
+        reason: &str,
+    ) -> Result<(), ConductorError> {
+        self.stop_running(running, on, &format!("stopped: {reason}"))
+    }
+
+    /// Stop `running` and end it with `log`.
+    pub(super) fn stop_running(
+        &self,
+        running: &Running,
+        on: Option<&CommitSha>,
+        log: &str,
+    ) -> Result<(), ConductorError> {
+        self.jobs.stop(&running.key)?;
+        if leaves_no_work(running.spec.kind) {
+            self.reset_strays(running.spec.ticket, running.job, on)?;
+        }
+        Ok(self.finish_stopped(running.job, &running.key, log)?)
+    }
+
+    /// Wait for `running` to end, renewing the claim.
+    #[inline(never)]
+    fn wait_for_job(
+        &self,
+        step: Step,
+        running: &Running,
+        on: Option<&CommitSha>,
+    ) -> Result<JobState, Halt> {
+        let Running {
+            key,
+            job,
+            handle,
+            spec,
+        } = running;
         // Wait in slices of half the lease, renewing the claim between them.
         // The merge lock is kept by its own keeper, not renewed here.
-        let state = loop {
+        loop {
             let (holder, lease) = (&self.holder, self.settings().lease());
-            let waited = match self.jobs.wait_for(&handle, lease / 2) {
+            let waited = match self.jobs.wait_for(handle, lease / 2) {
                 Ok(waited) => waited,
                 // The host registered again without the job and yardd ended
                 // it as lost: the host's doing, not the ticket's, so no
                 // failure counts and the next pass starts a new job
                 // (D-857-1).
-                Err(error) => return Err(self.wait_failed(step, spec, job, &key, error)),
+                Err(error) => return Err(self.wait_failed(step, spec, *job, key, error)),
             };
             match waited {
-                Some(state) => break state,
+                Some(state) => return Ok(state),
                 // The host marks are read at every renewal, so a mark set,
                 // changed or cleared while the job runs ends the pass at the
                 // next one (identities.md section 3). A close job renews as
@@ -382,12 +460,7 @@ impl Conductor<'_> {
                         // job stops with the pass, and is not left running
                         // for a later pass to adopt.
                         Err(StoreError::Refused { ticket, reason }) => {
-                            self.jobs.stop(&key)?;
-                            if leaves_no_work(kind) {
-                                self.reset_strays(spec.ticket, job, on)?;
-                            }
-                            let log = format!("stopped: {reason}");
-                            self.finish_stopped(job, &key, &log)?;
+                            self.refused_job(running, on, &reason)?;
                             return Err(StoreError::Refused { ticket, reason }.into());
                         }
                         Err(other) => return Err(other.into()),
@@ -398,9 +471,29 @@ impl Conductor<'_> {
                     holder: holder.clone(),
                 })?,
             }
-        };
+        }
+    }
+
+    /// What `running`, which ended in `state`, led to: the second half of
+    /// [`Self::run_job_read`].
+    fn ended_job(
+        &self,
+        step: Step,
+        running: &Running,
+        on: Option<&CommitSha>,
+        retry: bool,
+        state: JobState,
+    ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
+        let Running {
+            key,
+            job,
+            handle,
+            spec,
+        } = running;
+        let (job, spec) = (*job, spec.as_ref());
+        let kind = spec.kind;
         let result =
-            (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
+            (self.jobs.result(handle)).map_err(|e| self.lost_or(step, spec, job, key, e))?;
         // An author's job that recorded its result with `yard job end` ends
         // by that result: nothing is read from its text.
         let (state, mut result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
@@ -432,7 +525,7 @@ impl Conductor<'_> {
         // is, a check as much as a model job: it counts toward no failure
         // limit and the step runs again with a new job (D-883-1).
         let unfinished = state == JobState::Failed && handoff_park.is_none();
-        self.lost_if_recorded(step, spec, job, &handle, unfinished, &result)?;
+        self.lost_if_recorded(step, spec, job, handle, unfinished, &result)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = self.stopped_jobs(spec.ticket)?;
@@ -457,7 +550,9 @@ impl Conductor<'_> {
             .is_none_or(|own| own.path == spec.worktree);
         if leaves_no_work(kind) {
             self.reset_strays(spec.ticket, job, on)?;
-        } else if !own_tree {
+        } else if !own_tree || self.others_review(spec.ticket, job)? {
+            // What a review running beside this job left in the worktree is
+            // not this job's to save.
             self.carry_wip(spec.ticket, job)?;
         } else if !commits_after {
             self.save_wip(spec.ticket, job)?;
@@ -472,7 +567,7 @@ impl Conductor<'_> {
         }
         if let Some(report) = handoff_park {
             self.park_by_handoff(step, spec, job, state, &result, report, retry)?;
-            return Ok(Some((job, JobState::Failed, result, true)));
+            return Ok((job, JobState::Failed, result, true));
         }
         // A job that says the host, a tool or a guard stopped it parks for
         // switchyard: no retry, no fix round and no check.
@@ -520,10 +615,10 @@ impl Conductor<'_> {
             && rule == NO_VERDICT
             && lost_hub::lost_hub(&result)
         {
-            if !self.wait_for_hub(step, spec, job, &handle, &key)? {
+            if !self.wait_for_hub(step, spec, job, handle, key)? {
                 return Err(self.park_hub_down(step, spec, job, state, result));
             }
-            *may_still_run = self.stop_lost_session(spec, &handle, &mut result)?;
+            *may_still_run = self.stop_lost_session(spec, handle, &mut result)?;
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         match &retried {
@@ -552,7 +647,7 @@ impl Conductor<'_> {
                 );
             }
         }
-        Ok(Some((job, state, result, retried.is_some())))
+        Ok((job, state, result, retried.is_some()))
     }
 
     /// What the retries before this job give it, when it is one: the job
@@ -1173,8 +1268,9 @@ impl Conductor<'_> {
         step: Step,
         spec: &JobSpec,
         job: &Job,
+        now: bool,
     ) -> Result<(JobHandle, bool), Halt> {
-        match self.start_or_resume(step, spec, job) {
+        match self.start_or_resume(step, spec, job, now) {
             Ok(started) => Ok(started),
             Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
         }
@@ -1239,6 +1335,7 @@ impl Conductor<'_> {
         step: Step,
         spec: &JobSpec,
         job: &Job,
+        now: bool,
     ) -> Result<(JobHandle, bool), Halt> {
         // An author's job of a `continue` node resumes the lane's session
         // when its pick said it can, and starts a new one in its place when
@@ -1281,7 +1378,7 @@ impl Conductor<'_> {
                 },
                 ..spec.clone()
             };
-            let handle = self.start_fresh(step, spec, job)?;
+            let handle = self.start_fresh(step, spec, job, now)?;
             let why = if self.last_retried_for(spec, CUT, Some(job.id))? {
                 "cut"
             } else {
@@ -1293,7 +1390,7 @@ impl Conductor<'_> {
             }
             return Ok((handle, true));
         }
-        let handle = self.start_fresh(step, spec, job)?;
+        let handle = self.start_fresh(step, spec, job, now)?;
         // The first job of a lane's session, or one that replaces it.
         if spec.lane.restore.is_some() && !spec.lane.fresh {
             self.lane_prompted(spec, &job.key, &handle, true)?;
@@ -1311,8 +1408,13 @@ impl Conductor<'_> {
         step: Step,
         spec: &JobSpec,
         job: &Job,
+        now: bool,
     ) -> Result<JobHandle, Halt> {
-        match self.jobs.start(&job.key, spec) {
+        let started = match now {
+            true => self.jobs.start_within(&job.key, spec, Duration::ZERO),
+            false => self.jobs.start(&job.key, spec),
+        };
+        match started {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
             Err(PortError::Failed { port, message }) if port != "yardd" => {
                 // The job stays reserved and the next pass takes it up again:

@@ -11,6 +11,19 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
+        self.step_as(step, ticket, run, facts, pr, None)
+    }
+
+    /// [`Self::step`], for `member` of a group when it is given.
+    pub(super) fn step_as(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+        member: Option<&Member>,
+    ) -> Result<(), Halt> {
         // An approved unpark records `push.done` itself, so the push step
         // that drops the kept head never runs: the next step drops it.
         if step != Step::Push
@@ -30,6 +43,7 @@ impl Conductor<'_> {
             facts,
             pr,
             authors: &authors,
+            member,
         };
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
@@ -551,7 +565,10 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
         let spec = self.step_spec(at, kind, worktree, brief, findings)?;
-        self.job(at.step, at.run, &spec, on)
+        match self.job_read(at.step, at.run, &spec, on, None, at.member)? {
+            Some(done) => Ok(done),
+            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+        }
     }
 
     /// The spec of the `kind` job [`Self::step_job`] runs.

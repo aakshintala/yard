@@ -168,6 +168,14 @@ impl Facts {
         }
     }
 
+    /// The park member `node` of a group recorded on the head.
+    pub fn member_park(&self, node: &str) -> Option<&crate::conductor::step::ParkReport> {
+        self.member_parks
+            .iter()
+            .find(|parked| parked.node == node && Some(&parked.head) == self.head.as_ref())
+            .map(|parked| &parked.park)
+    }
+
     /// The open findings [`STUCK`] verifies in a row have left open.
     pub fn stuck(&self) -> Vec<FindingId> {
         self.left_open
@@ -248,7 +256,8 @@ impl Facts {
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -287,7 +296,8 @@ impl Facts {
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {}
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. } => {}
                 _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
@@ -600,12 +610,21 @@ impl Facts {
  compared: None,
 });
                 }
+                Event::MemberParked { member, head, park } => {
+                    facts.member_parks.retain(|parked| parked.node != *member);
+                    facts.member_parks.push(MemberPark {
+                        node: member.clone(),
+                        head: head.clone(),
+                        park: park.clone(),
+                    });
+                }
                 Event::TicketPlaced {
                     node,
                     decision,
                     after_job,
                     ..
                 } => {
+                    facts.member_parks.clear();
                     // A newer placement supersedes an earlier answer's send-back.
                     facts.sent_back = None;
                     facts.placed_after = *after_job;
@@ -1407,6 +1426,7 @@ impl Facts {
                 } => {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
+                    facts.member_parks.clear();
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
