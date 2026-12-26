@@ -768,6 +768,38 @@ pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
     } else {
         home::name(&u.last.by)
     };
+    let place = if place == "Direct" {
+        place
+    } else {
+        format!("in {place}")
+    };
+    let name_text = text(writer).font(k.ty.ui_medium).color(k.c.text_base);
+    let place_text = text(place).font(k.ty.small).color(k.c.text_muted);
+    let time = text(super::when(u.last_at))
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .shrink_by(0.0);
+    // At the plain size, allocate the writer's natural width first and give the place only
+    // what remains. At larger sizes the parts reflow by fit and long words can break.
+    let header = if super::text_size::larger_than_plain(k) {
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .flex_wrap()
+            .items_start()
+            .child(name_text.max_w_full().shrink_by(0.0).wrap_anywhere())
+            .child(place_text.max_w_full().shrink_by(0.0).wrap_anywhere())
+            .child(time)
+    } else {
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(name_text.min_w(0.0).shrink_by(1.0).truncate())
+            .child(place_text.grow(1.0).flex_basis(0.0).min_w(0.0).truncate())
+            .child(time)
+    };
     press
         .child(
             super::mark::view(
@@ -786,38 +818,7 @@ pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            text(writer)
-                                .font(k.ty.ui_medium)
-                                .color(k.c.text_base)
-                                .shrink_by(1.0)
-                                .fit(k),
-                        )
-                        .child(
-                            text(if place == "Direct" {
-                                place
-                            } else {
-                                format!("in {place}")
-                            })
-                            .font(k.ty.small)
-                            .color(k.c.text_muted)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .shrink_by(2.0)
-                            .fit(k),
-                        )
-                        .child(
-                            text(super::when(u.last_at))
-                                .font(k.ty.small)
-                                .color(k.c.text_faint)
-                                .shrink_by(0.0),
-                        ),
-                )
+                .child(header)
                 .child(two_lines(
                     text(latest.clone()).font(k.ty.ui).color(k.c.text_base),
                     k,

@@ -121,7 +121,7 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    if size == PHONE {
+    if size.0 < 900.0 {
         rt.update(|st, _| {
             let owed = st.screens.iter().find_map(|(_, s)| match s {
                 Screen::Home(h) => match &h.read {
@@ -1236,6 +1236,131 @@ fn unread_draws_on_phone_and_mac_in_both_themes_and_at_narrow_width() {
         assert!(has(&rt, "unread-50"));
         compare(&mut rt, &format!("unread-{width}-{mode}"));
     }
+}
+
+#[test]
+fn unread_header_reflows_without_overlap_and_cuts_place_before_writer() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["roles"]["surveyor"]["name"] = json!("Moderatelylongwriter");
+    fake.serve("/api/nav", nav.to_string());
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    inbox["unread"][0]["place"] = json!("#an-extremely-long-channel-name-without-spaces");
+    fake.serve("/api/inbox", inbox.to_string());
+    for size in [(320.0, 568.0), PHONE] {
+        let mut rt = needs(&fake, size);
+        rt.update(|_, tx| tx.scroll_into_view_in("needs-list", "unread-50"));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let find = |s: &str| {
+            elements
+                .iter()
+                .find(|e| {
+                    e.rect[2] > 0.0 && e.path.contains("unread-50/") && e.text.as_deref() == Some(s)
+                })
+                .unwrap()
+        };
+        let name = find("Moderatelylongwriter");
+        let place = find("in #an-extremely-long-channel-name-without-spaces");
+        assert!(
+            !name.text_cut,
+            "the writer must fit before the place: {:?}",
+            name.rect
+        );
+        assert!(
+            place.text_cut || place.rect[2] < 1.0,
+            "the long place must yield: {:?}",
+            place.rect
+        );
+        drop(elements);
+        rt.set_system_text_scale(3.0);
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let find = |s: &str| {
+            elements
+                .iter()
+                .find(|e| {
+                    e.rect[2] > 0.0 && e.path.contains("unread-50/") && e.text.as_deref() == Some(s)
+                })
+                .unwrap()
+        };
+        let name = find("Moderatelylongwriter");
+        let place = find("in #an-extremely-long-channel-name-without-spaces");
+        let time = find("2 Dec 13:43");
+        let row = rect(&rt, "unread-50");
+        let picture = rect(&rt, "mark-surveyor");
+        let boxes = [name, place, time];
+        for e in boxes {
+            let [x, y, w, h] = e.rect;
+            assert!(
+                x >= row[0] && x + w <= row[0] + row[2] + 0.5,
+                "outside row: {:?}",
+                e.rect
+            );
+            assert!(
+                y >= row[1] && y + h <= row[1] + row[3] + 0.5,
+                "outside row: {:?}",
+                e.rect
+            );
+            let [tw, th] = e.text_size.unwrap();
+            assert!(
+                tw <= w + 0.5 && th <= h + 0.5,
+                "text overflows its box: {:?} {:?}",
+                e.rect,
+                e.text_size
+            );
+            assert!(x >= picture[0] + picture[2] - 0.5, "text overlaps picture");
+        }
+        for (a, b) in [(name, place), (name, time), (place, time)] {
+            let [x, y, w, h] = a.rect;
+            let [bx, by, bw, bh] = b.rect;
+            assert!(
+                x + w <= bx + 0.5 || bx + bw <= x + 0.5 || y + h <= by + 0.5 || by + bh <= y + 0.5,
+                "header elements overlap: {:?} {:?}",
+                a.rect,
+                b.rect
+            );
+        }
+    }
+    nav["roles"]["surveyor"]["name"] = json!("AnExceptionallyLongUnbrokenWriterNameThatCannotFit");
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = needs(&fake, (320.0, 568.0));
+    rt.update(|_, tx| tx.scroll_into_view_in("needs-list", "unread-50"));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let elements = rt.elements();
+    let name = elements
+        .iter()
+        .find(|e| {
+            e.rect[2] > 0.0
+                && e.path.contains("unread-50/")
+                && e.text.as_deref() == Some("AnExceptionallyLongUnbrokenWriterNameThatCannotFit")
+        })
+        .unwrap();
+    let header = name.path.rsplit_once('/').unwrap().0;
+    let place = elements
+        .iter()
+        .find(|e| {
+            e.path.starts_with(header)
+                && e.text.as_deref() == Some("in #an-extremely-long-channel-name-without-spaces")
+        })
+        .unwrap();
+    let time = elements
+        .iter()
+        .find(|e| e.path.starts_with(header) && e.text.as_deref() == Some("2 Dec 13:43"))
+        .unwrap();
+    assert!(name.text_cut, "the writer must cut when even it cannot fit");
+    assert!(
+        place.rect[2] < 1.0,
+        "the place must have yielded first: {:?}",
+        place.rect
+    );
+    assert!(!time.text_cut, "the time is never cut");
 }
 
 #[test]
