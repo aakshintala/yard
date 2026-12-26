@@ -613,6 +613,13 @@ impl LiveJobRunner {
             // `check_tests` that matches none of them) leaves it failed.
             let failed = self.after_rerun(key)?.failed;
             if check_state(&again) == JobState::Succeeded && failed.is_empty() {
+                // With no named tests, a build error is still a failed check,
+                // not evidence that the check itself is flaky.
+                let first_log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+                if crate::ports::job_runner::test_report::build_failed_output(&first_log) {
+                    self.stop_base(key)?;
+                    return Ok(Some(JobState::Failed));
+                }
                 self.stop_base(key)?;
                 return Ok(Some(JobState::Succeeded));
             }

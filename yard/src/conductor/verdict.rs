@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{CiVerdict, FlakePolicy, TestJob};
 use crate::ports::github::RunJob;
+use crate::ports::job_runner::test_report::build_failed_output;
 
 /// The commit status context the verdict is posted under.
 pub const CI_CONTEXT: &str = "yard/ci";
@@ -63,6 +64,8 @@ pub struct Report {
     /// The testsuites the JUnit has, by binary-id, a suite with no case
     /// included.
     pub suites: BTreeSet<String>,
+    /// Failed cases whose captured output reports a failed build.
+    pub build_failed: BTreeSet<(String, String)>,
 }
 
 /// One Actions run on a head, with its jobs and what each test job's
@@ -92,6 +95,9 @@ pub struct Failures {
     /// Tests that failed and passed a nextest retry.
     #[serde(default)]
     pub flaky: Vec<TestId>,
+    /// Tests whose captured failure output identifies a failed build.
+    #[serde(default)]
+    pub build_failed: Vec<TestId>,
     /// Failures no main list forgives: a non-test job that failed, a test
     /// job with no report, an unrun binary, a failed job whose report names
     /// no failed test, a stale quarantine entry its log names.
@@ -248,6 +254,17 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
             }
             let mut failed_any = false;
             for (binary, test, outcome) in &report.cases {
+                if report
+                    .build_failed
+                    .contains(&(binary.clone(), test.clone()))
+                {
+                    failures.build_failed.push(id(binary, test));
+                    if *outcome == Outcome::Failed {
+                        failures
+                            .other
+                            .push(format!("{named}: build failed in {binary} {test}"));
+                    }
+                }
                 match outcome {
                     Outcome::Failed => {
                         failed_any = true;
@@ -266,6 +283,8 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
     }
     failures.tests.sort();
     failures.tests.dedup();
+    failures.build_failed.sort();
+    failures.build_failed.dedup();
     failures.flaky.sort();
     failures.flaky.dedup();
     Ok(failures)
@@ -390,7 +409,11 @@ pub fn is_target(targets: &[String], test: &str) -> bool {
 /// unknown and nothing is forgiven.
 pub fn main_failing(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<BTreeSet<TestId>, String> {
     let failures = read_failures(runs, test_jobs)?;
-    Ok(failures.tests.into_iter().collect())
+    Ok(failures
+        .tests
+        .into_iter()
+        .filter(|test| !failures.build_failed.contains(test))
+        .collect())
 }
 
 /// Read a test job's artifact: `junit.xml` and `binaries.json`. Either
@@ -469,6 +492,7 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
     let mut report = Report::default();
     let mut suite: Option<String> = None;
     let mut case: Option<(String, Outcome)> = None;
+    let mut case_start: Option<usize> = None;
     let mut rest = text;
     let mut seen_root = false;
     // Every open element, so a cut or crossed document is refused.
@@ -503,6 +527,12 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
                     let binary = suite
                         .clone()
                         .ok_or("junit.xml: testcase outside testsuite")?;
+                    if matches!(outcome, Outcome::Failed | Outcome::Flaky)
+                        && let Some(start) = case_start.take()
+                        && build_failed_output(&text[start..text.len() - rest.len()])
+                    {
+                        report.build_failed.insert((binary.clone(), test.clone()));
+                    }
                     report.cases.push((binary, test, outcome));
                 }
                 _ => {}
@@ -533,6 +563,7 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
                 if closed {
                     report.cases.push((binary, name, Outcome::Passed));
                 } else {
+                    case_start = Some(text.len() - rest.len() - end - 1);
                     case = Some((name, Outcome::Passed));
                 }
             }
