@@ -617,11 +617,13 @@ impl Store {
         let from = since.0.max(began.unwrap_or(i64::MIN)).max(cut).min(now);
         let mut statement = self.conn.prepare(
             "SELECT ticket, reason, host, holds_lane, started_at, ended_at FROM ticket_waits
-             WHERE ended_at IS NULL OR ended_at > ?1 ORDER BY id",
+             WHERE (ended_at IS NULL AND ?2) OR ended_at > ?1 ORDER BY id",
         )?;
         type Row = (i64, String, Option<String>, bool, i64, Option<i64>);
+        // Before the newest run ticks, its open rows are those it opened
+        // again at its start: that time is recorded by no run.
         let rows: Vec<Row> = statement
-            .query_map([from], |row| {
+            .query_map(params![from, self.run_ticked()?], |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,

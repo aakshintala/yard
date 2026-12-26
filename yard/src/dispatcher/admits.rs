@@ -171,6 +171,16 @@ pub fn admission(
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
+        // A ticket waiting on checks without a lane whose pass is running
+        // may yet take one back: until that pass returns, new work counts it.
+        let waiting_checks = hosts::released(store, config, Some(id))?;
+        let reading = {
+            let state = shared.lock();
+            let here = waiting_checks.iter().filter(|(on, _)| *on == host);
+            here.filter(|(_, other)| state.running.contains(&other.id))
+                .count()
+        };
+        let unsettled = used + reading;
         // A close ends the ticket's work and starts none, so a ceiling at
         // or below the lanes in use never keeps it from stopping its job.
         // The fix for a red main does not wait behind the cap a role set:
@@ -181,11 +191,11 @@ pub fn admission(
         // share: a sweep sees it, and so does the rule of one fix over the
         // cap per repo.
         let mut sharing = in_flight.clone();
-        sharing.extend(hosts::released(store, config, Some(id))?);
+        sharing.extend(waiting_checks);
         let over_cap = may_pass_cap(
             config, shared, &ticket, released, &sharing, &host, used, lanes,
         );
-        if used >= lanes as usize && !closing && !over_cap {
+        if unsettled >= lanes as usize && !closing && !over_cap {
             return Ok(Err(Refusal::LaneCap { host, lanes }));
         }
         // The free lanes other repos hold with a ticket waiting are not this
@@ -193,7 +203,7 @@ pub fn admission(
         // the cap passes them too.
         if !closing && !over_cap {
             let held = held_from(store, config, shared, &host, &ticket.repo, &in_flight)?;
-            if held > 0 && used + held as usize >= lanes as usize {
+            if held > 0 && unsettled + held as usize >= lanes as usize {
                 return Ok(Err(Refusal::Reserved { host, lanes, held }));
             }
         }

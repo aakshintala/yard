@@ -220,6 +220,45 @@ fn a_ticket_that_goes_on_to_work_counts_at_once_over_the_cap() {
     assert_eq!(lanes(&rig).0, [urgent]);
 }
 
+/// While the pass of a ticket without a lane runs, it may yet go on to work,
+/// so no ready ticket is let in beside it in the same tick. One that ends
+/// still waiting lets the next tick start it.
+#[test]
+fn new_work_waits_for_a_pass_of_a_ticket_without_a_lane_to_return() {
+    for goes_on in [true, false] {
+        let mut rig = rig("released-unsettled", 1, Some(1));
+        let id = ticket(&rig.store, "a", &[]).id;
+        // What the pass that takes its lane back ends in.
+        let then = if goes_on { job_cap() } else { ci() };
+        rig.script(id, vec![ci(), then]);
+        rig.tick();
+        let ready = ticket(&rig.store, "ready", &[]).id;
+        rig.script(ready, vec![job_cap(); 9]);
+
+        rig.advance(RETRY);
+        let (go, gone) = channel::<()>();
+        rig.work(id, move |store, shared| {
+            let _ = gone.recv();
+            if goes_on {
+                take_lane_back(store, shared, id).unwrap();
+            }
+        });
+        let started = rig.dispatcher.tick().unwrap();
+        assert!(
+            started.contains(&id) && !started.contains(&ready),
+            "{started:?}"
+        );
+        go.send(()).unwrap();
+        rig.dispatcher.settle();
+        rig.tick();
+        let expected = match goes_on {
+            true => (vec![id], vec![]),
+            false => (vec![ready], vec![id]),
+        };
+        assert_eq!(lanes(&rig), expected);
+    }
+}
+
 /// The open row is the only record, so a restart of yardd counts the same,
 /// and the row's time begins at the new run's first tick.
 #[test]

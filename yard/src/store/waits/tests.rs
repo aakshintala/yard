@@ -117,6 +117,12 @@ fn a_restart_opens_again_the_row_of_a_ticket_on_checks_without_a_lane() {
     assert_eq!(store.open_wait(ids[1]).unwrap(), None);
     assert_eq!(store.open_wait(ids[2]).unwrap(), None);
     clock.advance(secs(5));
+    // No run has recorded the time since the restart: it is not held time.
+    let report = store.held_report(Timestamp(0)).unwrap();
+    let queued = |held: &HeldStat| held.reason == "ci_queued";
+    assert!(!report.held.iter().any(queued), "{:?}", report.held);
+    // The 10s yardd was down and the 5s since.
+    assert_eq!(report.unseen_secs, 15);
     store.yardd_ticked().unwrap();
     let open = store.open_wait(ids[0]).unwrap().unwrap();
     assert_eq!(open.since, store.now());
