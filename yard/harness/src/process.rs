@@ -24,6 +24,7 @@ const TICK: Duration = Duration::from_millis(200);
 
 enum Pipe {
     Line(String),
+    Unreadable,
     Stderr,
 }
 
@@ -37,6 +38,7 @@ pub(crate) fn attempt(
         Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
         Driver::Muse => return crate::muse::attempt(spec, handle, clock, on),
         Driver::Grok => return crate::grok::attempt(spec, handle, clock, on),
+        Driver::Antigravity => return crate::antigravity::attempt(spec, handle, clock, on),
         Driver::Claude => {}
     }
     let fresh;
@@ -133,6 +135,8 @@ pub(crate) trait Stream {
     fn in_tool(&self) -> bool;
     /// What is left once the stream has ended.
     fn flush(&mut self) -> Vec<Event>;
+    /// The stdout reader could not decode or read a record.
+    fn unreadable(&mut self) {}
     /// Messages the stream showed the session was given.
     fn take_given(&mut self) -> Vec<String> {
         Vec::new()
@@ -200,9 +204,16 @@ pub(crate) fn watch(
     let out_tx = tx.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if out_tx.send(Pipe::Line(line)).is_err() {
-                break;
+            match line {
+                Ok(line) => {
+                    if out_tx.send(Pipe::Line(line)).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = out_tx.send(Pipe::Unreadable);
+                    break;
+                }
             }
         }
     });
@@ -262,6 +273,7 @@ pub(crate) fn watch(
                     close_stdin();
                 }
             }
+            Ok(Pipe::Unreadable) => stream.unreadable(),
             Ok(Pipe::Stderr) => last = clock.now(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // The harness has exited and a whole tick passed with

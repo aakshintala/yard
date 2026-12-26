@@ -356,6 +356,8 @@ carries_env = false
 program = "muse"
 models = ["muse/"]
 
+# Antigravity telemetry is an account choice; yard cannot switch it off.
+
 # The models per model job kind, as the harness takes them, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is
 # an ordered list, the first entry the one wanted: a job takes the first
