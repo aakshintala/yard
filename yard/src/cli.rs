@@ -54,6 +54,7 @@ mod ledger;
 mod lessons;
 mod search;
 mod shelf;
+mod short_help;
 pub mod slot_run;
 pub use archive::ArchiveCommand;
 pub use entry::{EntryCommand, repo_role as entry_repo_role};
@@ -234,7 +235,7 @@ impl Cli {
                 _ => break,
             }
         }
-        on_parser_stack(move || <Self as Parser>::try_parse_from(args))
+        on_parser_stack(move || short_help::parse(args))
     }
 
     /// The root `clap::Command`, built on the parser's own stack.
