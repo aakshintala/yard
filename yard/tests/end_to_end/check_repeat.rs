@@ -269,6 +269,31 @@ fn a_scan_failed_on_a_branch_holding_mains_head_goes_straight_to_the_repair() {
     );
 }
 
+#[test]
+fn a_fixes_main_scan_on_an_up_to_date_first_build_gets_its_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_fixes_main(ticket, true, "surveyor", Some("main is red"))
+        .unwrap();
+    world.git.set_merge_main(MergeMain::UpToDate);
+    world.code_host.set_main_red("m-red", &["ci"]);
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["scan:hermetic"], &["scan:hermetic"]),
+        HERMETIC,
+    );
+
+    let _ = world.run(ticket);
+
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2, "{:?}", world.record(ticket));
+    assert_eq!(builds[1].repair.as_ref().unwrap().tests, ["scan:hermetic"]);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
 /// A scan main fails too is not the branch's to repair: it goes the way of
 /// any failure main has, here a host ticket while main's CI is green.
 #[test]
