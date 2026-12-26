@@ -292,7 +292,6 @@ impl Store {
     /// The post only moves forward: a lower id keeps the higher. The time
     /// moves forward on every call, so opening a thread clears a reaction's
     /// unread mark with no new post (console-api.md Amendment 22, D-448-1).
-    /// In a standing topic, each thread keeps the mark it had (D-998-1).
     /// It clears a mark that keeps the thread unread.
     pub fn mark_read(&self, topic: i64, post: i64) -> Result<(), StoreError> {
         self.see(topic, post, None)
@@ -303,7 +302,6 @@ impl Store {
     /// of the newest mark it saw, 0 for reading on screen, `None` for a view
     /// that says nothing, which clears as an opening does.
     pub fn see(&self, topic: i64, post: i64, view: Option<i64>) -> Result<(), StoreError> {
-        self.keep_thread_marks(topic)?;
         let at = self.now();
         self.conn.execute(
             "INSERT INTO reads (topic, post, at) VALUES (?1, ?2, ?3)
@@ -313,24 +311,12 @@ impl Store {
                           ELSE reads.marked END",
             params![topic, post, at.0, view],
         )?;
-        // A message with no reply that has a row of its own (one once
-        // marked unread) is read with its conversation.
-        if self.is_standing_topic(topic)? {
-            self.conn.execute(
-                "UPDATE reads SET post = MAX(post, ?2), at = MAX(at, ?3) WHERE topic IN (
-                     SELECT d.topic FROM reads d CROSS JOIN posts p ON p.id = d.topic
-                     WHERE p.topic = ?1 AND NOT EXISTS
-                         (SELECT 1 FROM posts r WHERE r.topic = ?1 AND r.reply_to = p.id))",
-                params![topic, post, at.0],
-            )?;
-        }
         Ok(())
     }
 
-    /// Mark the thread rooted at `root` unread for the owner; `standing` is
-    /// the Direct conversation it is inside, whose row a new row starts at.
+    /// Mark the thread rooted at `root` unread for the owner.
     /// A thread already marked keeps its mark.
-    pub fn mark_unread(&self, root: i64, standing: Option<i64>) -> Result<(), StoreError> {
+    pub fn mark_unread(&self, root: i64) -> Result<(), StoreError> {
         self.joined(|| {
             if self.unread_marks_in(root)?.contains_key(&root) {
                 return Ok(());
@@ -339,18 +325,16 @@ impl Store {
                 .execute("UPDATE unread_marks SET last = last + 1", [])?;
             self.conn.execute(
                 "INSERT INTO reads (topic, post, at, marked)
-                 SELECT ?1, COALESCE(h.post, 0), COALESCE(h.at, 0), m.last
-                 FROM unread_marks m LEFT JOIN reads h ON h.topic = ?2 WHERE true
+                 SELECT ?1, 0, 0, last FROM unread_marks WHERE true
                  ON CONFLICT (topic) DO UPDATE SET marked = excluded.marked",
-                params![root, standing],
+                params![root],
             )?;
             Ok(())
         })
     }
 
-    /// The marked threads in the topic rooted at `root`, each by its root
-    /// (in a Direct conversation, its top-level message), with its mark's
-    /// number.
+    /// The marked threads in the topic rooted at `root`, each by its root,
+    /// with its mark's number.
     pub fn unread_marks_in(&self, root: i64) -> Result<BTreeMap<i64, i64>, StoreError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT d.topic, d.marked FROM reads d CROSS JOIN posts p ON p.id = d.topic

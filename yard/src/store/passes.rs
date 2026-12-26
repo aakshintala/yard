@@ -83,7 +83,7 @@ impl Store {
             ));
         }
         let direct = match window.first() {
-            Some(post) => self.direct_thread_role(post.topic.unwrap_or(post.id))?,
+            Some(post) => self.split_direct_role(post.topic.unwrap_or(post.id))?,
             None => None,
         };
         if let Some(owed) = window.iter().find(|each| {

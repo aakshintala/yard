@@ -15,6 +15,7 @@
 
 mod charter_changes;
 pub mod charter_diff;
+mod setting_approval;
 
 use std::path::Path;
 

@@ -168,11 +168,18 @@ fn a_post_without_files_shelves_nothing_and_direct_nothing_on_general() {
     let store = &world.store;
     let root = thread(store, None);
     store.new_post(&note("Only words.", Some(root))).unwrap();
-    let standing = store.open_standing_topic("flywheel").unwrap();
-    reply_with_file(store, standing, "direct.md");
+    let direct_root = store
+        .new_post(&NewPost {
+            sender: "owner".to_string(),
+            addressee: Some("flywheel".to_string()),
+            ..note("A note.", None)
+        })
+        .unwrap()
+        .id;
+    reply_with_file(store, direct_root, "direct.md");
     assert!(store.shelf(None).unwrap().is_empty());
     let direct = store.shelf(ShelfPlace::Direct("flywheel")).unwrap();
-    assert_eq!(store.shelf_of_topic(standing).unwrap(), direct);
+    assert_eq!(store.shelf_of_topic(direct_root).unwrap(), direct);
     assert_eq!(direct.len(), 1, "{direct:?}");
 }
 

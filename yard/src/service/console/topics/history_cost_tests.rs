@@ -44,11 +44,10 @@ fn one_more_statement_is_over_the_bound() {
 
 /// A search for `zebra` over more than a page of current matches, with
 /// `closed` of each kind of old history holding `old`: a message with its
-/// reply in a role's standing topic, a resolved thread and a closed ticket.
+/// reply in a Direct thread, a resolved thread and a closed ticket.
 /// The reply's work, the posts it loaded and the reply.
 fn search(closed: usize, old: &str) -> ((usize, usize), usize, Value) {
     let mut store = store(closed);
-    let standing = store.open_standing_topic("flywheel").unwrap();
     for n in 0..closed {
         let note = post(&store, OWNER, "flywheel", None);
         say(&store, OWNER, "", Some(note), &format!("{old} note {n}"));
@@ -67,7 +66,7 @@ fn search(closed: usize, old: &str) -> ((usize, usize), usize, Value) {
     for n in 0..25 {
         say(&store, OWNER, "switchyard", None, &format!("zebra {n}"));
     }
-    let note = say(&store, OWNER, "", Some(standing), "A zebra in Direct.");
+    let note = say(&store, OWNER, "flywheel", None, "A zebra in Direct.");
     say(&store, "flywheel", "", Some(note), "Seen the zebra.");
     ticket(&store, "zebra ticket", &[]);
     let counted = count_work(&mut store);
@@ -103,10 +102,8 @@ fn search_statements_and_loaded_threads_ignore_closed_history_that_matches() {
 }
 
 /// More than a page of matches, then an older match, off the page, whose
-/// own history, or the rest of its standing topic, holds `old` entries
-/// without the word. The exception (D-1324-2, console-api.md): a match in a
-/// standing topic is ranked by walking its own message thread's replies, so
-/// that thread does not grow here.
+/// own history holds `old` entries
+/// without the word.
 #[test]
 fn search_cost_ignores_the_history_of_a_match_off_the_page() {
     /// Adds the older match and `old` entries of its history.
@@ -132,12 +129,11 @@ fn search_cost_ignores_the_history_of_a_match_off_the_page() {
                 say(store, "switchyard", "", Some(root), &format!("quiet {n}"));
             }
         }),
-        ("other message threads of a standing topic", |store, old| {
-            let standing = store.open_standing_topic("flywheel").unwrap();
-            let note = say(store, OWNER, "", Some(standing), "An old zebra");
+        ("other Direct threads", |store, old| {
+            let note = say(store, OWNER, "flywheel", None, "An old zebra");
             say(store, "flywheel", "", Some(note), "quiet");
             for n in 0..old {
-                let other = say(store, OWNER, "", Some(standing), &format!("quiet {n}"));
+                let other = say(store, OWNER, "flywheel", None, &format!("quiet {n}"));
                 say(store, "flywheel", "", Some(other), &format!("quiet {n}"));
             }
         }),

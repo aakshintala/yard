@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::tickets::repo_name;
 use crate::store::{
-    DmMarks, OWNER, Post, PostKind, QuestionBody, StandupState, Store, StoreError, Topic, Work,
+    OWNER, Post, PostKind, QuestionBody, StandupState, Store, StoreError, Topic, Work,
     direct_by_subscribers, resolves,
 };
 use crate::types::{TicketId, Timestamp};
@@ -20,7 +20,6 @@ pub mod channel;
 #[cfg(test)]
 mod cost_tests;
 mod direct;
-pub mod dm;
 #[cfg(test)]
 mod equivalence_tests;
 #[cfg(test)]
@@ -83,9 +82,7 @@ pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, Strin
     // `Thread::read` also reads its marks and reactions, which cost its
     // replies and place nothing.
     let thread = Thread {
-        standing: store.standing_role(root)?,
         split_role: store.split_direct_role(root)?,
-        inside: false,
         work: store.work_of(root)?,
         key: None,
         read: None,
@@ -93,7 +90,6 @@ pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, Strin
         triage_note: store.is_triage_note(root)?,
         standup: None,
         topic,
-        dm: None,
         marks: BTreeMap::new(),
     };
     Ok((thread.topic.shown_title(), thread.place()))
@@ -297,9 +293,7 @@ fn activity_entries_with(
     if topic.open
         && let Some(asked) = asked
     {
-        // A thread inside a Direct conversation keeps its pick-ups with the conversation.
-        let held_in = dm::standing_of(store, topic)?.unwrap_or(topic.root.id);
-        let pickups = store.pickups_in(held_in)?;
+        let pickups = store.pickups_in(topic.root.id)?;
         for pickup in pickups.get(&asked.id).into_iter().flatten() {
             let posted = posts
                 .iter()
@@ -436,18 +430,11 @@ struct Thread {
     reacted: Option<i64>,
     /// Its root was sent with no role named, so it went to the triage role.
     triage_note: bool,
-    /// The owner's seen marks of a standing topic's threads (D-998-1).
-    dm: Option<DmMarks>,
     /// The threads of it the owner marked unread, by root, with each mark's
     /// number (console-api.md, Unread).
     marks: BTreeMap<i64, i64>,
-    /// The role it is Direct with by what it is, not by who subscribes
-    /// (t-1257): the role of the standing topic it is, or a thread inside.
-    standing: Option<String>,
     /// Role recorded for an unchannelled split, which is not itself a conversation.
     split_role: Option<String>,
-    /// It is a thread inside a standing topic (D-998-1), not the topic.
-    inside: bool,
     /// The stand-up whose thread it is, if any.
     standup: Option<StandupState>,
 }
@@ -455,17 +442,12 @@ struct Thread {
 impl Thread {
     fn read(store: &Store, topic: Topic) -> Result<Thread, StoreError> {
         let root = topic.root.id;
-        let read = dm::read_of(store, &topic)?;
-        let dm = store.dm_marks(root, &topic.replies)?;
-        let inside = dm::standing_of(store, &topic)?;
-        let standing = store.standing_role(inside.unwrap_or(root))?;
+        let read = store.read_of(root)?;
         let split_role = store.split_direct_role(root)?;
         let topic = without_events(topic);
         Ok(Thread {
             marks: store.unread_marks_in(root)?,
-            standing,
             split_role,
-            inside: inside.is_some(),
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             read,
@@ -473,21 +455,12 @@ impl Thread {
             triage_note: store.is_triage_note(root)?,
             standup: store.standup_state(root)?,
             topic,
-            dm,
         })
     }
 
-    /// Where the thread is placed: `Direct` for a standing topic and
-    /// `Direct · <role>` for a thread inside one (t-1257), `#<slug>` for a
-    /// channel, the role's name when it is Direct with one by its
-    /// subscribers, else `General`.
+    /// Where the thread is placed: `#<slug>` for a channel, the role's name
+    /// when it is Direct with one, else `General`.
     fn place(&self) -> String {
-        if let Some(role) = &self.standing {
-            return match self.inside {
-                true => format!("Direct · {role}"),
-                false => "Direct".to_string(),
-            };
-        }
         if let Some(work) = &self.work {
             return format!("#{}", work.slug);
         }
@@ -516,23 +489,13 @@ impl Thread {
         self.subscribed(OWNER)
     }
 
-    /// Direct with `role`. A standing topic, and a thread inside one, is
-    /// Direct with its role because of what it is, recorded in
-    /// `standing_topics`, whoever else subscribes or is tagged (t-1257).
-    ///
-    /// Any other thread has no recorded kind, and is Direct by its
-    /// subscribers: no piece of work, and the owner and that role only.
-    /// The guess stays for the owner-to-role threads opened outside a
-    /// standing topic: an owner note with a ticket, a tag or a piece of work
-    /// opens its own topic (`Store::standing_for`), as does a role's post to
-    /// the owner, and nothing records those as Direct. A General thread that
-    /// tags the triage role, its addressee, has the same two subscribers, and
-    /// the tag keeps it in General (D-408-1, t-439); a thread sent `to` a
-    /// role is Direct whatever it tags, since only a triage note is General.
+    /// Direct with `role`: a split out of the old Direct conversation by its
+    /// record, any other thread by its subscribers, with no piece of work and
+    /// the owner and that role only. A General thread that tags the triage
+    /// role, its addressee, has the same two subscribers, and the tag keeps it
+    /// in General (D-408-1, t-439); a thread sent `to` a role is Direct
+    /// whatever it tags, since only a triage note is General.
     fn direct_with(&self, role: &str) -> bool {
-        if let Some(standing) = &self.standing {
-            return standing == role;
-        }
         if let Some(split) = &self.split_role {
             return split == role;
         }
@@ -551,24 +514,20 @@ impl Thread {
         self.work.is_none() && self.direct_role(roles).is_none() && !self.ended_notice()
     }
 
-    /// The role it is Direct with: its standing topic's, else the first of
+    /// The role it is Direct with: its split record's, else the first of
     /// `roles` its subscribers make it Direct with.
     fn direct_role(&self, roles: &[&str]) -> Option<String> {
-        self.standing
-            .clone()
-            .or_else(|| self.split_role.clone())
-            .or_else(|| {
-                roles
-                    .iter()
-                    .find(|role| self.direct_with(role))
-                    .map(|role| role.to_string())
-            })
+        self.split_role.clone().or_else(|| {
+            roles
+                .iter()
+                .find(|role| self.direct_with(role))
+                .map(|role| role.to_string())
+        })
     }
 
-    /// Whether `post` is one never shown: a turn message, or a standing
-    /// topic's root, `yardd`'s note (t-1257).
+    /// Whether `post` is one never shown: a turn message.
     fn hides(&self, post: &Post) -> bool {
-        post.turn || self.standing.is_some() && !self.inside && post.id == self.topic.root.id
+        post.turn
     }
 
     /// Every post of it is hidden: it is in no list and reads as none.
@@ -576,8 +535,8 @@ impl Thread {
         self.topic.root.turn && self.topic.replies.is_empty()
     }
 
-    /// `post`'s first line as a list shows it: a standing topic's root reads
-    /// as the topic's title, its role.
+    /// `post`'s first line as a list shows it: a hidden post reads as the
+    /// topic's title.
     fn line_of(&self, post: &Post) -> String {
         match self.hides(post) {
             true => self.topic.shown_title(),
@@ -611,30 +570,16 @@ impl Thread {
     /// holding only the owner's own post is read (D-214-4). It is unread
     /// too when anyone but the owner reacted to the owner's post after the
     /// owner's last look, or ever when there is no `reads` row (D-448-1).
-    /// In a standing topic, a thread's post counts against its thread's
-    /// mark (D-998-1), and its root, which is never shown, never counts.
     fn unread(&self) -> bool {
         !self.unread_roots().is_empty()
     }
 
-    /// The threads inside a standing topic that have a mark of their own to
-    /// move with it: those with replies, and those marked unread.
-    fn threads_inside(&self) -> std::collections::BTreeSet<i64> {
-        let tops = self.dm.iter().flat_map(|dm| dm.tops.values());
-        tops.chain(self.marks.keys())
-            .copied()
-            .filter(|top| *top != self.topic.root.id)
-            .collect()
-    }
-
-    /// Whether the owner marked it, or a thread inside it, unread.
+    /// Whether the owner marked it unread.
     fn marked(&self) -> bool {
         !self.marks.is_empty()
     }
 
-    /// The roots of what is unread in it, by [`Thread::unread`]'s rule: its own root, or for a
-    /// standing topic each thread inside it with an unread post, by its top-level message, and
-    /// the conversation itself (its root) when a message outside any thread is unread (D-998-1).
+    /// The roots of what is unread in it, by [`Thread::unread`]'s rule.
     fn unread_roots(&self) -> Vec<i64> {
         // A marked thread is unread whether the owner follows it or not.
         let mut roots = self.unread_through(i64::MAX);
@@ -664,13 +609,11 @@ impl Thread {
         for post in std::iter::once(&self.topic.root).chain(&self.topic.replies) {
             if !self.hides(post)
                 && self.tells_owner(post)
-                && post.id > self.seen(post.id, read)
+                && post.id > read
                 && post.id > after
                 && post.id <= through
             {
-                let thread = self.dm.as_ref().and_then(|dm| dm.tops.get(&post.id));
-                let own = self.marks.contains_key(&post.id).then_some(post.id);
-                roots.insert(thread.copied().or(own).unwrap_or(self.topic.root.id));
+                roots.insert(self.topic.root.id);
             }
         }
         if self.reaction_unread() {
@@ -679,7 +622,6 @@ impl Thread {
         roots
     }
 
-    /// The owner's seen mark where post `id` is, `read` the thread's own.
     /// Whether a reaction to the owner's post, after the owner's last look and any settling,
     /// makes it unread (D-448-1). Whether the owner is subscribed is the caller's to check.
     fn reaction_unread(&self) -> bool {
@@ -687,41 +629,6 @@ impl Thread {
         let settled_at = self.topic.settled_by.as_ref().map_or(0, |event| event.at.0);
         self.reacted
             .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at)
-    }
-
-    /// The newest post the owner has not seen, by [`Thread::unread_roots`]'s rule for a post: not
-    /// the owner's, after its thread's mark and after any settling. None when only a reaction
-    /// made it unread, or it is read.
-    fn newest_unread(&self) -> Option<&Post> {
-        if !self.subscribed(OWNER) {
-            return None;
-        }
-        let read = self.read.map_or(0, |(post, _)| post);
-        let after = self.unread_after();
-        std::iter::once(&self.topic.root)
-            .chain(&self.topic.replies)
-            .filter(|post| {
-                !self.hides(post)
-                    && self.tells_owner(post)
-                    && post.id > self.seen(post.id, read)
-                    && post.id > after
-            })
-            .max_by_key(|post| post.id)
-    }
-
-    /// The latest post among the threads marked unread inside it, and that
-    /// thread's top-level message.
-    fn newest_marked(&self) -> Option<(i64, &Post)> {
-        std::iter::once(&self.topic.root)
-            .chain(&self.topic.replies)
-            .filter(|post| !self.hides(post))
-            .filter_map(|post| {
-                let tops = self.dm.as_ref().map(|dm| &dm.tops);
-                let top = tops.and_then(|tops| tops.get(&post.id)).copied();
-                let top = top.unwrap_or(post.id);
-                self.marks.contains_key(&top).then_some((top, post))
-            })
-            .max_by_key(|(_, post)| post.id)
     }
 
     /// A post that can be unread: not the owner's, and in a stand-up one
@@ -742,10 +649,6 @@ impl Thread {
             Some(_) => 0,
             None => settled.map_or(0, |event| event.id),
         }
-    }
-
-    fn seen(&self, id: i64, read: i64) -> i64 {
-        self.dm.as_ref().map_or(read, |dm| dm.seen_for(id, read))
     }
 }
 
@@ -773,7 +676,7 @@ fn visit_threads(
 
 /// The threads the badge reads (nav, needs-you, inbox) can show, from
 /// [`Store::live_topics`]: the open ones, the closed ones still unread,
-/// expired permissions not yet seen, and the standing topics. Each read
+/// expired permissions not yet seen, and the Direct threads. Each read
 /// builds it once and applies its own rule to it (t-1189).
 fn live_threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
     let mut threads = store
@@ -804,7 +707,7 @@ pub use list::list;
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
 pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
-    let topic = match dm::thread_of(store, id) {
+    let topic = match store.topic(id) {
         Ok(topic) => topic,
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
         Err(error) => return Err(error),
@@ -817,15 +720,9 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     // Events stay in the posts; turn messages do not.
     let mut topic = topic;
     topic.replies.retain(|post| !post.turn);
-    // In a standing topic, each post's thread (D-998-1).
-    let tops = thread.dm.as_ref().map(|dm| &dm.tops);
     let answers = answers(&topic);
-    // A thread inside a Direct conversation has the posts of the conversation's topic, so its
-    // pick-ups and quotes are read there, and each post of the thread finds its own.
-    let direct_in = dm::standing_of(store, &topic)?;
-    let held_in = direct_in.unwrap_or(topic.root.id);
-    let pickups = store.pickups_in(held_in)?;
-    let quotes = store.quotes_in(held_in)?;
+    let pickups = store.pickups_in(topic.root.id)?;
+    let quotes = store.quotes_in(topic.root.id)?;
     let ids: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| post.id)
@@ -857,7 +754,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             value["card_text"] = json!(post.card_text);
             value["card_answer"] = json!(post.card_answer);
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
-            value["thread"] = json!(tops.and_then(|tops| tops.get(&post.id)));
+            // Installed apps read `thread` and `direct_in`; both are always null.
+            value["thread"] = Value::Null;
             // The ticket the post itself names: a message of a Direct conversation shows it.
             value["ticket"] = json!(post.ticket.map(|ticket| ticket.to_string()));
             value["ticket_title"] = json!(post.ticket.and_then(|t| ticket_titles.get(&t.0)));
@@ -883,19 +781,14 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "mark": thread.marks.values().max().copied().unwrap_or(0),
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        // The summary is the conversation's, not a message thread's: a thread has none.
-        "summary": match direct_in {
-            Some(_) => summary_json(&crate::store::SummaryView::none()),
-            None => summary_json(&store.topic_summary(topic.root.id)?),
-        },
+        "summary": summary_json(&store.topic_summary(topic.root.id)?),
         "continues": continues,
         "continued_in": continued_in,
-        // The standing topic a thread inside a Direct conversation is in.
-        "direct_in": direct_in,
+        "direct_in": Value::Null,
         // Where it is placed, as the inbox gives it (t-1257).
         "place": thread.place(),
-        // The role of the standing topic it is, or is in: whom a reply in it is to (t-1147).
-        "direct_role": thread.standing.clone().or_else(|| thread.split_role.clone()),
+        // The role of the Direct conversation it was split from: whom a reply in it is to.
+        "direct_role": thread.split_role.clone(),
         "direct_split": thread.split_role.is_some(),
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],

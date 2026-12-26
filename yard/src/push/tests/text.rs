@@ -193,51 +193,6 @@ fn a_post_with_no_words_is_named_by_what_it_holds() {
     assert_eq!(sealed["subtitle"], "Release notes");
 }
 
-#[test]
-fn a_thread_inside_a_direct_conversation_shows_its_own_title() {
-    let mut phone = phone("text-direct");
-    phone
-        .bench
-        .store
-        .open_standing_topics(&["flywheel"])
-        .unwrap();
-    phone.bench.tick();
-    phone.bench.pass(Duration::from_secs(60));
-    let standing = phone
-        .bench
-        .store
-        .standing_topic("flywheel")
-        .unwrap()
-        .unwrap();
-    phone.bench.post(
-        "flywheel",
-        "all",
-        PostKind::Post,
-        Some(standing),
-        "Filed t-9.",
-    );
-    // The role's name is the title already.
-    let (_, sealed) = phone.next();
-    assert_eq!(sealed["text"], "Filed t-9.");
-    assert!(sealed.get("subtitle").is_none(), "{sealed}");
-
-    let message = phone.bench.post(
-        OWNER,
-        "all",
-        PostKind::Post,
-        Some(standing),
-        "The Inbox row",
-    );
-    phone.bench.pass(Duration::from_secs(60));
-    phone.bench.tick();
-    phone
-        .bench
-        .post("flywheel", "all", PostKind::Post, Some(message), "On it.");
-    let (_, sealed) = phone.next();
-    assert_eq!(sealed["subtitle"], "The Inbox row");
-    assert_eq!(sealed["text"], "On it.");
-}
-
 /// Neither words nor a file's name are in the clear, and a payload that would
 /// pass Apple's limit has its message cut until it is within it.
 #[test]
