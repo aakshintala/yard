@@ -68,9 +68,27 @@ fn settings_are_the_complete_allow_and_deny_lists() {
         json!({"permissions":{"allow":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"],"deny":["command(git push)"]}})
     );
     assert!(actual["permissions"].get("ask").is_none());
-    assert!(!args.iter().any(|s| s == "--mode"));
-    assert!(args.windows(2).any(|w| w == ["--conversation", "session"]));
-    assert!(args.windows(2).any(|w| w == ["--effort", "high"]));
+    assert_eq!(
+        args,
+        vec![
+            "-p".to_string(),
+            "".into(),
+            "--input-format".into(),
+            "stream-json".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--log-file".into(),
+            "/dev/null".into(),
+            "--settings".into(),
+            actual.to_string(),
+            "--model".into(),
+            "model".into(),
+            "--effort".into(),
+            "high".into(),
+            "--conversation".into(),
+            "session".into(),
+        ]
+    );
 }
 
 fn result(value: serde_json::Value) -> String {
@@ -158,7 +176,10 @@ fn stand_in() -> PathBuf {
         &program,
         r#"#!/bin/sh
 d="$(dirname "$0")"
+if [ "$1" = --version ]; then echo 'agy 1.6.4-stub'; exit 0; fi
 if [ "$1" = login ]; then
+  printf '%s\n' "$@" > "$d/login-argv"
+  printf '%s' "$AGY_CLI_DISABLE_AUTO_UPDATE" > "$d/login-update"
   if [ -f "$d/login-stall" ]; then : > "$d/login-ready"; exec sleep 600; fi
   [ ! -f "$d/signed-out" ]; exit $?
 fi
@@ -229,6 +250,15 @@ fn send_is_held_and_given_in_a_resumed_turn() {
     std::fs::write(dir.join("go"), "").unwrap();
     let (done, events) = run.join().unwrap();
     assert_eq!(done.status, "DONE");
+    assert_eq!(done.last.version.as_deref(), Some("agy 1.6.4-stub"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("login-argv")).unwrap(),
+        "login\n--status\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("login-update")).unwrap(),
+        "true"
+    );
     assert_eq!(done.last.text, "SECOND\nSTATUS: DONE");
     assert_eq!(
         done.usage,
@@ -248,16 +278,25 @@ fn send_is_held_and_given_in_a_resumed_turn() {
             .contains("hello again")
     );
     let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
-    assert!(argv.contains("--conversation\nredacted-send"));
-    let mut words = argv.lines();
-    assert_eq!(words.next(), Some("-p"));
-    let settings = words
-        .skip_while(|word| *word != "--settings")
-        .nth(1)
-        .unwrap();
+    let settings = antigravity::settings().to_string();
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(settings).unwrap(),
-        antigravity::settings()
+        argv.lines().collect::<Vec<_>>(),
+        [
+            "-p",
+            "",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--log-file",
+            "/dev/null",
+            "--settings",
+            &settings,
+            "--model",
+            "Gemini Neon (High)",
+            "--conversation",
+            "redacted-send",
+        ]
     );
     assert_eq!(std::fs::read_to_string(dir.join("update")).unwrap(), "true");
     assert!(
@@ -299,13 +338,43 @@ fn a_stalled_login_check_can_be_stopped() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn local_host_name() -> String {
+    let mut name = [0_u8; 256];
+    assert_eq!(
+        unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) },
+        0
+    );
+    let end = name.iter().position(|b| *b == 0).unwrap();
+    String::from_utf8(name[..end].to_vec()).unwrap()
+}
+
+#[test]
+fn missing_program_reports_the_host_and_what_is_missing() {
+    let _serial = serial();
+    let dir = stand_in();
+    let mut s = spec(&dir);
+    s.program = dir.join("missing-agy").display().to_string();
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    let error = done.last.error.unwrap();
+    assert!(
+        error.contains("Antigravity program missing or unavailable"),
+        "{error}"
+    );
+    assert!(error.contains(&local_host_name()), "{error}");
+    assert_eq!(done.status, "ERROR");
+    assert!(!dir.join("argv").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn stop_keeps_the_recorded_session_and_preflight_rejects_a_missing_login() {
     let _serial = serial();
     let dir = stand_in();
     std::fs::write(dir.join("signed-out"), "").unwrap();
     let out = harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
-    assert!(out.last.error.unwrap().contains("login missing"));
+    let error = out.last.error.unwrap();
+    assert!(error.contains("Antigravity login missing"), "{error}");
+    assert!(error.contains(&local_host_name()), "{error}");
     assert!(!dir.join("argv").exists());
     std::fs::remove_file(dir.join("signed-out")).unwrap();
     std::fs::write(dir.join("stop"), "").unwrap();

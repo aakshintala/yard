@@ -389,5 +389,8 @@ pub(crate) fn attempt(
     let mut out = parser.finish(watched.clean, watched.stderr, spec.resume.as_deref());
     out.ended = watched.ended;
     out.exit_code = watched.code;
+    out.version = crate::version(spec.driver, &spec.program)
+        .ok()
+        .filter(|v| !v.is_empty());
     out
 }
