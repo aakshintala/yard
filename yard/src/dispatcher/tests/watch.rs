@@ -1525,3 +1525,28 @@ fn a_running_job_quiet_for_45_minutes_stalls_whatever_the_checks_show() {
     watched.tick_after(1);
     assert_eq!(watched.open(), [format!("stall:{id}")]);
 }
+
+/// t-2219: unchanged commands filling a host for two hours alert once.
+#[test]
+fn sustained_full_build_slots_alert_the_chief() {
+    let (mut watched, _dir) = Watched::new("watch-build-blockage");
+    let host = watched.dispatcher.config.hosts.keys().next().unwrap().clone();
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.set_clock(watched.fake.clone());
+    slots.set_cap(1);
+    slots.reserve("blocked-command", None);
+    watched.tick_after(0);
+    watched.tick_after(119);
+    assert!(watched.alerts().is_empty());
+    watched.tick_after(1);
+    assert_eq!(slots.in_use(), 1, "the same command must still fill the host");
+    assert_eq!(slots.numbers().values().next().unwrap(), "blocked-command");
+    let alerts = watched.alerts();
+    assert_eq!(
+        alerts.len(),
+        1,
+        "a host full for two hours must alert; got {alerts:?}"
+    );
+    assert!(alerts[0].contains(&host));
+    assert!(alerts[0].contains("blocked-command"));
+}
