@@ -895,7 +895,7 @@ pub(super) fn stop_listed(
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
                 // A job sent to the review worker counts under its slots.
-                review_slots.free_key(&job.key);
+                review_slots.free_key_reason(&job.key, "stop");
                 shared.stopped(&job.key);
             }
             // A job `yard job stop` already recorded stopped was stopped

@@ -176,6 +176,9 @@ impl Connection {
     /// Close the connection, after a `refused`, if its token is no longer
     /// live. The caller holds the gate.
     fn closed_if_dead(&self) -> bool {
+        if !self.alive() {
+            return true;
+        }
         let check = self
             .token_live
             .lock()
@@ -422,6 +425,11 @@ impl Connection {
     /// The connection dropped: every call in flight fails.
     pub fn close(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        // A token check may own a store; release it when the link closes.
+        *self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         self.lock_pending().clear();
         self.lock_asked().clear();
         self.changed.notify_all();
