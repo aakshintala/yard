@@ -22,32 +22,135 @@ fn approving_an_old_permissions_card_does_not_cancel_the_current_head() {
     for head in ["head-1", "head-2"] {
         let question = store.ask_owner(id, &edits).unwrap();
         questions.push(question);
-        store.append_event(id, PUSH_HELD, &json!({
-            "commit": head, "branch": "yard/t-1", "remote": null,
-            "paths": edits.paths, "permissions": edits.permissions, "question": question
-        })).unwrap();
-        store.append_event(id, "parked", &json!({
-            "step": "push", "reason": "workflow_edit", "seen": "held", "logs": []
-        })).unwrap();
+        store
+            .append_event(
+                id,
+                PUSH_HELD,
+                &json!({
+                    "commit": head, "branch": "yard/t-1", "remote": null,
+                    "paths": edits.paths, "permissions": edits.permissions, "question": question
+                }),
+            )
+            .unwrap();
+        store
+            .append_event(
+                id,
+                "parked",
+                &json!({
+                    "step": "push", "reason": "workflow_edit", "seen": "held", "logs": []
+                }),
+            )
+            .unwrap();
     }
     for question in [questions[1], questions[0]] {
         clock.advance(std::time::Duration::from_secs(1));
-        let answer = store.new_post(&NewPost {
-            sender: "owner".into(), addressee: None, kind: PostKind::Answer,
-            ticket: None, reply_to: Some(question), body: "A. Approve".into(),
-        }).unwrap();
+        let answer = store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "A. Approve".into(),
+            })
+            .unwrap();
         store.record_owner_write(answer.id, "test", false).unwrap();
         if question == questions[1] {
-            assert!(store.owner_approved(id, questions[1]).unwrap(), "current approval must count before the old answer");
+            assert!(
+                store.owner_approved(id, questions[1]).unwrap(),
+                "current approval must count before the old answer"
+            );
         }
     }
     let answers = store.owner_answers(YARDD).unwrap();
     assert!(answers.iter().all(|answer| answer.approves));
-    eprintln!("approval states: {:?}", answers.iter().map(|answer| (answer.post.reply_to, answer.approves, answer.holds)).collect::<Vec<_>>());
+    eprintln!(
+        "approval states: {:?}",
+        answers
+            .iter()
+            .map(|answer| (answer.post.reply_to, answer.approves, answer.holds))
+            .collect::<Vec<_>>()
+    );
     let result = store.unpark_why(id, "switchyard", false, None, || Ok(()));
     assert!(result.is_ok(), "current head was approved: {result:?}");
-    assert!(store.events(id).unwrap().iter().any(|row|
-        row.name == "push.done" && row.payload["commit"] == "head-2"));
+    assert!(
+        store
+            .events(id)
+            .unwrap()
+            .iter()
+            .any(|row| row.name == "push.done" && row.payload["commit"] == "head-2")
+    );
+}
+
+#[test]
+fn new_held_head_withdraws_the_old_question() {
+    let (store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    let lease = std::time::Duration::from_secs(600);
+    store.claim(id, "lane", lease).unwrap();
+    let held = Held {
+        ticket: id,
+        holder: "lane",
+        lease,
+    };
+    let edits = WorkflowEdits {
+        paths: vec![".github/workflows/check.yml".into()],
+        permissions: vec![".github/workflows/check.yml".into()],
+        changes: vec![],
+    };
+    let first = store
+        .hold_push(held, &CommitSha("head-1".into()), "branch", None, &edits)
+        .unwrap()
+        .unwrap();
+    let second = store
+        .hold_push(held, &CommitSha("head-2".into()), "branch", None, &edits)
+        .unwrap()
+        .unwrap();
+    assert_ne!(first, second);
+    assert!(matches!(
+        store.refuse_settled(first),
+        Err(StoreError::Settled(_))
+    ));
+    assert!(store.refuse_settled(second).is_ok());
+}
+
+#[test]
+fn another_question_cannot_approve_and_a_later_no_replaces_approval() {
+    let (store, clock) = store();
+    let id = ticket(&store, "one", &[]).id;
+    let edits = WorkflowEdits {
+        paths: vec![".github/workflows/check.yml".into()],
+        permissions: vec![".github/workflows/check.yml".into()],
+        changes: vec![],
+    };
+    let first = store.ask_owner(id, &edits).unwrap();
+    let second = store.ask_owner(id, &edits).unwrap();
+    let third = store.ask_owner(id, &edits).unwrap();
+    for question in [first, second, third] {
+        store
+            .append_event(id, PUSH_HELD, &json!({"question": question}))
+            .unwrap();
+    }
+    let answer = |question, body: &str| {
+        clock.advance(std::time::Duration::from_secs(1));
+        let post = store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: body.into(),
+            })
+            .unwrap();
+        store.record_owner_write(post.id, "test", false).unwrap();
+    };
+    answer(first, "A. Approve");
+    assert!(!store.owner_approved(id, second).unwrap());
+    answer(second, "A. Approve");
+    assert!(store.owner_approved(id, second).unwrap());
+    answer(third, "B. Decline");
+    assert!(!store.owner_approved(id, second).unwrap());
 }
 
 fn held_close(remote: Option<&str>) -> (Store, TicketId, Arc<Mutex<Vec<String>>>) {
