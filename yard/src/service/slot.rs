@@ -123,7 +123,9 @@ pub fn take_run(
             // too.
             let host = match store.to_review_worker(job)? {
                 true => crate::store::REVIEW_WORKER.to_string(),
-                false => shared.host_of(lane, config),
+                false => store
+                    .job_host(job)?
+                    .unwrap_or_else(|| shared.host_of(lane, config)),
             };
             let need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
             (repo, host, copy_back, need)
@@ -321,14 +323,14 @@ pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Re
     }
 }
 
-/// Whether `key` is a hold of one of `holder`'s jobs.
-fn owned(store: &Store, holder: &Holder, key: &str) -> Result<(), CliError> {
+/// The job of `key` when it holds a slot for one of `holder`'s jobs.
+fn owned<'a>(store: &Store, holder: &Holder, key: &'a str) -> Result<&'a str, CliError> {
     let Some((job, _)) = key.split_once(MARK) else {
         return Err(CliError::Service(format!("{key} is not a slot run's key")));
     };
     let lane = match holder {
         Holder::Lane(lane) => *lane,
-        Holder::Helper(own) if own == job => return Ok(()),
+        Holder::Helper(own) if own == job => return Ok(job),
         Holder::Helper(own) => {
             return Err(CliError::Service(format!(
                 "{key} is not {own}'s: a helper job frees only its own slot"
@@ -340,18 +342,23 @@ fn owned(store: &Store, holder: &Holder, key: &str) -> Result<(), CliError> {
             "{key} is not {lane}'s: a lane frees only its own slot"
         )));
     }
-    Ok(())
+    Ok(job)
 }
 
 /// The hosts whose slots may hold a key: a lane's host can have changed
 /// since it took the slot, and a reviewer job's build runs on the review
 /// worker when the job does.
-fn hosts(config: &Config) -> impl Iterator<Item = &str> {
+fn hosts<'a>(config: &'a Config, recorded: &'a Option<String>) -> impl Iterator<Item = &'a str> {
     config
         .hosts
         .keys()
         .map(String::as_str)
         .chain([config.service.host.as_str(), crate::store::REVIEW_WORKER])
+        .chain(recorded.as_deref().filter(|host| {
+            !config.hosts.contains_key(*host)
+                && *host != config.service.host
+                && *host != crate::store::REVIEW_WORKER
+        }))
 }
 
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
@@ -365,9 +372,10 @@ pub fn claim(
     key: &str,
     pid: Option<u32>,
 ) -> Result<Output, CliError> {
-    owned(store, &holder.into(), key)?;
+    let job = owned(store, &holder.into(), key)?;
+    let recorded = store.job_host(job)?;
     let mut claimed = false;
-    for host in hosts(config) {
+    for host in hosts(config, &recorded) {
         claimed |= shared
             .slots(host)
             .claim(key, pid)
@@ -392,8 +400,9 @@ pub fn free(
     key: &str,
     peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
-    owned(store, &holder.into(), key)?;
-    for host in hosts(config) {
+    let job = owned(store, &holder.into(), key)?;
+    let recorded = store.job_host(job)?;
+    for host in hosts(config, &recorded) {
         shared.slots(host).free_key_reason(key, "guard asked");
     }
     let measure = crate::ports::job_runner::BuildMeasure {
@@ -978,6 +987,40 @@ mod tests {
         assert_eq!(shared.slots(&host).in_use(), 0);
         free(&config, &store, &shared, id, &key, None).unwrap();
         assert_eq!(shared.slots(review).in_use(), 0);
+    }
+
+    #[test]
+    fn a_job_without_an_admitted_pass_takes_its_recorded_hosts_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = "box";
+        assert_ne!(config.service.host, host);
+        let (id, job) = lane(&store, host);
+        let row = store
+            .jobs(id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.key == job)
+            .unwrap();
+        store.set_job_host(row.id, host).unwrap();
+        shared.slots(host).set_cap(1);
+        shared.slots(&config.service.host).set_cap(1);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(shared.slots(host).in_use(), 1, "{}", taken.text);
+        assert_eq!(shared.slots(&config.service.host).in_use(), 0);
+        let key = taken.value["key"].as_str().unwrap();
+        free(&config, &store, &shared, id, key, None).unwrap();
+        assert_eq!(shared.slots(host).in_use(), 0);
     }
 
     #[test]
