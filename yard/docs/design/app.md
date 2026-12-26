@@ -526,7 +526,7 @@ Each role's row under Direct, on Home on the iPhone and in the left column on th
 | `stuck` | Filled red | "Coordinator, stuck" |
 | null | None | "Coordinator" |
 
-The dot is 8pt, ringed 1.5pt in the row's background so it reads on any picture. It does not move, and the row has no spinner or dot at its right edge; the unread weight and the needs-you count stay. A live session's dot on the mark (`direct[].reading`) has the same corner, so it shows only on a row with no state.
+The dot is 8pt, ringed 1.5pt in the row's background so it reads on any picture. It does not move, and the row has no spinner or dot at its right edge; the unread weight and the unread count stay. A live session's dot on the mark (`direct[].reading`) has the same corner, so it shows only on a row with no state.
 
 ## Inbox rows
 
