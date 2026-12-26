@@ -67,6 +67,17 @@ impl Lanes for LiveLanes {
             return self.stop_where_placed(&store, &repo, ticket, keys, shared);
         }
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
+        // A retry can name a job that ended since the failed stop. Its
+        // execution host still owns any slot left to release.
+        for key in keys.unwrap_or_default() {
+            if store
+                .job_host(key)?
+                .as_deref()
+                .is_some_and(|job_host| job_host != host)
+            {
+                return self.stop_where_placed(&store, &repo, ticket, keys, shared);
+            }
+        }
         for job in store.unfinished_jobs(ticket)? {
             if keys.is_none_or(|keys| keys.contains(&job.key))
                 && store

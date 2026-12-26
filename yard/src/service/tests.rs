@@ -301,6 +301,83 @@ fn stopping_a_cross_host_check_contacts_its_execution_host() {
     );
 }
 
+fn cross_host_stop_fixture(
+    name: &str,
+) -> (
+    LiveLanes,
+    Store,
+    crate::types::TicketId,
+    crate::store::Job,
+    Shared,
+) {
+    let dir = temp_dir(name);
+    let text = crate::config::testing::full("yard.db").replacen(
+        "[service]\n",
+        "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+        1,
+    ) + "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n";
+    let config = Config::parse(&text, &dir).unwrap();
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let id = crate::store::testing::ticket(&store, "t", &[]).id;
+    store
+        .append_event(
+            id,
+            dispatcher::PLACED,
+            &serde_json::json!({"host": config.service.host}),
+        )
+        .unwrap();
+    let run = store.start_run(id, &config.service.host).unwrap();
+    let job = store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Check)
+        .unwrap();
+    store.set_job_host(job.id, "far-host").unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let lanes = LiveLanes {
+        config: config.into(),
+        yard: PathBuf::from("yard"),
+        workers: Arc::new(Workers::default()),
+        tokens: TokenCache::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    (lanes, store, id, job, Shared::new(1))
+}
+
+#[test]
+fn ticket_wide_stop_routes_a_check_to_its_execution_host() {
+    let (lanes, store, id, job, shared) = cross_host_stop_fixture("ticket-stop-cross-host");
+    lanes.stop_jobs(id, None, &shared).unwrap();
+    assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
+    assert_eq!(
+        shared.lock().stuck_stops.get(&job.key).unwrap().host,
+        "far-host"
+    );
+}
+
+#[test]
+fn retry_of_an_ended_cross_host_job_frees_its_execution_slot() {
+    use crate::ports::job_runner::Usage;
+    use crate::service::gate::Need;
+    use std::time::Duration;
+    let (lanes, store, id, job, shared) = cross_host_stop_fixture("retry-ended-cross-host");
+    let slots = shared.slots("far-host");
+    slots.set_cap(1);
+    slots
+        .take(&job.key, Duration::ZERO, &Need::default())
+        .unwrap();
+    lanes
+        .stop_jobs(id, Some(std::slice::from_ref(&job.key)), &shared)
+        .unwrap();
+    assert!(shared.lock().unstopped.contains_key(&job.key));
+    store
+        .end_job_unfenced(&job.key, "ended", (None, Usage::default()))
+        .unwrap();
+    lanes
+        .stop_jobs(id, Some(std::slice::from_ref(&job.key)), &shared)
+        .unwrap();
+    assert_eq!(slots.number(&job.key), None);
+    assert!(!shared.lock().unstopped.contains_key(&job.key));
+}
+
 #[test]
 fn a_ticket_placed_on_a_host_gone_from_the_config_is_stopped_and_adopted_nowhere() {
     let dir = temp_dir("gone-host");

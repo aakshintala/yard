@@ -380,6 +380,35 @@ fn a_review_worker_job_is_stopped_before_closing_a_removed_lane() {
 }
 
 #[test]
+fn a_removed_lane_review_is_routed_to_the_review_worker_by_live_lanes() {
+    let (mut config, _dir) = config("gone-repo-live-review-worker");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    store.trust_reviews("owner").unwrap();
+    let (id, _) = gone_repo_close(&mut config, &store, None);
+    let run = store.start_run(id, "gone-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Review).unwrap();
+    store
+        .order_review(&job.key, &crate::types::CommitSha("head".to_string()))
+        .unwrap();
+    let lanes = live_lanes(&config);
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
+    ticks(&mut dispatcher, 1);
+    assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Open
+    );
+    assert_eq!(
+        shared.lock().stuck_stops.get(&job.key).unwrap().host,
+        crate::store::REVIEW_WORKER
+    );
+}
+
+#[test]
 fn a_ticket_whose_repo_is_configured_is_not_closed_here() {
     let (config, _dir) = config("gone-repo-configured");
     let host = config.service.host.clone();
