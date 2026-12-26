@@ -103,8 +103,11 @@ impl Conductor<'_> {
         // before a job ended with its event. Its work is taken, not
         // done again.
         let events = self.store.events(ticket.id)?;
+        // A job's start state is written before it runs, so it says nothing
+        // about whether the job's end was recorded.
         let last = events
             .iter()
+            .filter(|row| row.name != gave_up::START_STATE)
             .filter_map(|row| row.payload["job"].as_i64())
             .max();
         // A job a `nothing_built` park named built nothing, and

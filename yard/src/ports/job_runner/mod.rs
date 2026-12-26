@@ -334,6 +334,10 @@ pub struct QuotaView {
     /// Boxed: `JobSpec` holds a `QuotaView`, and `run_job`'s frame sits near
     /// the stack lint.
     pub pin: Option<Box<crate::store::ModelPin>>,
+    /// The entry whose build job quit with nothing changed: a build pick of
+    /// the ticket passes it over unless the pin names it (models.md, section
+    /// 3). It is no quota reason, so it opens no quota wait by itself.
+    pub gave_up: Option<String>,
 }
 
 impl QuotaView {

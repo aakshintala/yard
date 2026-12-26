@@ -50,6 +50,8 @@ mod fix_ci;
 mod fix_first;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/gave_up.rs"]
+mod gave_up;
 #[path = "end_to_end/group.rs"]
 mod group;
 #[path = "end_to_end/group_checks.rs"]

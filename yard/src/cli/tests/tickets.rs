@@ -711,6 +711,46 @@ fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
 }
 
 #[test]
+fn show_prints_a_build_that_quit_and_where_it_moved() {
+    let world = World::new("gave-up-shown");
+    world.new_ticket("Typo", &["--by", "surveyor"]);
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(!shown.text.contains("job.retried"), "{}", shown.text);
+    assert_eq!(shown.value.get("gave_up"), None);
+
+    let run = world.store.start_run(TicketId(1), "test-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, TicketId(1), JobKind::Build)
+        .unwrap();
+    let event = Event::JobRetried {
+        job: job.id,
+        kind: JobKind::Build,
+        rule: "gave_up".to_string(),
+        commit: None,
+        may_still_run: None,
+        model: Some("a-1".to_string()),
+        text: Some("not in this run".to_string()),
+        next: Some("b-1".to_string()),
+    };
+    let (name, payload) = event.to_row().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    let line = format!(
+        "\njob.retried gave_up: build job {} on a-1 gave up, next b-1: not in this run",
+        job.key
+    );
+    assert!(shown.text.contains(&line), "{}", shown.text);
+    assert_eq!(
+        shown.value["gave_up"],
+        json!([{"job": job.key, "model": "a-1", "text": "not in this run", "next": "b-1"}])
+    );
+}
+
+#[test]
 fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
     let world = World::new("park-detail");
     world.new_ticket("Typo", &["--by", "surveyor"]);
