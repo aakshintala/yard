@@ -96,8 +96,9 @@ impl Conductor<'_> {
         let github = self.code_host.for_ticket(ticket.id);
         let mut tests = Vec::new();
         // A measure never holds a park: logs that cannot be read name no test.
-        for FailedLog { job, log, .. } in
-            github.failed_logs(&ticket.repo, commit).unwrap_or_default()
+        for FailedLog { job, log, .. } in github
+            .ended_failed_logs(&ticket.repo, commit)
+            .unwrap_or_default()
         {
             if failed.iter().any(|check| check.name == job) {
                 tests.extend(crate::ports::github::log_failed_tests(

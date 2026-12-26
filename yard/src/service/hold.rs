@@ -295,6 +295,23 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.rerun_failed_jobs(repo, commit, runs)
     }
 
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[crate::ports::github::RunAttempt],
+    ) -> Result<Vec<crate::ports::github::RunAttempt>, PortError> {
+        self.code_host.ended_runs(repo, commit, runs)
+    }
+
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.code_host.ended_failed_logs(repo, commit)
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.code_host.failed_logs(repo, commit)
     }

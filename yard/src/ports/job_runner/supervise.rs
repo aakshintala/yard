@@ -156,10 +156,15 @@ fn lease_note() -> &'static str {
 pub const TIMEOUT_NOTE_START: &str = "yard: the job ran past its timeout of ";
 
 /// The note a timed-out model job's log ends with.
-pub(super) fn timeout_note(limit: Duration) -> String {
+pub(super) fn timeout_note(limit: Duration, waited: Duration) -> String {
+    let secs = limit.as_secs();
+    let bound = match waited >= limit && !limit.is_zero() {
+        true => format!(", and the extra time reached its limit of {secs} s"),
+        false => String::new(),
+    };
     format!(
-        "{TIMEOUT_NOTE_START}{} s and was cancelled\n",
-        limit.as_secs()
+        "{TIMEOUT_NOTE_START}{secs} s and was cancelled; it waited {} s for build slots{bound}\n",
+        waited.as_secs()
     )
 }
 

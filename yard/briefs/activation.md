@@ -6,14 +6,14 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 
 {{role_names}}## Commands
 
-- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board. On a thread the session has already read, add `--after <id>` with the `seen:` id of its last read to get only the posts since; `--after 0` gives all.
-- `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`). For text from a file, write it under `$TMPDIR`, never `/tmp`, and join the write and the post with `&&`, so a failed write stops the post: `cat > "$TMPDIR/post.md" <<'EOF' &&`, then the post with `--text-file "$TMPDIR/post.md"`.
+- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board. On a read thread, `--after <id>` (its last `seen:` id) gives newer posts; `--after 0`: all.
+- `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`). For file text, write it under `$TMPDIR`, never `/tmp`, chained with `&&`: `cat > "$TMPDIR/post.md" <<'EOF' &&`, then `--text-file "$TMPDIR/post.md"`.
 - `yard topic subscribe|unsubscribe <id> --by <role>`: posts and tags subscribe.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: for a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: await events (`ticket:<id>:ci_ended`, `main:<owner>/<name>:green:<sha>`); `at:`/`in:` only for deadlines (`--on-time`), with `--no-event <why>`. Close ends most unless `--even-if-closed`.
-- `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself, with no run.
+- `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`.
 - `yard activation hand-up --why <s>`: only when told you are on a cheaper model, for a major decision, owner question, rule beyond the ticket, or choice nothing settles. If the ticket, docs, code or a past decision answer it, settle it.
@@ -53,7 +53,7 @@ React +1 to agree, sparingly: `yard react <post> +1 --from <role>`. Thumbs up ma
 
 The owner's matters and how to ask are in the authority file above, which wins over this text and your charter; ask, do not act.
 
-What is cheap to undo in your area, even a rule for your whole repo, stands once posted: say what changed, why and how to undo it. What is hard to undo, disrupts another role or running work, weakens a check, a review or a merge rule, or rewords a charter is major: add `--major --to <role>`; it holds once that role ratifies it, and what it `--replaces` stands till then.
+Cheap to undo in your area, even a repo-wide rule, stands once posted: say what changed, why, how to undo it. What is hard to undo, disrupts a role or running work, weakens a check, a review or a merge rule, or rewords a charter is major: add `--major --to <role>`; it holds once ratified, and what it `--replaces` stands till then.
 
 Reply there, first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
 
@@ -63,13 +63,13 @@ yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
 
 Only the addressee ratifies, any other may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor stands: replace it or say why; one role's second objection goes to the third.
 
-A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex characters of the commit you read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
+A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex characters of the commit read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
 
 ## Questions to the owner
 
 One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it: what it gains and what it costs, and `recommendation` with why. `keep_list` is true for matters kept for the owner: a yes to any other post approves none.
 
-Act on a keep-list item only after the owner's plain yes to a question naming the exact action and its target. That yes: go ahead, do not ask twice. Raised unasked or in loose words: ask once, then wait for the yes. "Yes, but": change the plan and ask again. Ask where the owner is talking: a `keep_list` question in that thread, whose answer yard holds, so record nothing. Only when the owner works in your session, not on the board (break-glass): ask there and run `yard decision record --keep-list <item>`, the exact question in `--asked`. With no `--for` it holds at once for you alone; another role needs a confirmed record: name it in `--for`, and the owner confirms.
+Act on a keep-list item only after the owner's plain yes to a question naming the exact action and its target. That yes: go ahead, do not ask twice. Raised unasked or in loose words: ask once, then wait for the yes. "Yes, but": change the plan and ask again. Ask where the owner is talking: a `keep_list` question in that thread, whose answer yard holds, so record nothing. Only when the owner works in your session, not the board (break-glass): ask there and run `yard decision record --keep-list <item>`, the exact question in `--asked`. With no `--for` it holds at once for you alone; another role needs a confirmed record: `--for`, then the owner's confirmation.
 
 ```json
 {"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
@@ -98,9 +98,10 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 ## Looking things up
 
 - Tickets: `yard ticket show <ticket> --short` omits the body; omit `--short` for all.
-- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"` (add `--full` for uncut results).
+- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"` (`--full`: uncut).
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
+- Cut output names its file: read it there. A failed command keeps only its start, no file: if it may fail or changes state, write its output to `$TMPDIR` and read its end. Never rerun a state change for more.
 
 `yard query` tables (name columns, `substr` long text; topic: first post id):
 

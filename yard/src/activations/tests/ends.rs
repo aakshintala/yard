@@ -91,8 +91,41 @@ fn a_blocked_activation_with_no_write_or_an_answer_since_ends_unsettled() {
     assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
 }
 
-/// D-1071-1: a commitment alone, about the subject, ends a blocked
-/// activation `waiting`, with no retry.
+/// A self-only FYI has no other recipient to wait on (finding 217).
+#[test]
+fn a_self_fyi_does_not_make_an_open_park_wait() {
+    let mut h = harness("");
+    let ticket = ticket(&h.store, "park", &[]).id;
+    h.jobs.hold(true);
+    h.park(ticket);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.store
+        .write_post_fyi(
+            &NewPost {
+                sender: ROLE.to_string(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "note".to_string(),
+            },
+            &[],
+            &[ROLE.to_string()],
+            (None, None),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    h.writing(None);
+    h.jobs.hold(false);
+    let [retry] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+    assert_eq!(h.row(retry).retry_of, Some(id));
+}
+
+/// D-1071-1: a commitment alone ends a blocked activation waiting.
 #[test]
 fn a_blocked_activation_that_only_committed_ends_waiting() {
     let mut h = harness("");

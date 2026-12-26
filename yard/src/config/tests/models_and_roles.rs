@@ -552,6 +552,35 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
     );
 }
 
+/// `command_output_max_chars` is unset by default, and when set it must be
+/// 4000 to 150000: the range Claude Code's output setting takes.
+#[test]
+fn a_command_output_cap_is_unset_by_default_and_bounded_when_set() {
+    let full = testing::full("yard.db");
+    assert_eq!(Role::default().command_output_max_chars, None);
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+    let config =
+        crate::config::testing::parse(&table("command_output_max_chars = 8000\n"), Path::new(""))
+            .unwrap();
+    assert_eq!(
+        config.role("flywheel").command_output_max_chars,
+        Some(8_000)
+    );
+    for bad in ["3999", "150001"] {
+        let error = crate::config::testing::parse(
+            &table(&format!("command_output_max_chars = {bad}\n")),
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("command_output_max_chars is {bad}")),
+            "{error}"
+        );
+    }
+}
+
 /// `prompt_cache` is `"5m"` or `"1h"`, unset meaning `1h`, on a role with a
 /// model on Claude Code; another value, or a role with none, fails the load.
 #[test]

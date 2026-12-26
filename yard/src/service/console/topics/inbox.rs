@@ -45,19 +45,30 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     for thread in &all {
         if listed(thread, &owed) {
             let last = thread.last();
-            let mut value = thread_summary(store, roles, thread)?;
-            value["place"] = json!(thread.place());
-            value["last"] = match thread.standup {
-                Some(_) => json!({ "by": value["last_from"], "line": value["headline"] }),
-                None => json!({ "by": last.sender, "line": thread.line_of(last) }),
-            };
-            direct(&mut value);
+            let value = unread_row(store, roles, thread)?;
             unread.push((last.at, last.id, value));
         }
     }
     unread.sort_by_key(|(at, id, _)| Reverse((*at, *id)));
     let unread: Vec<Value> = unread.into_iter().map(|(_, _, row)| row).collect();
     Ok(json!({ "needs": needs, "unread": unread, "mark": mark }))
+}
+
+/// The row shared by Inbox's unread section and Recent.
+pub(super) fn unread_row(
+    store: &Store,
+    roles: &[&str],
+    thread: &Thread,
+) -> Result<Value, StoreError> {
+    let last = thread.last();
+    let mut value = thread_summary(store, roles, thread)?;
+    value["place"] = json!(thread.place());
+    value["last"] = match thread.standup {
+        Some(_) => json!({ "by": value["last_from"], "line": value["headline"] }),
+        None => json!({ "by": last.sender, "line": thread.line_of(last) }),
+    };
+    direct(&mut value);
+    Ok(value)
 }
 
 /// Whether Unread lists `thread`: unread, and not among the Needs you rows, `owed`.

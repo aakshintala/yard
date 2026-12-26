@@ -200,6 +200,7 @@ pub fn authorize(
     };
     let role = matches!(who, Who::Role(_));
     match command {
+        Command::Guide { .. } => Ok(()),
         Command::Ticket { command } => match command {
             TicketCommand::Show(_)
             | TicketCommand::Template(_)

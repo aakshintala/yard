@@ -409,6 +409,14 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 }
 
 impl GitHub for Limited<'_> {
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[yard::ports::github::RunAttempt],
+    ) -> Result<Vec<yard::ports::github::RunAttempt>, PortError> {
+        self.inner.ended_runs(repo, commit, runs)
+    }
     fn pending_runs(&self, _repo: &str, _reference: &str) -> Result<Vec<Check>, PortError> {
         match self.runs_down.get() {
             true => Err(PortError::Failed {
@@ -515,6 +523,14 @@ impl GitHub for Limited<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.inner.past_reruns(repo, commit)
+    }
+
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<yard::ports::github::FailedLog>, PortError> {
+        self.inner.ended_failed_logs(repo, commit)
     }
 
     fn failed_logs(

@@ -131,6 +131,16 @@ impl Store {
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
     pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, false)
+    }
+
+    /// [`Store::hand_up_activation`] for an earlier answer the owner said
+    /// was wrong (`--corrected`).
+    pub fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, true)
+    }
+
+    fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         let why = why.trim();
         if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
@@ -151,6 +161,13 @@ impl Store {
             "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
             params![id, why],
         )?;
+        // In an owner's thread this is the move, unless one is recorded
+        // already: the first sign stored stands.
+        let sign = match corrected {
+            true => "corrected",
+            false => "asked",
+        };
+        self.record_run_move(id, sign)?;
         tx.commit()?;
         Ok(())
     }
@@ -722,13 +739,19 @@ impl Store {
         subject: Subject,
     ) -> Result<bool, StoreError> {
         if subject.kind == SubjectKind::Due
-            && subject.wake.is_none()
+            && matches!(subject.wake, None | Some(Wake::Fire))
             && let Some(id) = subject.id
         {
-            return Ok(matches!(
-                self.commitment(id)?.state,
-                CommitmentState::Done | CommitmentState::Dropped
-            ));
+            let commitment = match subject.wake {
+                Some(Wake::Fire) => self.fire_commitment(id)?,
+                _ => Some(self.commitment(id)?),
+            };
+            if let Some(commitment) = commitment {
+                return Ok(matches!(
+                    commitment.state,
+                    CommitmentState::Done | CommitmentState::Dropped
+                ));
+            }
         }
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
@@ -746,12 +769,26 @@ impl Store {
                     && post.kind == PostKind::Alert
                     && post.sender == YARDD
                     && post.addressee == row.role;
-                self.refuse_settled(root).is_err()
+                // An ordinary run on a stand-up answers the owner's new
+                // request; the stand-up's earlier close does not answer it.
+                let ordinary_standup =
+                    row.standup.is_none() && self.standup_of_topic(root)?.is_some();
+                let cutoff = if subject.kind == SubjectKind::Topic {
+                    self.conn.query_row(
+                        "SELECT COALESCE(MAX(id), ?1) FROM posts
+                         WHERE (id = ?1 OR topic = ?1) AND sender != ?2 AND at <= ?3",
+                        params![root, row.role, row.queued_at.0],
+                        |row| row.get::<_, i64>(0),
+                    )?
+                } else {
+                    id
+                };
+                (!ordinary_standup && self.refuse_settled(root).is_err())
                     || (!yardd_alert
                         && self.conn.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?3
                                         AND (reply_to = ?2 OR topic = ?2))",
-                            params![row.role, id],
+                            params![row.role, id, cutoff],
                             |row| row.get(0),
                         )?)
             }
@@ -1058,7 +1095,7 @@ impl Store {
                  SELECT at, id AS post FROM posts p
                  WHERE activation = ?1 AND sender = ?2
                    AND (ticket IS NULL OR ticket IS ?3)
-                   AND (addressee NOT IN (?2, 'all')
+                   AND (addressee NOT IN (?2, 'all', '')
                         OR (addressee = 'all' AND ?3 IS NOT NULL AND ticket = ?3
                             AND EXISTS (SELECT 1 FROM post_recipients r
                                         WHERE r.post = p.id

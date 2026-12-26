@@ -13,6 +13,7 @@ fn activation(setup: &Setup, owner_messages: &[&str]) -> JobSpec {
         models: None,
         brief: TEXT.to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/role".to_string(),
