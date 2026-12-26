@@ -292,20 +292,18 @@ impl Store {
                 .rsplit(|event| event.name == TICKET_REOPENED)
                 .next()
                 .unwrap_or(&[]);
-            let Some(merge) = run.iter().find(|event| event.name == "merge.done") else {
+            let Some((merge_position, merge)) = run
+                .iter()
+                .enumerate()
+                .find(|(_, event)| event.name == "merge.done")
+            else {
                 return Ok(false);
             };
             if at <= merge.at
                 || run
                     .iter()
                     .position(|event| event.name == "close.requested")
-                    .is_some_and(|close| {
-                        close
-                            < run
-                                .iter()
-                                .position(|event| event.name == "merge.done")
-                                .unwrap()
-                    })
+                    .is_some_and(|close| close < merge_position)
             {
                 return Ok(false);
             }
