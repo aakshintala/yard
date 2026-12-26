@@ -358,10 +358,11 @@ models = ["muse/"]
 
 # Antigravity telemetry is an account choice; yard cannot switch it off.
 # Enable this table only when these models do not overlap another harness.
-# Set Gemini entries' provider to "antigravity" and family to "gemini";
-# Claude entries use provider "antigravity-claude-gpt" and family "claude",
-# so the different-family review rule still applies. Use the exact model IDs
-# listed by `agy models`; the examples below are prefixes.
+# Set Gemini entries' provider to "antigravity" and use the same family as
+# your other Gemini entries (e.g. "google"). Claude entries use provider
+# "antigravity-claude-gpt" and the same family as other Claude entries
+# (e.g. "anthropic"), so the different-family review rule still applies.
+# Use the exact model IDs listed by `agy models`; the examples below are prefixes.
 # [harness.antigravity]
 # program = "agy"
 # models = ["gemini-", "claude-"]
