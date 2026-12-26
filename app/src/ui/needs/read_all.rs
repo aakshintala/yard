@@ -87,7 +87,8 @@ fn send(st: &mut State, through: Through, again: bool) {
     let Some(origin) = st.kept() else {
         return settled(st, through, Err(WriteError::NoAnswer));
     };
-    let work = move |fetch: &dyn Fetch| topics::seen_inbox(fetch, &origin, through.post, through.mark);
+    let work =
+        move |fetch: &dyn Fetch| topics::seen_inbox(fetch, &origin, through.post, through.mark);
     let started = crate::ui::run(st, work, move |st, answer, _| match answer {
         Err(WriteError::SignIn) if !again => {
             let then: crate::ui::signin::Again = Box::new(move |st, signed| match signed {

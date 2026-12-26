@@ -6,10 +6,10 @@ use rune_kit::{Button, ButtonVariant, Kit, TextRole};
 
 use super::unread::read_one;
 use super::{find, home, mark};
-use crate::client::thread::Post;
-use crate::ui::post_actions::At;
 use crate::client::nav::Nav;
+use crate::client::thread::Post;
 use crate::client::topics::Row;
+use crate::ui::post_actions::At;
 use crate::ui::{Fit as _, State, about};
 
 /// "2 Dec", the day of `at` in the device's zone.
@@ -58,7 +58,11 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
     if r.replies == 0 && !r.needs_you() && !r.marked {
         return None;
     }
-    let new = if r.replies == 0 { r.marked } else { r.new_replies() };
+    let new = if r.replies == 0 {
+        r.marked
+    } else {
+        r.new_replies()
+    };
     let words = match r.replies {
         0 => "Open thread".to_owned(),
         1 => "1 reply".to_owned(),
@@ -67,13 +71,25 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
     let label = if r.replies == 0 {
         format!("{words}{}", if new { ", Unread" } else { "" })
     } else {
-        format!("{words}, Last reply {}{}", hm(r.last_at), if new { ", Unread" } else { "" })
+        format!(
+            "{words}, Last reply {}{}",
+            hm(r.last_at),
+            if new { ", Unread" } else { "" }
+        )
     };
     let id = r.id;
     let title = r.title.clone();
-    let mut line = row().key(format!("reply-bubble-{id}"))
-        .min_w(0.0).shrink().gap(6.0).center_y().flex_wrap().px(10.0).py(4.0)
-        .border(1.0, k.c.border_muted).radius(100.0)
+    let mut line = row()
+        .key(format!("reply-bubble-{id}"))
+        .min_w(0.0)
+        .shrink()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .px(10.0)
+        .py(4.0)
+        .border(1.0, k.c.border_muted)
+        .radius(100.0)
         .hover(k.c.hover);
     let mut marked: Vec<&String> = r.subscribers.iter().collect();
     marked.sort_by_cached_key(|who| home::name(who).to_lowercase());
@@ -82,26 +98,53 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
             line = line.child(mark_of(nav, who, 16.0, k).a11y_hidden());
         }
         if marked.len() > 3 {
-            line = line.child(text(format!("+{}", marked.len() - 3)).font(k.ty.small).color(k.c.text_faint).wrap().min_w(0.0).shrink());
+            line = line.child(
+                text(format!("+{}", marked.len() - 3))
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .wrap()
+                    .min_w(0.0)
+                    .shrink(),
+            );
         }
     }
-    line = line.child(text(words)
-        .font(if new { k.ty.small_medium } else { k.ty.small })
-        .color(k.role_color(TextRole::Link)).wrap().min_w(0.0).shrink());
+    line = line.child(
+        text(words)
+            .font(if new { k.ty.small_medium } else { k.ty.small })
+            .color(k.role_color(TextRole::Link))
+            .wrap()
+            .min_w(0.0)
+            .shrink(),
+    );
     if r.replies > 0 {
-        line = line.child(text(format!("Last reply {}", hm(r.last_at)))
-            .font(if new { k.ty.small_medium } else { k.ty.small }).color(k.c.text_faint).wrap().min_w(0.0).shrink());
+        line = line.child(
+            text(format!("Last reply {}", hm(r.last_at)))
+                .font(if new { k.ty.small_medium } else { k.ty.small })
+                .color(k.c.text_faint)
+                .wrap()
+                .min_w(0.0)
+                .shrink(),
+        );
     }
-    if new { line = line.child(sign(r.id, k).a11y_hidden()); }
-    let press = row().key(format!("replies-{id}"))
-        .min_w(0.0).shrink().items_start().cursor(Cursor::Pointer)
-        .role("button").label(label).focusable(true)
+    if new {
+        line = line.child(sign(r.id, k).a11y_hidden());
+    }
+    let press = row()
+        .key(format!("replies-{id}"))
+        .min_w(0.0)
+        .shrink()
+        .items_start()
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label)
+        .focusable(true)
         .on_press(move |st: &mut State| {
             if let Some(origin) = st.kept() {
                 read_one(st, id);
                 crate::ui::thread::open(st, origin, id, title.clone());
             }
-        }).child(line);
+        })
+        .child(line);
     let press = if phone { press.min_h(44.0) } else { press };
     Some(row().w_full().min_w(0.0).child(press))
 }
@@ -136,7 +179,11 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         }
         c.whole.insert(id, None);
         let origin = c.origin.clone();
-        let named = c.rows.iter().find(|r| r.id == id).and_then(|r| r.text_post());
+        let named = c
+            .rows
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.text_post());
         let started = crate::ui::run(
             st,
             move |fetch| crate::client::thread::get(fetch, &origin, id),
@@ -167,9 +214,15 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
 /// keep a single long word and leave a cut at a Markdown marker to the renderer.
 fn cut_for_drawing(src: &str) -> String {
     let end = if src.chars().last().is_some_and(char::is_alphanumeric) {
-        let prefix = src.char_indices().rev().find(|(_, c)| c.is_whitespace())
+        let prefix = src
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
             .map_or("", |(i, _)| &src[..i]);
-        prefix.split_whitespace().rev().find(|word| word.chars().any(char::is_alphanumeric))
+        prefix
+            .split_whitespace()
+            .rev()
+            .find(|word| word.chars().any(char::is_alphanumeric))
             .map_or(src.len(), |word| prefix.rfind(word).unwrap() + word.len())
     } else {
         src.len()
@@ -191,15 +244,12 @@ pub(super) fn entry_with(
     root: Option<El>,
 ) -> El {
     let from = r.text_sender().to_owned();
-    let mut head = row()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(home::name(&from))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .fit(k),
-        );
+    let mut head = row().gap(8.0).center_y().child(
+        text(home::name(&from))
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base)
+            .fit(k),
+    );
     if r.needs_you() {
         head = head.child(
             el().key(format!("needs-you-{}", r.id))
@@ -207,7 +257,11 @@ pub(super) fn entry_with(
                 .py(1.0)
                 .radius(4.0)
                 .fill(k.c.warning.bg)
-                .child(text("needs you").font(k.ty.small_medium).color(k.c.warning.fg)),
+                .child(
+                    text("needs you")
+                        .font(k.ty.small_medium)
+                        .color(k.c.warning.fg),
+                ),
         );
     }
     head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint));
@@ -221,7 +275,13 @@ pub(super) fn entry_with(
         })
     };
     let alone = r.replies == 0;
-    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+    let at = At {
+        thread: r.id,
+        post: r.id,
+        entry: true,
+        root: false,
+        direct: false,
+    };
     let draw = match thumbs {
         true => crate::ui::image::thumb::on_entry,
         false => crate::ui::image::on_post,
@@ -230,13 +290,15 @@ pub(super) fn entry_with(
     let opened = whole.and_then(Option::as_ref);
     let root = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.
-        Some(p) => {
-            super::direct::markdown(p, at, nav, k)
-        }
+        Some(p) => super::direct::markdown(p, at, nav, k),
         None => {
-            let excerpt = if r.root_more { cut_for_drawing(&r.root_text) } else { r.root_text.clone() };
+            let excerpt = if r.root_more {
+                cut_for_drawing(&r.root_text)
+            } else {
+                r.root_text.clone()
+            };
             super::direct::markdown_text(&excerpt, None, at, nav, k)
-        },
+        }
     });
     let root_is_foot = alone && !r.root_more && !r.root_edited && files.is_none();
     let mut body = col()
@@ -259,18 +321,32 @@ pub(super) fn entry_with(
         body = body.child(if lowest { foot(mark) } else { mark });
     }
     if r.root_more {
-        let more = Button::new(if opened.is_some() { "Show less" } else { "Show more" })
-            .variant(ButtonVariant::Ghost)
-            .on_press(toggle_whole(r.id))
-            .build(k)
-            .key(format!("more-{}", r.id))
-            .expanded(opened.is_some());
+        let more = Button::new(if opened.is_some() {
+            "Show less"
+        } else {
+            "Show more"
+        })
+        .variant(ButtonVariant::Ghost)
+        .on_press(toggle_whole(r.id))
+        .build(k)
+        .key(format!("more-{}", r.id))
+        .expanded(opened.is_some());
         body = body.child(row().child(if alone { foot(more) } else { more }));
     }
     if let Some(files) = files {
-        body = body.child(if alone && !r.root_more { foot(files) } else { files });
+        body = body.child(if alone && !r.root_more {
+            foot(files)
+        } else {
+            files
+        });
     }
-    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+    let at = At {
+        thread: r.id,
+        post: r.id,
+        entry: true,
+        root: false,
+        direct: false,
+    };
     if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
         body = body.child(chips);
     }
@@ -298,7 +374,10 @@ pub(super) fn entry_with(
         ))
         .child(body);
     let entry = if !phone && !has_bubble {
-        entry.role("group").label(format!("Post by {}", home::name(&from))).focusable(true)
+        entry
+            .role("group")
+            .label(format!("Post by {}", home::name(&from)))
+            .focusable(true)
     } else {
         entry
     };
@@ -359,11 +438,15 @@ mod tests {
     fn reply_bubble_has_a_phone_target_and_an_accessible_name() {
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-            .unwrap()["topics"][0].clone();
+            .unwrap()["topics"][0]
+            .clone();
         row["id"] = 500.into();
         row["replies"] = 2.into();
         row["unread"] = true.into();
-        let expected = format!("2 replies, Last reply {}, Unread", super::hm(row["last_at"].as_i64().unwrap()));
+        let expected = format!(
+            "2 replies, Last reply {}, Unread",
+            super::hm(row["last_at"].as_i64().unwrap())
+        );
         let body = json!({ "topics": [row] }).to_string();
         fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let rt = opened(&fake, PHONE, "channel-eval");
@@ -372,14 +455,20 @@ mod tests {
         assert_eq!(target.role, "button");
         assert_eq!(target.accessible_name.as_deref(), Some(expected.as_str()));
         assert!(target.rect[3] >= 44.0, "{:?}", target.rect);
-        assert!(bubble.rect[3] < target.rect[3], "{:?} {:?}", bubble.rect, target.rect);
+        assert!(
+            bubble.rect[3] < target.rect[3],
+            "{:?} {:?}",
+            bubble.rect,
+            target.rect
+        );
     }
 
     #[test]
     fn reply_bubble_wraps_inside_a_narrow_phone_at_maximum_text_size() {
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-            .unwrap()["topics"][0].clone();
+            .unwrap()["topics"][0]
+            .clone();
         row["id"] = 500.into();
         row["replies"] = 2.into();
         row["root_more"] = false.into();
@@ -391,13 +480,28 @@ mod tests {
         let mut rt = opened(&fake, (320.0, 844.0), "channel-eval");
         rt.update(|st, _| st.device.phone = true);
         rt.set_system_text_scale(3.0);
-        for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
         let bubble = element(&rt, "reply-bubble-500").unwrap().rect;
         let entry = element(&rt, "entry-500").unwrap().rect;
-        assert!(bubble[0] + bubble[2] <= entry[0] + entry[2] - 15.0, "{bubble:?} {entry:?}");
-        let last = crate::ui_tests::on_screen(&rt).into_iter()
-            .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Last reply "))).unwrap();
-        assert!(last.rect[0] >= bubble[0] && last.rect[0] + last.rect[2] <= bubble[0] + bubble[2] - 1.0, "{:?} {bubble:?}", last.rect);
+        assert!(
+            bubble[0] + bubble[2] <= entry[0] + entry[2] - 15.0,
+            "{bubble:?} {entry:?}"
+        );
+        let last = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("Last reply "))
+            })
+            .unwrap();
+        assert!(
+            last.rect[0] >= bubble[0] && last.rect[0] + last.rect[2] <= bubble[0] + bubble[2] - 1.0,
+            "{:?} {bubble:?}",
+            last.rect
+        );
         assert!(last.rect[3] > 36.0, "the time wraps: {:?}", last.rect);
     }
 
@@ -417,7 +521,10 @@ mod tests {
         }
         assert!(reached, "Tab did not reach the bubble");
         crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
-        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 80));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 80),
+        );
     }
 
     #[test]
@@ -425,7 +532,8 @@ mod tests {
         use rune::Key;
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-            .unwrap()["topics"][0].clone();
+            .unwrap()["topics"][0]
+            .clone();
         row["id"] = 500.into();
         row["replies"] = 0.into();
         row["owes"] = json!([]);
@@ -453,7 +561,10 @@ mod tests {
         assert!(reached, "Tab did not reach the plain entry");
         assert_eq!(element(&rt, "entry-500").unwrap().role, "group");
         crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
-        assert!(crate::ui_tests::has(&rt, "channel-eval"), "entry space does not open the thread");
+        assert!(
+            crate::ui_tests::has(&rt, "channel-eval"),
+            "entry space does not open the thread"
+        );
         let mut reached_reply = false;
         for _ in 0..80 {
             crate::ui_tests::press(&mut rt, Key::Tab);
@@ -467,10 +578,15 @@ mod tests {
 
     #[test]
     fn no_reply_bubble_is_reserved_for_needs_you_or_a_mark() {
-        for (owes, marked, expected) in [(false, false, false), (true, false, true), (false, true, true)] {
+        for (owes, marked, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+        ] {
             let fake = Arc::new(Fake::console());
             let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-                .unwrap()["topics"][0].clone();
+                .unwrap()["topics"][0]
+                .clone();
             row["id"] = 500.into();
             row["replies"] = 0.into();
             row["owes"] = if owes { json!(["owner"]) } else { json!([]) };
@@ -482,7 +598,10 @@ mod tests {
             assert_eq!(crate::ui_tests::has(&rt, "replies-500"), expected);
             assert_eq!(crate::ui_tests::has(&rt, "new-500"), marked);
             if expected {
-                let label = element(&rt, "replies-500").unwrap().label.unwrap_or_default();
+                let label = element(&rt, "replies-500")
+                    .unwrap()
+                    .label
+                    .unwrap_or_default();
                 assert_eq!(label.contains("Unread"), marked, "{label}");
             }
         }
@@ -524,14 +643,27 @@ mod tests {
         // Design, Flywheel, Review, You, Zed: the first three by name, then the other two.
         let x = |role: &str| element(&rt, &format!("mark-{role}")).map(|e| e.rect[0]);
         let (design, flywheel, review) = (x("design"), x("flywheel"), x("review"));
-        assert!(design.is_some() && design < flywheel && flywheel < review, "{:?}", texts(&rt));
+        assert!(
+            design.is_some() && design < flywheel && flywheel < review,
+            "{:?}",
+            texts(&rt)
+        );
         assert_eq!((x("owner"), x("zed")), (None, None));
         assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
-        let word_x = |words: &str| crate::ui_tests::on_screen(&rt).into_iter()
-            .find(|e| e.text.as_deref() == Some(words)).map(|e| e.rect[0]);
+        let word_x = |words: &str| {
+            crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some(words))
+                .map(|e| e.rect[0])
+        };
         assert!(review < word_x("+2") && word_x("+2") < word_x("1 reply"));
-        let last = crate::ui_tests::on_screen(&rt).into_iter()
-            .find(|e| e.text.as_deref().is_some_and(|s| s.starts_with("Last reply ")))
+        let last = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Last reply "))
+            })
             .map(|e| e.rect[0]);
         assert!(word_x("1 reply") < last, "reply count precedes the time");
     }
@@ -540,7 +672,8 @@ mod tests {
     fn a_reply_line_orders_marks_by_the_display_name_not_the_id() {
         let fake = Arc::new(Fake::console());
         let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
-        nav["roles"]["zed"] = json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null, "name": "Abe"});
+        nav["roles"]["zed"] =
+            json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null, "name": "Abe"});
         nav["roles"]["design"]["name"] = "Yves".into();
         fake.serve("/api/nav", nav.to_string());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
@@ -556,7 +689,11 @@ mod tests {
         // Abe (zed), Flywheel, Review, You, Yves (design): by id, design would lead and zed be cut.
         let x = |role: &str| element(&rt, &format!("mark-{role}")).map(|e| e.rect[0]);
         let (zed, flywheel, review) = (x("zed"), x("flywheel"), x("review"));
-        assert!(zed.is_some() && zed < flywheel && flywheel < review, "{:?}", texts(&rt));
+        assert!(
+            zed.is_some() && zed < flywheel && flywheel < review,
+            "{:?}",
+            texts(&rt)
+        );
         assert_eq!((x("owner"), x("design")), (None, None));
         assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
     }
@@ -567,22 +704,36 @@ mod tests {
         for cut in [false, true] {
             let fake = Arc::new(Fake::console());
             let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-                .unwrap()["topics"][0].clone();
+                .unwrap()["topics"][0]
+                .clone();
             row["id"] = 500.into();
             row["root_text"] = "## Heading\n\n- **bold** [ticket](yard-ticket:t-844)\n\n".into();
             row["root_more"] = cut.into();
-            fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+            fake.serve(
+                EVAL,
+                crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+            );
             let mut rt = opened(&fake, PHONE, "channel-eval");
             let words = texts(&rt);
             assert!(words.iter().any(|w| w.contains("Heading")), "{words:?}");
             assert!(words.iter().any(|w| w.contains("bold")), "{words:?}");
-            assert!(!words.iter().any(|w| w.contains("**") || w.contains("##") || w.contains("](") || w.starts_with("- ")), "{words:?}");
+            assert!(
+                !words.iter().any(|w| w.contains("**")
+                    || w.contains("##")
+                    || w.contains("](")
+                    || w.starts_with("- ")),
+                "{words:?}"
+            );
             let start = std::time::Instant::now();
-            while rt.accessibility_action_by_role("link", "ticket", Action::Click, None) != Ok(true) {
+            while rt.accessibility_action_by_role("link", "ticket", Action::Click, None) != Ok(true)
+            {
                 assert!(start.elapsed().as_secs() < 10, "no link: {words:?}");
                 rt.frame(1.0 / 60.0);
             }
-            until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+            until(
+                &mut rt,
+                |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"),
+            );
         }
     }
 
@@ -591,11 +742,15 @@ mod tests {
         for excerpt in ["A **", "A partial", "café él"] {
             let fake = Arc::new(Fake::console());
             let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-                .unwrap()["topics"][0].clone();
+                .unwrap()["topics"][0]
+                .clone();
             row["id"] = 500.into();
             row["root_text"] = excerpt.into();
             row["root_more"] = true.into();
-            fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+            fake.serve(
+                EVAL,
+                crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+            );
             let rt = opened(&fake, PHONE, "channel-eval");
             assert!(!texts(&rt).is_empty());
         }
@@ -603,7 +758,10 @@ mod tests {
 
     #[test]
     fn excerpts_end_safely_at_words_and_markers() {
-        assert_eq!(super::cut_for_drawing("## Title\n\n- one\n- it"), "## Title\n\n- one…");
+        assert_eq!(
+            super::cut_for_drawing("## Title\n\n- one\n- it"),
+            "## Title\n\n- one…"
+        );
         assert_eq!(super::cut_for_drawing("## Hea"), "## Hea…");
         assert_eq!(super::cut_for_drawing("one - tw"), "one…");
         assert_eq!(super::cut_for_drawing("café - él"), "café…");
@@ -618,19 +776,27 @@ mod tests {
     fn an_unopened_channel_root_draws_markdown_not_its_markers() {
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
-            .unwrap()["topics"][0].clone();
+            .unwrap()["topics"][0]
+            .clone();
         row["id"] = 500.into();
         row["root_text"] = "A **bold** entry".into();
         row["root_more"] = false.into();
-        fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+        fake.serve(
+            EVAL,
+            crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"),
+        );
         let rt = opened(&fake, PHONE, "channel-eval");
         let words = texts(&rt);
-        assert!(!words.iter().any(|w| w.contains("**")), "Markdown markers drawn as typed: {words:?}");
+        assert!(
+            !words.iter().any(|w| w.contains("**")),
+            "Markdown markers drawn as typed: {words:?}"
+        );
     }
 
     #[test]
     fn the_whole_root_is_drawn_as_markdown_with_its_links_beyond_the_cut() {
-        let mut rt = cut_root_whole("The start and **the** rest, see [the docs](https://example.com/docs)");
+        let mut rt =
+            cut_root_whole("The start and **the** rest, see [the docs](https://example.com/docs)");
         rt.click("more-500");
         until(&mut rt, |st| {
             st.screens.iter().any(|(_, s)| {
@@ -639,8 +805,14 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         let words = texts(&rt);
-        assert!(words.iter().any(|w| w == "the docs"), "the link is drawn by its words: {words:?}");
-        assert!(!words.iter().any(|w| w.contains("](") || w.contains("**")), "no mark as typed: {words:?}");
+        assert!(
+            words.iter().any(|w| w == "the docs"),
+            "the link is drawn by its words: {words:?}"
+        );
+        assert!(
+            !words.iter().any(|w| w.contains("](") || w.contains("**")),
+            "no mark as typed: {words:?}"
+        );
     }
 
     #[test]
@@ -673,7 +845,10 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         let words = texts(&rt);
-        assert!(words.contains(&"The summary of the day".to_owned()), "{words:?}");
+        assert!(
+            words.contains(&"The summary of the day".to_owned()),
+            "{words:?}"
+        );
         assert!(!words.contains(&"The reports".to_owned()));
         assert!(!words.contains(&"The summary left me out".to_owned()));
     }
@@ -780,6 +955,9 @@ mod tests {
             .into_iter()
             .find(|e| e.focused)
             .map(|e| e.path);
-        assert!(focused.is_some_and(|p| p.contains("more-500")), "Show more has focus");
+        assert!(
+            focused.is_some_and(|p| p.contains("more-500")),
+            "Show more has focus"
+        );
     }
 }

@@ -46,7 +46,10 @@ fn counts(c: &Channel) -> String {
         // The nav counts a role's threads that need the owner, and not all of them.
         Place::Role(role) => (
             None,
-            nav.direct.iter().find(|d| d.role == *role).map(|d| d.needs_you),
+            nav.direct
+                .iter()
+                .find(|d| d.role == *role)
+                .map(|d| d.needs_you),
         ),
     });
     let (n, m) = whole.unwrap_or((None, None));
@@ -106,7 +109,12 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     };
     if card::on(device) {
         // The name shrinks to the width left beside the counts and the controls, never they to it.
-        let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(name.shrink());
+        let mut words = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(8.0)
+            .center_y()
+            .child(name.shrink());
         if let Some(counts) = counts {
             words = words.child(counts.shrink());
         }
@@ -115,9 +123,7 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     // Outside a card the counts sit under the name, so while the read is out (or failed) the
     // line is held blank at the counts' height: the name does not move when they land (t-1056).
     // Blank, not a placeholder, which would read as a value.
-    let counts = counts.unwrap_or_else(|| {
-        capped(text(" ").font(k.ty.small).color(k.c.text_faint))
-    });
+    let counts = counts.unwrap_or_else(|| capped(text(" ").font(k.ty.small).color(k.c.text_faint)));
     // A hidden channel's header also holds "Show in sidebar": the name keeps room of its own, so
     // that button goes under it before the name is squeezed.
     let room = if hidden(c) { NAME_ROOM } else { 0.0 };

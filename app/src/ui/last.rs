@@ -19,6 +19,7 @@ pub(super) struct Last {
     /// read of it failed.
     rounds: HashMap<String, (i64, bool, Box<Rounds>)>,
     tickets: HashMap<String, Vec<Ticket>>,
+    recent: HashMap<String, crate::client::recent::Recent>,
     /// The `owner/name` of each repository a ticket was read of, by origin.
     repos: HashMap<String, BTreeSet<String>>,
 }
@@ -53,6 +54,14 @@ impl Last {
         if let Some(kept) = self.rounds.get_mut(origin) {
             kept.1 = failed;
         }
+    }
+
+    pub(super) fn recent(&self, origin: &str) -> Option<crate::client::recent::Recent> {
+        self.recent.get(origin).cloned()
+    }
+
+    pub(super) fn keep_recent(&mut self, origin: &str, page: &crate::client::recent::Recent) {
+        self.recent.insert(origin.to_owned(), page.clone());
     }
 
     /// The last ticket list read from `origin`.

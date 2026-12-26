@@ -18,7 +18,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "activity-all.json",
         "the app has no read of GET /api/activity: a ticket's steps come from its own read",
     ),
-    ("recent.json", "the app has no Recent read or screen yet"),
     (
         "status.json",
         "the app has no read of GET /api/status: its health dot reads GET /api/system",

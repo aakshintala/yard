@@ -135,6 +135,11 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     crate::ui_tests::inbox(&mut rt);
     settled(&mut rt);
     out.push(("needs", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::recent::open(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    settled(&mut rt);
+    out.push(("recent", rt));
     out.push(("passkey", settings(&["settings-passkey-2"])));
     out.push(("picture", settings(&["settings-picture"])));
     let mut rt = home_ready(size);
@@ -385,7 +390,7 @@ fn no_screen_draws_anything_in_the_band() {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(shown.len(), 28, "every Screen variant: {shown:?}");
+            assert_eq!(shown.len(), 29, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -395,6 +400,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Home(_) => "home",
                     Screen::Image(_) => "image",
                     Screen::Needs(_) => "needs",
+                    Screen::Recent(_) => "recent",
                     Screen::Notifications(_) => "notifications",
                     Screen::Passkey(_) => "passkey",
                     Screen::Picture(_) => "picture",

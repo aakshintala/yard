@@ -84,6 +84,7 @@ screens! {
     Ticket: ticket,
     TextFile: text_file,
     TextSize: text_size,
+    Recent: recent,
     TicketSheet: ticket_sheet,
     Tickets: tickets,
 }
@@ -695,6 +696,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
     changed |= needs::pulled(st);
+    changed |= recent::pulled(st);
     changed |= home::open_kept(st);
     match st.due {
         Some(due) if now >= due => {
@@ -708,6 +710,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= session::tick(st);
             changed |= reports::tick(st);
             changed |= tickets::tick(st);
+            changed |= recent::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}

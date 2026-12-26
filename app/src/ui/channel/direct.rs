@@ -6,8 +6,8 @@
 //! fold, at its root's `at` (D-844-1).
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
+use rune_kit::{Kit, Markdown};
 
 use super::entry::{entry_with, marked_sign};
 use super::{Channel, find, hm, home, keep, mark_of};
@@ -263,7 +263,16 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, false, Some(root)))
+            el().w_full().child(entry_with(
+                &as_row(p, t),
+                None,
+                origin,
+                nav,
+                k,
+                phone,
+                false,
+                Some(root),
+            ))
         }
         None => {
             let marked = c.unread_marks.contains(&p.id);
@@ -387,28 +396,32 @@ pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
 }
 
 /// Draw the text of a post, including a channel's locally shortened root.
-pub(super) fn markdown_text(body: &str, repo: Option<&str>, at: At, nav: Option<&Nav>, k: &Kit) -> El {
+pub(super) fn markdown_text(
+    body: &str,
+    repo: Option<&str>,
+    at: At,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> El {
     let shown = links::link(body, &links::Known::of(nav, None, repo));
     el().key(format!("body-{}", at.post))
         .w_full()
         .min_w(0.0)
         .on_selection_change(post_actions::selected(at))
-        .child(
-        crate::ui::theme::select_tree(
+        .child(crate::ui::theme::select_tree(
             crate::ui::tables::build(
-Markdown::new(&shown)
-                .scroll_wide(true)
-                .html_as_text(true)
-                .wrap_anywhere(true)
-                .missing_image(MissingImage::AltText)
-                .selectable(!post_actions::phone())
-                .on_link_tx(links::press),
-&shown,
-k,
-),
+                Markdown::new(&shown)
+                    .scroll_wide(true)
+                    .html_as_text(true)
+                    .wrap_anywhere(true)
+                    .missing_image(MissingImage::AltText)
+                    .selectable(!post_actions::phone())
+                    .on_link_tx(links::press),
+                &shown,
+                k,
+            ),
             k,
-        ),
-    )
+        ))
 }
 
 #[cfg(test)]

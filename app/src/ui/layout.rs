@@ -250,7 +250,11 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
                     .key("screen-area")
                     .w_full()
                     .h_full()
-                    .pb(if hidden { 0.0 } else { bar::CLEAR })
+                    .pb(if hidden {
+                        0.0
+                    } else {
+                        bar::clear(k, device.pane[0])
+                    })
                     .child(stack),
             )
             .children((!hidden).then(|| bar.pin(Some(0.0), None, Some(0.0), Some(0.0)))),

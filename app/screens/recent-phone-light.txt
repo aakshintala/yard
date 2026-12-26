@@ -1,0 +1,39 @@
+recent-page "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+recent-title "Recent" 68 14 306 21 bg=#e0e0e0 ink=#202020
+recent-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 60 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 72 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 60 23 20 bg=#e0e0e0 ink=#202020
+- "in #design" 89 60 219 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 312 60 62 20 bg=#e0e0e0 ink=#808080
+- "Channel reply" 62 82 312 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Channel reply" 62 104 312 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 78 141 56 20 bg=#e0e0e0 ink=#202020
+- "in General" 138 141 171 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 312 141 62 20 bg=#e0e0e0 ink=#808080
+- "General message" 78 163 296 20 bg=#e0e0e0 ink=#202020
+- "Replying to: General message" 78 185 296 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 62 222 55 20 bg=#e0e0e0 ink=#202020
+- "Direct" 121 222 187 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 312 222 62 20 bg=#e0e0e0 ink=#808080
+- "Direct reply" 62 244 312 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Direct reply" 62 266 312 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 303 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 315 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 303 23 20 bg=#e0e0e0 ink=#202020
+- "Direct" 89 303 219 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 312 303 62 20 bg=#e0e0e0 ink=#808080
+- "Direct message" 62 325 312 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Recent"
+- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#2080e0
+bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060

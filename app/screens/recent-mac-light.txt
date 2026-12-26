@@ -1,0 +1,69 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
+- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 695 9 12 bg=#e0e0e0 ink=#e0e0e0
+home-system "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
+- "System" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+recent-page "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
+- "Latest activity first" 381 56 96 12 bg=#e0e0e0 ink=#808080
+recent-list "" 300 89 792 623 bg=#e0e0e0 ink=#202020
+mark-owner "" 316 101 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 330 113 8 12 bg=#e0e0e0 ink=#202020
+- "You" 362 101 23 20 bg=#e0e0e0 ink=#202020
+- "in #design" 389 101 621 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 1014 101 62 20 bg=#e0e0e0 ink=#808080
+- "Channel reply" 362 123 714 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Channel reply" 362 145 714 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 378 182 56 20 bg=#e0e0e0 ink=#202020
+- "in General" 438 182 573 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 1014 182 62 20 bg=#e0e0e0 ink=#808080
+- "General message" 378 204 698 20 bg=#e0e0e0 ink=#202020
+- "Replying to: General message" 378 226 698 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 362 263 55 20 bg=#e0e0e0 ink=#202020
+- "Direct" 421 263 589 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 1014 263 62 20 bg=#e0e0e0 ink=#808080
+- "Direct reply" 362 285 714 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Direct reply" 362 307 714 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 316 344 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 330 356 8 12 bg=#e0e0e0 ink=#202020
+- "You" 362 344 23 20 bg=#e0e0e0 ink=#202020
+- "Direct" 389 344 621 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 1014 344 62 20 bg=#e0e0e0 ink=#808080
+- "Direct message" 362 366 714 20 bg=#e0e0e0 ink=#202020

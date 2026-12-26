@@ -192,7 +192,10 @@ fn a_channel_draws_one_entry_per_thread_in_started_order() {
     crate::access_tests::check(&mut rt, "channel-phone");
     let mut rt = opened(&fake, (PHONE.0, 1600.0), "channel-identities");
     rt.update(|st, _| st.device.phone = true);
-    assert!(rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1], "no row is cut at the top");
+    assert!(
+        rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1],
+        "no row is cut at the top"
+    );
     compare(&mut rt, "channel-phone");
 
     // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
@@ -1540,7 +1543,10 @@ fn left_while_sending_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
     } else {
         crate::ui_tests::tap(&mut rt, "channel-identities");
-        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place.key() == "draft:work:identities"));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if c.place.key() == "draft:work:identities"),
+        );
     }
     rt
 }

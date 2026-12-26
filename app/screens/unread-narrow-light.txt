@@ -32,12 +32,14 @@ mark-owner "" 16 400 36 36 bg=#e0e0e0 ink=#202020
 - "2 Dec 12:53" 243 481 61 20 bg=#e0e0e0 ink=#808080
 - "Filed t-1166: the Inbox row." 62 503 242 20 under the bar
 home-bar "" 0 502 320 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 510 72 44 bg=#e0e0e0 ink=#606060 label="Home"
-- "Home" 37 537 31 12 bg=#e0e0e0 ink=#606060
-bar-inbox "" 88 510 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 511 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 110 537 29 12 bg=#e0e0e0 ink=#2080e0
-bar-tickets "" 160 510 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 177 537 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 232 510 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 250 537 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 510 58 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 29 537 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 74 510 58 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 118 511 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 88 537 29 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 131 510 58 44 bg=#e0e0e0 ink=#606060 label="Recent"
+- "Recent" 142 537 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 189 510 58 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 199 537 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 246 510 58 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 257 537 37 12 bg=#e0e0e0 ink=#606060

@@ -36,16 +36,28 @@ fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
     for size in [PHONE, WIDE] {
         let fake = Arc::new(Fake::console());
         serve_root_files(&fake, |_| {});
-        fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+        fake.file(
+            5,
+            &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png),
+        );
         let mut rt = coordinator(&fake, size);
         // Thread 90's root holds image 5, 600 by 800.
         assert!(has(&rt, "file-5"), "{size:?}: the root's image is drawn");
         let [x, y, w, h] = rect(&rt, "file-5");
         let entry = rect(&rt, "entry-90");
-        assert!(x >= entry[0] && x + w <= entry[0] + entry[2] + 0.5, "{size:?}: within the entry");
-        assert!(y >= entry[1] && y + h <= entry[1] + entry[3] + 0.5, "{size:?}: its space is held");
+        assert!(
+            x >= entry[0] && x + w <= entry[0] + entry[2] + 0.5,
+            "{size:?}: within the entry"
+        );
+        assert!(
+            y >= entry[1] && y + h <= entry[1] + entry[3] + 0.5,
+            "{size:?}: its space is held"
+        );
         assert!(h <= super::super::image::TALL + 0.5, "{size:?}: {w}x{h}");
-        assert!((w / h - 0.75).abs() < 0.01, "{size:?}: held from its size: {w}x{h}");
+        assert!(
+            (w / h - 0.75).abs() < 0.01,
+            "{size:?}: held from its size: {w}x{h}"
+        );
         // Its pixels are read from the channel's origin and decoded, not only its space held.
         until(&mut rt, |_| super::super::image::loaded(KEPT, 5));
         crate::ui_tests::tap(&mut rt, "file-5");
@@ -110,9 +122,9 @@ fn png() -> Vec<u8> {
 /// as its own thread does. Thread 500 is the one numbered `threads - above`, and the others' ids
 /// count from it, as the list is in id order.
 fn serve_channel(fake: &Fake, threads: u64, above: u64, files: &Value) {
-    let template = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()
-        ["topics"][0]
-        .clone();
+    let template =
+        serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()["topics"][0]
+            .clone();
     let rows: Vec<Value> = (1..=threads)
         .map(|i| {
             let mut row = template.clone();
@@ -220,7 +232,10 @@ fn a_channel_entry_draws_a_small_square_and_the_open_thread_the_picture() {
             .map(|e| e.rect)
             .max_by(|a, b| a[2].total_cmp(&b[2]))
             .expect("the thread draws the picture");
-        assert!(w > SIDE && h > SIDE, "{size:?}: the open thread keeps its size: {w}x{h}");
+        assert!(
+            w > SIDE && h > SIDE,
+            "{size:?}: the open thread keeps its size: {w}x{h}"
+        );
         assert!((w / h - 0.75).abs() < 0.01, "{size:?}: {w}x{h}");
     }
 }
@@ -228,7 +243,9 @@ fn a_channel_entry_draws_a_small_square_and_the_open_thread_the_picture() {
 #[test]
 fn several_pictures_wrap_in_rows_in_the_post_order() {
     let fake = Arc::new(Fake::console());
-    let files: Vec<Value> = (1..=7).map(|i| picture_file(i, &format!("{i}.png"))).collect();
+    let files: Vec<Value> = (1..=7)
+        .map(|i| picture_file(i, &format!("{i}.png")))
+        .collect();
     for i in 1..=7 {
         fake.file(i, &png());
     }
@@ -246,7 +263,10 @@ fn several_pictures_wrap_in_rows_in_the_post_order() {
             assert!((next_x - at[0][0]).abs() < 0.5, "{at:?}");
         }
     }
-    assert!(wrapped > 0, "seven squares do not fit the phone's width: {at:?}");
+    assert!(
+        wrapped > 0,
+        "seven squares do not fit the phone's width: {at:?}"
+    );
 }
 
 #[test]
@@ -287,10 +307,12 @@ fn a_thumbnail_is_read_only_as_it_nears_the_screen() {
         serve_channel(&fake, 30, 25, &json!([picture_file(5, "a.png")]));
         let mut rt = opened(&fake, size, "channel-eval");
         frames(&mut rt);
-        let shows =
-            |rt: &Runtime<State>| element(rt, "file-5").is_some_and(|e| e.visible[3] > 0.0);
+        let shows = |rt: &Runtime<State>| element(rt, "file-5").is_some_and(|e| e.visible[3] > 0.0);
         assert!(!shows(&rt), "{size:?}: it starts off the screen");
-        assert!(!super::super::image::tile_asked(KEPT, 5), "{size:?}: read before it is near");
+        assert!(
+            !super::super::image::tile_asked(KEPT, 5),
+            "{size:?}: read before it is near"
+        );
         let mut steps = 0;
         while !shows(&rt) {
             scroll_up(&mut rt, size);
@@ -312,7 +334,9 @@ fn a_thumbnail_is_filled_by_the_picture_and_cropped_to_fit() {
         ::image::Rgb(band)
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    banded.write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+    banded
+        .write_to(&mut bytes, ::image::ImageFormat::Png)
+        .unwrap();
     let fake = Arc::new(Fake::console());
     fake.file(5, &bytes.into_inner());
     let mut file = picture_file(5, "a.png");
@@ -331,7 +355,13 @@ fn a_thumbnail_is_filled_by_the_picture_and_cropped_to_fit() {
         .expect("the render has pixels");
     let scale = wide as f32 / screen[2];
     // The middle and each side, clear of the rounded corners.
-    for [dx, dy] in [[0.5, 0.5], [0.04, 0.5], [0.96, 0.5], [0.5, 0.04], [0.5, 0.96]] {
+    for [dx, dy] in [
+        [0.5, 0.5],
+        [0.04, 0.5],
+        [0.96, 0.5],
+        [0.5, 0.04],
+        [0.5, 0.96],
+    ] {
         let (px, py) = (((x + w * dx) * scale) as u32, ((y + h * dy) * scale) as u32);
         let i = ((py * wide + px) * 4) as usize;
         let [r, g, b] = [rgba[i], rgba[i + 1], rgba[i + 2]];
@@ -365,8 +395,16 @@ fn a_failed_thumbnail_is_a_retry_square_that_reads_again() {
         until(&mut rt, |_| super::super::image::tile_failed(KEPT, 5));
         rt.frame(1.0 / 60.0);
         assert_eq!(rect(&rt, "file-5")[2..], [SIDE, SIDE]);
-        assert_eq!(label(&rt, "file-5"), "Image, a.png, could not be loaded, Retry");
-        assert!(!texts(&rt).iter().any(|t| t.contains("could not") || t == "Retry"), "no words");
+        assert_eq!(
+            label(&rt, "file-5"),
+            "Image, a.png, could not be loaded, Retry"
+        );
+        assert!(
+            !texts(&rt)
+                .iter()
+                .any(|t| t.contains("could not") || t == "Retry"),
+            "no words"
+        );
         if size == WIDE {
             assert_eq!(
                 tooltip(&mut rt, "file-5").as_deref(),
@@ -375,7 +413,10 @@ fn a_failed_thumbnail_is_a_retry_square_that_reads_again() {
         }
         fake.file(5, &png());
         crate::ui_tests::tap(&mut rt, "file-5");
-        assert!(matches!(read_top(&mut rt), Top::Channel), "{size:?}: opens nothing");
+        assert!(
+            matches!(read_top(&mut rt), Top::Channel),
+            "{size:?}: opens nothing"
+        );
         until(&mut rt, |_| super::super::image::loaded(KEPT, 5));
         rt.frame(1.0 / 60.0);
         assert_eq!(label(&rt, "file-5"), "Image, a.png");
@@ -408,7 +449,12 @@ fn a_removed_and_a_missing_picture_keep_their_places_as_sentences() {
     let fake = Arc::new(Fake::console());
     fake.file(5, &png());
     fake.file(8, &png());
-    let files = json!([picture_file(5, "a.png"), removed, missing, picture_file(8, "d.png")]);
+    let files = json!([
+        picture_file(5, "a.png"),
+        removed,
+        missing,
+        picture_file(8, "d.png")
+    ]);
     let mut rt = in_channel(&fake, PHONE, files);
     for scale in [1.0, 3.0] {
         rt.set_system_text_scale(scale);
@@ -420,16 +466,30 @@ fn a_removed_and_a_missing_picture_keep_their_places_as_sentences() {
         let [ex, _, ew, _] = rect(&rt, "entry-500");
         let at: Vec<[f32; 4]> = (5..=8).map(|i| rect(&rt, &format!("file-{i}"))).collect();
         for r in &at {
-            assert!(r[0] >= ex && r[0] + r[2] <= ex + ew + 0.5, "{scale}: {at:?}");
+            assert!(
+                r[0] >= ex && r[0] + r[2] <= ex + ew + 0.5,
+                "{scale}: {at:?}"
+            );
         }
         // In the post's order: each is after the one before it, or on a lower line.
         for pair in at.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            assert!(b[1] >= a[1] + a[3] || b[0] >= a[0] + a[2], "{scale}: {at:?}");
+            assert!(
+                b[1] >= a[1] + a[3] || b[0] >= a[0] + a[2],
+                "{scale}: {at:?}"
+            );
         }
-        assert!(at[1][3] > at[2][3], "{scale}: the long sentence wraps: {at:?}");
-        let words = element(&rt, "file-6").and_then(|e| e.text_size).expect("a text");
-        assert!(words[0] <= at[1][2] + 0.5, "{scale}: the name runs past the row: {words:?}");
+        assert!(
+            at[1][3] > at[2][3],
+            "{scale}: the long sentence wraps: {at:?}"
+        );
+        let words = element(&rt, "file-6")
+            .and_then(|e| e.text_size)
+            .expect("a text");
+        assert!(
+            words[0] <= at[1][2] + 0.5,
+            "{scale}: the name runs past the row: {words:?}"
+        );
         assert_eq!([at[0][2], at[3][3]], [SIDE, SIDE]);
     }
 }
@@ -438,7 +498,11 @@ fn a_removed_and_a_missing_picture_keep_their_places_as_sentences() {
 fn a_thumbnail_keeps_the_menu_with_remove_file() {
     let fake = Arc::new(Fake::console());
     fake.file(5, &png());
-    let mut rt = in_channel(&fake, crate::ui_tests::MAC, json!([picture_file(5, "a.png")]));
+    let mut rt = in_channel(
+        &fake,
+        crate::ui_tests::MAC,
+        json!([picture_file(5, "a.png")]),
+    );
     let [x, y, w, h] = rect(&rt, "file-5");
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
@@ -452,7 +516,13 @@ fn a_thumbnail_keeps_the_menu_with_remove_file() {
 /// iPhone, light and dark.
 #[test]
 fn the_channel_with_pictures_is_drawn() {
-    let shapes = [(801, 1200, 800), (802, 600, 800), (803, 800, 400), (804, 500, 500), (805, 400, 900)];
+    let shapes = [
+        (801, 1200, 800),
+        (802, 600, 800),
+        (803, 800, 400),
+        (804, 500, 500),
+        (805, 400, 900),
+    ];
     for (count, shown) in [(1, "one"), (5, "several")] {
         for (size, on) in [(PHONE, "phone"), (crate::ui_tests::MAC, "mac")] {
             for (dark, shade) in [(false, "light"), (true, "dark")] {
@@ -471,11 +541,16 @@ fn the_channel_with_pictures_is_drawn() {
                 let mut rt = opened(&fake, size, "channel-eval");
                 rt.set_system_dark(dark);
                 until(&mut rt, move |_| {
-                    shapes[..count].iter().all(|s| super::super::image::loaded(KEPT, s.0))
+                    shapes[..count]
+                        .iter()
+                        .all(|s| super::super::image::loaded(KEPT, s.0))
                 });
                 rt.settle_all();
                 rt.frame(1.0 / 60.0);
-                crate::ui_tests::compare(&mut rt, &format!("channel-pictures-{shown}-{on}-{shade}"));
+                crate::ui_tests::compare(
+                    &mut rt,
+                    &format!("channel-pictures-{shown}-{on}-{shade}"),
+                );
             }
         }
     }

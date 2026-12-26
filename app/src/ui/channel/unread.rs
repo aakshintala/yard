@@ -17,7 +17,12 @@ impl Channel {
             .iter()
             .filter(|r| r.new_replies())
             .map(|r| r.id)
-            .chain(self.threads.iter().filter(|t| t.unread > 0 || t.marked).map(|t| t.root))
+            .chain(
+                self.threads
+                    .iter()
+                    .filter(|t| t.unread > 0 || t.marked)
+                    .map(|t| t.root),
+            )
             .chain(self.marked_alone())
             .collect();
         if !self.threads.is_empty() || !self.unread_marks.is_empty() {
@@ -93,7 +98,11 @@ pub(super) fn pill(c: &Channel, k: &Kit) -> Option<El> {
                         .gap(4.0)
                         .center_y()
                         .min_w(0.0)
-                        .child(crate::ui::icons::mark(&crate::ui::icons::SEND, font.size, ink))
+                        .child(crate::ui::icons::mark(
+                            &crate::ui::icons::SEND,
+                            font.size,
+                            ink,
+                        ))
                         .child(text(words).font(font).color(ink).wrap().min_w(0.0))
                 })
                 .build(k)
@@ -247,7 +256,12 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Each thread with the marker of its last post, to put back exactly what was read here.
     let marked: Vec<(u64, i64)> = due
         .iter()
-        .filter_map(|id| c.rows.iter().find(|r| r.id == *id).map(|r| (r.id, r.last_at)))
+        .filter_map(|id| {
+            c.rows
+                .iter()
+                .find(|r| r.id == *id)
+                .map(|r| (r.id, r.last_at))
+        })
         .collect();
     for &id in &due {
         c.read_row(id);
@@ -268,7 +282,10 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         crate::ui::run(st, work, move |st, answer, _| {
             if answer.is_err()
                 && let Some(c) = find(st).filter(|c| c.place == place)
-                && let Some(r) = c.rows.iter_mut().find(|r| r.id == id && !r.unread && r.last_at == last_at)
+                && let Some(r) = c
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.id == id && !r.unread && r.last_at == last_at)
             {
                 r.unread = true;
                 if c.reads == reads {
@@ -319,11 +336,16 @@ impl All {
     /// marked the channel (or each thread gained a post) and its count stands as it is.
     pub(super) fn mask(&mut self, rows: &mut [Row], count: &mut u32, oldest: &mut Option<u64>) {
         let masked = self.hide(rows);
-        let unmarked = masked > 0 || (self.sent.is_empty() && self.beyond > 0 && *count >= self.beyond);
+        let unmarked =
+            masked > 0 || (self.sent.is_empty() && self.beyond > 0 && *count >= self.beyond);
         self.known = !unmarked;
         if unmarked {
             *count = count.saturating_sub(masked + self.beyond);
-            *oldest = rows.iter().find(|r| r.new_replies()).map(|r| r.id).filter(|_| *count > 0);
+            *oldest = rows
+                .iter()
+                .find(|r| r.new_replies())
+                .map(|r| r.id)
+                .filter(|_| *count > 0);
         }
     }
 
@@ -333,7 +355,10 @@ impl All {
         let Some(floor) = self.floor else {
             return;
         };
-        for r in rows.iter_mut().filter(|r| r.unread && r.id < floor && r.last_at <= self.bound) {
+        for r in rows
+            .iter_mut()
+            .filter(|r| r.unread && r.id < floor && r.last_at <= self.bound)
+        {
             r.unread = false;
             self.older.push(r.id);
         }
@@ -342,7 +367,10 @@ impl All {
     /// Reads, in `rows`, each thread the press cleared that has not gained a post. How many.
     pub(super) fn hide(&self, rows: &mut [Row]) -> u32 {
         let mut masked = 0;
-        for r in rows.iter_mut().filter(|r| r.unread && self.sent.contains(&(r.id, r.last_at))) {
+        for r in rows
+            .iter_mut()
+            .filter(|r| r.unread && self.sent.contains(&(r.id, r.last_at)))
+        {
             r.unread = false;
             masked += 1;
         }
@@ -411,8 +439,17 @@ pub(super) fn read_all(st: &mut State) {
         r.unread = false;
     }
     (c.count, c.oldest, c.seek, c.line) = (0, None, None, None);
-    c.all = Some(All { sent, beyond, floor, bound, older: Vec::new(), known: false });
-    let took = home::unread_mut(st, &place).map(std::mem::take).unwrap_or(0);
+    c.all = Some(All {
+        sent,
+        beyond,
+        floor,
+        bound,
+        older: Vec::new(),
+        known: false,
+    });
+    let took = home::unread_mut(st, &place)
+        .map(std::mem::take)
+        .unwrap_or(0);
     let within = place.within();
     let work = move |fetch: &dyn crate::client::Fetch| topics::seen(fetch, &origin, &within);
     let back = place.clone();
@@ -426,7 +463,13 @@ pub(super) fn read_all(st: &mut State) {
 
 /// The answer to Mark all read. Told, the channel is read again. Not told, the marks the press
 /// cleared come back, but on a thread a read since has left read, and the line says why.
-fn settled(st: &mut State, place: &Place, failed: Option<WriteError>, oldest: Option<u64>, took: u32) {
+fn settled(
+    st: &mut State,
+    place: &Place,
+    failed: Option<WriteError>,
+    oldest: Option<u64>,
+    took: u32,
+) {
     let Some(c) = find(st).filter(|c| c.place == *place) else {
         if failed.is_some()
             && let Some(n) = home::unread_mut(st, place)
@@ -442,7 +485,11 @@ fn settled(st: &mut State, place: &Place, failed: Option<WriteError>, oldest: Op
     if let Some(e) = failed {
         // A read that landed since saw the console's count, whole: nothing is put back by hand.
         if !all.known {
-            for r in c.rows.iter_mut().filter(|r| !r.unread && all.sent.contains(&(r.id, r.last_at))) {
+            for r in c
+                .rows
+                .iter_mut()
+                .filter(|r| !r.unread && all.sent.contains(&(r.id, r.last_at)))
+            {
                 r.unread = true;
                 c.count += 1;
             }
@@ -460,9 +507,7 @@ fn settled(st: &mut State, place: &Place, failed: Option<WriteError>, oldest: Op
     if let Some(c) = find(st) {
         c.nav_hold = busy;
     }
-    if failed_before
-        && let Some(n) = home::unread_mut(st, place)
-    {
+    if failed_before && let Some(n) = home::unread_mut(st, place) {
         *n = count;
     }
     load(st, None);

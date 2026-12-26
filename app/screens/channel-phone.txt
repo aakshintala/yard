@@ -51,12 +51,14 @@ phone-shell "" 12 1471 366 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 16 1475 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 compose-text "" 64 1480 310 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 1534 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 1542 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 45 1569 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 1542 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 166 1543 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 136 1569 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 1542 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 221 1569 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 1542 90 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 311 1569 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 1542 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 36 1569 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 88 1542 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 139 1543 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 109 1569 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 159 1542 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
+- "Recent" 177 1569 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 231 1542 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 248 1569 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 302 1542 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 320 1569 37 12 bg=#e0e0e0 ink=#606060
