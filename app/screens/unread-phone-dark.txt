@@ -1,0 +1,43 @@
+needs "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+inbox-title "Inbox" 68 8 306 21 bg=#000000 ink=#e0e0e0
+inbox-counts "3 need you, 4 unread" 68 29 306 12 bg=#000000 ink=#e0e0e0
+- "Needs you" 0 48 390 28 bg=#000000 ink=#c0c0c0
+- "Hi" 50 84 252 20 bg=#000000 ink=#e0e0e0
+- "Design in General" 50 106 252 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:43" 312 95 62 12 bg=#000000 ink=#c0c0c0
+inbox-unread "Unread" 0 142 70 12 bg=#000000 ink=#c0c0c0
+inbox-mark-all-read "" 277 126 105 44 bg=#000000 ink=#e0e0e0 label="Mark all read"
+- "Mark all read" 289 138 81 20 bg=#000000 ink=#e0e0e0
+unread-50 "" 0 170 390 80 bg=#000000 ink=#e0e0e0 label="Socket test fails on the box only"
+- "Surveyor" 62 182 56 20 bg=#000000 ink=#e0e0e0
+- "in #console" 122 182 186 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:43" 312 182 62 20 bg=#000000 ink=#c0c0c0
+- "Found it: the runner keeps /run between jobs." 62 204 312 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Socket test fails on the box only" 62 226 312 12 bg=#000000 ink=#e0e0e0
+- "Switchyard" 62 263 69 20 bg=#000000 ink=#e0e0e0
+- "in General" 135 263 173 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:26" 313 263 62 20 bg=#000000 ink=#c0c0c0
+- "The queue runs on the box from tonight." 62 285 312 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Moving the merge queue to the box" 62 307 312 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 344 36 36 bg=#404040 ink=#e0e0e0
+- "Y" 30 356 8 12 bg=#404040 ink=#e0e0e0
+- "You" 62 344 24 20 bg=#000000 ink=#e0e0e0
+- "Direct" 90 344 221 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:10" 315 344 59 20 bg=#000000 ink=#c0c0c0
+- "Only for the signed writes." 62 366 312 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Touch ID on every answer" 62 388 312 12 bg=#000000 ink=#e0e0e0
+- "Design" 62 425 43 20 bg=#000000 ink=#e0e0e0
+- "Direct" 109 425 200 20 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:53" 313 425 61 20 bg=#000000 ink=#c0c0c0
+- "Filed t-1166: the Inbox row." 62 447 312 20 bg=#000000 ink=#e0e0e0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#000000 ink=#e0e0e0 label="Home"
+- "Home" 45 813 31 12 bg=#000000 ink=#e0e0e0
+bar-inbox "" 106 786 90 44 bg=#002020 ink=#80c0e0 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Inbox" 136 813 29 12 bg=#002020 ink=#80c0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

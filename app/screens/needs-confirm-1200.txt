@@ -89,16 +89,25 @@ owed-about-215 "About t-38: Split the panes" 350 684 720 12 bg=#e0e0e0 ink=#6060
 inbox-unread "Unread" 300 718 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 1078 712 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 1090 714 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 300 736 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 744 859 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 758 859 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 800 859 12 cut by the foot ink=#606369ff
-- "General" 316 828 859 12 empty
-- "Moving the merge queue to the box." 316 842 859 20 empty
-- "Switchyard: The queue runs on the box from tonight." 316 864 859 12 empty
-- "Flywheel" 316 892 859 12 empty
-- "Should every answer ask for Touch ID?" 316 906 859 20 empty
-- "You: Only for the signed writes." 316 928 859 12 empty
-- "Direct" 316 956 859 12 empty
-- "Design" 316 970 859 20 empty
-- "Design: Filed t-1166: the Inbox row." 316 992 859 12 empty
+unread-50 "" 300 736 891 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 362 748 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 748 687 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 748 62 20 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 770 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 792 813 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 362 829 69 20 empty
+- "in General" 435 829 674 20 empty
+- "2 Dec 13:26" 1114 829 62 20 empty
+- "The queue runs on the box from tonight." 362 851 813 20 empty
+- "Replying to: Moving the merge queue to the box" 362 873 813 12 empty
+mark-owner "" 316 910 36 36 empty
+- "Y" 330 922 8 12 empty
+- "You" 362 910 24 20 empty
+- "Direct" 390 910 722 20 empty
+- "2 Dec 13:10" 1116 910 59 20 empty
+- "Only for the signed writes." 362 932 813 20 empty
+- "Replying to: Touch ID on every answer" 362 954 813 12 empty
+- "Design" 362 991 43 20 empty
+- "Direct" 409 991 701 20 empty
+- "2 Dec 12:53" 1114 991 61 20 empty
+- "Filed t-1166: the Inbox row." 362 1013 813 20 empty

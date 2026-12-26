@@ -42,19 +42,28 @@ select-217 "" 0 664 390 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
 inbox-unread "Unread" 0 744 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 277 728 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 289 740 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 0 772 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 780 358 12 bg=#e0e0e0 ink=#e0e0e0
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 794 358 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 836 358 12 bg=#e0e0e0 ink=#e0e0e0
-- "General" 16 864 358 12 empty
-- "Moving the merge queue to the box." 16 878 358 20 empty
-- "Switchyard: The queue runs on the box from tonight." 16 900 358 12 empty
-- "Flywheel" 16 928 358 12 empty
-- "Should every answer ask for Touch ID?" 16 942 358 20 empty
-- "You: Only for the signed writes." 16 964 358 12 empty
-- "Direct" 16 992 358 12 empty
-- "Design" 16 1006 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 1028 358 12 empty
+unread-50 "" 0 772 390 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 62 784 56 20 bg=#e0e0e0 ink=#e0e0e0
+- "in #console" 122 784 186 20 bg=#e0e0e0 ink=#404040
+- "2 Dec 13:43" 312 784 62 20 bg=#e0e0e0 ink=#404040
+- "Found it: the runner keeps /run between jobs." 62 806 312 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 62 828 312 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 62 865 69 20 empty
+- "in General" 135 865 173 20 empty
+- "2 Dec 13:26" 313 865 62 20 empty
+- "The queue runs on the box from tonight." 62 887 312 20 empty
+- "Replying to: Moving the merge queue to the box" 62 909 312 12 empty
+mark-owner "" 16 946 36 36 empty
+- "Y" 30 958 8 12 empty
+- "You" 62 946 24 20 empty
+- "Direct" 90 946 221 20 empty
+- "2 Dec 13:10" 315 946 59 20 empty
+- "Only for the signed writes." 62 968 312 20 empty
+- "Replying to: Touch ID on every answer" 62 990 312 12 empty
+- "Design" 62 1027 43 20 empty
+- "Direct" 109 1027 200 20 empty
+- "2 Dec 12:53" 313 1027 61 20 empty
+- "Filed t-1166: the Inbox row." 62 1049 312 20 empty
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 282 804 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"
