@@ -76,7 +76,7 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
 ### 4.3 Decisions
 
 - A decision has a stable id and a kind: team decision or owner answer. An owner answer is recorded as the owner's; a team decision never is.
-- A team decision needs ratification by a second role. The conductor does not act on a decision until it is ratified.
+- A major team decision needs ratification by a second role; the conductor does not act on it until it is ratified. A minor one, cheap to undo, stands once posted (roles.md section 2b).
 - Keep-list matters go to the owner as a question on the board; the conductor never acts on a team decision about them.
 
 ### 4.4 Conductor

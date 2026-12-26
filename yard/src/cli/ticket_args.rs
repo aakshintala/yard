@@ -225,9 +225,9 @@ pub struct PostArgs {
     #[arg(long, value_parser = lessons::parse_post)]
     pub replaces: Option<i64>,
     /// A major decision: it takes effect when the role --to names
-    /// ratifies it. A repo decision and a charter diff are major
-    /// without it. With no --to, the default ratifier of roles.md
-    /// section 2b, when the author has one.
+    /// ratifies it. A charter diff is major without it. With no --to,
+    /// the default ratifier of roles.md section 2b, when the author has
+    /// one.
     #[arg(long)]
     pub major: bool,
     /// Deprecated: the older name of `--to`, taken as `--to` for one

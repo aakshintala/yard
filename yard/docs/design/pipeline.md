@@ -283,7 +283,7 @@ The review worker reads a head not yet pushed to its branch from `refs/yard/wip/
 
 `yard pipeline show [<name>]` prints a pipeline as a table of node, type and edges, a group with its members and each member with its group. `yard pipeline check <file>` runs the load rules on a file and prints each refusal.
 
-A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a major decision (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
+A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a minor decision unless it would stop or strand running tickets, which makes it major (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
 
 ## 2. A job ends through a tool
 

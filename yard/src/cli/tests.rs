@@ -1176,9 +1176,8 @@ fn decide_in_repo(
     repo: &str,
     text: &str,
 ) -> Result<Output, CliError> {
-    // A repo decision is major: with no --to it goes to the role's
-    // default ratifier, and from an activation it opens with its `Read
-    // at` line (R19).
+    // A minor repo decision with no --to is to nobody; from an
+    // activation it opens with its `Read at` line (R19).
     let text = &format!("Read at: none.\n{text}");
     let args = [
         "post",
