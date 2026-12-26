@@ -67,6 +67,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
+          # New key makes main save target/quick; an exact cache match is never saved again.
+          key: web-quick
           # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.skip != 'true'

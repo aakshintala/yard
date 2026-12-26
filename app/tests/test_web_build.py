@@ -59,8 +59,11 @@ class WebBuild(unittest.TestCase):
         web = workflow.split('          start=$(date +%s)\n          if [ "${{ steps.scope.outputs.release }}"', 1)[1]
         web = '          if [ "${{ steps.scope.outputs.release }}"' + web.split('          echo "web:', 1)[0]
         web = '\n'.join(line[10:] for line in web.splitlines())
-        self.assertIn('workspaces: app', workflow)
-        self.assertIn("save-if: ${{ github.event_name == 'push' }}", workflow)
+        app_job = workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0]
+        cache = app_job.split('uses: Swatinem/rust-cache@', 1)[1].split('      - ', 1)[0]
+        self.assertIn('workspaces: app', cache)
+        self.assertIn('key: web-quick', cache)
+        self.assertIn("save-if: ${{ github.event_name == 'push' }}", cache)
         warm = workflow.split('# Keep the quick profile separate', 1)[1].split('# A skipped job', 1)[0]
         self.assertIn("github.event_name == 'push'", warm)
         self.assertIn('CARGO_TARGET_DIR=target/quick ./build-web.sh --quick', warm)
