@@ -557,9 +557,16 @@ impl Dispatcher {
     /// Each watch condition that holds now, with its detail.
     fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
-        self.build_blockages
-            .retain(|host, _| self.config.hosts.contains_key(host));
-        for host in self.config.hosts.keys() {
+        self.build_blockages.retain(|host, _| {
+            self.config.hosts.contains_key(host) || host == crate::store::REVIEW_WORKER
+        });
+        for host in self
+            .config
+            .hosts
+            .keys()
+            .map(String::as_str)
+            .chain([crate::store::REVIEW_WORKER])
+        {
             let slots = self.shared.slots(host);
             let cap = slots.cap() as usize;
             let numbers = slots.numbers();
@@ -581,7 +588,7 @@ impl Dispatcher {
                 .collect();
             let entry = self
                 .build_blockages
-                .entry(host.clone())
+                .entry(host.to_string())
                 .or_insert_with(|| (snapshot.clone(), now));
             if entry.0 != snapshot {
                 // End the old alert before starting a new holder set's clock.
@@ -644,7 +651,13 @@ impl Dispatcher {
             let wait = waits.iter().find(|wait| wait.ticket == id);
             // An unparked ticket waiting for a build slot is not stalled:
             // the host-level blockage is the only notice for this wait.
-            if !running.contains(&id) && wait.is_some_and(|wait| wait.reason == "build_slot") {
+            if !running.contains(&id)
+                && (wait.is_some_and(|wait| wait.reason == "build_slot")
+                    || self
+                        .store
+                        .slot_wait(id)?
+                        .is_some_and(|wait| wait.since_ms.is_some()))
+            {
                 continue;
             }
             // A ticket waiting only on a merge hold (ship order, an overlap

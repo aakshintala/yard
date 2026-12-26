@@ -1655,6 +1655,35 @@ fn blockage_fallback_does_not_activate_the_receiving_role() {
     watched.tick_after(0);
     watched.tick_after(120);
     assert_eq!(watched.alerts().len(), 1);
+    let posts = watched
+        .store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    let alert = posts
+        .iter()
+        .find(|post| post.body.contains("build-blockage:"))
+        .unwrap();
+    let db = rusqlite::Connection::open(&watched.dispatcher.config.database).unwrap();
+    let deliveries = || {
+        db.query_row(
+            "SELECT COUNT(*) FROM alert_delivery WHERE post = ?1",
+            [alert.id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        deliveries(),
+        0,
+        "the informational alert must not enter delivery"
+    );
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.store.sweep_alerts().unwrap();
     assert!(
         watched
             .store
@@ -1664,6 +1693,9 @@ fn blockage_fallback_does_not_activate_the_receiving_role() {
     );
     slots.free_key("command");
     watched.tick_after(1);
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.store.sweep_alerts().unwrap();
+    assert_eq!(deliveries(), 0, "resolution must not queue delivery");
     assert!(
         watched
             .store
@@ -1691,6 +1723,76 @@ fn an_open_pr_waiting_for_a_build_slot_is_not_stalled() {
     watched.dispatcher.watch_now().unwrap();
     assert!(!watched.open().contains(&format!("stall:{id}")));
     assert!(watched.alerts().is_empty());
+}
+
+#[test]
+fn persisted_build_wait_suppresses_stall_after_row_changes_or_disappears() {
+    use crate::store::{Held, Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-persisted-slot-wait");
+    watched.tick_after(0);
+    let id = ticket(&watched.store, "waiting", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 7}))
+        .unwrap();
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let who = holder(&host);
+    watched
+        .store
+        .claim(id, &who, Duration::from_secs(24 * 3600))
+        .unwrap();
+    watched.store.record_slot_wait(id, "job", "full").unwrap();
+    let held = Held {
+        ticket: id,
+        holder: &who,
+        lease: Duration::from_secs(24 * 3600),
+    };
+    watched.store.begin_slot_wait(held).unwrap();
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap))
+        .unwrap();
+    watched.fake.advance(Duration::from_secs(60 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.store.wait_end(id).unwrap();
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.store.resume_slot_wait(held).unwrap();
+    watched.dispatcher.watch_now().unwrap();
+    assert!(
+        watched.open().contains(&format!("stall:{id}")),
+        "a finished slot wait must not mask a stall"
+    );
+}
+
+#[test]
+fn review_worker_blockage_alerts_once_and_clears() {
+    let (mut watched, _dir) = Watched::new("watch-review-blockage");
+    let host = crate::store::REVIEW_WORKER;
+    let slots = watched.dispatcher.shared.slots(host);
+    slots.set_clock(watched.fake.clone());
+    slots.set_cap(1);
+    slots.reserve("review-command", None);
+    watched.tick_after(0);
+    watched.tick_after(119);
+    assert!(watched.alerts().is_empty());
+    watched.tick_after(1);
+    assert_eq!(watched.alerts().len(), 1);
+    assert!(watched.alerts()[0].contains(host));
+    assert!(watched.alerts()[0].contains("review-command"));
+    watched.tick_after(10);
+    assert_eq!(watched.alerts().len(), 1);
+    slots.free_key("review-command");
+    watched.tick_after(1);
+    assert!(!watched.open().contains(&format!("build-blockage:{host}")));
 }
 
 #[test]
