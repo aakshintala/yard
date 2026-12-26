@@ -144,6 +144,9 @@ pub struct Role {
     /// session").
     #[serde(default)]
     pub wake_models: WakeModels,
+    /// Settings reserved for owner threads; not used to select runs yet.
+    #[serde(default)]
+    pub owner_threads: Option<OwnerThreads>,
     /// Cache lifetimes by the wake of each run.
     #[serde(default)]
     pub wake_cache: WakeCache,
@@ -216,6 +219,23 @@ impl WakeModels {
                 .map(|(reason, step)| (format!("park.{reason}"), step)),
         )
         .collect()
+    }
+}
+
+/// Owner-thread model entries, independent of wake models.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerThreads {
+    pub start: String,
+    pub haiku: Option<Step>,
+    pub sonnet: Option<Step>,
+}
+
+impl OwnerThreads {
+    pub fn entries(&self) -> impl Iterator<Item = (&'static str, &Step)> {
+        [("haiku", &self.haiku), ("sonnet", &self.sonnet)]
+            .into_iter()
+            .filter_map(|(key, step)| step.as_ref().map(|step| (key, step)))
     }
 }
 
@@ -300,6 +320,7 @@ impl Default for Role {
             tools: None,
             prompt_cache: None,
             wake_models: WakeModels::default(),
+            owner_threads: None,
             wake_cache: WakeCache::default(),
         }
     }
@@ -491,6 +512,24 @@ impl Role {
         for written in &self.wake_on {
             crate::store::WakeOn::parse(written)
                 .map_err(|error| format!("[roles.{name}] {error}"))?;
+        }
+        if let Some(owner) = &self.owner_threads {
+            if owner.start != "opus" && !owner.entries().any(|(key, _)| key == owner.start) {
+                return Err(format!(
+                    "[roles.{name}] owner_threads.start {:?} has no entry",
+                    owner.start
+                ));
+            }
+            for (key, step) in owner.entries() {
+                for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                    if !entry.model.starts_with("claude-") {
+                        return Err(format!(
+                            "[roles.{name}] owner_threads.{key}: model {:?} is not a Claude model",
+                            entry.model
+                        ));
+                    }
+                }
+            }
         }
         let reasons = crate::store::park_reasons();
         if let Some(unknown) = self
