@@ -427,6 +427,14 @@ fn third_verify_full_slot_timeout_parks() {
 }
 
 #[test]
+fn spacing_slot_timeout_waits_instead_of_parking() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = blocked(&world, ticket, Some("spacing"));
+    assert!(matches!(report.outcome, Outcome::Wait { on: Wait::BuildSlot(_), .. }), "{report:?}");
+}
+
+#[test]
 fn full_slots_wait_and_finish_the_job_without_a_retry() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
