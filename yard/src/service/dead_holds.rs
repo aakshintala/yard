@@ -146,6 +146,30 @@ mod tests {
         .unwrap()
     }
 
+    /// The worker's guard listing leaves an explanation in yardd's log.
+    #[test]
+    fn an_unlisted_guard_free_is_logged() {
+        if std::env::var_os("YARD_TEST_UNLISTED_LOG").is_some() {
+            a_later_register_frees_a_dead_hold_and_keeps_one_whose_guard_runs();
+            return;
+        }
+        let name = format!("{}::an_unlisted_guard_free_is_logged", module_path!());
+        let output = crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env("YARD_TEST_UNLISTED_LOG", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.lines().any(|line| line.contains("guard not listed")
+                && line.contains("host=box")
+                && line.contains("slot=1")
+                && line.contains("dead")),
+            "missing free log: {stderr}"
+        );
+    }
+
     /// A worker that registers again with no guards, after an earlier register
     /// left the hold in place, frees it from the store and the live slots; one
     /// that names the guard keeps it.
