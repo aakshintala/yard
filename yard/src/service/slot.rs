@@ -123,7 +123,9 @@ pub fn take_run(
             // too.
             let host = match store.to_review_worker(job)? {
                 true => crate::store::REVIEW_WORKER.to_string(),
-                false => shared.host_of(lane, config),
+                false => store
+                    .job_host(job)?
+                    .unwrap_or_else(|| shared.host_of(lane, config)),
             };
             let need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
             (repo, host, copy_back, need)
@@ -346,12 +348,17 @@ fn owned(store: &Store, holder: &Holder, key: &str) -> Result<(), CliError> {
 /// The hosts whose slots may hold a key: a lane's host can have changed
 /// since it took the slot, and a reviewer job's build runs on the review
 /// worker when the job does.
-fn hosts(config: &Config) -> impl Iterator<Item = &str> {
+fn hosts<'a>(config: &'a Config, recorded: &'a Option<String>) -> impl Iterator<Item = &'a str> {
     config
         .hosts
         .keys()
         .map(String::as_str)
         .chain([config.service.host.as_str(), crate::store::REVIEW_WORKER])
+        .chain(recorded.as_deref().filter(|host| {
+            !config.hosts.contains_key(*host)
+                && *host != config.service.host
+                && *host != crate::store::REVIEW_WORKER
+        }))
 }
 
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
@@ -366,8 +373,9 @@ pub fn claim(
     pid: Option<u32>,
 ) -> Result<Output, CliError> {
     owned(store, &holder.into(), key)?;
+    let recorded = store.job_host(key.split_once(MARK).unwrap().0)?;
     let mut claimed = false;
-    for host in hosts(config) {
+    for host in hosts(config, &recorded) {
         claimed |= shared
             .slots(host)
             .claim(key, pid)
@@ -393,7 +401,8 @@ pub fn free(
     peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
     owned(store, &holder.into(), key)?;
-    for host in hosts(config) {
+    let recorded = store.job_host(key.split_once(MARK).unwrap().0)?;
+    for host in hosts(config, &recorded) {
         shared.slots(host).free_key_reason(key, "guard asked");
     }
     let measure = crate::ports::job_runner::BuildMeasure {
