@@ -446,8 +446,10 @@ pub struct FailedLog {
     /// The workflow the job is in; empty when the adapter has none.
     pub workflow: String,
     pub job: String,
-    /// Empty when GitHub no longer has it.
+    /// Empty when GitHub no longer has it, or does not give it yet.
     pub log: String,
+    /// The job has finished and its run has not.
+    pub run_unfinished: bool,
 }
 
 /// The review status yard posts on a commit. The ruleset on `main` requires it
@@ -735,9 +737,29 @@ pub trait GitHub {
         })
     }
 
-    /// The failed jobs of the failed Actions runs on `commit`, each run at
-    /// its latest attempt, with their logs. Asks for nothing.
+    /// The failed jobs of the Actions runs on `commit`, each run at its
+    /// latest attempt, with their logs: those of the failed runs, and each
+    /// finished failed job of a run still going
+    /// ([`FailedLog::run_unfinished`]). Asks for nothing.
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError>;
+
+    /// As [`GitHub::failed_logs`], of the failed runs alone: a run still
+    /// going is not read.
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<FailedLog>, PortError>;
+
+    /// Those of `runs` on `commit` that have ended: listed as finished, at
+    /// that attempt or a later one. A run not listed yet has not. Asks for
+    /// nothing.
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError>;
 
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
@@ -1258,6 +1280,23 @@ impl GitHub for ForTicket<'_> {
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.scoped(|github| github.failed_logs(repo, commit))
+    }
+
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError> {
+        self.scoped(|github| github.ended_runs(repo, commit, runs))
+    }
+
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.ended_failed_logs(repo, commit))
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
