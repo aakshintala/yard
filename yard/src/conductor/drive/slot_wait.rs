@@ -1,4 +1,4 @@
-//! Recovery of jobs blocked by transient build-slot holds: a bounded wait, not
+//! Recovery of jobs blocked by transient build-slot holds: a wait, not
 //! an environment park. The per-ticket row survives steps, heads and restarts.
 
 use super::*;
@@ -30,23 +30,7 @@ impl Conductor<'_> {
         // Until registration restores the worker's holds, an apparently empty
         // host is not evidence that a slot is free.
         if wait.cause == "restoring" && !self.store.host_connected(&host)? {
-            if self.store.now().0.saturating_sub(since) >= 2 * 60 * 60 * 1_000 {
-                return Err(self.slot_wait_park(
-                    step,
-                    &host,
-                    "worker has not registered for two hours",
-                    row.log,
-                )?);
-            }
             return Err(Halt::Wait(step, Wait::BuildSlot(host)));
-        }
-        if wait.count >= 3 {
-            return Err(self.slot_wait_park(
-                step,
-                &host,
-                "three consecutive full build-slot waits",
-                row.log,
-            )?);
         }
         let cap = self
             .store
@@ -64,8 +48,6 @@ impl Conductor<'_> {
         if cap == Some(0) {
             return Err(Halt::Wait(step, Wait::BuildSlot(host)));
         }
-        // With no cap known anywhere there is no slot to wait out or take.
-        let mut unstarted = false;
         if let Some(cap) = cap {
             let holds = self.store.slot_holds(&host)?;
             let turned_over = holds
@@ -75,17 +57,6 @@ impl Conductor<'_> {
                 self.store.resume_slot_wait(self.held(spec.ticket))?;
                 return Ok(());
             }
-            // A slot granted and not yet claimed has no command to date: a
-            // later pass sees when it started.
-            unstarted = holds.iter().any(|hold| hold.started_ms.is_none());
-        }
-        if !unstarted && self.store.now().0.saturating_sub(since) >= 2 * 60 * 60 * 1_000 {
-            return Err(self.slot_wait_park(
-                step,
-                &host,
-                "no free build slot for two hours",
-                row.log,
-            )?);
         }
         Err(Halt::Wait(step, Wait::BuildSlot(host)))
     }
@@ -98,41 +69,6 @@ impl Conductor<'_> {
         })
     }
 
-    fn slot_wait_park(
-        &self,
-        step: Step,
-        host: &str,
-        why: &str,
-        log: Option<String>,
-    ) -> Result<Halt, Halt> {
-        let now = self.store.now().0;
-        let holds = self.store.slot_holds(host)?;
-        let holders: Vec<_> = holds
-            .iter()
-            .map(|hold| {
-                let ticket = hold
-                    .ticket
-                    .map_or_else(|| "no ticket".to_string(), |id| TicketId(id).to_string());
-                let age = hold.started_ms.map_or_else(
-                    || "age unknown (not yet claimed)".to_string(),
-                    |at| format!("age {} s", now.saturating_sub(at).max(0) / 1_000),
-                );
-                format!("slot {}: {ticket}, {}, {age}", hold.slot, hold.key)
-            })
-            .collect();
-        let holders = if holders.is_empty() {
-            "none currently held".to_string()
-        } else {
-            holders.join("; ")
-        };
-        Ok(Halt::Park(ParkReport {
-            step,
-            reason: ParkReason::Environment,
-            seen: format!("{why} on {host}; build slot holders: {holders}"),
-            logs: log.into_iter().collect(),
-        }))
-    }
-
     /// A matching timeout is evidence yardd recorded, not the job's prose.
     /// The caller has already queued the job end and its saved work.
     pub(super) fn blocked_on_slots(
@@ -140,7 +76,7 @@ impl Conductor<'_> {
         step: Step,
         ticket: TicketId,
         job: JobId,
-        log: &str,
+        _log: &str,
     ) -> Result<Option<Halt>, Halt> {
         let Some(wait) = self.store.slot_wait(ticket)? else {
             return Ok(None);
@@ -158,14 +94,6 @@ impl Conductor<'_> {
             return Ok(None);
         }
         self.store.begin_slot_wait(self.held(ticket))?;
-        if wait.cause != "restoring" && wait.count >= 2 {
-            return Ok(Some(self.slot_wait_park(
-                step,
-                &host,
-                "three consecutive full build-slot waits",
-                Some(log.to_string()),
-            )?));
-        }
         Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
     }
 }
