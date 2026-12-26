@@ -279,6 +279,11 @@ impl<'a> Settings<'a> {
         self.repo()?.fix_first_pattern.clone()
     }
 
+    /// Output lines of local failures that can go straight to repair.
+    pub fn local_fix_first_pattern(&self) -> Option<TestPatterns> {
+        self.repo()?.local_fix_first_pattern.clone()
+    }
+
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub fn second_review(&self) -> Option<SecondReviewGate> {

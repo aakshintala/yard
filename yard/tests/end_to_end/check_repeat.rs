@@ -24,6 +24,189 @@ const FMT_DIFF: &str = "local-check: fmt: cargo fmt --check\n\
     -\n\
     local-check: fmt failed 2s\n";
 
+/// A kept drawing made stale by main needs the branch repair, not another
+/// merge and full check.
+#[test]
+fn a_kept_drawing_goes_to_repair_without_another_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    let log = "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n";
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["ui::drawing"], &[]),
+        log,
+    );
+    let mut conductor = super::ci_verdict::verdict_conductor(&world);
+    let repo = conductor.repo_mut();
+    // Deserialize as a real repo setting, then retain the test CI gate.
+    let configured: yard::config::Repo = toml::from_str(
+        "base_branch = 'main'\ncheck = 'false'\nlocal_fix_first_pattern = '(differs from)'\n",
+    )
+    .unwrap();
+    let gate = (repo.ci_verdict, repo.ci_test_jobs.clone());
+    *repo = configured;
+    repo.ci_verdict = gate.0;
+    repo.ci_test_jobs = gate.1;
+    conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert_eq!(merges(&record), 0, "{record:?}");
+    assert_eq!(record.iter().filter(|n| *n == "check.failed").count(), 1);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "check.done"]
+    );
+}
+
+/// A drawing beside an unrelated failure, a drawing main also fails, and an
+/// unset pattern must each retain the ordinary merge-before-rerun path.
+#[test]
+fn drawings_do_not_bypass_other_failures_main_or_an_unset_setting() {
+    for (set, failed, on_main, log) in [
+        (
+            true,
+            vec!["ui::drawing", "ui::other"],
+            vec![],
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n---- ui::other stdout ----\nassertion failed\n",
+        ),
+        (
+            true,
+            vec!["ui::drawing"],
+            vec!["ui::drawing"],
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+        ),
+        (
+            false,
+            vec!["ui::drawing"],
+            vec![],
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+        ),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+        super::ci_verdict::main_at(&world, "main", 9, &on_main);
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&failed, &[]),
+            log,
+        );
+        let mut conductor = super::ci_verdict::verdict_conductor(&world);
+        if set {
+            conductor.repo_mut().local_fix_first_pattern = Some(
+                yard::ports::github::TestPatterns::One("(differs from)".into()),
+            );
+        }
+        conductor.run(ticket).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(merges(&record), 1, "{record:?}");
+    }
+}
+
+/// An incomplete main report cannot establish that the drawing passes there.
+#[test]
+fn a_drawing_does_not_bypass_an_incomplete_main_report() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    world.code_host.set_run_jobs(
+        yard::ports::github::RunAttempt { run: 9, attempt: 1 },
+        &[("test (linux)", "failure")],
+    );
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["ui::drawing"], &[]),
+        "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+    );
+    let mut conductor = super::ci_verdict::verdict_conductor(&world);
+    conductor.repo_mut().local_fix_first_pattern = Some(yard::ports::github::TestPatterns::One(
+        "(differs from)".into(),
+    ));
+    conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert_eq!(merges(&record), 1, "{record:?}");
+}
+
+/// A missing declared job or an unaccounted failed run is not a clear main.
+#[test]
+fn a_drawing_does_not_bypass_missing_main_jobs_or_unaccounted_runs() {
+    use yard::ports::github::{CommitRun, RunAttempt};
+
+    for case in ["missing", "skipped", "failed_run"] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+        super::ci_verdict::main_at(&world, "main", 9, &[]);
+        match case {
+            "missing" => world
+                .code_host
+                .set_run_jobs(RunAttempt { run: 9, attempt: 1 }, &[]),
+            "skipped" => world.code_host.set_run_jobs(
+                RunAttempt { run: 9, attempt: 1 },
+                &[("test (linux)", "skipped")],
+            ),
+            _ => world.code_host.put_commit_run(
+                "main",
+                CommitRun {
+                    workflow: "other".into(),
+                    run: RunAttempt {
+                        run: 10,
+                        attempt: 1,
+                    },
+                    event: "push".into(),
+                    status: "completed".into(),
+                    conclusion: Some("failure".into()),
+                },
+            ),
+        }
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["ui::drawing"], &[]),
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+        );
+        let mut conductor = super::ci_verdict::verdict_conductor(&world);
+        conductor.repo_mut().local_fix_first_pattern = Some(
+            yard::ports::github::TestPatterns::One("(differs from)".into()),
+        );
+        conductor.run(ticket).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(merges(&record), 1, "{case}: {record:?}");
+    }
+}
+
+/// A clean wait_ci merge gets the same first repair rather than a job park.
+#[test]
+fn a_drawing_on_a_wait_ci_merge_is_repaired() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["ui::drawing"], &[]),
+        "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+    );
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().local_fix_first_pattern = Some(yard::ports::github::TestPatterns::One(
+        "(differs from)".into(),
+    ));
+    conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"wait_ci.merged_main".to_string()),
+        "{record:?}"
+    );
+    assert!(record.contains(&"check.repaired".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+}
+
 /// t-1194's loop: the check after a fix fails, main is merged in, the check
 /// fails again on the same test, and main has moved once more. The repeat
 /// goes to the repair with no second merge of main.

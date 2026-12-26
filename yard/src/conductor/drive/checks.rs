@@ -28,6 +28,25 @@ pub(super) fn fail_flaky(result: &mut JobResult) {
 }
 
 impl Conductor<'_> {
+    /// A local check qualifies only when every failure is attributed to a
+    /// matching test output and main's newest decided head does not fail it.
+    pub(super) fn local_fix_first(&self, ticket: &Ticket, output: &JobOutput, log: &str) -> bool {
+        let Some(pattern) = self
+            .settings()
+            .local_fix_first_pattern()
+            .and_then(|p| p.compile_for("local_fix_first_pattern").ok())
+        else {
+            return false;
+        };
+        if !check_repeat::local_fix_first(output, log, &pattern) {
+            return false;
+        }
+        let JobOutput::Check { failed, .. } = output else {
+            return false;
+        };
+        self.local_tests_clear_on_main(ticket, failed)
+    }
+
     /// Tests whose merged fix is not in this head's history.
     pub(super) fn lacks_fix(
         &self,
@@ -838,8 +857,11 @@ impl Conductor<'_> {
         // A format or lint failure, or one that failed again on the merge of
         // main made for it, is the change's own: no merge of main fixes it,
         // so it goes on to the repair with none (t-1226).
-        let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
-        let no_merge = check_repeat::no_merge_fixes(&failures)
+        let log = read_report(&result.log);
+        let failures = check_repeat::check_failures(&result.output, &log);
+        let local_fix_first = self.local_fix_first(ticket, &result.output, &log);
+        let no_merge = local_fix_first
+            || check_repeat::no_merge_fixes(&failures)
             || !check_repeat::repeated(facts, &commit, &failures).is_empty()
             || check_repeat::unnamed_too_often(facts, &failures);
         let named = check_repeat::is_named(&failures);
@@ -864,9 +886,18 @@ impl Conductor<'_> {
                 worktree,
                 &commit,
                 (Vec::new(), failures),
-                Some(recorded),
+                Some(recorded.clone()),
             )?
         {
+            return Ok(());
+        }
+        if local_fix_first
+            && facts.head_job.is_none()
+            && facts.main_merged_head.as_ref() == Some(&commit)
+        {
+            let grant = Event::CheckMergeRepairGranted { commit };
+            self.store
+                .append_held_all(self.held(ticket.id), &[row(&grant)?, row(&recorded)?])?;
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the

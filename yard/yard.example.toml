@@ -74,6 +74,11 @@ check_tests = "cargo test -- --exact"
 # A failed check whose log has one goes to the fix with no merge of main and
 # no CI rerun. Unset, none does.
 # fix_first_pattern = '^MISSED +(.+)$'
+# Local check test-output lines that need a branch repair, one regex or a
+# list, checked like failed_test_pattern. Unlike fix_first_pattern this is
+# local-only, and every failed test must match on its own output and be absent
+# from main's newest decided failure list. Yard's kept drawings:
+# local_fix_first_pattern = ['(differs from .*/app/screens/.*; run with UPDATE_SCREENS=1)', '(the phone layout changed at line [0-9]+)']
 # Yard's own repo: libtest, then console/check.sh's app.test.js and
 # browser.test.js lines.
 #   failed_test_pattern = [
