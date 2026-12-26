@@ -588,7 +588,9 @@ Some faults raise no event: a job that died on a host leaves its ticket silent, 
 
 Delivery (t-1281; storage in t-1282, activated in t-1283): every yardd alert to
 a role waits for the fixed 10-minute clock sweep
-(:00, :10 and so on). The exception is each alert for a merge waiting on that
+(:00, :10 and so on), or for the shared sweep with `[roles] sweep_minutes` above
+0 (roles.md section 3, "The shared sweep"), where a red main's alert is
+immediate too. The exception is each alert for a merge waiting on that
 role's second review, including its reminder card: it starts its own activation
 at once, pulling no pending alerts forward. Owner, role and lane posts remain
 immediate. The sweep rechecks pending alerts, resolves cleared causes and alerts

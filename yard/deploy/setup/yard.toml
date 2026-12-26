@@ -84,6 +84,7 @@ unknown_filer = "caretaker"
 [roles]
 authority = "authority.md"
 auto_mode_rules = "auto-mode.json"
+sweep_minutes = 15
 
 [roles.caretaker]
 activations = false

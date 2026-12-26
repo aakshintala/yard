@@ -334,16 +334,14 @@ impl Driver {
     }
 
     /// How long the model's prompt cache keeps a session's context after
-    /// its last turn, in seconds: Claude Code's `-p` writes an hour's
-    /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's. Antigravity's
-    /// unmeasured cache uses the five-minute default
-    /// (`docs/design/roles.md`, section 4).
-    pub fn cache_ttl_secs(self) -> u64 {
-        match self {
-            Driver::Claude => 60 * 60,
-            Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
-            Driver::Antigravity => 5 * 60,
+    /// its last turn, in seconds. Claude Code writes an hour's cache;
+    /// Fiber, Muse and Grok use the existing half-hour estimate, and
+    /// Antigravity and unknown tools use five minutes until measured.
+    pub fn default_cache_ttl_secs(name: &str) -> u64 {
+        match Self::named(name) {
+            Some(Driver::Claude) => 60 * 60,
+            Some(Driver::Fiber | Driver::Muse | Driver::Grok) => 30 * 60,
+            Some(Driver::Antigravity) | None => 5 * 60,
         }
     }
 

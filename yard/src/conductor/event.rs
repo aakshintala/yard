@@ -362,6 +362,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         token_lost: bool,
     },
+    /// A qualifying local-only failure on a clean merge of main may send the
+    /// last author back once, even though the merge itself made the head.
+    #[serde(rename = "check.merge_repair_granted")]
+    CheckMergeRepairGranted { commit: CommitSha },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]

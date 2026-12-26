@@ -86,7 +86,9 @@ impl Conductor<'_> {
             .iter()
             .any(|job| job.kind == JobKind::Fix && job.id > failure.job);
         let failures = &main.failures;
+        let output = output_of(failure, main);
         let no_merge = started
+            || self.local_fix_first(ticket, &output, &read_report(&failure.log))
             || check_repeat::no_merge_fixes(failures)
             || !check_repeat::repeated(facts, &failure.commit, failures).is_empty()
             || check_repeat::unnamed_too_often(facts, failures);
@@ -102,7 +104,6 @@ impl Conductor<'_> {
         {
             return Ok(true);
         }
-        let output = output_of(failure, main);
         if main.mains {
             if !suspects(&output).is_empty()
                 && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())

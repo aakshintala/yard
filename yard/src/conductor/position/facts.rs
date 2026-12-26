@@ -142,6 +142,8 @@ pub struct Facts {
     /// build, a fix, a pass of CI, and a merge of main by wait_ci that names
     /// no failure. A repaired merge that names no failure keeps it (t-1587).
     pub ci_merged_failure: Option<(CommitSha, Vec<String>)>,
+    /// The head made by an ordinary merge of main, if it is still the head.
+    pub main_merged_head: Option<CommitSha>,
     /// The merge of main a failed local check made, with what failed in
     /// that check on the head merged onto
     /// (`wait_ci.merged_main_before_rerun`'s `check_failed`): a local check
