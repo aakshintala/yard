@@ -182,6 +182,36 @@ mod tests {
     }
 
     #[test]
+    fn fuel_uses_service_projection_and_floors_days_early() {
+        let cases = [
+            (1, 1.0, DAY, 23 * DAY / 24, 0),
+            (15, 20.0, DAY, 3 * DAY / 4, 0),
+            (8, 20.0, 2 * DAY, 2 * DAY / 5, 1),
+            (25, 20.0, 3 * DAY, 5 * DAY / 4, 1),
+            (25, 20.0, 3 * DAY / 2, 5 * DAY / 4, 0),
+        ];
+        let mut failures = Vec::new();
+        for (left, rate, reset, runs_out, early) in cases {
+            let mut json: serde_json::Value = serde_json::from_str(QUOTA).unwrap();
+            json["quota"] = serde_json::json!([{
+                "name": "subscription", "left": left, "reset": "tomorrow",
+                "rate_per_day": rate, "resets_at": NOW + reset,
+                "at_reset": -1, "runs_out_at": NOW + runs_out
+            }]);
+            let sys = read(&json.to_string());
+            let actual = runway(&sys.quota[0], NOW);
+            let expected = Runway::RunsOut {
+                at: NOW + runs_out,
+                early,
+            };
+            if actual != expected {
+                failures.push(format!("left={left}, rate={rate}, reset={reset}: expected {expected:?}, got {actual:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_unknown() {
         let mut q = read(QUOTA).quota.remove(1);
         q.rate = None;
