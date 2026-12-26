@@ -127,11 +127,8 @@ fn without_tomllib(dir: &Path) -> std::ffi::OsString {
     let probed = probe.wait_with_output().unwrap();
     assert!(!probed.status.success(), "tomllib imports under the shim");
 
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(hermetic::SYSTEM_PATH)),
-    )
-    .unwrap();
-    path
+    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(hermetic::SYSTEM_PATH)))
+        .unwrap()
 }
 
 fn check(yard: &str, dir: &Path, given: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
