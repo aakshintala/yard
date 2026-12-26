@@ -455,6 +455,34 @@ mod role_capability_tests {
     }
 
     #[test]
+    fn one_message_keeps_yards_text_before_the_owners_words() {
+        let spec = Spec {
+            driver: Driver::Cursor,
+            program: "cursor-agent".into(),
+            cwd: PathBuf::from("."),
+            model: "example".into(),
+            effort: None,
+            prompt: "Yard's text.".into(),
+            owner_messages: vec!["first owner message".into(), "second owner message".into()],
+            status: false,
+            env: Vec::new(),
+            resume: None,
+            idle: Duration::from_secs(30),
+            tool_idle: Duration::from_secs(30),
+            deadline: None,
+            grace: Duration::from_secs(2),
+            keep_days: None,
+            compact_tokens: None,
+            startup: None,
+            resume_same_level: false,
+        };
+        assert_eq!(
+            spec.one_message(),
+            "Yard's text.\n\nfirst owner message\n\nsecond owner message"
+        );
+    }
+
+    #[test]
     fn unsupported_material_is_refused_by_name() {
         let capable = Driver::Claude.role_capabilities();
         let all = RoleMaterial {
