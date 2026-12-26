@@ -82,6 +82,17 @@ pub(super) fn remove(dir: &Path, own: &Path) -> io::Result<()> {
     })
 }
 
+/// Whether a symlink is at `path`; nothing there is no symlink.
+fn is_link(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_symlink()),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,16 +148,5 @@ mod tests {
             lead_session_to(&new, Some(&old), root.join("tmp").to_str().unwrap()).unwrap_err();
         assert!(error.to_string().contains("not on record"), "{error}");
         assert_eq!(session_path(&new).unwrap(), None);
-    }
-}
-
-/// Whether a symlink is at `path`; nothing there is no symlink.
-fn is_link(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(meta.is_symlink()),
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            Ok(false)
-        }
-        Err(error) => Err(error),
     }
 }
