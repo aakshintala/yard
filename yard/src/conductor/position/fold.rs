@@ -495,6 +495,13 @@ impl Facts {
                     facts.failed_last.clear();
                     facts.unnamed_checks = 0;
                 }
+                Event::CheckMergeRepairGranted { commit } => {
+                    if facts.head.as_ref() == Some(commit) && facts.main_merged_head.as_ref() == Some(commit) {
+                        facts.head_job = Some(if facts.fixes == 0 { JobKind::Build } else { JobKind::Fix });
+                        facts.merge_grant = true;
+                        facts.repaired = false;
+                    }
+                }
                 Event::CheckFailed {
                     job,
                     commit,
@@ -761,6 +768,7 @@ impl Facts {
                     }
                 }
                 Event::MainMerged { commit } => {
+                    facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
                     facts.recheck = false;

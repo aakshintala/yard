@@ -1237,6 +1237,27 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
         let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
         assert!(error.to_string().contains("fix_first_pattern"), "{error}");
     }
+    // Local-only patterns have the same validation and accept a list.
+    for bad in [
+        "local_fix_first_pattern = '('",
+        "local_fix_first_pattern = 'drawing .*'",
+        "local_fix_first_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("local_fix_first_pattern"),
+            "{error}"
+        );
+    }
+    let set = with("local_fix_first_pattern = ['(differs from)', '(phone layout changed)']");
+    let parsed = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        parsed.repos["example/widgets"]
+            .local_fix_first_pattern
+            .as_ref()
+            .map(|p| p.list().len()),
+        Some(2)
+    );
     for bad in [
         "running_test_pattern = '('",
         "running_test_pattern = 'running .*'",
@@ -1286,6 +1307,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         failed_test_pattern: None,
         passed_test_pattern: None,
         fix_first_pattern: None,
+        local_fix_first_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],

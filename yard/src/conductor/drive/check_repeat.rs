@@ -69,6 +69,68 @@ fn named_in(log: &str, mut failures: Vec<String>) -> Vec<String> {
     failures
 }
 
+/// Whether every failed test has its own matching output, without a compiler
+/// error or an unfinished test. Output not attributed to a test proves nothing.
+pub(super) fn local_fix_first(
+    output: &JobOutput,
+    log: &str,
+    patterns: &crate::ports::github::FailedTestPattern,
+) -> bool {
+    let JobOutput::Check {
+        failed,
+        running,
+        failed_on_base,
+        base_timed_out,
+        exit,
+        ..
+    } = output
+    else {
+        return false;
+    };
+    if failed.is_empty()
+        || !running.is_empty()
+        || *base_timed_out
+        || CheckEnd::of(exit) != CheckEnd::Failed
+        || failed.iter().any(|name| failed_on_base.contains(name))
+        || !failed_scans(log).is_empty()
+        || log.lines().any(|line| {
+            error_failure(line).is_some()
+                || line.starts_with("error: could not compile")
+                || format_failure(line).is_some()
+                || lint_failure(line).is_some()
+        })
+    {
+        return false;
+    }
+    let mut current: Option<&str> = None;
+    let mut matched = Vec::new();
+    for line in log.lines() {
+        if line.starts_with("test result:")
+            || line == "failures:"
+            || line.starts_with("local-check:")
+        {
+            current = None;
+        }
+        if let Some(header) = line
+            .strip_prefix("---- ")
+            .and_then(|s| s.strip_suffix(" ----"))
+        {
+            current = header
+                .strip_suffix(" stdout")
+                .or_else(|| header.strip_suffix(" stderr"));
+            continue;
+        }
+        if let Some(name) = current
+            && failed.iter().any(|test| test == name)
+            && !patterns.failed_tests(line).is_empty()
+            && !matched.contains(&name)
+        {
+            matched.push(name);
+        }
+    }
+    failed.iter().all(|name| matched.contains(&name.as_str()))
+}
+
 /// Whether `failures` hold a format or lint failure: the change's own
 /// text, which neither a merge of main nor a rerun changes.
 pub(super) fn no_merge_fixes(failures: &[String]) -> bool {
@@ -196,6 +258,44 @@ mod tests {
             token_lost: false,
             test_report: None,
         }
+    }
+
+    #[test]
+    fn local_pattern_requires_each_tests_own_output_and_no_compile_error() {
+        let patterns = crate::ports::github::TestPatterns::Many(vec![
+            "(differs from .*/app/screens/.*; run with UPDATE_SCREENS=1)".into(),
+            "(the phone layout changed at line [0-9]+)".into(),
+        ])
+        .compile()
+        .unwrap();
+        let output = failed_check(&["a", "b"], "exit 101");
+        let log = "---- a stdout ----\ncard differs from /repo/app/screens/card.txt; run with UPDATE_SCREENS=1\n---- b stdout ----\nthe phone layout changed at line 12\n";
+        assert!(local_fix_first(&output, log, &patterns));
+        assert!(!local_fix_first(
+            &output,
+            &log.replace("---- b stdout ----", "---- a stdout ----"),
+            &patterns
+        ));
+        assert!(!local_fix_first(
+            &output,
+            &format!("{log}\nerror[E0001]: compilation failed\n"),
+            &patterns
+        ));
+        assert!(!local_fix_first(
+            &output,
+            &format!("{log}\nerror: could not compile app\n"),
+            &patterns
+        ));
+        assert!(!local_fix_first(
+            &output,
+            "---- a stdout ----\ncard differs from /repo/app/screens/card.txt; run with UPDATE_SCREENS=1\ntest result: FAILED\nthe phone layout changed at line 12\n",
+            &patterns
+        ));
+        assert!(!local_fix_first(
+            &failed_check(&["a"], "timeout"),
+            log,
+            &patterns
+        ));
     }
 
     /// t-1194's failure: one rustfmt diff, every test passing. It is a

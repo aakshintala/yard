@@ -41,12 +41,11 @@ fn a_kept_drawing_goes_to_repair_without_another_merge() {
     );
     let mut conductor = super::ci_verdict::verdict_conductor(&world);
     let repo = conductor.repo_mut();
-    // Until the setting exists, keep the old defaults to expose the wrong
-    // merge rather than failing to compile the regression test.
+    // Deserialize as a real repo setting, then retain the test CI gate.
     let configured: yard::config::Repo = toml::from_str(
         "base_branch = 'main'\ncheck = 'false'\nlocal_fix_first_pattern = '(differs from)'\n",
     )
-    .unwrap_or_else(|_| yard::config::Repo::unnamed());
+    .unwrap();
     let gate = (repo.ci_verdict, repo.ci_test_jobs.clone());
     *repo = configured;
     repo.ci_verdict = gate.0;
@@ -55,7 +54,83 @@ fn a_kept_drawing_goes_to_repair_without_another_merge() {
     let record = world.record(ticket);
     assert_eq!(merges(&record), 0, "{record:?}");
     assert_eq!(record.iter().filter(|n| *n == "check.failed").count(), 1);
-    assert_eq!(from_failure(&record, 3), ["check.failed", "check.repaired", "check.done"]);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "check.done"]
+    );
+}
+
+/// A drawing beside an unrelated failure, a drawing main also fails, and an
+/// unset pattern must each retain the ordinary merge-before-rerun path.
+#[test]
+fn drawings_do_not_bypass_other_failures_main_or_an_unset_setting() {
+    for (set, failed, on_main, log) in [
+        (
+            true,
+            vec!["ui::drawing", "ui::other"],
+            vec![],
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n---- ui::other stdout ----\nassertion failed\n",
+        ),
+        (
+            true,
+            vec!["ui::drawing"],
+            vec!["ui::drawing"],
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+        ),
+        (
+            false,
+            vec!["ui::drawing"],
+            vec![],
+            "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+        ),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+        super::ci_verdict::main_at(&world, "main", 9, &on_main);
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&failed, &[]),
+            log,
+        );
+        let mut conductor = super::ci_verdict::verdict_conductor(&world);
+        if set {
+            conductor.repo_mut().local_fix_first_pattern = Some(
+                yard::ports::github::TestPatterns::One("(differs from)".into()),
+            );
+        }
+        conductor.run(ticket).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(merges(&record), 1, "{record:?}");
+    }
+}
+
+/// A clean wait_ci merge gets the same first repair rather than a job park.
+#[test]
+fn a_drawing_on_a_wait_ci_merge_is_repaired() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["ui::drawing"], &[]),
+        "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n",
+    );
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().local_fix_first_pattern = Some(yard::ports::github::TestPatterns::One(
+        "(differs from)".into(),
+    ));
+    conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"wait_ci.merged_main".to_string()),
+        "{record:?}"
+    );
+    assert!(record.contains(&"check.repaired".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
 }
 
 /// t-1194's loop: the check after a fix fails, main is merged in, the check

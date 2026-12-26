@@ -87,6 +87,64 @@ fn same_post(last: &Posted, decided: &Posted) -> bool {
 pub(super) type ToPost = Option<Posted>;
 
 impl Conductor<'_> {
+    /// Whether none of these local test names fails on main's newest decided
+    /// head. Missing CI information is not proof, so it keeps the old path.
+    pub(super) fn local_tests_clear_on_main(&self, ticket: &Ticket, tests: &[String]) -> bool {
+        let github = self.code_host.for_ticket(ticket.id);
+        if let Some(gate) = self.settings().ci_verdict() {
+            let decider = Decider {
+                store: self.store,
+                code_host: &github,
+                repo: &ticket.repo,
+                flake: self.settings().flake(),
+            };
+            return decider
+                .main_list(&gate, None)
+                .is_ok_and(|(_, _, _, failing)| {
+                    failing.iter().all(|case| !tests.contains(&case.test))
+                });
+        }
+        let Ok(commits) = github.base_commits(&ticket.repo, MAIN_DEPTH) else {
+            return false;
+        };
+        for commit in commits {
+            let Ok(runs) = github.commit_runs(&ticket.repo, &commit.0) else {
+                return false;
+            };
+            let runs: Vec<_> = runs.into_iter().filter(|run| run.event == "push").collect();
+            if runs.is_empty()
+                || runs.iter().any(|run| {
+                    run.status != "completed" || run.conclusion.as_deref() == Some("cancelled")
+                })
+            {
+                continue;
+            }
+            if runs
+                .iter()
+                .all(|run| matches!(run.conclusion.as_deref(), Some("success" | "skipped")))
+            {
+                return true;
+            }
+            // A failed job may have failed without printing a test name. It
+            // cannot prove any of the local failures absent from main.
+            let Ok(logs) = github.failed_logs(&ticket.repo, &commit) else {
+                return false;
+            };
+            if logs.is_empty() || logs.iter().any(|log| log.log.is_empty()) {
+                return false;
+            }
+            let pattern = self
+                .settings()
+                .failed_test_pattern()
+                .and_then(|p| p.compile().ok());
+            return logs.iter().all(|log| {
+                let names = crate::ports::github::log_failed_tests(pattern.as_ref(), &log.log);
+                !names.is_empty() && names.iter().all(|name| !tests.contains(name))
+            });
+        }
+        false
+    }
+
     /// Lay the verdict over `pr` for a repo that sets `ci_verdict`: an open,
     /// mergeable PR's checks read as the verdict says, with `yard/ci` among
     /// them. Every other read passes through. Each read decides again, against
@@ -347,7 +405,11 @@ impl Decider<'_> {
     /// main's failing tests now: its newest decided head among the newest
     /// commits, the head whose push runs all finished (order.md section 4).
     /// The last verdict's list stands while main's decided head is the same.
-    fn main_list(&self, gate: &CiVerdictGate, last: Option<&Posted>) -> Result<MainList, String> {
+    pub(super) fn main_list(
+        &self,
+        gate: &CiVerdictGate,
+        last: Option<&Posted>,
+    ) -> Result<MainList, String> {
         let (github, repo) = (self.code_host, self.repo);
         let commits = github
             .base_commits(repo, MAIN_DEPTH)
