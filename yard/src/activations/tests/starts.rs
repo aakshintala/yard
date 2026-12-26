@@ -68,6 +68,47 @@ fn an_owners_note_starts_a_post_activation_its_reply_settles() {
 }
 
 #[test]
+fn an_old_reply_does_not_settle_a_new_failed_owner_request() {
+    for sender in ["surveyor", ROLE] {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Post, None);
+        h.tick();
+        let old = h.post(ROLE, "", PostKind::Post, Some(root));
+        h.tick();
+        // Keep the completed first run identical; vary only the old reply's sender.
+        crate::store::testing::execute(
+            &h.store,
+            "UPDATE posts SET sender = ?1 WHERE id = ?2",
+            rusqlite::params![sender, old],
+        );
+        h.clock.advance(Duration::from_secs(1));
+        h.post("owner", ROLE, PostKind::Post, Some(root));
+        let [run] = h.tick().try_into().unwrap();
+        assert!(h.store.topic(root).unwrap().open);
+        assert_eq!(h.row(run).subject, format!("topic:{root}"));
+        assert_eq!(h.row(run).retry_of, None);
+        h.store
+            .end_activation(
+                run,
+                crate::store::Exit::Job { succeeded: false },
+                &crate::store::Ended::default(),
+            )
+            .unwrap();
+        assert_eq!(h.row(run).end_reason, Some(EndReason::Failed));
+        let retries: Vec<_> = h
+            .rows()
+            .into_iter()
+            .filter(|row| row.retry_of == Some(run))
+            .collect();
+        assert_eq!(
+            retries.len(),
+            1,
+            "old sender {sender}: a new unanswered request needs its retry"
+        );
+    }
+}
+
+#[test]
 fn a_brief_records_the_roles_first_pick_up_of_the_posts_it_shows() {
     let h = harness("");
     let note = h.post("owner", ROLE, PostKind::Post, None);
