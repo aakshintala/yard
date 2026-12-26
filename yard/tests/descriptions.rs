@@ -126,6 +126,7 @@ impl World {
                 config.templates.pr = self.pr_template.clone();
                 config
             }),
+            retake: None,
         };
         conductor.run(ticket).unwrap()
     }

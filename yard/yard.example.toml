@@ -240,6 +240,10 @@ worker_token = "keys/lane-host.token"
 # model job it launches, as worker.toml's test_threads sets it for a worker
 # (docs/design/worker.md section 6c). 0 sets nothing. Default 4.
 # test_threads = 4
+# Optional, for any host: the most of its tickets that may wait on GitHub's
+# checks without holding a lane (docs/design/worker.md section 6a). Default
+# half the host's lanes, rounded down; 0 lets none give its lane up.
+# ci_released = 3
 # Optional, for a host that runs inside yardd: test slots, where a split
 # check's check_test runs after check_build frees its build slot, and the
 # NEXTEST_TEST_THREADS each gets (docs/design/ci-throughput.md section 5).

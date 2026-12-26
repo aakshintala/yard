@@ -694,6 +694,7 @@ pub(super) fn run_pass(
         passes: env.config.jobs.state.join("passes"),
         repo,
         config: crate::conductor::settings::in_force(env.config, env.store)?,
+        retake: None,
     };
     outcome(&conductor.run(ticket)?)
 }
