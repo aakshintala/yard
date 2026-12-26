@@ -69,7 +69,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
         "query" => (format!("## Looking things up\n{}\n\nUse `yard query --schema` for the current tables and columns.", section("## Looking things up", "## End")?), &[&["query"]]),
         "lesson" => (format!("## Lessons\n{}\nA lesson is a fact about what a role should do differently, supported by evidence. Changes are proposed and take effect through the stand-up.", section("## What is not a lesson", "## Looking things up")?), &[&["lesson", "add"], &["lesson", "list"], &["lesson", "rescope"], &["lesson", "retire"]]),
         "channel" => ("Use the channel whose subject fits; otherwise open a channel, not General. A reply stays in its thread. A keeper maintains a channel's keyed threads. See yard/docs/design/console-api.md for the channel rules.".into(), &[&["work", "open"], &["work", "list"], &["work", "edit"], &["topic"]]),
-        "merge" => ("A merge hold waits for its named event and clears itself. A second-review approval applies to the pushed head; a new head needs a new approval. See yard/docs/design/pipeline.md and yard/docs/design/repo-policy.md.".into(), &[&["ticket", "hold"], &["approve"], &["unpark"]]),
+        "merge" => ("A merge hold waits for its named event and clears itself. A second-review approval counts only while its role is the repo's current role. It carries to a new head only when every later first-parent commit is a merge of main onto the one before and the PR diff against where it left main is byte-identical to the approved head's; a commit the clone cannot read carries nothing. Any other change needs a new approval. See yard/docs/design/move.md section 10, yard/docs/design/pipeline.md and yard/docs/design/repo-policy.md.".into(), &[&["ticket", "hold"], &["approve"], &["unpark"]]),
         "flake" => ("A flake claim is not a record on its own: CI must pass on the rerun. List recorded flaky tests with `yard flake list`; investigate recurring failures rather than weakening checks. See yard/docs/design/review-rounds.md.".into(), &[&["flake", "list"], &["search"]]),
         "release" => ("The release design and its gates are in yard/docs/design/release.md; it marks unbuilt work and open decisions. Yard's own install deploys passing main independently of published releases. Check deployment status before acting.".into(), &[&["deploy", "status"], &["deploy", "pick"]]),
         _ => return Err(CliError::Usage(format!("unknown guide {topic:?}; run `yard guide` to list topics"))),
@@ -180,13 +180,44 @@ mod tests {
     #[test]
     fn guides_list_and_show_without_a_service() {
         let list = show(None).unwrap();
-        assert_eq!(list.text.lines().count(), TOPICS.len());
-        for (topic, _) in TOPICS {
+        let expected = [
+            ("question", "keep-list", "yard card check"),
+            ("decision", "ratifies", "yard post"),
+            ("query", "tickets(id", "yard query --schema"),
+            ("lesson", "supported by evidence", "yard lesson add"),
+            ("channel", "keeper", "yard work open"),
+            ("merge", "byte-identical", "yard approve"),
+            ("flake", "CI must pass", "yard flake list"),
+            ("release", "unbuilt work", "yard deploy status"),
+        ];
+        let names: Vec<_> = list
+            .text
+            .lines()
+            .map(|line| line.split_once(" — ").unwrap().0)
+            .collect();
+        assert_eq!(
+            names,
+            expected
+                .iter()
+                .map(|(name, _, _)| *name)
+                .collect::<Vec<_>>()
+        );
+        for (topic, guidance, command) in expected {
             let cli = Cli::try_parse_from(["yard", "guide", topic]).unwrap();
             let result = super::super::run_in(&cli, &|_| None).unwrap();
-            assert!(result.text.contains("## Command forms"), "{topic}");
+            assert!(
+                result.text.contains(guidance),
+                "{topic}: missing {guidance}"
+            );
+            let forms = result.text.split_once("## Command forms").unwrap().1;
+            assert!(forms.contains(command), "{topic}: missing {command}");
             assert!(!result.text.contains("{{cards}}"));
         }
+        let merge = show(Some("merge")).unwrap().text;
+        assert!(merge.contains("every later first-parent commit"));
+        assert!(merge.contains("merge of main onto the one before"));
+        assert!(merge.contains("byte-identical"));
+        assert!(merge.contains("Any other change needs a new approval"));
         assert!(
             show(Some("missing"))
                 .unwrap_err()
@@ -221,20 +252,33 @@ mod tests {
         let store = Store::open(&config.database, Arc::new(FakeClock::new(Timestamp(1000))))
             .unwrap()
             .with_routing(config.park_routing());
-        for (kind, body) in [("question", "not json"), ("decision", "")] {
+        for kind in ["question", "decision"] {
             let cli = Cli::try_parse_from([
                 "yard", "post", "--from", "surveyor", "--to", "owner", "--kind", kind, "--text",
-                body,
+                "body", "--quote", "1",
             ])
             .unwrap();
-            let result =
-                super::super::execute_store(&cli.command, &store, &config, &mut "".as_bytes());
-            let post_kind = if kind == "question" {
-                PostKind::Question
-            } else {
-                PostKind::Decision
-            };
-            let error = post_result(post_kind, result).unwrap_err();
+            let error =
+                super::super::execute_store(&cli.command, &store, &config, &mut "".as_bytes())
+                    .unwrap_err();
+            assert!(
+                error.to_string().contains("--quote needs --reply-to"),
+                "{error}"
+            );
+            assert!(
+                error.to_string().contains(&format!("yard guide {kind}")),
+                "{error}"
+            );
+
+            // The backup guard refuses before a service or store is opened. This
+            // exercises the client wrapper independently of the store wrapper.
+            let client = Cli::try_parse_from([
+                "yard", "--backup", "unused", "post", "--from", "surveyor", "--to", "owner",
+                "--kind", kind, "--text", "body",
+            ])
+            .unwrap();
+            let error = super::super::run_in(&client, &|_| None).unwrap_err();
+            assert!(error.to_string().contains("--backup runs only"), "{error}");
             assert!(
                 error.to_string().contains(&format!("yard guide {kind}")),
                 "{error}"
