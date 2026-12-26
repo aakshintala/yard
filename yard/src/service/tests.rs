@@ -472,13 +472,31 @@ fn lane_reconnect_does_not_end_a_check_running_on_another_host() {
     let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
     let run = store.start_run(ticket, "lane-host").unwrap();
-    let check = store.new_job(run, ticket, crate::ports::job_runner::JobKind::Check).unwrap();
+    let check = store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Check)
+        .unwrap();
     store.set_job_host(check.id, "check-host").unwrap();
     store.set_job_handle(check.id, &check.key).unwrap();
 
     super::pass::end_lost(&config, "lane-host", &Shared::new(1), &[]).unwrap();
-    let check = store.jobs(ticket).unwrap().into_iter().find(|job| job.id == check.id).unwrap();
-    assert_eq!(check.state, None, "a check on another host must remain running");
+    let check = store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == check.id)
+        .unwrap();
+    assert_eq!(
+        check.state, None,
+        "a check on another host must remain running"
+    );
+    super::pass::end_lost(&config, "check-host", &Shared::new(1), &[]).unwrap();
+    let ended = store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == check.id)
+        .unwrap();
+    assert_eq!(ended.log.as_deref(), Some(crate::store::LOST_ON_REGISTER));
 }
 
 /// D-857-1: a registration whose lost jobs cannot be ended (the store cannot

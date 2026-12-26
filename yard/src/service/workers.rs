@@ -740,9 +740,27 @@ impl Listener {
             let keep = match ticket {
                 Some(ticket) => match store.ticket(ticket) {
                     Ok(row) => {
+                        let events = store.events(ticket)?;
+                        let placed = dispatcher::placed(&events);
+                        let cross_host_check = if key_kind(&job.key) == Some(JobKind::Check)
+                            && store.job_host(&job.key)?.as_deref() == Some(host)
+                        {
+                            let check = store
+                                .jobs(ticket)?
+                                .into_iter()
+                                .find(|row| row.key == job.key && row.state.is_none());
+                            match check {
+                                Some(check) => store.runs(ticket)?.iter().any(|run| {
+                                    run.id == check.run && placed == Some(run.host.as_str())
+                                }),
+                                None => false,
+                            }
+                        } else {
+                            false
+                        };
                         row.state == TicketState::Open
                             && !closing.contains(&ticket)
-                            && dispatcher::placed(&store.events(ticket)?) == Some(host)
+                            && (placed == Some(host) || cross_host_check)
                     }
                     Err(StoreError::NoTicket(_)) => false,
                     Err(error) => return Err(error),
