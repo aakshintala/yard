@@ -378,7 +378,19 @@ impl Conductor<'_> {
             github.ended_runs(&ticket.repo, &failure.commit, &runs)?
         };
         let all_logs = github.failed_logs(&ticket.repo, &failure.commit)?;
-        let logs = fix_ci_logs(all_logs, &failure.checks);
+        let logs = if self.settings().ci_verdict().is_some()
+            && failure
+                .checks
+                .iter()
+                .any(|check| check == crate::conductor::verdict::CI_CONTEXT)
+        {
+            // A synthetic yard/ci failure has no job of its own. The verdict
+            // names the new failures by workflow/job even while PR checks
+            // still show those jobs as pending; send only those jobs' logs.
+            verdict_failure_logs(all_logs, &failure.new)
+        } else {
+            fix_ci_logs(all_logs, &failure.checks)
+        };
         let unread = checks.iter().any(|check| {
             check.run.is_some_and(|run| {
                 !ended.contains(&run)
@@ -552,6 +564,24 @@ fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
     }
 }
 
+/// The jobs a synthetic verdict names as new, by full workflow/job
+/// identity. A job-name prefix or a failure forgiven on main matches none.
+fn verdict_failure_logs(logs: Vec<FailedLog>, new: &[String]) -> Vec<FailedLog> {
+    logs.into_iter()
+        .filter(|log| {
+            let identity = format!("{}/{}", log.workflow, log.job);
+            new.iter().any(|failure| {
+                failure.strip_prefix(&identity).is_some_and(|rest| {
+                    rest.starts_with(": ")
+                        || rest.starts_with(" ended ")
+                        || rest.starts_with(" uploaded no ")
+                        || rest.starts_with(" failed with ")
+                })
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +594,24 @@ mod tests {
             job: job.to_string(),
             log: format!("{job} failed"),
         }
+    }
+
+    #[test]
+    fn a_synthetic_verdict_gets_only_its_new_jobs_logs() {
+        let in_workflow = |workflow: &str, job: &str| FailedLog {
+            workflow: workflow.to_string(),
+            ..log(job)
+        };
+        let logs = vec![
+            in_workflow("CI", "mutants"),
+            in_workflow("other", "mutants"),
+            in_workflow("CI", "mutants-extra"),
+            in_workflow("CI", "tests"),
+        ];
+        let selected = verdict_failure_logs(logs, &["CI/mutants ended failure".to_string()]);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].workflow, "CI");
+        assert_eq!(selected[0].job, "mutants");
     }
 
     /// The job is sent only the logs of the checks it fixes; when GitHub

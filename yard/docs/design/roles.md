@@ -303,7 +303,7 @@ The `due` post's event line says "draft checks" or "required checks", the head, 
 Which of two cases applies is decided when the checks end, not at `add`:
 
 - While yard is in its CI wait for the ticket (not parked or held, and at its wait, rerun or merge step), it fires on yard's own verdict for the head. A rerun means the checks haven't ended; a merge of main moves the head, and the wait follows it. Failures main already has don't count as failed: the post says pass and names them as "also failing on main". A verdict that fails fires for that head, also when a CI fix round then pushes a new one. A failure can park the ticket or send it to a fix while other checks in the set still run: that is not the end of CI, so nothing fires yet and the case below applies.
-- Otherwise (parked, held or at another step) it fires when every check in the set has ended on the current head, with GitHub's results as they stand, and the post adds "yard has not judged this head". A verdict yard gave on the head before is not used: a rerun may have changed the result. A check that still shows the attempt before a rerun yard asked for has not ended. The dispatcher reads these PRs on its periodic refresh; when the ticket's record changed during the read, it fires nothing and looks again on the next one, since the head it read may be an old one.
+- Otherwise (parked, held or at another step) it fires when every check in the set has ended on the current head, with GitHub's results as they stand, and the post adds "yard has not judged this head". Closing the PR without closing the ticket does not end this wait: the ticket is parked, and its completed checks still fire the commitment. A verdict yard gave on the head before is not used: a rerun may have changed the result. A check that still shows the attempt before a rerun yard asked for has not ended, including a run cancelled to give a red main's fix a runner and then requeued. The dispatcher reads these PRs on its periodic refresh; when the ticket's record changed during the read, it fires nothing and looks again on the next one, since the head it read may be an old one.
 
 `add` is refused, saying so:
 
@@ -1363,7 +1363,14 @@ With `owner_threads` set, a role starts the owner's new threads on a cheaper mod
 - The first run on `model` after cheaper ones is given what they posted in the thread and told to say plainly what it corrects (`briefs/thread-moved.md`).
 - A session whose entry is gone from the settings, or whose role has the setting turned off, runs on `model`.
 
-Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands: it is recorded when the run hands up or is sent what needs `model`, not when the run ends.
+Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, `required` for an answer, decision, ratification or second review that needs `model`, `repeated_error` or `run_failed`. Two signs make one move, and the first stored stands: a `repeated_error` happens when the command first fails the second time, so a hand-up or a need for `model` recorded after that in the same run gives way to it; a `run_failed` happens at the run's end, after all of these. A move made while its run is running is put on the audit record when the run ends, once the reason is settled.
+
+A cheaper run that shows trouble moves the thread without asking (t-2231). The signs are:
+
+- `repeated_error`: the same shell command (`Bash` on Claude Code, `shell` on Fiber, where a non-zero exit is a failure) failed twice in the run with the same error text. Dates, clock times with seconds and durations are left out of the comparison; every other difference, as in an exit code or a line number, makes another error. The job's supervisor reads this from the harness's own events, since the session log cuts and redacts them; the command alone is compared, not the description beside it. The run goes on to its end.
+- `run_failed`: the run ended `failed`, `timeout` or `unsettled`, whether or not it had posted.
+
+Either way the run is followed by one run on `model`, as a hand-up's is, in place of any restart or resume, and the new brief holds what the cheaper run posted. These are not the model's trouble and move nothing as a `run_failed`: a usage limit, a harness process cut off, a lost host, a `yardd` restart, a compaction, and a failed launch that used no tokens. Any other error the harness reports fails the run and is a sign. A stopped run moves nothing and starts nothing.
 
 ### Two kinds of state
 

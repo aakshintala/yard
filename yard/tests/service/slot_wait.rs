@@ -5,6 +5,104 @@
 
 use super::*;
 
+/// A deploy unlinks the executable of a caller already waiting for a slot.
+#[test]
+fn a_slot_run_survives_executable_replacement_while_queued() {
+    let world = World::with("slot-deploy", |text| {
+        text.replacen(
+            "base_branch = \"main\"\n",
+            "base_branch = \"main\"\njob_build_dir = \"worktree\"\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    let job = world.running_build(a);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let token = claimed_lane_token(&world, a, holder, "yard_lane_slot_deploy");
+    let host = world.config().service.host.clone();
+    let slots = world.shared.slots(&host);
+    slots.free_key(&job);
+    slots.set_cap(1);
+    slots
+        .take("other.slot.1-1", Duration::ZERO, &Default::default())
+        .unwrap();
+    let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (url, refused) = proxy_with_outages(listener.local_addr().unwrap(), true);
+    let console = yard::service::console::Console {
+        config: world.config().clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(120),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let lane = world
+        .config()
+        .worktrees
+        .join("example/widgets")
+        .join(a.to_string());
+    std::fs::create_dir_all(&lane).unwrap();
+    assert!(
+        hermetic::command("git")
+            .args(["init", "-q"])
+            .current_dir(&lane)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let executable = world.dir.join("yard-before-deploy");
+    std::fs::copy(env!("CARGO_BIN_EXE_yard"), &executable).unwrap();
+    let ran = world.dir.join("ran");
+    let replacement_ran = world.dir.join("replacement-ran");
+    let freer_file = world.dir.join("deploy-freer.pid");
+    let child = hermetic::command(&executable)
+        .env("YARD_REPLACEMENT_MARKER", &replacement_ran)
+        .env("YARD_TEST_FREER_PID", &freer_file)
+        .env("YARD_SLOT_EXECUTABLE_FD", "3")
+        .env("YARD_SLOT_STAGED_EXECUTABLE", "not-a-stage")
+        .current_dir(&lane)
+        .env("YARD_URL", &url)
+        .env("YARD_TOKEN", &token)
+        .env("YARD_JOB", &job)
+        .args(["slot", "run", "--max-wait", "30", "--", "sh", "-c"])
+        .arg("test -z \"${YARD_SLOT_EXECUTABLE_FD+x}\" && test -z \"${YARD_SLOT_STAGED_EXECUTABLE+x}\" && touch \"$1\"")
+        .arg("sh")
+        .arg(&ran)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the caller queues before deploy", || slots.queued() > 0);
+    let replacement = world.dir.join("yard-after-deploy");
+    std::fs::write(
+        &replacement,
+        "#!/bin/sh\ntouch \"$YARD_REPLACEMENT_MARKER\"\nexit 42\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::rename(&replacement, &executable).unwrap();
+    slots.free_key("other.slot.1-1");
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "slot run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(ran.exists(), "the command did not run");
+    assert!(freer_file.exists(), "the detached freer was not started");
+    wait_until("the slot is freed by the detached freer", || {
+        slots.numbers().is_empty()
+    });
+    assert!(!replacement_ran.exists(), "the replacement was executed");
+    assert_eq!(*refused.lock().unwrap(), ["free", "free", "free"]);
+}
+
 #[test]
 fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     let world = World::with("slot-max-wait", |text| {
@@ -171,7 +269,10 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
 /// A proxy in front of `yardd`: it answers the first take and the first claim
 /// with its own 502 page, as while `yardd` restarts, and passes every other
 /// request on. Its URL, and the requests it refused, in order.
-fn proxy_with_outages(yardd: std::net::SocketAddr) -> (String, Arc<Mutex<Vec<&'static str>>>) {
+fn proxy_with_outages(
+    yardd: std::net::SocketAddr,
+    fail_free: bool,
+) -> (String, Arc<Mutex<Vec<&'static str>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -198,12 +299,16 @@ fn proxy_with_outages(yardd: std::net::SocketAddr) -> (String, Arc<Mutex<Vec<&'s
             let mut body = vec![0; length];
             caller.read_exact(&mut body).unwrap();
             let text = String::from_utf8_lossy(&body).to_ascii_lowercase();
-            let kind = ["take", "claim"]
+            let kind = ["take", "claim", "free"]
                 .into_iter()
                 .find(|kind| text.contains(&format!("\"{kind}\"")));
             let mut caller = caller.into_inner();
             if let Some(kind) = kind
-                && !seen.lock().unwrap().contains(&kind)
+                && if fail_free {
+                    kind == "free" && seen.lock().unwrap().len() < 3
+                } else {
+                    kind != "free" && !seen.lock().unwrap().contains(&kind)
+                }
             {
                 seen.lock().unwrap().push(kind);
                 let page = "<html>502 Bad Gateway</html>";
@@ -252,7 +357,7 @@ fn a_slot_run_that_outlives_an_outage_takes_its_slot_and_runs_the_command() {
     slots.free_key(&job);
     slots.set_cap(1);
     let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let (url, refused) = proxy_with_outages(listener.local_addr().unwrap());
+    let (url, refused) = proxy_with_outages(listener.local_addr().unwrap(), false);
     let console = yard::service::console::Console {
         config: world.config().clone().into(),
         clock: world.clock.clone(),

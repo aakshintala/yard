@@ -56,6 +56,48 @@ fn assert_fixed_first(world: &World, ticket: TicketId) {
 }
 
 #[test]
+fn a_synthetic_verdict_failure_keeps_the_mutants_name_and_job_log() {
+    use yard::ports::github::{CommitRun, RunAttempt};
+
+    let world = World::new();
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    let run = RunAttempt { run: 1, attempt: 1 };
+    world.code_host.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "yard".to_string(),
+            run,
+            event: "pull_request".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some("failure".to_string()),
+        },
+    );
+    world.code_host.set_run_jobs(run, &[("mutants", "failure")]);
+    let log = format!("MISSED   {MUTANT}\nmutation diagnostic: the surviving mutant\n");
+    world
+        .code_host
+        .add_failed_log_in(&sha("c1"), "yard", 1, "mutants", &log);
+    world.git.set_merge_main(MergeMain::UpToDate);
+    let mut conductor = super::ci_verdict::verdict_conductor(&world);
+    conductor.repo_mut().fix_first_pattern = Some(TestPatterns::One("^MISSED +(.+)$".to_string()));
+
+    conductor.run(ticket).unwrap();
+
+    let briefs = ci_fix_briefs(&world);
+    assert_eq!(briefs.len(), 1, "{:?}", world.record(ticket));
+    assert!(briefs[0].contains(MUTANT), "{}", briefs[0]);
+    assert!(
+        briefs[0].contains("mutation diagnostic: the surviving mutant"),
+        "{}",
+        briefs[0]
+    );
+    assert!(briefs[0].contains("### mutants"), "{}", briefs[0]);
+}
+
+#[test]
 fn a_match_is_not_rerun_where_main_has_not_moved() {
     let world = World::new().parking_ci();
     let ticket = ci_failed(&world, &format!("MISSED   {MUTANT}\n"));
