@@ -20,26 +20,38 @@ const TOPICS: &[(&str, &str)] = &[
     ("release", "Release and deployment guidance"),
 ];
 
-fn section(start: &str, end: &str) -> &'static str {
-    let text = GUIDANCE.split_once(start).expect("guide heading").1;
-    text.split_once(end).expect("next guide heading").0.trim()
+fn section(start: &str, end: &str) -> Result<&'static str, CliError> {
+    let text = GUIDANCE
+        .split_once(start)
+        .ok_or_else(|| CliError::Service(format!("guide is missing heading {start}")))?
+        .1;
+    Ok(text
+        .split_once(end)
+        .ok_or_else(|| CliError::Service(format!("guide is missing heading {end}")))?
+        .0
+        .trim())
 }
 
-fn forms(commands: &[&[&str]]) -> String {
+fn forms(commands: &[&[&str]]) -> Result<String, CliError> {
     let mut result = String::new();
     for path in commands {
         let mut command = Cli::command();
         for name in *path {
             command = command
                 .find_subcommand(name)
-                .expect("guide command")
+                .ok_or_else(|| {
+                    CliError::Service(format!(
+                        "guide names unknown command: yard {}",
+                        path.join(" ")
+                    ))
+                })?
                 .clone();
         }
         command = command.bin_name(format!("yard {}", path.join(" ")));
         let usage = command.render_usage().to_string();
         result.push_str(&format!("\n{}\n", usage.trim()));
     }
-    result
+    Ok(result)
 }
 
 pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
@@ -52,10 +64,10 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
         return Output::new(TOPICS, text);
     };
     let (text, commands): (String, &[&[&str]]) = match topic {
-        "question" => (format!("## Questions to the owner\n{}\n\n## Cards\n{}\n\n## Worked cards\n{}", section("## Questions to the owner", "## Cards"), section("## Cards", "## What is not a lesson").replace("{{cards}}", "the examples below"), CARDS), &[&["post"], &["card", "check"], &["decision", "record"]]),
-        "decision" => (format!("## Deciding as a team\n{}\n\nThe authority file overrides older guidance and charters. See yard/docs/design/roles.md for the current rules.", section("## Deciding as a team", "## Questions to the owner")), &[&["post"], &["decision", "record"], &["answer"], &["settle"]]),
-        "query" => (format!("## Looking things up\n{}\n\nUse `yard query --schema` for the current tables and columns.", section("## Looking things up", "## End")), &[&["query"]]),
-        "lesson" => (format!("## Lessons\n{}\nA lesson is a fact about what a role should do differently, supported by evidence. Changes are proposed and take effect through the stand-up.", section("## What is not a lesson", "## Looking things up")), &[&["lesson", "add"], &["lesson", "list"], &["lesson", "rescope"], &["lesson", "retire"]]),
+        "question" => (format!("## Questions to the owner\n{}\n\n## Cards\n{}\n\n## Worked cards\n{}", section("## Questions to the owner", "## Cards")?, section("## Cards", "## What is not a lesson")?.replace("{{cards}}", "the examples below"), CARDS), &[&["post"], &["card", "check"], &["decision", "record"]]),
+        "decision" => (format!("## Deciding as a team\n{}\n\nThe authority file overrides older guidance and charters. See yard/docs/design/roles.md for the current rules.", section("## Deciding as a team", "## Questions to the owner")?), &[&["post"], &["decision", "record"], &["answer"], &["settle"]]),
+        "query" => (format!("## Looking things up\n{}\n\nUse `yard query --schema` for the current tables and columns.", section("## Looking things up", "## End")?), &[&["query"]]),
+        "lesson" => (format!("## Lessons\n{}\nA lesson is a fact about what a role should do differently, supported by evidence. Changes are proposed and take effect through the stand-up.", section("## What is not a lesson", "## Looking things up")?), &[&["lesson", "add"], &["lesson", "list"], &["lesson", "rescope"], &["lesson", "retire"]]),
         "channel" => ("Use the channel whose subject fits; otherwise open a channel, not General. A reply stays in its thread. A keeper maintains a channel's keyed threads. See yard/docs/design/console-api.md for the channel rules.".into(), &[&["work", "open"], &["work", "list"], &["work", "edit"], &["topic"]]),
         "merge" => ("A merge hold waits for its named event and clears itself. A second-review approval applies to the pushed head; a new head needs a new approval. See yard/docs/design/pipeline.md and yard/docs/design/repo-policy.md.".into(), &[&["ticket", "hold"], &["approve"], &["unpark"]]),
         "flake" => ("A flake claim is not a record on its own: CI must pass on the rerun. List recorded flaky tests with `yard flake list`; investigate recurring failures rather than weakening checks. See yard/docs/design/review-rounds.md.".into(), &[&["flake", "list"], &["search"]]),
@@ -85,7 +97,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
     };
     let text = format!(
         "{text}\n\n## Command forms\n{examples}\n{}",
-        forms(commands)
+        forms(commands)?
     );
     Output::new(serde_json::json!({"topic": topic, "guidance": text}), text)
 }
@@ -142,6 +154,28 @@ fn post_result_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_guide_headings_and_commands_return_errors() {
+        assert!(
+            section("missing heading", "## End")
+                .unwrap_err()
+                .to_string()
+                .contains("missing heading")
+        );
+        assert!(
+            section("## Cards", "missing ending")
+                .unwrap_err()
+                .to_string()
+                .contains("missing ending")
+        );
+        assert!(
+            forms(&[&["missing-command"]])
+                .unwrap_err()
+                .to_string()
+                .contains("missing-command")
+        );
+    }
 
     #[test]
     fn guides_list_and_show_without_a_service() {
