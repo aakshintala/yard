@@ -882,20 +882,20 @@ fn leave_over_reminders(store: &Store, role: &Role, subject: Subject) -> Result<
 }
 
 /// Settle what a part of the shared sweep runs with, just before it starts:
-/// the members that need the role's own model leave a cheaper run, and those
-/// its brief has no room for go to a further part of the same boundary.
+/// those its brief has no room for go to a further part of the same boundary,
+/// and the members that need the role's own model leave a cheaper run. Room
+/// comes first: what leaves for it can be all that kept the models apart.
 fn split_part(store: &Store, role: &Role, subject: Subject, normal: &Model) -> Result<(), String> {
     let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) else {
         return Ok(());
     };
     let failed = |error: crate::store::StoreError| error.to_string();
+    let over = crate::brief::sweep_over(store, role, batch).map_err(|error| error.to_string())?;
+    store.split_part(batch, &over, false).map_err(failed)?;
     if let Some((_, marked)) = wake_model::part_choice(store, role, batch, normal)? {
         store.split_part(batch, &marked, true).map_err(failed)?;
     }
-    let over = crate::brief::sweep_over(store, role, batch).map_err(|error| error.to_string())?;
-    store.split_part(batch, &over, false).map_err(failed)?;
-    let members = store.current_sweep_items(batch).map_err(failed)?.len();
-    store.record_part_members(batch, members).map_err(failed)
+    store.record_part_members(batch).map_err(failed)
 }
 
 /// What a launched run's prompt leaves in its session.

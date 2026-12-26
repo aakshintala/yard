@@ -848,7 +848,8 @@ impl Store {
 
     /// The tokens of the activations a commitment's fires started, by its
     /// id, by a fire's `due` post, which opens with the commitment's name, or
-    /// by a sweep's batch, whose tokens its members share equally:
+    /// by a sweep's batch, whose tokens its members share equally (a shared
+    /// sweep's part: the members its run was launched with):
     /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
     pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
@@ -857,17 +858,18 @@ impl Store {
                  / MAX(1, (SELECT count(*) FROM reminder_batch_members
                            WHERE 'R-' || batch = subject_id),
                           (SELECT count(*) FROM role_batch_members
-                           WHERE 'S-' || batch = subject_id))), 0)
+                           WHERE 'S-' || batch = subject_id AND launched = 1))), 0)
              FROM activations
              WHERE role = ?1 AND subject_kind = 'due'
                AND (subject_id = ?2
                     OR subject_id IN (SELECT 'R-' || batch FROM reminder_batch_members
                                       WHERE commitment = ?4)
                     OR subject_id IN (SELECT 'S-' || m.batch FROM role_batch_members m
-                                      WHERE (m.kind = 'reminder' AND m.item = ?4)
-                                         OR (m.kind = 'fire'
-                                             AND (SELECT body FROM posts WHERE id = m.item)
-                                                 LIKE ?3))
+                                      WHERE m.launched = 1
+                                        AND ((m.kind = 'reminder' AND m.item = ?4)
+                                          OR (m.kind = 'fire'
+                                              AND (SELECT body FROM posts WHERE id = m.item)
+                                                  LIKE ?3)))
                     OR (subject_id LIKE 'F-%'
                         AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
                             LIKE ?3))",

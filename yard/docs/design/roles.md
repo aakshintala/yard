@@ -694,11 +694,11 @@ comes later, or while a part is queued or running, waits for the next.
 
 1. Members closed, answered or cleared since leave it. With none left, no
    session starts.
-2. The model is chosen (section 10, "The model of a session"). When the part
-   runs on a cheaper one, members marked `--normal-model` leave together for a
-   further part on `model`.
-3. Members that do not fit `subject_max_bytes` whole leave for a further part of
+2. Members that do not fit `subject_max_bytes` whole leave for a further part of
    the same boundary, queued at once. At least one member always stays.
+3. The model is chosen from the members that stay (section 10, "The model of a
+   session"). When the part runs on a cheaper one, members marked
+   `--normal-model` leave together for a further part on `model`.
 
 Reminder sweeps leaves what does not fit to the next boundary; here that would
 be 15 minutes more for each full brief.
@@ -717,15 +717,18 @@ missed rule. A repeating reminder's fire is delivered by the first clean run.
 **One member that needs `model`.** `yard activation hand-up --only <item> --why
 <line>` (`C-<n>` or `P-<n>`, repeatable) moves the named members of a cheaper run
 to a further part on `model`, at once, with the line; the run keeps the others.
+`C-<n>` of a repeating reminder names all its matches in the run; one match is
+named by the `P-<n>` of its "What matched".
 It is refused for an item that is not open in the run, and for all of them, which
 is a plain hand-up.
 
 **The record.** `role_batches` keeps each part's role, boundary, number, whether
 it is for `model`, its member count at launch and how it ended;
-`role_batch_members` its members; `fire_waits` the matches waiting. The cost of a
+`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches waiting. The cost of a
 part is the sum of its runs' `activations.cost_usd`, and `yard activation show`
-prints it with the member count. A run's tokens count in equal shares to its
-members' budgets. The run's `wake_reason` is `reminder` or `alert` when all its
+prints it with the member count. A run's tokens count in equal shares to the
+budgets of the members it was launched with; one that left before the launch
+takes none. The run's `wake_reason` is `reminder` or `alert` when all its
 members are one kind and `sweep` when they are mixed; `sweep` has no `wake_cache`
 key and uses `prompt_cache`.
 

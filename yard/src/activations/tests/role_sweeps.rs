@@ -428,3 +428,97 @@ fn a_part_records_its_cost_and_member_count_and_shares_its_tokens() {
     assert_eq!((cost.members, cost.cost_usd), (3, 0.25));
     assert_eq!(h.store.commitment_tokens(&one).unwrap(), 200);
 }
+
+#[test]
+fn a_marked_reminder_still_leaves_when_only_overflow_made_the_models_agree() {
+    let table =
+        entry("reminder", CHEAP) + &entry("alert", "model-b-other") + "subject_max_bytes = 800\n";
+    let h = shared(&table, 10);
+    let (plain, marked) = (remind(&h, &"a".repeat(300)), remind(&h, &"b".repeat(300)));
+    h.store.mark_commitment(marked.id, true).unwrap();
+    // The alert comes after both fired, so the size leaves it over.
+    h.clock.advance(3 * MINUTE);
+    h.store.fire_due().unwrap();
+    h.clock.advance(MINUTE);
+    let (_, post) = alert(&h, "stall");
+    let mut started = boundary(&h);
+    for _ in 0..3 {
+        started.extend(h.tick());
+    }
+    assert_eq!(started.len(), 3, "{}", brief(&h, 0));
+    for (n, id) in started.iter().enumerate() {
+        let brief = brief(&h, n);
+        let cheap = model(&h, *id).starts_with(CHEAP);
+        if brief.contains(&marked.name()) {
+            assert!(model(&h, *id).starts_with(NORMAL), "{brief}");
+        }
+        if brief.contains(&plain.name()) {
+            assert!(cheap, "{brief}");
+            assert!(!brief.contains(&marked.name()), "{brief}");
+            assert!(!brief.contains(&format!("P-{post}")), "{brief}");
+        }
+    }
+}
+
+#[test]
+fn a_run_hands_up_one_match_of_a_repeating_reminder() {
+    let h = shared(&one_cheap(), 10);
+    h.jobs.hold(true);
+    let every = h
+        .store
+        .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
+        .unwrap();
+    ticket(&h.store, "one", &[]);
+    ticket(&h.store, "two", &[]);
+    let [id] = boundary(&h).try_into().unwrap();
+    let matches = |batch: i64| -> Vec<i64> {
+        h.store
+            .current_sweep_items(batch)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                crate::store::SweepItem::Fire(post, _) => post,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let [first, second] = matches(batch(&h, id)).try_into().unwrap();
+    let up = |name: String| h.store.hand_up_members(id, "Which design.", &[name]);
+    // The reminder's name is both matches, which is the whole run.
+    assert!(up(every.name()).is_err());
+    up(format!("P-{second}")).unwrap();
+    assert_eq!(matches(batch(&h, id)), [first]);
+    let mut next = h.tick();
+    end(&h, id, true);
+    next.extend(h.tick());
+    let [next] = next.try_into().unwrap();
+    assert!(model(&h, next).starts_with(NORMAL));
+    assert_eq!(matches(batch(&h, next)), [second]);
+}
+
+#[test]
+fn a_parts_tokens_go_only_to_the_members_it_was_launched_with() {
+    let h = shared("max_parallel = 1\n", 10);
+    h.jobs.use_usage(Usage {
+        input_tokens: Some(600),
+        ..Usage::default()
+    });
+    h.jobs.hold(true);
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [busy] = h.tick().try_into().unwrap();
+    let (kept, closed) = (remind(&h, "water"), remind(&h, "feed"));
+    let (gone, _) = alert(&h, "stall");
+    assert!(boundary(&h).is_empty());
+    done(&h, &closed);
+    h.store.close_ticket(gone).unwrap();
+    end(&h, busy, true);
+    let [id] = h.tick().try_into().unwrap();
+    let usage = Ended {
+        tokens_in: Some(600),
+        ..Ended::default()
+    };
+    let exit = Exit::Job { succeeded: true };
+    h.store.end_activation(id, exit, &usage).unwrap();
+    assert_eq!(h.store.commitment_tokens(&kept).unwrap(), 600);
+    assert_eq!(h.store.commitment_tokens(&closed).unwrap(), 0);
+}

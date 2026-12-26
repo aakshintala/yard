@@ -61,6 +61,14 @@ impl SweepItem {
         }
     }
 
+    /// Whether `hand-up --only <given>` means it: by its name, or for one
+    /// match of a repeating reminder by the match's `P-<post>`, which that
+    /// reminder's other matches do not share.
+    fn is_named(&self, given: &str) -> bool {
+        self.name() == given
+            || matches!(self, SweepItem::Fire(post, _) if format!("P-{post}") == given)
+    }
+
     /// Added with `--normal-model`.
     pub fn normal_model(&self) -> bool {
         match self {
@@ -397,10 +405,10 @@ impl Store {
             let (named, rest): (Vec<_>, Vec<_>) = self
                 .current_sweep_items(batch)?
                 .into_iter()
-                .partition(|item| names.contains(&item.name()));
+                .partition(|item| names.iter().any(|name| item.is_named(name)));
             if let Some(unknown) = names
                 .iter()
-                .find(|name| !named.iter().any(|item| item.name() == **name))
+                .find(|name| !named.iter().any(|item| item.is_named(name)))
             {
                 return refused(format!("{unknown} is not an open item of this run"));
             }
@@ -434,13 +442,25 @@ impl Store {
         }
     }
 
-    /// Part `batch`'s run starts with `members` members.
-    pub fn record_part_members(&self, batch: i64, members: usize) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE role_batches SET members = ?2 WHERE id = ?1",
-            params![batch, i64::try_from(members).unwrap_or(i64::MAX)],
-        )?;
-        Ok(())
+    /// Part `batch`'s run starts with the members still open: they are marked
+    /// as launched, whose budgets its tokens count in, and counted.
+    pub fn record_part_members(&self, batch: i64) -> Result<(), StoreError> {
+        self.joined(|| {
+            let items = self.current_sweep_items(batch)?;
+            for item in &items {
+                let (kind, id) = item.key();
+                self.conn.execute(
+                    "UPDATE role_batch_members SET launched = 1
+                     WHERE batch = ?1 AND kind = ?2 AND item = ?3",
+                    params![batch, kind, id],
+                )?;
+            }
+            self.conn.execute(
+                "UPDATE role_batches SET members = ?2 WHERE id = ?1",
+                params![batch, i64::try_from(items.len()).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
     }
 
     /// Part `batch`'s run ended, or was dropped before it started. What it

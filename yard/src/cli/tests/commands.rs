@@ -1252,3 +1252,45 @@ fn config_check_against_reads_each_files_own_role_files() {
         "{text}"
     );
 }
+
+#[test]
+fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
+    let mut world = World::new("activation-show-sweep");
+    world.activate_flywheel();
+    world.config.sweep.minutes = 15;
+    let (spare, _) = crate::store::testing::store();
+    let store = std::mem::replace(&mut world.store, spare);
+    world.store = store.with_routing(world.config.park_routing());
+    for text in ["water", "feed"] {
+        world
+            .store
+            .add_commitment("flywheel", "in:2m", text, 30)
+            .unwrap();
+    }
+    world.clock.advance(std::time::Duration::from_secs(20 * 60));
+    world.store.fire_due().unwrap();
+    // The boundary after the one they began waiting in.
+    world.clock.advance(std::time::Duration::from_secs(15 * 60));
+    world.store.sweep_roles().unwrap();
+    let row = world.store.activation(1).unwrap();
+    let batch = row.subject().unwrap().id.unwrap();
+    world.store.record_part_members(batch).unwrap();
+    let started = crate::store::Started {
+        key: "A-1".to_string(),
+        ..crate::store::Started::default()
+    };
+    world.store.mark_running(1, &started).unwrap();
+    let ended = crate::store::Ended {
+        cost_usd: Some(0.25),
+        ..crate::store::Ended::default()
+    };
+    let exit = crate::store::Exit::Job { succeeded: true };
+    world.store.end_activation(1, exit, &ended).unwrap();
+
+    let shown = world.yard(&["activation", "show", "1"]).unwrap();
+    assert!(
+        shown.text.contains("\nsweep batch: 2 members, $0.25\n"),
+        "{}",
+        shown.text
+    );
+}
