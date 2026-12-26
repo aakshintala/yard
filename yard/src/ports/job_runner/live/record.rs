@@ -89,6 +89,9 @@ pub const EVERY_JOB_BRIEF: &str = "every-job.md";
 /// The rule against loading the host's CPU on purpose (t-979): read from
 /// `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it.
 pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
+/// The worktree and scratch permission for ticket authors, including resumes.
+/// Shared rather than repo-overridable, like the CPU rule.
+pub const JOB_WORKTREE_BRIEF: &str = "job-worktree.md";
 
 /// The code-review method (t-1210): the one copy of the `code-review`
 /// skill's text, which leads a first review's brief (a `review` job with no
