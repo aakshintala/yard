@@ -48,6 +48,15 @@ pub fn cost_line(day: &crate::store::CostDay) -> String {
             .collect::<Vec<_>>()
             .join(", "),
     };
+    let wake_models = if day.cost_by_wake_model.is_empty() {
+        "-".to_string()
+    } else {
+        day.cost_by_wake_model
+            .iter()
+            .map(|((wake, model), cost)| format!("{wake} / {model} ${cost:.2}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let by_session = match day.compactions_by_session.as_slice() {
         [] => String::new(),
         each => format!(
@@ -75,6 +84,7 @@ pub fn cost_line(day: &crate::store::CostDay) -> String {
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
          compactions {} in {} sessions{by_session}\tlate wakes {late}\tcost by kind {kinds}\t\
+         cost by wake and model {wake_models}\t\
          park to answer median {park}\t\
          improve runs {} tokens, stand-up {} tokens\t\
          long session: {session}",
@@ -121,7 +131,7 @@ pub(super) fn github_budget_lines(
         .map(|(app, remaining, at)| {
             format!(
                 "GitHub API budget of App {app}: {remaining} requests left as of {}",
-                crate::store::format_at(*at)
+                crate::store::shown_at(*at)
             )
         })
         .collect()
@@ -221,7 +231,7 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         row.role,
         row.subject,
         state,
-        crate::store::format_at(row.queued_at)
+        crate::store::shown_at(row.queued_at)
     )
 }
 
@@ -372,6 +382,19 @@ pub(super) fn activation_command(
             }
             text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
             return Output::new(row, text);
+        }
+        ActivationCommand::HandUp { why } => {
+            let id = store.caller_activation().ok_or_else(|| {
+                CliError::Usage(
+                    "yard activation hand-up runs from an activation's token".to_string(),
+                )
+            })?;
+            store.hand_up_activation(id, why)?;
+            let text = format!(
+                "A-{id} hands up: {}; a normal-model run follows a clean exit",
+                why.trim()
+            );
+            return Output::new(store.activation(id)?, text);
         }
         ActivationCommand::End {
             settled,

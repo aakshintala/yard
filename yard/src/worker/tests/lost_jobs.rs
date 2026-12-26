@@ -542,15 +542,18 @@ struct CheckRig {
     runner: crate::ports::job_runner::remote::RemoteJobRunner,
     worker: Arc<Worker>,
     serving: Serving,
+    config: Config,
 }
 
 fn check_rig(name: &str, check: &str) -> CheckRig {
     let dir = temp_dir(name);
     let lane = dir.join("lane");
     fs::create_dir_all(&lane).unwrap();
-    let shared = Arc::new(Shared::new(1));
-    let (config, addr) = listen(&dir, shared.clone());
+    let config = yard_config(&dir, "127.0.0.1:1");
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    // Slot holds are kept in the store, as `yardd` starts.
+    let shared = crate::service::started(&config, &store, Vec::new()).unwrap();
+    let (config, addr) = listen(&dir, shared.clone());
     let (ticket, run) = placed_ticket(&store);
     store
         .claim(ticket, "lane-host", Duration::from_secs(600))
@@ -606,6 +609,7 @@ fn check_rig(name: &str, check: &str) -> CheckRig {
         runner,
         worker,
         serving,
+        config,
     }
 }
 
@@ -682,5 +686,119 @@ fn a_check_that_fails_its_wait_while_yardd_is_away_still_ends_after_reconnect() 
         rig.shared.workers.get("lane-host").is_some()
     });
     assert_eq!(ended_in_yardd(&rig), JobState::Failed);
+    let _ = fs::remove_dir_all(&rig.dir);
+}
+
+/// `yard job stop` of `ticket` through yardd's own handler and lanes: what it
+/// printed.
+fn job_stop(config: &Config, shared: &Arc<Shared>, ticket: TicketId) -> String {
+    use crate::service::server::{Request, Response, Server};
+    use crate::service::{LiveLanes, tokens::LaneTokens};
+    let server = Server {
+        config: config.clone().into(),
+        clock: Arc::new(SystemClock),
+        lanes: Arc::new(LiveLanes {
+            config: config.clone().into(),
+            yard: yard_binary(),
+            workers: shared.workers.clone(),
+            tokens: Default::default(),
+            lane_tokens: LaneTokens::default(),
+        }),
+        shared: shared.clone(),
+        request_timeout: Duration::from_secs(10),
+        response_timeout: Duration::from_secs(10),
+    };
+    let args = ["yard", "--config", "c", "job", "stop"];
+    let id = ticket.to_string();
+    let args = args.into_iter().chain([id.as_str(), "--why", "stuck"]);
+    let command = <crate::cli::Cli as clap::Parser>::parse_from(args).command;
+    match server.answer(&Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    }) {
+        Response::Ok(output) => output.text,
+        Response::Error(error) => panic!("{error}"),
+    }
+}
+
+/// t-1969: `yard job stop` through yardd's own handler on a check its worker
+/// does not have frees the host's only build slot, which no pass waits on.
+#[test]
+fn a_job_stop_that_ends_a_check_lost_frees_its_slot_on_a_worker_host() {
+    use crate::service::gate::{HeldBack, Need};
+    let dir = temp_dir("stop-slot");
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let shared = crate::service::started(&config, &store, Vec::new()).unwrap();
+    let (config, addr) = listen(&dir, shared.clone());
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let (ticket, run) = placed_ticket(&store);
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let slots = shared.slots("lane-host");
+    slots.set_cap(1);
+    let need = Need::default();
+    // Without this machine's own readings, whose guards could hold it.
+    wait_until("the check takes the slot", || {
+        slots.set_gauges(None);
+        slots.take(&job.key, Duration::ZERO, &need).is_ok()
+    });
+    assert_eq!(store.slot_holds("lane-host").unwrap().len(), 1);
+
+    let said = job_stop(&config, &shared, ticket);
+    assert!(said.contains("ended in the store as lost"), "{said}");
+    assert_eq!(slots.number(&job.key), None);
+    assert!(store.slot_holds("lane-host").unwrap().is_empty());
+    // The next build finds the slot free. This machine's own readings may
+    // still hold it, and those are asked only once a slot is free.
+    let next = slots.take("next", Duration::ZERO, &need);
+    assert_ne!(next, Err(HeldBack::Full));
+}
+
+/// t-1969: a second `yard job stop` of a check still running on a connected
+/// worker ends it lost and frees the host's only build slot.
+#[test]
+fn a_second_job_stop_of_a_check_on_a_worker_host_frees_its_slot() {
+    use crate::ports::job_runner::JobState;
+    use crate::service::gate::Need;
+    let rig = check_rig("stop-twice-worker", "sleep 120");
+    let key = &rig.job.key;
+    let slots = rig.shared.slots("lane-host");
+    slots.set_cap(1);
+    let need = Need::default();
+    // Without this machine's own readings, whose guards could hold it.
+    wait_until("the check takes the slot", || {
+        slots.set_gauges(None);
+        slots.take(key, Duration::ZERO, &need).is_ok()
+    });
+
+    let said = job_stop(&rig.config, &rig.shared, rig.ticket);
+    assert!(said.contains("stopped check job"), "{said}");
+    assert!(!said.contains("lost"), "{said}");
+    // Stopped but not ended in the store: it keeps the slot.
+    assert_eq!(rig.store.unfinished_jobs(rig.ticket).unwrap().len(), 1);
+    assert_eq!(slots.number(key), Some(1));
+    assert_eq!(rig.store.slot_holds("lane-host").unwrap().len(), 1);
+
+    let said = job_stop(&rig.config, &rig.shared, rig.ticket);
+    assert!(said.contains("ended in the store as lost"), "{said}");
+    let row = &rig.store.jobs(rig.ticket).unwrap()[0];
+    assert_eq!(row.state, Some(JobState::Failed));
+    // Freed by the stop: nothing has looked for a slot since.
+    assert_eq!(slots.number(key), None);
+    assert!(rig.store.slot_holds("lane-host").unwrap().is_empty());
+    wait_until("the next build takes the slot", || {
+        slots.set_gauges(None);
+        slots.take("next", Duration::ZERO, &need) == Ok(1)
+    });
     let _ = fs::remove_dir_all(&rig.dir);
 }

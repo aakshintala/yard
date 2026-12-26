@@ -15,7 +15,7 @@ pub fn direct_name() -> String {
 /// The live adapters for a ticket in `repo`.
 pub struct LivePorts {
     pub git: LiveGit,
-    pub github: LiveGitHub,
+    pub code_host: LiveGitHub,
     pub jobs: LiveJobRunner,
 }
 
@@ -87,11 +87,46 @@ pub fn live_ports(
         // yardd runs these jobs itself, as their own user: a one-user host.
         own_uid_sends: true,
         send_dir: None,
+        sender_uid: None,
         // The service host's; a pass on another host in this process sets
         // that host's (`LiveJobRunner::with_test_threads`).
         test_threads: crate::config::Host::test_threads_of(config, &config.service.host),
     });
-    Ok(LivePorts { git, github, jobs })
+    Ok(LivePorts {
+        git,
+        code_host: github,
+        jobs,
+    })
+}
+
+/// How `yardd` reaches GitHub: with both App keys, or, with no `[github]`,
+/// not at all.
+pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::LiveConfig {
+    let app = |app: &crate::config::App| AppConfig {
+        app_id: app.app_id,
+        key_path: app.key_file(),
+    };
+    let (api, agents, reviewer) = match &config.github {
+        Some(github) => (
+            github.api.clone(),
+            TokenSource::Key(app(&github.agents)),
+            app(&github.reviewer),
+        ),
+        None => (
+            String::new(),
+            TokenSource::NotConnected,
+            AppConfig {
+                app_id: 0,
+                key_path: Err(crate::ports::github::NOT_CONNECTED.to_string()),
+            },
+        ),
+    };
+    live_github::LiveConfig {
+        api,
+        base_branch: base_branch.to_string(),
+        agents,
+        reviewer,
+    }
 }
 
 /// The GitHub adapter with both App keys, opening PRs against
@@ -103,17 +138,8 @@ pub fn live_github(
     tokens: &TokenCache,
 ) -> Result<LiveGitHub, StoreError> {
     let log = Store::open_configured(config, Arc::new(SystemClock))?;
-    let app = |app: &crate::config::App| AppConfig {
-        app_id: app.app_id,
-        key_path: app.key_file(),
-    };
     Ok(LiveGitHub::new(
-        live_github::LiveConfig {
-            api: config.github.api.clone(),
-            base_branch: base_branch.to_string(),
-            agents: TokenSource::Key(app(&config.github.agents)),
-            reviewer: app(&config.github.reviewer),
-        },
+        github_config(config, base_branch),
         Arc::new(SystemClock),
         Box::new(move |call| log.record_github_call(call)),
     )

@@ -187,15 +187,15 @@ fn a_reply_to_a_direct_message_starts_its_thread_and_reads_apart() {
 
 /// A role's Direct conversation with two subjects: the standing topic, each
 /// subject's message by the owner, and a reply to each by the role.
-struct Subjects {
-    standing: i64,
-    first: i64,
-    first_answer: i64,
-    second: i64,
-    second_answer: i64,
+pub(super) struct Subjects {
+    pub(super) standing: i64,
+    pub(super) first: i64,
+    pub(super) first_answer: i64,
+    pub(super) second: i64,
+    pub(super) second_answer: i64,
 }
 
-fn two_subjects(world: &super::World) -> Subjects {
+pub(super) fn two_subjects(world: &super::World) -> Subjects {
     world
         .store
         .open_standing_topics(&world.config.role_names())
@@ -658,8 +658,8 @@ fn a_standing_topic_and_a_thread_inside_it_show_no_root_note_and_no_general() {
         &[json!({"topic": standing, "title": "flywheel", "place": "Direct"})],
         "{page}"
     );
-    // Search: a hit on the root's own words shows the role, never the note;
-    // a hit inside a thread under it shows that thread, placed with the role.
+    // Search: the root's own words find nothing (t-1947); a hit inside a
+    // thread under it shows that thread, placed with the role.
     let topic_hits = |query: &str| -> Vec<Value> {
         let found = json_of(&world, &format!("/api/search?{query}"));
         found["results"]
@@ -671,14 +671,7 @@ fn a_standing_topic_and_a_thread_inside_it_show_no_root_note_and_no_general() {
             .collect()
     };
     let hits = topic_hits("q=standing+topic");
-    assert!(hits.iter().any(|hit| hit["id"] == standing), "{hits:?}");
-    // Every role's standing topic holds the root's words: each is named by
-    // its own role.
-    for hit in &hits {
-        assert_eq!(hit["place"]["kind"], "role", "{hit}");
-        assert_eq!(hit["place"]["name"], hit["title"], "{hit}");
-        no_boilerplate(hit);
-    }
+    assert!(hits.is_empty(), "{hits:?}");
     let hits = topic_hits("q=Inbox+row");
     let inside = hits.iter().find(|hit| hit["id"] == message);
     let inside = inside.unwrap_or_else(|| panic!("{hits:?}"));

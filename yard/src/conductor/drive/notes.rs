@@ -68,7 +68,7 @@ impl Conductor<'_> {
         if notes.is_empty() {
             return Ok(());
         }
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let issue = IssueNumber(pr.0);
         // Posted already: the notes in the PR's own notes comments.
         let earlier: Vec<String> = github

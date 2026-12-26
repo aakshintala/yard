@@ -22,7 +22,9 @@ use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
-use crate::client::{Fetch, Http, ReadError};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::client::Http;
+use crate::client::{Fetch, ReadError};
 use crate::flags::Flags;
 use crate::platform::{self, Passkey};
 use crate::profile::{self, Profile};
@@ -129,6 +131,9 @@ mod system_fuel;
 mod system_glance;
 mod system_machines;
 mod system_page;
+mod system_panel;
+#[cfg(test)]
+mod system_panel_tests;
 mod system_tabs;
 mod system_work;
 mod tabbed;
@@ -138,7 +143,7 @@ pub mod theme;
 use layout::{CARD_GAP, narrow_target};
 pub use layout::{open_about, view};
 pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
-use nav::{rail, rail_covers, solo, thread, ticket_card};
+use nav::{rail, rail_covers, sheet_over_thread, solo, thread, ticket_card, uncover_main};
 
 #[cfg(test)]
 mod display_names_tests;
@@ -153,6 +158,8 @@ mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
+mod sample_tests;
+#[cfg(test)]
 mod system_layout_tests;
 #[cfg(test)]
 mod system_tabs_tests;
@@ -163,6 +170,14 @@ pub(crate) mod system_tests;
 pub const APP_ID: &str = "dev.yard.app";
 /// The settings key of the kept origin.
 const ORIGIN: &str = "origin";
+
+/// Keeps `origin` in `prefs`, as an address that passed is kept: the next State opens on Home.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn keep_origin(prefs: &mut Prefs, origin: &str) {
+    // Prefs held in memory, where a set cannot fail.
+    let _ = crate::prefs::set(prefs, ORIGIN, &origin.to_owned());
+}
+
 /// From this width the window is the left column, the main column and the rail (Amendment
 /// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
 pub const WIDE: f32 = 900.0;
@@ -204,6 +219,8 @@ pub struct Device {
     pub formatting: bool,
     /// Home's New thread menu is open (`new_thread`). Set from the state when drawn.
     pub new_thread: bool,
+    /// The System panel is open (`system_panel`). Set from the state when drawn.
+    pub system_panel: bool,
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
     pub card: Option<card::Card>,
@@ -230,6 +247,7 @@ impl Device {
             theme: ColorScheme::System,
             formatting: true,
             new_thread: false,
+            system_panel: false,
             card: None,
             reduced_motion: false,
         }
@@ -256,6 +274,8 @@ pub struct State {
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
     rail: thread::rail::Open,
+    /// The System panel and its read (`system_panel.rs`).
+    system_panel: system_panel::Open,
     /// The thread, by its screen's id on the stack, that Expand draws over its channel.
     solo: Option<u64>,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
@@ -421,7 +441,8 @@ impl State {
             None => Screen::Field(field::Field::new("")),
         };
         mark::forget();
-        let keychain = if cfg!(test) {
+        // A browser has no Keychain: the web build keeps a session for the run alone.
+        let keychain = if cfg!(any(test, target_arch = "wasm32")) {
             Credentials::memory()
         } else {
             Credentials::system()
@@ -480,6 +501,7 @@ impl State {
             destination: Default::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
+            system_panel: system_panel::Open::default(),
             solo: None,
             hiding: Vec::new(),
             attempt: 0,
@@ -522,6 +544,12 @@ impl State {
     #[cfg(test)]
     pub fn boxed(&self) -> Option<attach::Target> {
         self.boxed
+    }
+
+    /// Whether the first screen is Home, not the address field.
+    #[cfg(test)]
+    pub(crate) fn opens_on_home(&self) -> bool {
+        matches!(self.screens.first(), Some((_, Screen::Home(_))))
     }
 
     /// The origin kept from the last address that passed.
@@ -587,10 +615,10 @@ impl State {
 /// Expand and Collapse thread: the top screen, if it is the thread `id`, covers its channel or
 /// goes back beside it.
 pub(in crate::ui) fn expand(st: &mut State, id: u64, on: bool) {
-    if let Some((at, Screen::Thread(t))) = st.screens.last()
+    if let Screen::Thread(t) = st.top()
         && t.id == id
     {
-        st.solo = on.then_some(*at);
+        st.solo = on.then_some(*st.nav.top());
     }
 }
 
@@ -638,6 +666,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::fade(st, now);
     changed |= image::tick(st, now, tx);
     changed |= system::reveal(st, tx);
+    changed |= system::retry(st, now, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     changed |= channel::dwell(st, now, tx);
@@ -655,6 +684,11 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= home::pull_inbox_read(st);
     }
     changed |= home::title_moved(st);
+    // The browser test waits for this (`web-test.mjs`).
+    #[cfg(target_arch = "wasm32")]
+    if home::settled(st) {
+        crate::web::home_read();
+    }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
     changed |= needs::pulled(st);
@@ -882,13 +916,13 @@ fn part<T: Send + 'static>(
     }
 }
 
+/// The state `AppSpec` names; `app_with`'s `init` takes its place.
 fn launch() -> State {
-    State::new(
-        Arc::new(Http::new()),
-        Prefs::open(APP_ID),
-        Device::this(),
-        None,
-    )
+    #[cfg(not(target_arch = "wasm32"))]
+    let (fetch, prefs) = (Arc::new(Http::new()), Prefs::open(APP_ID));
+    #[cfg(target_arch = "wasm32")]
+    let (fetch, prefs) = (Arc::new(crate::sample::Sample), crate::sample::prefs());
+    State::new(fetch, prefs, Device::this(), None)
 }
 
 /// How often the app draws again with no one touching it, so that Home's profile line follows
@@ -896,6 +930,10 @@ fn launch() -> State {
 const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn keep_clock_fresh(handle: AppHandle<State>) {
+    // A browser has no threads; the web build's times do not refresh by themselves yet.
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(CLOCK_TICK);
@@ -917,7 +955,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            thread::subscribers::escape(st)
+            system_panel::escape(st)
+                || thread::subscribers::escape(st)
                 || thread::rail::escape(st)
                 || sheet::escape(st)
                 || search::escape(st)

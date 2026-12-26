@@ -858,18 +858,12 @@ fn direct_reads_the_owners_threads_with_a_role_as_rows_30_to_a_page_in_started_o
     // The first is closed: a role's page holds done threads too.
     reply(&world, "flywheel", started[0], "Yes.");
     settle(&world, started[0]);
-    // Not Direct: in a piece of work, or with a third member.
+    // Not Direct: in a piece of work.
     ok(
         &world,
         &phone,
         "/api/topics",
         json!({"text": "Eval.", "work": "eval", "tags": ["flywheel"]}),
-    );
-    ok(
-        &world,
-        &phone,
-        "/api/topics",
-        json!({"text": "Three.", "to": "flywheel", "tags": ["surveyor"]}),
     );
 
     let page = json_of(&world, "/api/direct/flywheel");
@@ -1063,8 +1057,8 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
         json!({"text": "Thanks."}),
     );
     assert_eq!(row(&world)["unread"], false);
-    // A role's next post makes it unread again; unsubscribing takes it out
-    // of Direct, which holds the owner's threads with the role alone.
+    // A role's next post makes it unread again; unsubscribing makes it read
+    // and leaves it in Direct (t-1928, rule 8).
     reply(&world, "flywheel", note, "Done.");
     assert_eq!(row(&world)["unread"], true);
     ok(
@@ -1073,7 +1067,7 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
         &format!("/api/topics/{note}/unsubscribe"),
         json!({}),
     );
-    assert_eq!(row(&world), Value::Null);
+    assert_eq!(row(&world)["unread"], false);
     assert_eq!(
         json_of(&world, &format!("/api/topics/{note}"))["unread"],
         false
@@ -1949,7 +1943,12 @@ fn a_press_over_the_days_cap_answers_429_while_the_first_job_runs() {
     );
     assert_eq!(code, "429", "{value}");
     assert_eq!(value["error"], "summary_cap");
-    assert!(value["detail"].as_str().unwrap().contains("00:00 UTC"));
+    assert!(
+        value["detail"]
+            .as_str()
+            .unwrap()
+            .contains("ends at midnight")
+    );
     // The first job still runs; pressing again joins it.
     let joined = ok(
         &world,
@@ -2479,7 +2478,8 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     assert_eq!(work_of(in_stream), "flaky-tests");
     assert_eq!(work_of(in_general), Value::Null);
     // Each row carries its thread's place (D-1485-1): with no work, the role
-    // of a Direct thread, and "General" only for a thread in General.
+    // of a Direct thread, also with another role in it, and "General" only
+    // for a thread in General.
     let shared = asked(None, None, "With two roles?");
     reply(&world, "flywheel", shared, "I am in this too.");
     let needs = json_of(&world, "/api/needs-you");
@@ -2495,7 +2495,7 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     assert_eq!(place_of(in_work), "#eval");
     assert_eq!(place_of(in_stream), "#flaky-tests");
     assert_eq!(place_of(in_general), "surveyor");
-    assert_eq!(place_of(shared), "General");
+    assert_eq!(place_of(shared), "surveyor");
 
     // The surveyor's questions to the owner outside any work are Direct
     // threads; the flywheel has none.

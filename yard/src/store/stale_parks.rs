@@ -463,7 +463,10 @@ impl Store {
     /// The topic the park's ticket was filed from: the topic, or the topic
     /// of the post, that the filing activation had as its subject
     /// (console-api.md, `refs[]`). `None` when it was filed from none.
-    fn filing_topic(&self, ticket: crate::types::TicketId) -> Result<Option<i64>, StoreError> {
+    pub(super) fn filing_topic(
+        &self,
+        ticket: crate::types::TicketId,
+    ) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -1472,7 +1475,7 @@ mod tests {
     fn a_takers_own_stop_is_alerted_after_stale_hours_from_the_park() {
         for (own, limit) in [(true, HOUR * 4), (false, MINUTE * 30)] {
             let (store, clock) = store();
-            let mut routing = crate::store::ParkRouting::default();
+            let mut routing = crate::store::testing::team();
             routing
                 .parks
                 .insert("stopped".to_string(), "flywheel".to_string());

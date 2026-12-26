@@ -142,6 +142,7 @@ impl Setup {
             api_url: None,
             own_uid_sends: false,
             send_dir: None,
+            sender_uid: None,
             cache_max_gb: None,
             measure_build: false,
             test_threads: 4,

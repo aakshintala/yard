@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::brief::build;
 use crate::config::Role;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::store::testing::store;
 use crate::store::{NewTicket, Subject, TicketKind};
 use crate::types::{IssueNumber, Tier};
@@ -32,7 +32,7 @@ fn config_with(labels: &str, only_label: Option<&str>, triage: &str) -> Config {
 /// table.
 fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &str) -> Config {
     let only = only_label.map_or(String::new(), |label| format!("only_label = \"{label}\"\n"));
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         &format!(
             "[repos.\"example/widgets\"]\nlabels = {labels}\n{only}\
@@ -50,7 +50,7 @@ fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &
 /// A repo whose role is switchyard, with no `import.triage`, under a
 /// `[console] triage` naming another role.
 fn config_repo_role() -> Config {
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "[repos.\"example/widgets\"]\n",
             "[repos.\"example/widgets\"]\nlabels = [\"bug\"]\nonly_label = \"yard\"\n\
@@ -106,7 +106,7 @@ fn poll(
     super::poll(store, config, github, repo, clean, &|| true)
 }
 
-fn run_poll(store: &Store, github: &FakeGitHub) -> Polled {
+fn run_poll(store: &Store, github: &FakeCodeHost) -> Polled {
     poll(store, &config(), github, REPO, &same).unwrap()
 }
 
@@ -121,7 +121,7 @@ fn triage(store: &Store, id: TicketId) {
 #[test]
 fn under_only_label_an_unlabelled_issue_makes_a_ticket_once_labelled() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["bug"]));
     assert!(run_poll(&store, &github).made.is_empty());
     assert!(store.list_tickets().unwrap().is_empty());
@@ -148,7 +148,7 @@ fn under_only_label_an_unlabelled_issue_makes_a_ticket_once_labelled() {
 #[test]
 fn an_outside_issue_becomes_one_ticket_across_two_polls() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     assert_eq!(run_poll(&store, &github).made.len(), 1);
     // The cursor reads the last issue again, and a new comment changes it.
@@ -161,7 +161,7 @@ fn an_outside_issue_becomes_one_ticket_across_two_polls() {
 #[test]
 fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     github.add_comment(IssueNumber(1), comment(1, "stranger", SECRET));
@@ -205,7 +205,7 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
 #[test]
 fn an_outsiders_edit_after_triage_is_written_over_and_archived() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -229,7 +229,7 @@ fn an_outsiders_edit_after_triage_is_written_over_and_archived() {
 #[test]
 fn an_authors_edit_before_triage_becomes_the_body() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     github.edit_issue(IssueNumber(1), |issue| {
@@ -246,7 +246,7 @@ fn an_authors_edit_before_triage_becomes_the_body() {
 #[test]
 fn a_comment_by_a_sighting_login_ends_the_sighting_hold() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     store.hold(id, &Hold::Sighting).unwrap();
@@ -261,7 +261,7 @@ fn a_comment_by_a_sighting_login_ends_the_sighting_hold() {
 #[test]
 fn a_carried_label_changed_on_github_is_put_back_and_others_stay() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard", "bug"]));
     let id = run_poll(&store, &github).made[0];
     github.edit_issue(IssueNumber(1), |issue| {
@@ -281,7 +281,7 @@ fn a_carried_label_changed_on_github_is_put_back_and_others_stay() {
 #[test]
 fn a_change_in_yard_is_written_to_the_issue() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -316,7 +316,7 @@ fn a_change_in_yard_is_written_to_the_issue() {
 #[test]
 fn a_ticket_made_in_yard_gets_an_issue_unless_internal() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let new = |title: &str, internal: bool| NewTicket {
         github_issue: None,
         repo: REPO.to_string(),
@@ -346,7 +346,7 @@ fn a_ticket_made_in_yard_gets_an_issue_unless_internal() {
 #[test]
 fn the_poll_ends_an_issue_hold_whose_issue_closed() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     github.add_issue(issue(2, "member", &[]));
     let id = run_poll(&store, &github).made[0];
@@ -386,7 +386,7 @@ fn made_in_yard(store: &Store, title: &str) -> TicketId {
 #[test]
 fn the_fence_label_stays_when_the_carried_globs_match_it() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let config = config_with("[\"*\"]", Some("yard"), "surveyor");
     let id = made_in_yard(&store, "Public");
     publish(&store, &config, &github, REPO, &same).unwrap();
@@ -416,7 +416,7 @@ fn the_fence_label_stays_when_the_carried_globs_match_it() {
 #[test]
 fn a_publish_keeps_text_edited_on_github_since_triage() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -458,7 +458,7 @@ fn a_publish_keeps_text_edited_on_github_since_triage() {
 #[test]
 fn a_publish_leaves_an_edit_before_triage_to_the_poll() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     github.edit_issue(IssueNumber(1), |issue| issue.title = "Correction".into());
@@ -484,7 +484,7 @@ fn a_publish_leaves_an_edit_before_triage_to_the_poll() {
 #[test]
 fn an_issue_closed_on_github_is_a_close_request_by_its_closer() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     github.close_by(IssueNumber(1), "maintainer");
@@ -511,7 +511,7 @@ fn an_issue_closed_on_github_is_a_close_request_by_its_closer() {
 #[test]
 fn an_issue_closed_by_the_merge_is_no_close_request() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     store.append_event(id, "merge.done", &json!({})).unwrap();
@@ -523,7 +523,7 @@ fn an_issue_closed_by_the_merge_is_no_close_request() {
 #[test]
 fn an_issue_that_lost_the_fence_label_is_no_longer_yards() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -559,7 +559,7 @@ fn an_issue_that_lost_the_fence_label_is_no_longer_yards() {
 #[test]
 fn a_failed_topic_leaves_the_comments_and_the_sighting_hold_to_the_retry() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     store.hold(id, &Hold::Sighting).unwrap();
@@ -580,7 +580,7 @@ fn a_failed_topic_leaves_the_comments_and_the_sighting_hold_to_the_retry() {
 #[test]
 fn an_issue_the_fence_passed_over_is_read_once_the_fence_goes() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["bug"]));
     github.add_issue(issue(2, "stranger", &["yard"]));
     assert_eq!(run_poll(&store, &github).made.len(), 1);
@@ -593,7 +593,7 @@ fn an_issue_the_fence_passed_over_is_read_once_the_fence_goes() {
 
 /// A publish that dies after GitHub filed the issue, before the number is
 /// recorded.
-fn filed_and_lost(store: &Store, github: &FakeGitHub) -> TicketId {
+fn filed_and_lost(store: &Store, github: &FakeCodeHost) -> TicketId {
     let id = made_in_yard(store, "Public");
     github.die_after_next_create_issue();
     assert!(publish(store, &config(), github, REPO, &same).is_err());
@@ -605,7 +605,7 @@ fn filed_and_lost(store: &Store, github: &FakeGitHub) -> TicketId {
 #[test]
 fn an_issue_yard_filed_and_did_not_record_is_linked_not_imported() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&store, &github);
     assert!(run_poll(&store, &github).made.is_empty());
     assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
@@ -619,7 +619,7 @@ fn an_issue_yard_filed_and_did_not_record_is_linked_not_imported() {
 #[test]
 fn a_retry_after_a_lost_filing_finds_the_issue_and_files_no_second() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&store, &github);
     publish(&store, &config(), &github, REPO, &same).unwrap();
     assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
@@ -629,7 +629,7 @@ fn a_retry_after_a_lost_filing_finds_the_issue_and_files_no_second() {
 #[test]
 fn an_issue_with_a_tickets_title_and_body_is_not_linked_to_it() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     github.add_issue(Issue {
         number: IssueNumber(7),
@@ -657,7 +657,7 @@ fn an_issue_with_a_tickets_title_and_body_is_not_linked_to_it() {
 #[test]
 fn a_copied_filing_line_by_another_author_is_outside_and_not_linked() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     // The word is public once yard has filed: a stranger copies it.
     let word = "00ff00ff";
@@ -687,7 +687,7 @@ fn a_copied_filing_line_by_another_author_is_outside_and_not_linked() {
 #[test]
 fn a_ticket_closed_before_its_issue_was_filed_gets_it_filed_and_closed() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     store.close_ticket(id).unwrap();
     assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
@@ -702,7 +702,7 @@ fn a_ticket_closed_before_its_issue_was_filed_gets_it_filed_and_closed() {
 #[test]
 fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     publish(&store, &config(), &github, REPO, &same).unwrap();
     let number = store.ticket(id).unwrap().github_issue.unwrap();
@@ -729,7 +729,7 @@ fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
 #[test]
 fn text_taken_from_an_edit_of_a_team_members_issue_is_outside_text() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     assert!(!store.ticket(id).unwrap().outside);
@@ -765,7 +765,7 @@ fn named(store: &Store, id: TicketId, name: &str) -> Vec<serde_json::Value> {
 fn the_poll_maps_low_and_fixes_main_labels_at_creation_only() {
     use crate::types::Priority;
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let config = priority_config();
     github.add_issue(issue(1, "stranger", &["yard", "later"]));
     github.add_issue(issue(2, "stranger", &["yard", "red-main"]));
@@ -816,7 +816,7 @@ fn the_poll_maps_low_and_fixes_main_labels_at_creation_only() {
     assert!(named(&store, plain.id, "ticket.fixes_main").is_empty());
 }
 
-fn redacted<R>(github: &FakeGitHub, run: impl FnOnce(&dyn GitHub) -> R) -> R {
+fn redacted<R>(github: &FakeCodeHost, run: impl FnOnce(&dyn GitHub) -> R) -> R {
     let redactor = crate::ports::github::redact::Redactor::new(
         Vec::new(),
         Box::new(|_| false),
@@ -824,7 +824,7 @@ fn redacted<R>(github: &FakeGitHub, run: impl FnOnce(&dyn GitHub) -> R) -> R {
         Vec::new(),
     );
     run(&crate::ports::github::redact::Redacting {
-        github,
+        code_host: github,
         redactor: &redactor,
     })
 }
@@ -832,7 +832,7 @@ fn redacted<R>(github: &FakeGitHub, run: impl FnOnce(&dyn GitHub) -> R) -> R {
 #[test]
 fn a_filing_lost_before_its_number_was_recorded_is_recovered_through_the_redactor() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&store, &github);
     redacted(&github, |github| {
         publish(&store, &config(), github, REPO, &same).unwrap()
@@ -842,7 +842,7 @@ fn a_filing_lost_before_its_number_was_recorded_is_recovered_through_the_redacto
 
     // An unlinked issue with a filing line does not stop the poll either.
     let (other, _clock) = crate::store::testing::store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&other, &github);
     let store = other;
     redacted(&github, |github| {
@@ -884,7 +884,7 @@ fn rename(store: &Store, id: TicketId, title: &str) {
 #[test]
 fn a_publish_leaves_an_issue_with_a_skip_label_alone() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let config = skip_config();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = poll(&store, &config, &github, REPO, &same).unwrap().made[0];
@@ -908,7 +908,7 @@ fn a_publish_leaves_an_issue_with_a_skip_label_alone() {
 #[test]
 fn a_claimed_filing_is_left_to_its_claimant_until_the_claim_runs_out() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     assert!(store.claim_filing(id, FILING_LEASE).unwrap());
     // A second sync, whose connection read the ticket as wanting its issue.
@@ -924,7 +924,7 @@ fn a_claimed_filing_is_left_to_its_claimant_until_the_claim_runs_out() {
 #[test]
 fn a_failed_filing_gives_up_its_claim_for_the_next_sync() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&store, &github);
     assert!(store.claim_filing(id, FILING_LEASE).unwrap());
 }
@@ -932,7 +932,7 @@ fn a_failed_filing_gives_up_its_claim_for_the_next_sync() {
 #[test]
 fn a_ticket_closed_before_filing_is_linked_only_once_its_issue_is_closed() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     store.close_ticket(id).unwrap();
     github.fail_next_close_issue();
@@ -951,7 +951,7 @@ fn a_ticket_closed_before_filing_is_linked_only_once_its_issue_is_closed() {
 #[test]
 fn an_issue_filed_for_a_closed_ticket_is_closed_when_the_poll_links_it() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&store, &github);
     store.close_ticket(id).unwrap();
     run_poll(&store, &github);
@@ -965,7 +965,7 @@ fn an_issue_filed_for_a_closed_ticket_is_closed_when_the_poll_links_it() {
 #[test]
 fn a_change_made_before_a_ticket_closed_is_still_written() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -985,7 +985,7 @@ fn a_change_made_before_a_ticket_closed_is_still_written() {
 #[test]
 fn a_ticket_made_without_yard_ticket_new_still_gets_its_issue() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = store
         .new_ticket(&NewTicket {
             github_issue: None,
@@ -1006,7 +1006,7 @@ fn a_ticket_made_without_yard_ticket_new_still_gets_its_issue() {
 #[test]
 fn labels_the_repo_does_not_carry_stay_off_the_issue_and_on_it() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard", "bug"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -1030,7 +1030,7 @@ fn labels_the_repo_does_not_carry_stay_off_the_issue_and_on_it() {
 #[test]
 fn a_new_issue_is_filed_with_only_carried_labels() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     store.label(id, "wontfix", false).unwrap();
     store.label(id, "bug", false).unwrap();
@@ -1043,7 +1043,7 @@ fn a_new_issue_is_filed_with_only_carried_labels() {
 #[test]
 fn a_close_that_parked_and_was_unparked_is_asked_again_by_a_close_on_github() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     store
@@ -1068,7 +1068,7 @@ fn a_close_that_parked_and_was_unparked_is_asked_again_by_a_close_on_github() {
 #[test]
 fn a_comment_by_a_login_outside_the_team_reaches_triage_bot_or_not() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     run_poll(&store, &github);
     github.add_comment(IssueNumber(1), comment(1, "some-app[bot]", "From an App."));
@@ -1083,7 +1083,7 @@ fn a_comment_by_a_login_outside_the_team_reaches_triage_bot_or_not() {
 #[test]
 fn a_comment_yard_wrote_itself_is_not_relayed_as_outside() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     run_poll(&store, &github);
     github.add_comment(
@@ -1113,7 +1113,7 @@ fn a_comment_yard_wrote_itself_is_not_relayed_as_outside() {
 #[test]
 fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -1141,7 +1141,7 @@ fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
 #[test]
 fn a_copied_filing_line_stays_in_the_text_of_the_outsiders_issue() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let body = format!("Hello\n\n{MARK}00ff00ff -->");
     github.add_issue(Issue {
         number: IssueNumber(9),
@@ -1158,7 +1158,7 @@ fn a_copied_filing_line_stays_in_the_text_of_the_outsiders_issue() {
 #[test]
 fn two_outside_comments_found_by_one_poll_share_one_new_topic() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     github.add_comment(IssueNumber(1), comment(1, "stranger", "First outside."));
@@ -1181,7 +1181,7 @@ fn two_outside_comments_found_by_one_poll_share_one_new_topic() {
 #[test]
 fn an_internal_ticket_with_an_issue_number_is_never_written_to_github() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = store
         .new_ticket(&NewTicket {
@@ -1208,7 +1208,7 @@ fn an_internal_ticket_with_an_issue_number_is_never_written_to_github() {
 #[test]
 fn an_edit_of_a_closed_ticket_issue_is_written_over_and_kept() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard", "bug"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -1233,7 +1233,7 @@ fn an_edit_of_a_closed_ticket_issue_is_written_over_and_kept() {
 #[test]
 fn an_edit_of_a_returned_tickets_issue_is_left_alone() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -1257,7 +1257,7 @@ fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
     use crate::ports::github::redact::{Redacting, Redactor};
     const TOKEN: &str = "ghs_held0123456789token";
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.hold_tokens(&[TOKEN]);
     let id = made_in_yard(&store, "Public");
     let at = store.ticket(id).unwrap().revision;
@@ -1275,7 +1275,7 @@ fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
         .unwrap();
     let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
     let redacting = Redacting {
-        github: &github,
+        code_host: &github,
         redactor: &redactor,
     };
     let clean = |text: &str| redacting.clean(text);
@@ -1298,9 +1298,55 @@ fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
 }
 
 #[test]
+fn github_tokens_are_removed_by_shape_as_well_as_by_value_in_synced_issues() {
+    use crate::ports::github::redact::{Redacting, Redactor};
+    let token = format!("ghs_{}", "a1B2".repeat(9));
+    let (store, _clock) = store();
+    let code_host = FakeCodeHost::new();
+    code_host.hold_tokens(&[&token]);
+    let id = made_in_yard(&store, "Public");
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some(&format!("It holds {token}.")),
+                by: "surveyor",
+                running: false,
+            },
+        )
+        .unwrap();
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    let redacting = Redacting {
+        code_host: &code_host,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| redacting.clean(text);
+    publish(&store, &config(), &redacting, REPO, &clean).unwrap();
+    poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+    code_host.hold_tokens(&[]);
+    poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+    let body = code_host.issue(IssueNumber(1)).unwrap().body;
+    assert!(
+        body.contains("[redacted]") && !body.contains(&token),
+        "{body}"
+    );
+    assert!(code_host.issue_writes().is_empty());
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-"))
+    );
+    assert_eq!(replaced_notices(&store), 0);
+}
+
+#[test]
 fn an_edit_of_one_field_before_triage_keeps_yards_edit_of_the_other() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     rename(&store, id, "Yard's title");
@@ -1319,7 +1365,7 @@ fn an_edit_of_one_field_before_triage_keeps_yards_edit_of_the_other() {
 #[test]
 fn a_ticket_changed_after_a_lost_filing_is_written_to_the_recovered_issue() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = filed_and_lost(&store, &github);
     rename(&store, id, "Renamed since");
     publish(&store, &config(), &github, REPO, &same).unwrap();
@@ -1330,7 +1376,7 @@ fn a_ticket_changed_after_a_lost_filing_is_written_to_the_recovered_issue() {
 #[test]
 fn a_ticket_closed_before_its_issue_was_filed_keeps_the_issue_closed() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = made_in_yard(&store, "Public");
     store.close_ticket(id).unwrap();
     publish(&store, &config(), &github, REPO, &same).unwrap();
@@ -1352,7 +1398,7 @@ fn a_ticket_closed_before_its_issue_was_filed_keeps_the_issue_closed() {
 fn a_lost_filing_whose_issue_gained_a_skip_label_or_lost_the_trial_label_is_not_recovered() {
     for label_change in ["skip", "fence"] {
         let (store, clock) = store();
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let config = skip_config();
         let id = made_in_yard(&store, "Public");
         github.die_after_next_create_issue();
@@ -1384,7 +1430,7 @@ fn a_lost_filing_whose_issue_gained_a_skip_label_or_lost_the_trial_label_is_not_
 #[test]
 fn a_local_edit_of_an_imported_ticket_is_written_not_taken_for_an_outside_edit() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let issue = issue(1, "stranger", &["yard"]);
     let imported = crate::import::polled_ticket(&config().repos[REPO], REPO, "surveyor", &issue);
     let id = store
@@ -1412,7 +1458,7 @@ fn a_local_edit_of_an_imported_ticket_is_written_not_taken_for_an_outside_edit()
 #[test]
 fn a_returned_ticket_with_a_pending_change_is_not_published_over_the_old_tools_edit() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -1436,7 +1482,7 @@ fn a_returned_ticket_with_a_pending_change_is_not_published_over_the_old_tools_e
 fn an_edit_made_before_the_issue_closed_is_kept_or_taken_by_the_poll_that_sees_the_close() {
     // After triage: the replaced text is archived and shown to triage.
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     triage(&store, id);
@@ -1459,7 +1505,7 @@ fn an_edit_made_before_the_issue_closed_is_kept_or_taken_by_the_poll_that_sees_t
 #[test]
 fn an_edit_before_triage_made_before_the_issue_closed_becomes_the_body() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     github.edit_issue(IssueNumber(1), |issue| {
@@ -1483,14 +1529,14 @@ fn quiet_config(rule: &str) -> Config {
 }
 
 /// A ticket for issue 1 under its `sighting` hold.
-fn sighting_held(store: &Store, github: &FakeGitHub) -> TicketId {
+fn sighting_held(store: &Store, github: &FakeCodeHost) -> TicketId {
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(store, github).made[0];
     store.hold(id, &Hold::Sighting).unwrap();
     id
 }
 
-fn quiet_poll(store: &Store, github: &FakeGitHub, rule: &str) -> Result<Polled, SyncError> {
+fn quiet_poll(store: &Store, github: &FakeCodeHost, rule: &str) -> Result<Polled, SyncError> {
     poll(store, &quiet_config(rule), github, REPO, &same)
 }
 
@@ -1503,7 +1549,7 @@ fn close_reasons(store: &Store, id: TicketId) -> Vec<String> {
 
 /// Finish the close of `id` as the after-merge job does with no merge: the
 /// issue closed on GitHub, the ticket closed.
-fn finish_close(store: &Store, github: &FakeGitHub, id: TicketId) {
+fn finish_close(store: &Store, github: &FakeCodeHost, id: TicketId) {
     github.close_by(IssueNumber(1), "yard-bot");
     store
         .append_event(id, "after_merge.issue_closed", &json!({}))
@@ -1517,7 +1563,7 @@ fn finish_close(store: &Store, github: &FakeGitHub, id: TicketId) {
 #[test]
 fn a_sighting_hold_closes_quiet_once_its_days_and_base_runs_are_met() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     let rule = "{ days = 2, base_runs = 3 }";
     github.set_base_runs(Some(3));
@@ -1543,7 +1589,7 @@ fn a_sighting_hold_closes_quiet_once_its_days_and_base_runs_are_met() {
 #[test]
 fn base_runs_are_asked_at_most_once_a_day_and_both_conditions_must_hold() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     let rule = "{ days = 1, base_runs = 3 }";
     github.set_base_runs(Some(2));
@@ -1561,7 +1607,7 @@ fn base_runs_are_asked_at_most_once_a_day_and_both_conditions_must_hold() {
 #[test]
 fn a_failed_ask_for_base_runs_closes_nothing() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     github.set_base_runs(None);
     clock.advance(2 * DAY);
@@ -1572,7 +1618,7 @@ fn a_failed_ask_for_base_runs_closes_nothing() {
 #[test]
 fn days_alone_close_quiet_when_base_runs_is_absent_and_no_rule_closes_nothing() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     clock.advance(3 * DAY);
     assert!(run_poll(&store, &github).quiet.is_empty());
@@ -1584,7 +1630,7 @@ fn days_alone_close_quiet_when_base_runs_is_absent_and_no_rule_closes_nothing() 
 #[test]
 fn a_hold_set_again_starts_the_quiet_clock_over() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     let rule = "{ days = 2 }";
     clock.advance(DAY);
@@ -1600,7 +1646,7 @@ fn a_hold_set_again_starts_the_quiet_clock_over() {
 #[test]
 fn a_sighting_reopens_a_ticket_closed_quiet_and_its_issue() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     clock.advance(DAY);
     quiet_poll(&store, &github, "{ days = 1 }").unwrap();
@@ -1621,7 +1667,7 @@ fn a_sighting_reopens_a_ticket_closed_quiet_and_its_issue() {
 #[test]
 fn a_sighting_does_not_reopen_a_ticket_closed_another_way() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     store
         .append_event(
@@ -1640,7 +1686,7 @@ fn a_sighting_does_not_reopen_a_ticket_closed_another_way() {
 
 #[test]
 fn quiet_close_requires_days() {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nquiet_close = { base_runs = 2 }\n",
         1,
@@ -1652,7 +1698,7 @@ fn quiet_close_requires_days() {
 fn reopened_by_a_sighting(
     store: &Store,
     clock: &crate::ports::clock::fake::FakeClock,
-    github: &FakeGitHub,
+    github: &FakeCodeHost,
 ) -> TicketId {
     let id = sighting_held(store, github);
     clock.advance(DAY);
@@ -1667,7 +1713,7 @@ fn reopened_by_a_sighting(
 #[test]
 fn saved_work_of_a_ticket_closed_again_keeps_its_days_from_the_latest_close() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = reopened_by_a_sighting(&store, &clock, &github);
     // The first close saved work; the second saved more, a month later.
     clock.advance(31 * DAY);
@@ -1698,7 +1744,7 @@ fn saved_work_of_a_ticket_closed_again_keeps_its_days_from_the_latest_close() {
 #[test]
 fn a_ticket_whose_issue_left_the_fence_or_was_skipped_is_not_closed_quiet() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     clock.advance(DAY);
     github.edit_issue(IssueNumber(1), |issue| issue.labels.clear());
@@ -1732,7 +1778,7 @@ fn a_ticket_whose_issue_left_the_fence_or_was_skipped_is_not_closed_quiet() {
 #[test]
 fn a_quiet_close_leaves_a_close_already_asked_for_alone() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     store
         .append_event(
@@ -1759,7 +1805,7 @@ fn a_quiet_close_leaves_a_close_already_asked_for_alone() {
 #[test]
 fn days_alone_ask_for_the_quiet_close_once_a_ticket() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     clock.advance(DAY);
     assert_eq!(
@@ -1779,7 +1825,7 @@ fn days_alone_ask_for_the_quiet_close_once_a_ticket() {
 #[test]
 fn a_hold_set_again_while_the_runs_were_asked_is_not_closed_on_the_old_ones() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     let judged = store.sighting_set_at(id).unwrap().unwrap();
     clock.advance(2 * DAY);
@@ -1794,7 +1840,7 @@ fn a_hold_set_again_while_the_runs_were_asked_is_not_closed_on_the_old_ones() {
 #[test]
 fn a_reopened_ticket_has_no_hold_left() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     store
         .hold(
@@ -1816,7 +1862,7 @@ fn a_reopened_ticket_has_no_hold_left() {
 #[test]
 fn an_issue_closed_by_hand_after_a_reopening_is_a_close_request() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = reopened_by_a_sighting(&store, &clock, &github);
     assert!(store.close_requested().unwrap().is_empty());
     github.close_by(IssueNumber(1), "maintainer");
@@ -1827,7 +1873,7 @@ fn an_issue_closed_by_hand_after_a_reopening_is_a_close_request() {
 #[test]
 fn a_sighting_during_a_quiet_close_opens_the_ticket_once_it_has_closed() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let id = sighting_held(&store, &github);
     clock.advance(DAY);
     quiet_poll(&store, &github, "{ days = 1 }").unwrap();
@@ -1847,7 +1893,7 @@ fn a_sighting_during_a_quiet_close_opens_the_ticket_once_it_has_closed() {
 #[test]
 fn a_sighting_posted_before_the_hold_was_set_does_not_end_it() {
     let (store, clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     let id = run_poll(&store, &github).made[0];
     let before = store.now();
@@ -1867,7 +1913,7 @@ fn a_sighting_posted_before_the_hold_was_set_does_not_end_it() {
 fn a_repo_without_import_triage_uses_the_repos_role() {
     let (store, _clock) = store();
     let config = config_repo_role();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     github.add_issue(issue(2, "member", &["yard"]));
     let made = poll(&store, &config, &github, REPO, &same).unwrap().made;
@@ -1900,7 +1946,7 @@ fn a_repo_without_import_triage_uses_the_repos_role() {
 fn a_publish_tells_the_repos_role_when_the_repo_sets_no_triage() {
     let (store, _clock) = store();
     let config = config_repo_role();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = poll(&store, &config, &github, REPO, &same).unwrap().made[0];
     triage(&store, id);
@@ -1936,7 +1982,7 @@ fn a_publish_tells_the_repos_role_when_the_repo_sets_no_triage() {
 #[test]
 fn the_first_poll_after_an_import_does_not_reread_an_unchanged_closed_issue() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, "member", &["yard"]));
     github.set_issue_state(IssueNumber(1), IssueState::Closed);
     crate::import::github(&store, &config(), &github, REPO, &[], false, "surveyor").unwrap();
@@ -1957,7 +2003,7 @@ fn the_first_poll_after_an_import_does_not_reread_an_unchanged_closed_issue() {
 #[test]
 fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let clean = |text: &str| text.replace("lid", "[redacted]");
     let mut imported = issue(1, "member", &["yard"]);
     imported.body = SECRET.to_string();
@@ -1990,7 +2036,7 @@ fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
 /// Import issue 1 as `yard import github` does, with its title and text
 /// holding `lid`, which the test redactor shortens, and triage it. Returns
 /// its ticket.
-fn imported_and_triaged(store: &Store, github: &FakeGitHub) -> TicketId {
+fn imported_and_triaged(store: &Store, github: &FakeCodeHost) -> TicketId {
     let mut imported = issue(1, "member", &["yard"]);
     imported.title = "The lid sticks".to_string();
     imported.body = SECRET.to_string();
@@ -2022,7 +2068,7 @@ fn replaced_notices(store: &Store) -> usize {
 #[test]
 fn a_redacted_import_nobody_edited_is_not_reported_on_poll() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let clean = |text: &str| text.replace("lid", "[redacted]");
     imported_and_triaged(&store, &github);
     poll(&store, &config(), &github, REPO, &clean).unwrap();
@@ -2042,7 +2088,7 @@ fn a_redacted_import_nobody_edited_is_not_reported_on_poll() {
 #[test]
 fn a_redacted_import_edited_in_yard_is_published_without_a_notice() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let clean = |text: &str| text.replace("lid", "[redacted]");
     let id = imported_and_triaged(&store, &github);
     let at = store.ticket(id).unwrap().revision;
@@ -2075,7 +2121,7 @@ fn a_redacted_import_edited_in_yard_is_published_without_a_notice() {
 #[test]
 fn a_real_edit_of_a_redacted_import_is_kept_and_reported_once() {
     let (store, _clock) = store();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let clean = |text: &str| text.replace("lid", "[redacted]");
     imported_and_triaged(&store, &github);
     github.edit_issue(IssueNumber(1), |issue| {

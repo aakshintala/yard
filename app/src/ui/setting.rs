@@ -374,9 +374,11 @@ fn control(s: &Setting, k: &Kit) -> El {
                     .build(k)
                     .key(format!("setting-remove-{name}"))
                     .label(format!("Remove {shown}"));
+                // The handle is a 44 point target, the mark drawn at its size in the middle.
                 let grip = row()
-                    .px(8.0)
-                    .py(8.0)
+                    .min_w(icons::TARGET)
+                    .min_h(icons::TARGET)
+                    .center()
                     .child(super::icons::mark(&super::icons::GRIP, k.ty.ui.size, k.c.text_muted));
                 let words = text(shown.clone()).font(k.ty.ui).color(k.c.text_base).fit(k).min_w(0.0).grow(1.0);
                 SortableItem::with_handle(name.clone(), shown.clone(), move |handle| {
@@ -761,6 +763,66 @@ mod tests {
         assert!(!has(&rt, "setting-add-claude-sonnet-5-5"), "a model already listed is not offered");
         click(&mut rt, "setting-add-claude-opus-5-5");
         assert_eq!(set(&mut rt, &fake), json!(["claude-sonnet-5-5", "claude-opus-5-5"]));
+    }
+
+    #[test]
+    fn model_handle_has_a_44_point_target() {
+        let fake = Arc::new(Fake::console());
+        let rt = open(&fake, "settings-models", "models.fix");
+        let e = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("setting-models-handle-fiber/codex/gpt-6.1-terra"))
+            .expect("model handle");
+        assert!(e.rect[2] >= 44.0 && e.rect[3] >= 44.0, "handle rect: {:?}", e.rect);
+    }
+
+    #[test]
+    fn model_handle_has_a_44_point_target_on_ipad_and_mac() {
+        for size in [(834.0, 1194.0), crate::ui_tests::MAC] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = crate::ui_tests::runtime(&fake, crate::ui_tests::kept(KEPT), size);
+            rt.update(|st, _| super::super::home::refresh(st));
+            crate::ui_tests::until(&mut rt, crate::ui_tests::home_settled);
+            rt.update(|st, _| super::super::settings::open(st));
+            crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+            click(&mut rt, "settings-models");
+            reach(&mut rt, "setting-models.fix");
+            click(&mut rt, "setting-models.fix");
+            let e = crate::ui_tests::element(&rt, "setting-models-handle-fiber/codex/gpt-6.1-terra").expect("model handle");
+            assert!(e.rect[2] >= 44.0 && e.rect[3] >= 44.0, "{size:?}: {:?}", e.rect);
+        }
+    }
+
+    #[test]
+    fn model_handle_does_not_cover_its_words_or_remove_button() {
+        let fake = Arc::new(Fake::console());
+        let rt = open(&fake, "settings-models", "models.fix");
+        let all = crate::ui_tests::on_screen(&rt);
+        let handle = all.iter().find(|e| e.key.as_deref() == Some("setting-models-handle-fiber/codex/gpt-6.1-terra")).unwrap();
+        let remove = all.iter().find(|e| e.key.as_deref() == Some("setting-remove-fiber/codex/gpt-6.1-terra")).unwrap();
+        let words = all.iter().find(|e| e.text.as_deref() == Some("GPT-6.1 Terra")).unwrap();
+        assert!(handle.rect[0] + handle.rect[2] <= words.rect[0], "handle {:?}, words {:?}", handle.rect, words.rect);
+        assert!(handle.rect[0] + handle.rect[2] <= remove.rect[0], "handle {:?}, remove {:?}", handle.rect, remove.rect);
+    }
+
+    #[test]
+    fn dragging_the_handle_reorders_the_list() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake, "settings-models", "models.fix");
+        let first = crate::ui_tests::element(&rt, "setting-models-handle-fiber/codex/gpt-6.1-terra").unwrap().rect;
+        let second = crate::ui_tests::element(&rt, "setting-models-handle-claude-sonnet-5-5").unwrap().rect;
+        let x = first[0] + first[2] / 2.0;
+        let y = first[1] + first[3] / 2.0;
+        let end = second[1] + second[3] / 2.0;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        for step in 1..=10 {
+            rt.pointer_move(x, y + (end - y) * step as f32 / 10.0);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(x, end);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(set(&mut rt, &fake), json!(["claude-sonnet-5-5", "fiber/codex/gpt-6.1-terra"]));
     }
 
     #[test]

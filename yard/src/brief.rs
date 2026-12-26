@@ -16,11 +16,13 @@
 
 mod alerts;
 mod decisions;
+mod direct;
 mod headlines;
 mod lessons;
 mod owner;
 mod prompts;
 mod reminders;
+mod status_prep;
 mod unstarted;
 
 use decisions::decisions;
@@ -697,9 +699,11 @@ fn restore_subject(
         _ => None,
     };
     let mut root = None;
-    // A reminder batch's list is in no other part, so it is put back whole.
+    // A reminder batch's list, and a preparation run's, is in no other part,
+    // so it is put back whole.
     let header_max = match subject.wake {
         Some(Wake::Reminders) => role.subject_max_bytes,
+        _ if subject.kind == SubjectKind::StatusPrep => role.subject_max_bytes,
         _ => SUBJECT_HEADER_MAX,
     };
     let header = match (about.ticket, about.topic) {
@@ -892,6 +896,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
         SubjectKind::Due => (store.subject_ticket(subject)?, None, None),
         SubjectKind::Alerts => (None, None, None),
+        SubjectKind::StatusPrep => (None, None, Some(store.status_prep(id)?.repo)),
         SubjectKind::Improve | SubjectKind::Status => return Err(BriefError::Improve),
     };
     let repo = match ticket {
@@ -906,7 +911,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
     })
 }
 
-fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
+pub(crate) fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
     let ticket: Option<i64> = store.event_ticket(seq)?;
     let Some(ticket) = ticket else {
         return Err(StoreError::NoParkEvent(seq).into());
@@ -985,7 +990,7 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
 }
 
 pub(crate) fn when(at: Timestamp) -> String {
-    crate::store::format_at(at)
+    crate::store::shown_at(at)
 }
 
 pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
@@ -1120,8 +1125,16 @@ fn subject_part(
     with_earlier: Option<Option<i64>>,
     owners: &Owners,
 ) -> Result<(Part, Option<i64>), BriefError> {
-    let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
+    // A session's first prompt on a Direct thread opens with the recent
+    // posts of the others there; the rest of the part has what is left.
+    let direct = match (with_earlier, about.ticket, about.thread, subject.kind) {
+        (Some(_), None, Some(root), SubjectKind::Post | SubjectKind::Topic) => {
+            direct::block(store, name, root, role.subject_max_bytes)?
+        }
+        _ => String::new(),
+    };
+    let budget = role.subject_max_bytes - direct.len();
     let mut shown_event = None;
     // The earlier activations are the session's: those of the role on the
     // subject's ticket when it has one, whatever their subject, which is
@@ -1262,7 +1275,7 @@ fn subject_part(
                     "{} ({}) when {}: {}",
                     commitment.name(),
                     crate::cli::word(&commitment.state).unwrap_or_default(),
-                    commitment.trigger,
+                    crate::store::shown_trigger(&commitment.trigger),
                     plain(commitment.text.trim_end())
                 ),
                 budget / 4,
@@ -1284,6 +1297,11 @@ fn subject_part(
             }
             (lead, Vec::new(), String::new())
         }
+        SubjectKind::StatusPrep => (
+            status_prep::lead(store, id)?,
+            store.status_prep_items(id)?,
+            status_prep::LEFT_OUT.to_string(),
+        ),
         SubjectKind::Improve | SubjectKind::Status => return Err(BriefError::Improve),
     };
     // The block and the lead first, then the first entry and the newest
@@ -1366,13 +1384,14 @@ fn subject_part(
             newest.iter().rev().for_each(|entry| text.push_str(entry));
         }
     }
-    let text = format!("{}\n\n", text.trim_end());
+    let mut text = format!("{}\n\n", text.trim_end());
     debug_assert!(text.len() <= budget.max(head.len() + footer), "{text}");
+    text.insert_str(head.len(), &direct);
     Ok((
         Part {
             name: title,
             text,
-            budget,
+            budget: role.subject_max_bytes,
         },
         shown_event,
     ))
@@ -1866,6 +1885,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
              `yard commitment drop C-{id} --why <reason>` when it no longer applies."
         ),
         SubjectKind::Alerts => alerts::ASK.to_string(),
+        SubjectKind::StatusPrep => status_prep::ASK.to_string(),
         SubjectKind::Improve | SubjectKind::Status => String::new(),
     };
     let body = match kept {

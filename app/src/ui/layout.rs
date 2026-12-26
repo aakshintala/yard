@@ -93,6 +93,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         theme: st.theme,
         formatting: st.formatting,
         new_thread: st.new_thread,
+        system_panel: st.system_panel.shown(),
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,
@@ -154,6 +155,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     moved::sheet(st, &k, cx.window_size().0, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
+    system_panel::layer(st, &k, cx, &mut layer);
     thread::subscribers::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
@@ -280,7 +282,7 @@ fn wide(
     let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
             st.widths.ticket(width)
-        } else if matches!(s, Screen::Sheet(_)) {
+        } else if matches!(s, Screen::Sheet(_)) && sheet_over_thread(st).is_none() {
             st.widths.sheet(width)
         } else if st.widths.beside(width) && !solo(st) {
             st.widths.thread(width)

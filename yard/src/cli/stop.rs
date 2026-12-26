@@ -62,7 +62,10 @@ pub fn report_stop(
                 "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.{}",
                 jobs.join(", "),
                 match store.pending_until(ticket)? {
-                    Some(trigger) => format!(" It unparks when {trigger}, unless you act first."),
+                    Some(trigger) => format!(
+                        " It unparks when {}, unless you act first.",
+                        crate::store::shown_trigger(&trigger)
+                    ),
                     None => String::new(),
                 }
             ),
@@ -153,18 +156,22 @@ fn set_until(
     by: &str,
     new: &crate::store::Until,
 ) -> Result<String, StoreError> {
-    let line = format!("{ticket} unparks when {}", new.trigger);
+    let line = format!(
+        "{ticket} unparks when {}",
+        crate::store::shown_trigger(&new.trigger)
+    );
     Ok(match store.set_until(ticket, by, new)? {
-        Some(old) => format!("{line}, in place of {old}"),
+        Some(old) => format!("{line}, in place of {}", crate::store::shown_trigger(&old)),
         None => line,
     })
 }
 
 /// What a stop's output says of the pending `--until` it kept.
 fn kept_until(store: &Store, ticket: TicketId) -> Result<Option<String>, StoreError> {
-    Ok(store
-        .pending_until(ticket)?
-        .map(|trigger| format!("{ticket} still unparks when {trigger}")))
+    Ok(store.pending_until(ticket)?.map(|trigger| {
+        let shown = crate::store::shown_trigger(&trigger);
+        format!("{ticket} still unparks when {shown}")
+    }))
 }
 
 /// How one job's stop went (`yard job stop`).
@@ -410,9 +417,16 @@ pub fn settings_command(
             key,
             value,
             clear,
+            dry_run,
             why,
         }) => {
             let value = (!clear).then_some(value.as_deref()).flatten();
+            if *dry_run {
+                let (old, new) = crate::settings::dry_run(config, store, key, value, by)?;
+                let text = format!("{old}\n{new}");
+                return Output::new(serde_json::json!({"old": old, "new": new}), text);
+            }
+            let why = why.as_deref().unwrap_or_default();
             let event = crate::settings::set(config, store, key, value, by, why)?;
             let text = match value {
                 Some(_) => format!(

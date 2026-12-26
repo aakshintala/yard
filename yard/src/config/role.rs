@@ -62,14 +62,15 @@ pub struct Role {
     #[serde(default)]
     pub parks: Vec<String>,
     /// Who ratifies a major decision of the role's own area when `--to` is
-    /// left out (roles.md section 2b). Unset, `routes::default_ratifier`.
+    /// left out (roles.md section 2b). Unset, the chief
+    /// (`Config::ratifiers`).
     #[serde(default)]
     pub ratifier: Option<String>,
     /// Grants the role holds beyond the shared set (identities.md section
-    /// 1). For a built-in role they add to its column's defaults.
+    /// 1). No role holds one without this.
     #[serde(default)]
     pub may: Vec<Grant>,
-    /// Defaults a built-in role gives up.
+    /// Grants the role does not hold, whatever its `may` says.
     #[serde(default)]
     pub may_not: Vec<Grant>,
     /// The models the role's session runs on (`docs/design/models.md`,
@@ -78,8 +79,7 @@ pub struct Role {
     #[serde(default)]
     pub model: Option<Step>,
     /// Whether `yardd` starts the role's activations (roles.md, section 3).
-    /// A role with no `[roles.<name>]` table is a long session and starts
-    /// none.
+    /// Off, the role is a long session and starts none.
     #[serde(default = "default_activations")]
     pub activations: bool,
     /// Whether the role is the chief of staff (roles.md section 1): the one
@@ -132,11 +132,91 @@ pub struct Role {
     /// prints after the subject header.
     #[serde(default = "default_restore_posts_max_bytes")]
     pub restore_posts_max_bytes: usize,
+    /// The Claude Code tools exposed to this role; unset keeps its defaults.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
     /// The prompt cache lifetime of a Claude Code activation, `"5m"` or `"1h"`
     /// (roles.md section 1). Unset is `1h`, which sets nothing. Config load
     /// refuses it when no model of the role runs on Claude Code.
     #[serde(default)]
     pub prompt_cache: Option<String>,
+    /// The model of a run by what woke it (roles.md, "The model of a
+    /// session").
+    #[serde(default)]
+    pub wake_models: WakeModels,
+    /// Cache lifetimes by the wake of each run.
+    #[serde(default)]
+    pub wake_cache: WakeCache,
+}
+
+/// Cache settings by wake, including topics independently of posts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WakeCache {
+    pub reminder: Option<String>,
+    pub alert: Option<String>,
+    pub status: Option<String>,
+    pub post: Option<String>,
+    pub topic: Option<String>,
+    pub wake_on: Option<String>,
+    pub park: BTreeMap<String, String>,
+}
+
+impl WakeCache {
+    pub fn entries(&self) -> Vec<(String, &str)> {
+        [
+            ("reminder", &self.reminder),
+            ("alert", &self.alert),
+            ("status", &self.status),
+            ("post", &self.post),
+            ("topic", &self.topic),
+            ("wake_on", &self.wake_on),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.as_deref().map(|v| (key.to_string(), v)))
+        .chain(
+            self.park
+                .iter()
+                .map(|(key, value)| (format!("park.{key}"), value.as_str())),
+        )
+        .collect()
+    }
+}
+
+/// `[roles.<name>.wake_models]`: each entry has the form of `model`. A wake
+/// with no entry runs on `model`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WakeModels {
+    pub reminder: Option<Step>,
+    pub alert: Option<Step>,
+    pub status: Option<Step>,
+    pub post: Option<Step>,
+    pub wake_on: Option<Step>,
+    /// By park reason.
+    pub park: BTreeMap<String, Step>,
+}
+
+impl WakeModels {
+    /// Each entry set, by its key as written: `reminder`,
+    /// `park.job_failed`.
+    pub fn entries(&self) -> Vec<(String, &Step)> {
+        [
+            ("reminder", &self.reminder),
+            ("alert", &self.alert),
+            ("status", &self.status),
+            ("post", &self.post),
+            ("wake_on", &self.wake_on),
+        ]
+        .into_iter()
+        .filter_map(|(key, step)| Some((key.to_string(), step.as_ref()?)))
+        .chain(
+            self.park
+                .iter()
+                .map(|(reason, step)| (format!("park.{reason}"), step)),
+        )
+        .collect()
+    }
 }
 
 /// The values `prompt_cache` takes (roles.md section 1).
@@ -217,7 +297,10 @@ impl Default for Role {
             compact_window_tokens: default_compact_window_tokens(),
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
+            tools: None,
             prompt_cache: None,
+            wake_models: WakeModels::default(),
+            wake_cache: WakeCache::default(),
         }
     }
 }
@@ -264,16 +347,6 @@ impl<'de> Deserialize<'de> for Grant {
     }
 }
 
-impl Grant {
-    /// What a built-in role holds with no `may` line.
-    pub fn defaults(role: &str) -> &'static [Grant] {
-        match role {
-            "switchyard" => &[Grant::Workflows],
-            _ => &[],
-        }
-    }
-}
-
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
 /// commands (harness.md H9), to 6,600 for `--seen` (t-364), to 6,700 for the
@@ -315,6 +388,21 @@ impl Role {
             Some("5m") => "5m",
             _ => "1h",
         }
+    }
+
+    /// Every model list the role's table holds: `model`, then each
+    /// `wake_models` entry, by its key.
+    pub fn model_steps(&self) -> Vec<(String, &Step)> {
+        self.model
+            .iter()
+            .map(|step| ("model".to_string(), step))
+            .chain(
+                self.wake_models
+                    .entries()
+                    .into_iter()
+                    .map(|(key, step)| (format!("wake_models.{key}"), step)),
+            )
+            .collect()
     }
 
     /// Each part budget of a brief, by name, in brief order.
@@ -404,6 +492,33 @@ impl Role {
             crate::store::WakeOn::parse(written)
                 .map_err(|error| format!("[roles.{name}] {error}"))?;
         }
+        let reasons = crate::store::park_reasons();
+        if let Some(unknown) = self
+            .wake_models
+            .park
+            .keys()
+            .find(|reason| !reasons.contains(reason))
+        {
+            return Err(format!(
+                "[roles.{name}] wake_models.park.{unknown}: {unknown:?} is no park reason \
+                 (the reasons are {})",
+                reasons.join(", ")
+            ));
+        }
+        for (key, value) in self.wake_cache.entries() {
+            if let Some(reason) = key.strip_prefix("park.")
+                && !reasons.iter().any(|known| known == reason)
+            {
+                return Err(format!(
+                    "[roles.{name}] wake_cache.{key}: {reason:?} is no park reason"
+                ));
+            }
+            if !PROMPT_CACHE_VALUES.contains(&value) {
+                return Err(format!(
+                    "[roles.{name}] wake_cache.{key} is {value:?}: it is \"5m\" or \"1h\""
+                ));
+            }
+        }
         if self.max_parallel == 0 {
             return Err(format!(
                 "[roles.{name}] max_parallel is 0: no activation could run"
@@ -414,6 +529,13 @@ impl Role {
                 "[roles.{name}] compact_window_tokens is {}, less than the \
                  {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
                 self.compact_window_tokens
+            ));
+        }
+        if self.tools.as_ref().is_some_and(|tools| {
+            tools.is_empty() || tools.iter().any(|tool| tool.trim().is_empty())
+        }) {
+            return Err(format!(
+                "[roles.{name}] tools must be a nonempty list of nonblank names"
             ));
         }
         if let Some(value) = &self.prompt_cache

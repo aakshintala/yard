@@ -16,14 +16,14 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 use super::channel::{self, Place};
 use crate::client::works::Change;
 use super::stub::Stub;
-use super::{Device, Screen, State, field, image, mark, needs, open_about};
+use super::{Device, Screen, State, field, image, mark, needs, open_about, system_panel};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
 use crate::client::topics::Channel;
 use crate::profile;
 
-mod reads;
+pub(super) mod reads;
 pub use reads::{EVERY, refresh};
 pub(super) use reads::{
     foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
@@ -179,7 +179,7 @@ pub(crate) fn reading(st: &State) -> bool {
 }
 
 /// Whether every Home read in this pass has landed.
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
 }
@@ -417,9 +417,11 @@ fn health_dot(health: Option<Health>, k: &Kit) -> El {
 }
 
 /// The header: "Yard" and the health dot after it. Under 900 points "Yard" is the large title
-/// and the Settings gear sits at the top right (console-api.md, "The phone, under 900px", Home
-/// and Settings); from 900 the left column's foot has the gear.
-fn header(home: &Home, phone: bool, k: &Kit) -> El {
+/// and `narrow` is the device it is drawn on, with the "System at a glance" glyph and the Settings
+/// gear at the top right (console-api.md, "The phone, under 900px", Home and Settings); from 900
+/// the left column's foot has both.
+fn header(home: &Home, narrow: Option<&Device>, k: &Kit) -> El {
+    let phone = narrow.is_some();
     let font = match phone {
         true => TextStyle {
             size: k.text_size(28.0),
@@ -438,14 +440,26 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
     if home.down || matches!(home.read, Read::Ready(_)) {
         top = top.child(health_dot(health_of(home), k));
     }
-    let mut top = top.child(el().grow(1.0));
-    if phone {
-        top = top.child(
-            super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
-                .on_press(super::settings::open)
-                .build(k)
-                .key("home-settings"),
-        );
+    if let Some(device) = narrow {
+        // The two glyphs stay together at the right, on a line of their own when the largest text
+        // sizes leave no room beside the title.
+        let glyphs = row()
+            .grow(1.0)
+            .gap(8.0)
+            .center_y()
+            .justify_end()
+            .child(system_panel::control(
+                device.system_panel,
+                system_panel::HOME,
+                k,
+            ))
+            .child(
+                super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
+                    .on_press(super::settings::open)
+                    .build(k)
+                    .key("home-settings"),
+            );
+        top = top.flex_wrap().child(glyphs);
     }
     // The gear's 44 point target is taller than the title's line: its padding comes off the top,
     // so the title stays where it was.
@@ -620,9 +634,9 @@ pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
 }
 
 /// "Direct" and a row per role: its mark or picture with the dot of its state, its name, bold
-/// while a Direct thread with it holds an unread post, and its count of threads that need the
-/// owner (console-api.md, "A role's row under Direct"). Roles with a Direct thread come first,
-/// in the nav's order; those with none come last.
+/// while a Direct thread with it holds an unread post, and its count of unread threads
+/// (console-api.md, "A role's row under Direct"). Roles with a Direct thread come first, in the
+/// nav's order; those with none come last.
 fn direct(nav: &Nav, k: &Kit) -> El {
     let mut out = col().w_full().child(heading("Direct", k));
     let (with, without): (Vec<_>, Vec<_>) = nav.direct.iter().partition(|d| d.last_at.is_some());
@@ -633,6 +647,7 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             Some(state) => format!("{shown}, {}", state.word()),
             None => shown.clone(),
         };
+        let label = with_unread(label, d.unread);
         let picture = nav.picture(&d.role);
         let mut face = mark::view(d.mark.as_ref(), picture, &d.role, 22.0, false, k);
         // A state's dot has the corner the session's dot would.
@@ -668,12 +683,22 @@ fn direct(nav: &Nav, k: &Kit) -> El {
                     .grow(1.0)
                     .fit(k),
             );
-        if d.needs_you > 0 {
-            line = line.child(count(d.needs_you, k));
+        if d.unread > 0 {
+            line = line.child(count(d.unread, k));
         }
         out = out.child(line);
     }
     out
+}
+
+/// A row's accessible name with its unread count after it ("Ada, idle, 2 unread"); the name
+/// alone when nothing is unread.
+fn with_unread(label: String, unread: u32) -> String {
+    if unread > 0 {
+        format!("{label}, {unread} unread")
+    } else {
+        label
+    }
 }
 
 /// What stands before a channel's name, by its `kind`: `work` or `stream`.
@@ -757,7 +782,8 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     for (slug, channel, sign, shown, unread, _, _) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
-        let mut line = press_row(format!("channel-{slug}"), shown.clone(), open)
+        let label = with_unread(shown.clone(), unread);
+        let mut line = press_row(format!("channel-{slug}"), label, open)
             .child(
                 sign_column(sign, k.text_size(22.0), k),
             )
@@ -997,8 +1023,8 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     )
 }
 
-/// Home under 900 points: the large "Yard" with the health dot and the Settings gear, then
-/// Channels, Direct and the "Yard" list, and the floating "+". The bar under it is
+/// Home under 900 points: the large "Yard" with the health dot, the "System at a glance" glyph
+/// and the Settings gear, then Channels, Direct and the "Yard" list, and the floating "+". The bar under it is
 /// [`super::bar`]'s.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let health = health_of(home);
@@ -1008,7 +1034,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         (None, Read::Ready(lists)) => col()
             .w_full()
             .pb(foot)
-            .child(header(home, true, k))
+            .child(header(home, Some(device), k))
             .child(channels(&lists.nav, Some(home.more), k, !device.phone))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
@@ -1016,10 +1042,10 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         (Some(note), _) if health.is_some() => col()
             .w_full()
             .pb(foot)
-            .child(header(home, true, k))
+            .child(header(home, Some(device), k))
             .child(note)
             .child(yard(None, health, k)),
-        (Some(note), _) => col().w_full().child(header(home, true, k)).child(note),
+        (Some(note), _) => col().w_full().child(header(home, Some(device), k)).child(note),
         _ => unreachable!("not_ready covers the other reads"),
     };
     col()
@@ -1079,7 +1105,7 @@ fn search_capsule(k: &Kit) -> El {
 
 /// Home from 900 points: the left column (console-api.md, "The left column"). "Yard" and the
 /// health dot, the search capsule, Inbox with its count, Channels, Direct, the "Yard" rows, and
-/// the Settings gear at the foot. Inbox opens Needs you until Inbox is built.
+/// the Settings gear and the "System at a glance" glyph at the foot. Inbox opens Needs you until Inbox is built.
 pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
@@ -1108,7 +1134,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(channels(&lists.nav, None, k, true))
+                .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
         }
@@ -1125,7 +1151,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let column = col()
         .w_full()
         .min_h_frac(1.0)
-        .child(header(home, false, k))
+        .child(header(home, None, k))
         .child(search_capsule(k))
         .children(warning(device, k))
         .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0), k))
@@ -1142,7 +1168,12 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                     .on_press(super::settings::open)
                     .build(k)
                     .key("side-settings"),
-                ),
+                )
+                .child(system_panel::control(
+                    device.system_panel,
+                    system_panel::SIDE,
+                    k,
+                )),
         );
     col()
         .key("home")

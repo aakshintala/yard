@@ -48,6 +48,10 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
     // A dispatch stop on this host bars the entry the same way.
     let quota_bar = |entry: &Model| {
         let name = entry.name();
+        let pinned = quota.pin.as_ref().is_some_and(|pin| pin.model == name);
+        if !pinned && quota.gave_up.as_ref() == Some(&name) {
+            return Some(format!("{name} gave up on this ticket's build"));
+        }
         quota.stopped.get(&name).cloned().or_else(|| {
             quota
                 .bar(&entry.provider, entry.quota_key.as_deref())

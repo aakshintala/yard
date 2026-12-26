@@ -71,6 +71,15 @@ fn rollback_records_a_rollback_to_the_build_before() {
     assert!(error.contains("already runs, as a rollback to"), "{error}");
 }
 
+/// The units are compared in yard's own repo, on GitHub.
+#[test]
+fn rollback_says_github_is_not_connected() {
+    let mut world = deployed("rollback-no-github");
+    world.disconnect();
+    world.stays(&[], &["deploy rollback: GitHub is not connected"]);
+    assert!(world.repo.compared.lock().unwrap().is_empty());
+}
+
 #[test]
 fn rollback_runs_with_two_repos_and_yards_own_named() {
     let mut world = deployed("rollback-own-repo");

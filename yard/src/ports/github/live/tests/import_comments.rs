@@ -95,7 +95,7 @@ fn held(count: u64, second: impl Fn(u64) -> u32) -> Vec<Held> {
 
 /// The id of each comment the adapter read, in the order it gave them.
 fn ids(h: &Harness) -> Vec<u64> {
-    h.github
+    h.code_host
         .repo_comments(REPO, 1)
         .unwrap()
         .unwrap()
@@ -158,7 +158,7 @@ fn one_second_filling_every_page_github_gives_is_left_to_the_issues() {
     let stub = listing(held(30_001, |_| 50), |_, _| {});
     let h = harness(&stub, "comments-one-second-limit");
 
-    let read = h.github.repo_comments(REPO, 1_000).unwrap();
+    let read = h.code_host.repo_comments(REPO, 1_000).unwrap();
 
     assert!(read.is_none(), "{:?}", read.map(|read| read.len()));
     let asked = stub.lines();
@@ -239,7 +239,7 @@ fn repo(long_list: bool) -> Stub {
 #[test]
 fn an_import_reads_the_same_from_the_list_in_far_fewer_requests() {
     let config = crate::config::Config::parse(
-        &(crate::config::testing::text("yard.db") + IMPORT),
+        &(crate::config::testing::full("yard.db") + IMPORT),
         Path::new("etc"),
     )
     .unwrap();
@@ -249,7 +249,7 @@ fn an_import_reads_the_same_from_the_list_in_far_fewer_requests() {
         let plan = crate::import::plan(
             &h.store,
             &config,
-            &h.github,
+            &h.code_host,
             REPO,
             &Default::default(),
             "surveyor",

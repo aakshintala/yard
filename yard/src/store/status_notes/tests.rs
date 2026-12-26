@@ -3,8 +3,8 @@ use serde_json::json;
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
+use crate::store::Activating;
 use crate::store::testing::{execute, store, ticket};
-use crate::store::{Activating, ParkRouting};
 use crate::types::JobId;
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ const REPO: &str = "example/widgets";
 const ROLE: &str = "flywheel";
 
 /// The test store with flywheel activating, at day 10.
-fn activating() -> (Store, Arc<FakeClock>) {
+pub(super) fn activating() -> (Store, Arc<FakeClock>) {
     let (store, clock) = store();
     clock.step(Timestamp(10 * DAY_MS));
     let mut routing = crate::store::testing::routing();
@@ -35,12 +35,41 @@ fn park(store: &Store, id: TicketId) {
     store.append_event(id, "parked", &payload).unwrap();
 }
 
-fn end(store: &Store, activation: i64) {
+pub(super) fn end(store: &Store, activation: i64) {
     execute(
         store,
         "UPDATE activations SET state = 'ended', end_reason = 'settled' WHERE id = ?1",
         [activation],
     );
+}
+
+/// The note's activation when `queued` is it, or once `queued`, its
+/// preparation run, has ended.
+fn past_prep(store: &Store, queued: i64) -> i64 {
+    if !store.is_status_prep(queued).unwrap() {
+        return queued;
+    }
+    end(store, queued);
+    store.queue_missed_status_notes().unwrap();
+    store
+        .conn
+        .query_row(
+            "SELECT MAX(id) FROM activations WHERE subject_kind = 'status'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A note started now, past any preparation run: its activation.
+pub(super) fn note_now(store: &Store) -> i64 {
+    past_prep(store, store.note_status(REPO, OWNER).unwrap())
+}
+
+/// The notes due now, each past any preparation run.
+fn due(store: &Store) -> Vec<i64> {
+    let queued = store.queue_due_status(4).unwrap();
+    queued.into_iter().map(|id| past_prep(store, id)).collect()
 }
 
 /// The status activations of the store, by subject.
@@ -90,7 +119,7 @@ fn valid_repo_names_open_channels_on_demand_and_on_schedule() {
     );
     park(&store, id);
     clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
-    let queued = store.queue_due_status(4).unwrap();
+    let queued = due(&store);
     assert_eq!(queued.len(), 1);
 }
 
@@ -103,7 +132,7 @@ fn repeated_test_failures_and_spend_stops_show_in_the_pack() {
             store.append_event(id, name, &json!({})).unwrap();
         }
     }
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = note_now(&store);
     let subject = store.activation(activation).unwrap().subject;
     let note = store
         .status_note(subject.strip_prefix("status:").unwrap().parse().unwrap())
@@ -120,7 +149,7 @@ fn a_note_is_due_only_after_its_period_and_only_with_pack_activity() {
     assert!(store.queue_due_status(4).unwrap().is_empty());
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
-    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let [first] = due(&store).try_into().unwrap();
     let row = store.activation(first).unwrap();
     assert_eq!(row.role, ROLE);
     let note = store.status_note(1).unwrap();
@@ -136,7 +165,7 @@ fn a_note_is_due_only_after_its_period_and_only_with_pack_activity() {
     assert!(store.queue_due_status(4).unwrap().is_empty());
     // The period passed and a park came after the last note: due.
     clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
-    let [second] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let [second] = due(&store).try_into().unwrap();
     end(&store, second);
     // A period with no activity since the last note: not due.
     clock.step(Timestamp(10 * DAY_MS + 9 * HOUR_MS));
@@ -174,7 +203,7 @@ fn a_note_on_demand_is_refused_naming_why_and_resets_the_clock() {
     assert!(error.contains("has no role"), "{error}");
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
-    let first = store.note_status(REPO, OWNER).unwrap();
+    let first = note_now(&store);
     assert_eq!(store.status_note(1).unwrap().by, OWNER);
     let error = store.note_status(REPO, OWNER).unwrap_err().to_string();
     assert!(error.contains(&format!("A-{first}")), "{error}");
@@ -205,7 +234,7 @@ fn the_pack_names_parks_holds_and_milestones_and_says_none_for_an_empty_list() {
         .set_merge_hold(held, true, OWNER, Some("wait for the release"))
         .unwrap();
     clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = note_now(&store);
     let subject = store.activation(activation).unwrap().subject;
     let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
     let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
@@ -228,7 +257,7 @@ fn the_pack_names_parks_holds_and_milestones_and_says_none_for_an_empty_list() {
 #[test]
 fn an_unknown_routing_skips_every_repo_silently() {
     let (store, _) = store();
-    let store = store.with_routing(ParkRouting::default());
+    let store = store.with_routing(crate::store::testing::team());
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
     assert!(store.queue_due_status(4).unwrap().is_empty());
@@ -239,7 +268,7 @@ fn activity_a_note_already_held_is_not_counted_again_in_the_same_millisecond() {
     let (store, clock) = activating();
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
-    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let [first] = due(&store).try_into().unwrap();
     end(&store, first);
     // No time passes before the note ends; four hours pass with no activity.
     clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
@@ -251,14 +280,14 @@ fn a_failed_note_does_not_consume_its_activity() {
     let (store, clock) = activating();
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
-    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let [first] = due(&store).try_into().unwrap();
     execute(
         &store,
         "UPDATE activations SET state = 'ended', end_reason = 'failed' WHERE id = ?1",
         [first],
     );
     clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
-    let [second] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let [second] = due(&store).try_into().unwrap();
     assert_ne!(first, second);
 }
 
@@ -268,7 +297,7 @@ fn a_first_note_counts_activity_older_than_a_period() {
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
     clock.step(Timestamp(10 * DAY_MS + 30 * HOUR_MS));
-    assert_eq!(store.queue_due_status(4).unwrap().len(), 1);
+    assert_eq!(due(&store).len(), 1);
 }
 
 #[test]
@@ -295,7 +324,7 @@ fn the_pack_keeps_every_item_and_a_questions_body() {
         body: question,
     };
     store.new_post(&post).unwrap();
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = note_now(&store);
     let subject = store.activation(activation).unwrap().subject;
     let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
     let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
@@ -315,12 +344,12 @@ fn activity_after_a_note_in_the_same_millisecond_still_counts() {
     let (store, clock) = activating();
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
-    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let [first] = due(&store).try_into().unwrap();
     // A second park, in the same millisecond as the note, after it queued.
     park(&store, id);
     end(&store, first);
     clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
-    assert_eq!(store.queue_due_status(4).unwrap().len(), 1);
+    assert_eq!(due(&store).len(), 1);
 }
 
 #[test]
@@ -341,7 +370,7 @@ fn a_status_channel_is_numbered_when_another_channel_shows_its_name() {
             by: OWNER.to_string(),
         })
         .unwrap();
-    store.note_status(REPO, OWNER).unwrap();
+    note_now(&store);
     assert_eq!(
         store.work(&status_slug(REPO)).unwrap().name,
         format!("2: {REPO} status")
@@ -397,7 +426,7 @@ fn a_busy_days_higher_spend_is_left_out_of_the_cost_section() {
     merged(now - 2 * HOUR_MS, 9.0);
     merged(now - HOUR_MS, 9.0);
     clock.step(Timestamp(now));
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = note_now(&store);
     let subject = store.activation(activation).unwrap().subject;
     let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
     let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
@@ -441,7 +470,7 @@ fn ordinary_week(store: &Store, clock: &FakeClock, now: i64, merges: u32) {
 
 /// The Cost section of a note started now.
 fn cost_now(store: &Store) -> String {
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = note_now(store);
     cost_of(store, activation)
 }
 
@@ -570,7 +599,7 @@ fn a_job_that_ends_before_a_late_pack_is_built_is_told_by_the_next_note_only() {
     let (store, clock) = activating();
     let now = store.now().0;
     let review = day_with_a_running_review(&store, &clock, now);
-    let activation = store.note_status(REPO, OWNER).unwrap();
+    let activation = note_now(&store);
     clock.step(Timestamp(now + HOUR_MS));
     finish(&store, review, 20.0);
     assert_eq!(

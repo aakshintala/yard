@@ -159,7 +159,8 @@ fn world_at(
     passkeys: Option<bool>,
     more: &str,
 ) -> World {
-    let mut text = crate::config::testing::text("yard.db") + more;
+    let mut text =
+        crate::config::testing::own_roles(&(crate::config::testing::full("yard.db") + more));
     // A host with a worker needs the address its worker connects to.
     if more.contains("worker_token") {
         text = text.replacen(
@@ -201,7 +202,7 @@ fn world_from(
         summary_reserve_tokens: 20_000,
         max_summary_tokens_per_day: 200_000,
         signed_writes: false,
-        triage: "surveyor".to_string(),
+        triage: Some("surveyor".to_string()),
         yardd_replies_to: None,
         app_reports: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
@@ -253,7 +254,7 @@ fn world_from(
             summary_reserve_tokens: 20_000,
             max_summary_tokens_per_day: 200_000,
             signed_writes,
-            triage: "surveyor".to_string(),
+            triage: Some("surveyor".to_string()),
             yardd_replies_to: None,
             app_reports: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
@@ -1387,6 +1388,7 @@ mod between;
 mod close;
 mod command;
 mod cost;
+mod direct_threads;
 mod dismiss;
 mod drops;
 mod every_role;

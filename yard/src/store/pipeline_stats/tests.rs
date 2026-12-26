@@ -357,10 +357,12 @@ fn job_endings_questions_claim_to_merge_receipts_and_ci_failures_after_a_passed_
 #[test]
 fn a_week_begins_on_monday() {
     let day = DAY.as_millis() as i64;
+    let (store, _) = store();
+    let week = |at| store.week_of(Timestamp(at)).0;
     // 1970-01-01 was a Thursday; the Monday before was 1969-12-29.
-    assert_eq!(monday(0), -3 * day);
-    assert_eq!(monday(4 * day), 4 * day);
-    assert_eq!(monday(11 * day - 1), 4 * day);
+    assert_eq!(week(0), -3 * day);
+    assert_eq!(week(4 * day), 4 * day);
+    assert_eq!(week(11 * day - 1), 4 * day);
 }
 
 #[test]
@@ -399,4 +401,64 @@ fn a_refused_job_end_form_is_counted_per_ticket_window() {
     let stats = store.pipeline_stats(None, since).unwrap();
     assert_eq!(stats.trial.all.form_refusals, 2);
     assert_eq!(stats.baseline.all.form_refusals, 0);
+}
+
+#[test]
+fn in_los_angeles_the_weeks_and_windows_turn_at_its_midnight() {
+    let (store, clock) = store();
+    clock.set_los_angeles();
+    let at = |text| crate::store::parse_at(text).unwrap();
+    clock.step(at("2026-12-21T07:59Z"));
+    let before = merged(&store, "example/widgets", 0, 0, None);
+    let ticket = ticket_in(&store, "example/widgets");
+    let run = store.start_run(ticket, "host").unwrap();
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap().id;
+    store
+        .finish_job(check, JobState::Succeeded, "log", None)
+        .unwrap();
+    event(&store, ticket, "push.done", json!({"commit": "c1"}));
+    event(
+        &store,
+        ticket,
+        "check.done",
+        json!({"job": 5, "commit": "c1", "receipt": check}),
+    );
+    // Sunday 11:59 pm Pacific: already Monday in UTC.
+    event(
+        &store,
+        ticket,
+        "wait_ci.rerun",
+        json!({"commit": "c1", "tests": []}),
+    );
+    clock.step(at("2026-12-21T08:00Z"));
+    event(
+        &store,
+        ticket,
+        "merge.done",
+        json!({"pr": 1, "commit": "c1"}),
+    );
+    assert_ne!(before, ticket);
+
+    let since = store.day_named("2026-12-21").unwrap().start;
+    assert_eq!(since, at("2026-12-21T08:00Z"));
+    let stats = store.pipeline_stats(None, since).unwrap();
+    assert_eq!(
+        (stats.baseline.all.tickets, stats.trial.all.tickets),
+        (1, 1)
+    );
+    assert_eq!(stats.baseline.from, at("2026-11-23T08:00Z"));
+    let weeks: Vec<&str> = stats
+        .trial
+        .ci_failures
+        .iter()
+        .map(|week| week.week.as_str())
+        .collect();
+    assert_eq!(weeks, ["2026-12-14"]);
+
+    // Across the 23 hour day, four weeks before a midnight is a midnight.
+    clock.step(at("2027-03-30T12:00Z"));
+    let since = store.day_named("2027-03-29").unwrap().start;
+    let stats = store.pipeline_stats(None, since).unwrap();
+    assert_eq!(since, at("2027-03-29T07:00Z"));
+    assert_eq!(stats.baseline.from, at("2027-03-01T08:00Z"));
 }

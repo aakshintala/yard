@@ -4,6 +4,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "support/roles_d.rs"]
+mod roles_d;
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -229,6 +231,65 @@ fn yardd_starts_ignoring_a_set_value_the_file_no_longer_allows() {
     assert!(daemon.0.try_wait().unwrap().is_none(), "yardd stopped");
     let row = &store.settings().unwrap()[0];
     assert!(row.ignored.as_deref().unwrap().contains("claude-x"));
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// setup.md section 8: with no repo and no `[github]`, `yardd` starts and
+/// answers, `yard doctor` says so as a note, and a command that needs
+/// GitHub says it is not connected.
+#[test]
+fn yardd_starts_and_answers_with_no_github_and_no_repo() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-unconnected-{}", std::process::id()));
+    let mut text = String::new();
+    let mut drop_table = false;
+    for line in settings_config(&dir, "").lines() {
+        if line.starts_with('[') {
+            let name = line.trim_start_matches('[');
+            drop_table = name.starts_with("repos.") || name.starts_with("github");
+        }
+        if !drop_table {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text.push_str("[repos]\n");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let mut daemon = Daemon(start_yardd(&dir));
+    wait_until_answering(&dir, &mut daemon.0);
+    let yard = |args: &[&str]| {
+        hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .arg("--config")
+            .arg(dir.join("yard.toml"))
+            .args(args)
+            .env_remove("YARD_URL")
+            .env_remove("YARD_TOKEN")
+            .output()
+            .unwrap()
+    };
+    // `doctor` is read before the command line: it takes its own `--config`.
+    let doctor = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .arg("doctor")
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .env_remove("YARD_URL")
+        .env_remove("YARD_TOKEN")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&doctor.stdout).to_string();
+    assert!(
+        said.contains("ok   GitHub: not connected yet"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    let token = yard(&["gh-token", "--repo", "example/widgets"]);
+    let said = String::from_utf8_lossy(&token.stderr).to_string();
+    assert!(!token.status.success(), "{said}");
+    assert!(said.contains("GitHub is not connected"), "{said}");
+    let pick = yard(&["deploy", "pick"]);
+    let said = String::from_utf8_lossy(&pick.stderr).to_string();
+    assert!(!pick.status.success(), "{said}");
+    assert!(said.contains("GitHub is not connected"), "{said}");
     drop(daemon);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -543,9 +604,9 @@ type = "merge"
 fn yardd_refuses_to_start_on_a_pipeline_that_would_park_an_open_ticket() {
     use std::io::BufRead;
     let dir = PathBuf::from("/tmp").join(format!("yardd-pipeline-{}", std::process::id()));
-    let text = settings_config(&dir, ONE_REVIEW);
-    std::fs::write(dir.join("yard.toml"), &text).unwrap();
-    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    let text = roles_d::move_tables(&dir, &settings_config(&dir, ONE_REVIEW));
+    std::fs::write(dir.join("yard.toml"), text).unwrap();
+    let config = yard::config::Config::load(&dir.join("yard.toml")).unwrap();
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
     let ticket = store
         .new_ticket(&NewTicket {

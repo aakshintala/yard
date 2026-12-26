@@ -130,6 +130,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         review: false,
         socket: None,
         remote: None,
+        role: None,
     }
 }
 
@@ -182,7 +183,7 @@ pub(crate) fn yard_config(dir: &Path, listen: &str) -> Config {
 fn yard_text(dir: &Path, listen: &str) -> String {
     let token = dir.join("yardd.token");
     fs::write(&token, format!("{RIGHT}\n")).unwrap();
-    testing::text("yard.db")
+    testing::team_alerts(&testing::full("yard.db"))
         .replacen(
             "builds = 1\n",
             &format!("builds = 1\nworker_token = {:?}\n", token),
@@ -322,6 +323,7 @@ fn check_order(lane: &Path) -> Order {
         ending: None,
         every_job: None,
         system: None,
+        role_tools: None,
         auto_mode_settings: None,
         owner_messages: Vec::new(),
         token_limit: None,
@@ -547,7 +549,7 @@ struct Lane {
     store: Store,
     jobs: RemoteJobRunner,
     git: crate::ports::git::remote::RemoteGit,
-    github: crate::ports::github::fake::FakeGitHub,
+    code_host: crate::ports::github::fake::FakeCodeHost,
     /// The worker's state root.
     state: PathBuf,
     ticket: TicketId,
@@ -711,7 +713,7 @@ impl Lane {
             store,
             jobs,
             git,
-            github: crate::ports::github::fake::FakeGitHub::new(),
+            code_host: crate::ports::github::fake::FakeCodeHost::new(),
             state,
             ticket,
         }
@@ -727,7 +729,7 @@ impl Lane {
         };
         let ports = Ports {
             store: &self.store,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs: &jobs,
             git: &self.git,
         };
@@ -1257,6 +1259,7 @@ mod refused_host;
 mod restarts;
 mod results;
 mod review;
+mod role;
 mod rotation;
 mod seed;
 mod serving;

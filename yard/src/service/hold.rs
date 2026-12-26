@@ -46,7 +46,7 @@ pub struct RedRun {
 /// the fix for its repo's red main and no ticket marked before it is open,
 /// and is recorded, first, with [`Store::record_hold_passed`] (`docs/design/order.md`, section 4).
 pub struct HoldMerges<'a> {
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub shared: &'a Shared,
     pub wait: Duration,
     /// The store and the ticket of the pass this port serves.
@@ -68,8 +68,10 @@ impl HoldMerges<'_> {
         lost: Option<&Arc<LockWatch>>,
     ) -> Result<CommitSha, PortError> {
         match lost {
-            Some(lost) => self.github.merge_unless_lost(repo, pr, head, squash, lost),
-            None => self.github.merge(repo, pr, head, squash),
+            Some(lost) => self
+                .code_host
+                .merge_unless_lost(repo, pr, head, squash, lost),
+            None => self.code_host.merge(repo, pr, head, squash),
         }
     }
 
@@ -172,7 +174,7 @@ impl HoldMerges<'_> {
 
 impl GitHub for HoldMerges<'_> {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
-        self.github.open_pr(request)
+        self.code_host.open_pr(request)
     }
 
     fn find_pr(
@@ -181,11 +183,11 @@ impl GitHub for HoldMerges<'_> {
         branch: &str,
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError> {
-        self.github.find_pr(repo, branch, created_since)
+        self.code_host.find_pr(repo, branch, created_since)
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        self.github.fetch_pr(repo, pr)
+        self.code_host.fetch_pr(repo, pr)
     }
 
     fn fetch_pr_within(
@@ -194,7 +196,7 @@ impl GitHub for HoldMerges<'_> {
         pr: PrNumber,
         within: std::time::Duration,
     ) -> Result<PrSnapshot, PortError> {
-        self.github.fetch_pr_within(repo, pr, within)
+        self.code_host.fetch_pr_within(repo, pr, within)
     }
 
     fn post_status(
@@ -203,19 +205,19 @@ impl GitHub for HoldMerges<'_> {
         commit: &CommitSha,
         status: ReviewStatus,
     ) -> Result<(), PortError> {
-        self.github.post_status(repo, commit, status)
+        self.code_host.post_status(repo, commit, status)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
-        self.github.set_pr_body(repo, pr, body)
+        self.code_host.set_pr_body(repo, pr, body)
     }
 
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
-        self.github.set_pr_title(repo, pr, title)
+        self.code_host.set_pr_title(repo, pr, title)
     }
 
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
-        self.github.mark_ready(repo, pr)
+        self.code_host.mark_ready(repo, pr)
     }
 
     fn merge(
@@ -246,7 +248,7 @@ impl GitHub for HoldMerges<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        self.github.post_resolution(repo, issue, marker, body)
+        self.code_host.post_resolution(repo, issue, marker, body)
     }
 
     fn close_issue(
@@ -255,7 +257,7 @@ impl GitHub for HoldMerges<'_> {
         issue: IssueNumber,
         how: IssueClose,
     ) -> Result<(), PortError> {
-        self.github.close_issue(repo, issue, how)
+        self.code_host.close_issue(repo, issue, how)
     }
 
     fn close_pr(
@@ -265,15 +267,15 @@ impl GitHub for HoldMerges<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        self.github.close_pr(repo, pr, marker, body)
+        self.code_host.close_pr(repo, pr, marker, body)
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
-        self.github.rerun_failed(repo, commit)
+        self.code_host.rerun_failed(repo, commit)
     }
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
-        self.github.past_reruns(repo, commit)
+        self.code_host.past_reruns(repo, commit)
     }
 
     fn failed_runs(
@@ -281,7 +283,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         commit: &CommitSha,
     ) -> Result<crate::ports::github::FailedRuns, PortError> {
-        self.github.failed_runs(repo, commit)
+        self.code_host.failed_runs(repo, commit)
     }
 
     fn rerun_failed_jobs(
@@ -290,19 +292,19 @@ impl GitHub for HoldMerges<'_> {
         commit: &CommitSha,
         runs: &[crate::ports::github::RunAttempt],
     ) -> Result<Rerun, PortError> {
-        self.github.rerun_failed_jobs(repo, commit, runs)
+        self.code_host.rerun_failed_jobs(repo, commit, runs)
     }
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
-        self.github.failed_logs(repo, commit)
+        self.code_host.failed_logs(repo, commit)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
-        self.github.base_ci(repo)
+        self.code_host.base_ci(repo)
     }
 
     fn open_issues(&self, repo: &str) -> Result<Vec<crate::ports::github::Issue>, PortError> {
-        self.github.open_issues(repo)
+        self.code_host.open_issues(repo)
     }
 
     fn issue_comments(
@@ -310,7 +312,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
-        self.github.issue_comments(repo, issue)
+        self.code_host.issue_comments(repo, issue)
     }
 
     fn repo_comments(
@@ -318,7 +320,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         instead_of: usize,
     ) -> Result<Option<Vec<(IssueNumber, crate::ports::github::IssueComment)>>, PortError> {
-        self.github.repo_comments(repo, instead_of)
+        self.code_host.repo_comments(repo, instead_of)
     }
 
     fn issue_state(
@@ -326,15 +328,15 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<crate::ports::github::IssueState, PortError> {
-        self.github.issue_state(repo, issue)
+        self.code_host.issue_state(repo, issue)
     }
 
     fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
-        self.github.issue_labels(repo, issue)
+        self.code_host.issue_labels(repo, issue)
     }
 
     fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
-        self.github.reopen_issue(repo, issue)
+        self.code_host.reopen_issue(repo, issue)
     }
 
     fn base_runs_since(
@@ -342,7 +344,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         since: crate::types::Timestamp,
     ) -> Result<u32, PortError> {
-        self.github.base_runs_since(repo, since)
+        self.code_host.base_runs_since(repo, since)
     }
 
     fn upsert_comment(
@@ -352,23 +354,30 @@ impl GitHub for HoldMerges<'_> {
         marker: &str,
         body: &str,
     ) -> Result<crate::ports::github::CommentWrite, PortError> {
-        self.github.upsert_comment(repo, issue, marker, body)
+        self.code_host.upsert_comment(repo, issue, marker, body)
     }
 
     fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
-        self.github.add_label(repo, issue, label)
+        self.code_host.add_label(repo, issue, label)
     }
 
     fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
-        self.github.remove_label(repo, issue, label)
+        self.code_host.remove_label(repo, issue, label)
+    }
+
+    fn base_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
+        self.code_host.base_finished_run(repo)
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
-        self.github.base_failed(repo)
+        self.code_host.base_failed(repo)
     }
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
-        self.github.base_head(repo)
+        self.code_host.base_head(repo)
     }
 
     fn merged_pr(
@@ -377,11 +386,11 @@ impl GitHub for HoldMerges<'_> {
         commit: &CommitSha,
         pr: Option<crate::types::PrNumber>,
     ) -> Result<Option<crate::ports::github::PrText>, PortError> {
-        self.github.merged_pr(repo, commit, pr)
+        self.code_host.merged_pr(repo, commit, pr)
     }
 
     fn active_runs(&self, repo: &str) -> Result<Vec<crate::ports::github::ActiveRun>, PortError> {
-        self.github.active_runs(repo)
+        self.code_host.active_runs(repo)
     }
 
     fn cancel_run(
@@ -389,7 +398,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         run: crate::ports::github::RunAttempt,
     ) -> Result<crate::ports::github::RunAttempt, PortError> {
-        self.github.cancel_run(repo, run)
+        self.code_host.cancel_run(repo, run)
     }
 
     fn rerun_run(
@@ -397,11 +406,11 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         run: crate::ports::github::RunAttempt,
     ) -> Result<(), PortError> {
-        self.github.rerun_run(repo, run)
+        self.code_host.rerun_run(repo, run)
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
-        self.github.pending_runs(repo, reference)
+        self.code_host.pending_runs(repo, reference)
     }
 
     fn workflow_runs(
@@ -410,7 +419,7 @@ impl GitHub for HoldMerges<'_> {
         workflow: &str,
         branch: &str,
     ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
-        self.github.workflow_runs(repo, workflow, branch)
+        self.code_host.workflow_runs(repo, workflow, branch)
     }
 
     fn run_jobs(
@@ -418,7 +427,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         run: crate::ports::github::RunAttempt,
     ) -> Result<Vec<crate::ports::github::RunJob>, PortError> {
-        self.github.run_jobs(repo, run)
+        self.code_host.run_jobs(repo, run)
     }
 
     fn commit_runs(
@@ -426,7 +435,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         commit: &str,
     ) -> Result<Vec<crate::ports::github::CommitRun>, PortError> {
-        self.github.commit_runs(repo, commit)
+        self.code_host.commit_runs(repo, commit)
     }
 
     fn open_prs(
@@ -434,7 +443,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         base: &str,
     ) -> Result<Vec<crate::ports::github::OpenPull>, PortError> {
-        self.github.open_prs(repo, base)
+        self.code_host.open_prs(repo, base)
     }
 
     fn run_artifact(
@@ -443,7 +452,7 @@ impl GitHub for HoldMerges<'_> {
         run: crate::ports::github::RunAttempt,
         name: &str,
     ) -> Result<Option<crate::ports::github::ArtifactFiles>, PortError> {
-        self.github.run_artifact(repo, run, name)
+        self.code_host.run_artifact(repo, run, name)
     }
 
     fn post_ci_status(
@@ -453,11 +462,12 @@ impl GitHub for HoldMerges<'_> {
         state: &str,
         description: &str,
     ) -> Result<(), PortError> {
-        self.github.post_ci_status(repo, commit, state, description)
+        self.code_host
+            .post_ci_status(repo, commit, state, description)
     }
 
     fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
-        self.github.base_commits(repo, n)
+        self.code_host.base_commits(repo, n)
     }
 
     fn base_commits_from(
@@ -465,7 +475,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         commit: &str,
     ) -> Result<Option<Vec<CommitSha>>, PortError> {
-        self.github.base_commits_from(repo, commit)
+        self.code_host.base_commits_from(repo, commit)
     }
 
     fn commit_ci(
@@ -473,7 +483,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         commit: &str,
     ) -> Result<crate::ports::github::CommitCi, PortError> {
-        self.github.commit_ci(repo, commit)
+        self.code_host.commit_ci(repo, commit)
     }
 
     fn commit_main_state(
@@ -482,7 +492,7 @@ impl GitHub for HoldMerges<'_> {
         commit: &str,
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
-        self.github.commit_main_state(repo, commit, counted)
+        self.code_host.commit_main_state(repo, commit, counted)
     }
 
     fn commit_passed(
@@ -491,29 +501,29 @@ impl GitHub for HoldMerges<'_> {
         commit: &str,
         counted: &[String],
     ) -> Result<bool, PortError> {
-        self.github.commit_passed(repo, commit, counted)
+        self.code_host.commit_passed(repo, commit, counted)
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
-        self.github.commit_failed(repo, commit)
+        self.code_host.commit_failed(repo, commit)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {
-        self.github.set_ticket(ticket);
+        self.code_host.set_ticket(ticket);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::github::fake::FakeGitHub;
+    use crate::ports::github::fake::FakeCodeHost;
 
     #[test]
     fn a_merge_into_a_red_repo_is_a_wait_and_others_go_through() {
-        let fake = FakeGitHub::new();
+        let fake = FakeCodeHost::new();
         let shared = Shared::new(1);
         let hold = HoldMerges {
-            github: &fake,
+            code_host: &fake,
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: None,
@@ -564,7 +574,7 @@ mod tests {
     #[test]
     fn a_later_marked_fix_does_not_merge_before_the_earlier_one() {
         let (store, clock) = crate::store::testing::store();
-        let fake = FakeGitHub::new();
+        let fake = FakeCodeHost::new();
         let shared = Shared::new(1);
         let repo = "example/widgets";
         let mut prs = Vec::new();
@@ -592,7 +602,7 @@ mod tests {
         }
         shared.lock().red.insert(repo.to_string());
         let hold = |ticket| HoldMerges {
-            github: &fake,
+            code_host: &fake,
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: Some((&store, ticket)),
@@ -620,7 +630,7 @@ mod tests {
     #[test]
     fn the_report_names_the_mark_the_hold_check_read_though_it_is_cleared_after() {
         let (store, _) = crate::store::testing::store();
-        let fake = FakeGitHub::new();
+        let fake = FakeCodeHost::new();
         let shared = Shared::new(1);
         let repo = "example/widgets";
         let ticket = crate::store::testing::ticket(&store, "fix", &[]).id;
@@ -643,7 +653,7 @@ mod tests {
             .unwrap();
         shared.lock().red.insert(repo.to_string());
         let hold = HoldMerges {
-            github: &fake,
+            code_host: &fake,
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: Some((&store, ticket)),
@@ -675,10 +685,10 @@ mod tests {
 
     #[test]
     fn hold_merges_passes_base_commits_and_commit_ci_through() {
-        let fake = FakeGitHub::new();
+        let fake = FakeCodeHost::new();
         let shared = Shared::new(1);
         let hold = HoldMerges {
-            github: &fake,
+            code_host: &fake,
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: None,
@@ -696,7 +706,7 @@ mod tests {
             Vec::new(),
         );
         let redacting = crate::ports::github::redact::Redacting {
-            github: &hold,
+            code_host: &hold,
             redactor: &redactor,
         };
         let outer: &dyn GitHub = &redacting;

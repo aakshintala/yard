@@ -1,9 +1,9 @@
 home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
 home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
-side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
-- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
@@ -20,7 +20,8 @@ needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
 - "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
 working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
-- "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
+- "Coordinator" 48 434 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 438 5 12 bg=#000000 ink=#e0e0e0
 idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
 - "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
 working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
@@ -35,6 +36,7 @@ home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
 home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
 - "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
 side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+side-glance "" 49 676 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
 main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
 system "" 300 36 792 676 bg=#000000 ink=#e0e0e0
 - "System" 316 52 61 21 bg=#000000 ink=#e0e0e0
@@ -58,8 +60,8 @@ system-tab-machines "" 453 152 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
 system-tab-fuel "" 540 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 - "Fuel" 550 162 22 12 bg=#000000 ink=#e0e0e0
 - "6" 578 162 7 12 bg=#000000 ink=#e0e0e0
-system-tab-reports "" 599 152 61 32 bg=#000000 ink=#e0e0e0 label="Reports"
-- "Reports" 609 162 41 12 bg=#000000 ink=#e0e0e0
+system-tab-reports "" 599 152 61 32 bg=#404040 ink=#e0e0e0 label="Reports"
+- "Reports" 609 162 41 12 bg=#404040 ink=#e0e0e0
 system-list "" 300 192 792 520 bg=#000000 ink=#e0e0e0
 system-panel "" 300 192 792 1008 bg=#000000 ink=#e0e0e0 label="Reports"
 reports-list "" 300 212 792 964 bg=#000000 ink=#e0e0e0

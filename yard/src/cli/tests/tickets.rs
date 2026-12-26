@@ -36,7 +36,7 @@ fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
         "{}",
         builds[1].brief
     );
-    let body = &world.github.opened()[0].body;
+    let body = &world.code_host.opened()[0].body;
     assert!(
         body.contains(&format!("## Decisions\n\n- D-1-1 (flywheel): {NOTE}")),
         "{body}"
@@ -86,8 +86,8 @@ fn the_shipped_pr_body_carries_no_decision_and_no_note() {
         .filter(|spec| spec.kind == JobKind::Build)
         .collect();
     assert!(builds[1].brief.contains(NOTE), "{}", builds[1].brief);
-    let opened = world.github.opened();
-    let bodies = world.github.bodies();
+    let opened = world.code_host.opened();
+    let bodies = world.code_host.bodies();
     let all = opened
         .iter()
         .map(|pr| pr.body.as_str())
@@ -109,15 +109,15 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     use crate::types::PrNumber;
 
     let world = listing_decisions(parked_after_the_pr_opens("unpark-note-open"));
-    assert_eq!(world.github.opened().len(), 1);
-    assert!(!world.github.opened()[0].body.contains(NOTE));
-    assert!(world.github.bodies().is_empty());
+    assert_eq!(world.code_host.opened().len(), 1);
+    assert!(!world.code_host.opened()[0].body.contains(NOTE));
+    assert!(world.code_host.bodies().is_empty());
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(!bodies.is_empty());
     assert!(bodies.iter().all(|(pr, _)| *pr == PrNumber(1)));
     assert!(
@@ -144,7 +144,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(!bodies.is_empty(), "an owner note alone refreshes the body");
     assert!(
         bodies[0]
@@ -180,7 +180,7 @@ fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
     };
     let recorded = pushed_events(&world);
 
-    world.github.fail_next_set_pr_body();
+    world.code_host.fail_next_set_pr_body();
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     for _ in 0..20 {
         if world.yard(&args).is_err() {
@@ -189,12 +189,12 @@ fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
     }
     assert_eq!(world.git.pushed().len(), pushes);
     assert_eq!(pushed_events(&world), recorded);
-    assert!(world.github.bodies().is_empty());
+    assert!(world.code_host.bodies().is_empty());
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
     assert!(world.git.pushed().len() > pushes);
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(bodies[0].1.contains(&format!("- D-1-1 (flywheel): {NOTE}")));
 }
 
@@ -209,7 +209,7 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--why", "go on"];
     world.yard(&unpark).unwrap();
     let database = world.config.database.clone();
-    world.github.before_next_open(move || {
+    world.code_host.before_next_open(move || {
         let clock = Arc::new(FakeClock::new(Timestamp(2_000)));
         let store = Store::open(&database, clock).unwrap();
         let by = Some("flywheel");
@@ -221,8 +221,8 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    assert!(!world.github.opened()[0].body.contains(NOTE));
-    let bodies = world.github.bodies();
+    assert!(!world.code_host.opened()[0].body.contains(NOTE));
+    let bodies = world.code_host.bodies();
     assert!(
         bodies
             .iter()
@@ -250,12 +250,12 @@ fn an_unpark_note_reaches_a_pr_opened_outside_the_record() {
         title: "Work".to_string(),
         body: "someone's body".to_string(),
     };
-    world.github.open_pr(&existing).unwrap();
+    world.code_host.open_pr(&existing).unwrap();
 
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    assert_eq!(world.github.opened().len(), 1);
-    let bodies = world.github.bodies();
+    assert_eq!(world.code_host.opened().len(), 1);
+    let bodies = world.code_host.bodies();
     assert!(
         bodies[0]
             .1
@@ -337,7 +337,7 @@ fn an_empty_or_over_long_unpark_note_writes_nothing() {
 /// model keeps the family the cross-family check reads.
 #[test]
 fn the_config_names_a_model_for_every_model_job_kind() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
     let models = models(&config.models);
     for kind in [
         JobKind::Diagnose,
@@ -711,6 +711,46 @@ fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
 }
 
 #[test]
+fn show_prints_a_build_that_quit_and_where_it_moved() {
+    let world = World::new("gave-up-shown");
+    world.new_ticket("Typo", &["--by", "surveyor"]);
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(!shown.text.contains("job.retried"), "{}", shown.text);
+    assert_eq!(shown.value.get("gave_up"), None);
+
+    let run = world.store.start_run(TicketId(1), "test-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, TicketId(1), JobKind::Build)
+        .unwrap();
+    let event = Event::JobRetried {
+        job: job.id,
+        kind: JobKind::Build,
+        rule: "gave_up".to_string(),
+        commit: None,
+        may_still_run: None,
+        model: Some("a-1".to_string()),
+        text: Some("not in this run".to_string()),
+        next: Some("b-1".to_string()),
+    };
+    let (name, payload) = event.to_row().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    let line = format!(
+        "\njob.retried gave_up: build job {} on a-1 gave up, next b-1: not in this run",
+        job.key
+    );
+    assert!(shown.text.contains(&line), "{}", shown.text);
+    assert_eq!(
+        shown.value["gave_up"],
+        json!([{"job": job.key, "model": "a-1", "text": "not in this run", "next": "b-1"}])
+    );
+}
+
+#[test]
 fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
     let world = World::new("park-detail");
     world.new_ticket("Typo", &["--by", "surveyor"]);
@@ -782,7 +822,7 @@ fn show_puts_the_filer_after_the_whole_tier_line() {
     assert!(
         shown
             .text
-            .contains("\ntier: deep (set normal, raised by the conductor)\nfiled by: surveyor"),
+            .contains("\ntier: normal, review deep (raised by the conductor)\nfiled by: surveyor"),
         "{}",
         shown.text
     );
@@ -889,7 +929,7 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
     for line in [
         "\nlabels: area:tui",
         "\ndiagnose first",
-        "\nheld until 2026-12-25 UTC",
+        "\nheld until 2026-12-25",
         "\nheld until the next sighting on its issue",
         "\nheld until issue #41 closes",
     ] {
@@ -1040,9 +1080,9 @@ fn ticket_new_show_list_and_ready_print_tickets() {
             .unwrap()
             .is_empty()
     );
-    let filed = world.github.issue(IssueNumber(1)).unwrap();
+    let filed = world.code_host.issue(IssueNumber(1)).unwrap();
     assert_eq!(filed.title, "First");
-    assert!(world.github.issue(IssueNumber(2)).is_none());
+    assert!(world.code_host.issue(IssueNumber(2)).is_none());
 
     let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
     assert_eq!(shown.value["body"], "Sweep the lot.");
@@ -1535,14 +1575,16 @@ fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
 #[test]
 fn status_takes_the_roles_the_config_names() {
     let mut world = World::new("role-status-config");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
-    world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
+    world.config.roles = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .roles;
     let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
     assert_eq!(set.unwrap().text, "coordinator: x");
-    // A built-in stays a role when the table leaves it out.
-    let built_in = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
-    assert_eq!(built_in.unwrap().text, "surveyor: x");
+    // So do the example's own roles, each with a table.
+    let own = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+    assert_eq!(own.unwrap().text, "surveyor: x");
     let refused = world.yard(&["status", "--role", "nobody", "--doing", "x"]);
     assert!(
         refused
@@ -1593,7 +1635,7 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &jobs,
         git: &world.git,
     };
@@ -1621,7 +1663,7 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         ["placed", "claim.done", "job.started", "close.requested"]
     );
     assert!(world.git.pushed().is_empty());
-    assert!(world.github.opened().is_empty());
+    assert!(world.code_host.opened().is_empty());
 }
 
 /// identities.md section 3, D-162-1: `--direct` hears no worker, so it
@@ -1655,7 +1697,7 @@ fn a_direct_run_or_claim_refuses_a_ticket_marked_run() {
 fn a_direct_run_or_claim_on_a_worker_host_follows_the_host_marks() {
     let mut world = World::new("direct-marks");
     let path = world.dir.join("yard.toml");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "\n[github]\n",
             "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"far.token\"\n\n[github]\n",
@@ -2023,6 +2065,12 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     let elsewhere = on(2);
     append_to_t1(
         &world,
+        &Event::WorktreeMoved {
+            commit: crate::types::CommitSha("c1".to_string()),
+        },
+    );
+    append_to_t1(
+        &world,
         &Event::Parked(crate::conductor::ParkReport {
             step: crate::conductor::Step::Review,
             reason: ParkReason::PipelineChanged,
@@ -2065,6 +2113,71 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     place("merge", &decision).unwrap();
     let rows = world.store.events(TicketId(1)).unwrap();
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
+}
+
+/// A node that needs a commit cannot be placed on an empty record.
+#[test]
+fn ticket_place_refuses_commit_dependent_nodes_without_a_commit() {
+    let world = World::new("ticket-place-no-head");
+    world.new_ticket("Work", &[]);
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            crate::store::DecisionKind::Role,
+            "Check the existing work.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    for node in [
+        "code_review",
+        "behaviour_review",
+        "second_review",
+        "repair",
+        "publish",
+        "wait_ci",
+        "merge",
+    ] {
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let result = world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                node,
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("no recorded commit"), "{node}: {error}");
+        assert!(
+            error.contains("place it at build instead"),
+            "{node}: {error}"
+        );
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    }
+    world
+        .yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "check",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+        .unwrap();
 }
 
 /// t-1773, D-1773-1: a placement at `second_review` on a head that review
@@ -2219,6 +2332,12 @@ fn a_decision_post_on_a_ticket_can_be_placed() {
     let placed = place("fix", "D-1-1").unwrap();
     assert_eq!(placed.value["node"], "fix");
     assert_eq!(placed.value["decision"], "D-1-1");
+    append_to_t1(
+        &world,
+        &Event::WorktreeMoved {
+            commit: crate::types::CommitSha("c1".to_string()),
+        },
+    );
     let placed = place("merge", "D-1-1").unwrap();
     assert_eq!(placed.value["decision"], "D-1-1");
 }
@@ -2436,11 +2555,12 @@ fn approve_takes_only_the_role_and_the_pushed_head() {
         )
         .unwrap();
     let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    let since = crate::store::shown_at(crate::types::Timestamp(0));
     assert!(
-        shown.text.contains(
-            "waiting: merge since 1970-01-01T00:00Z, cause second_review: surveyor's \
+        shown.text.contains(&format!(
+            "waiting: merge since {since}, cause second_review: surveyor's \
              approval of c1 (`yard approve`)"
-        ),
+        )),
         "{}",
         shown.text
     );
@@ -2533,7 +2653,7 @@ fn run_prints_a_wait_and_exits_ten() {
     let world = World::new("run-wait");
     world.new_ticket("Work", &[]);
     world
-        .github
+        .code_host
         .open_with(crate::ports::github::CheckState::Pending);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     let wait = world.yard(&args).unwrap();
@@ -2668,7 +2788,7 @@ fn run_with_no_host_uses_the_only_host_or_lists_them() {
 fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
     let dir = temp_dir("helper-binary");
     let key = key_file("cli-helper-binary");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
         .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
     let path = dir.join("yard.toml");
@@ -2760,15 +2880,15 @@ fn a_direct_run_reads_a_set_limit_not_the_files() {
     let at_merge = |name: &str, set: bool| {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
         let waiting = world.yard(&args).unwrap();
         assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
         let events = world.store.events(TicketId(1)).unwrap();
         let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
         for count in 1..=2 {
             let (event, payload) = refused(count).to_row().unwrap();
             world
@@ -2812,15 +2932,15 @@ fn a_yardd_pass_reads_a_set_limit_not_the_files() {
     let at_merge = |name: &str, set: bool| {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
         let waiting = world.yard(&args).unwrap();
         assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
         let events = world.store.events(TicketId(1)).unwrap();
         let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
         for count in 1..=2 {
             let refused = Event::MergeRefused {
                 commit: commit.clone(),
@@ -2857,7 +2977,7 @@ fn a_yardd_pass_reads_a_set_limit_not_the_files() {
             .pass_through(
                 TicketId(1),
                 &shared,
-                Some((&world.github, &world.git)),
+                Some((&world.code_host, &world.git)),
                 &|jobs| Box::new(jobs),
             )
             .unwrap()
@@ -2906,7 +3026,7 @@ fn both_production_paths_hand_the_conductor_the_same_settings() {
                 lane_tokens: Default::default(),
             };
             let shared = Shared::new(1);
-            let ports = Some((&world.github as &dyn GitHub, &world.git as &dyn Git));
+            let ports = Some((&world.code_host as &dyn GitHub, &world.git as &dyn Git));
             let _ = lanes.pass_through(TicketId(1), &shared, ports, &|jobs| Box::new(jobs));
         } else {
             let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
@@ -3016,6 +3136,41 @@ fn a_too_big_ruling_as_admin_rules_the_ticket_whole() {
         record.iter().any(|row| row.name == "unparked"),
         "{record:?}"
     );
+}
+
+#[test]
+fn split_by_hand_carries_parent_merge_hold_to_slices() {
+    let world = parked_too_big("split-merge-hold");
+    let parent = TicketId(1);
+    world
+        .store
+        .set_merge_hold(parent, true, "admin", Some("migration pending"))
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(parent, "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        let hold = world
+            .store
+            .merge_hold(id)
+            .unwrap()
+            .expect("slice inherits merge hold");
+        assert_eq!(
+            (hold.by.as_str(), hold.why.as_str()),
+            ("admin", "migration pending")
+        );
+        let events = world.store.events(id).unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.name == "ticket.merge_hold")
+            .unwrap();
+        assert_eq!(
+            event.payload,
+            json!({"by": "admin", "set": true, "why": "migration pending"})
+        );
+    }
 }
 
 /// t-1049: admin passes the taker's check for a split by hand at a
@@ -3362,4 +3517,36 @@ fn ticket_new_and_edit_warn_about_the_opening_parts() {
         ])
         .unwrap();
     assert!(edit.notes.is_empty(), "{:?}", edit.notes);
+}
+
+#[test]
+fn a_date_hold_ends_at_midnight_in_the_owners_zone_and_an_older_one_shows_its_time() {
+    let world = World::new("hold-zone");
+    world.clock.set_los_angeles();
+    world
+        .clock
+        .step(crate::store::parse_at("2026-12-24T12:00Z").unwrap());
+    let held = |title: &str| {
+        let id = crate::store::testing::ticket(&world.store, title, &[]).id;
+        id.to_string()
+    };
+    let new = held("new");
+    world.value(&["ticket", "hold", &new, "--until", "2026-12-26"]);
+    let shown = world.yard(&["ticket", "show", &new]).unwrap().text;
+    assert!(shown.contains("\nheld until 2026-12-26"), "{shown}");
+    assert!(!shown.contains("2026-12-26 "), "{shown}");
+    let until = crate::store::parse_at("2026-12-26T08:00Z").unwrap().0;
+    let json = world.value(&["ticket", "show", &new, "--json"]);
+    assert_eq!(json["holds"], json!([{"kind": "date", "until": until}]));
+
+    // A hold stored before, ending at 00:00 UTC, keeps its instant.
+    let old = held("old");
+    world.clock.set_utc_offset(0);
+    world.value(&["ticket", "hold", &old, "--until", "2026-12-26"]);
+    world.clock.set_los_angeles();
+    let shown = world.yard(&["ticket", "show", &old]).unwrap().text;
+    assert!(
+        shown.contains("\nheld until 2026-12-25 4:00 pm PST"),
+        "{shown}"
+    );
 }

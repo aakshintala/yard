@@ -132,6 +132,12 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
             .finish_job(job, state, &empty_report(&world), None)
             .unwrap();
     }
+    // A build job's start state names the job before it has ended.
+    let start = serde_json::json!({"job": left.id, "head": "base", "clean": true});
+    world
+        .store
+        .append_event(ticket, "build.start_state", &start)
+        .unwrap();
     world.git.set_head(sha("B"));
     world.git.leave_unchanged();
 
@@ -285,11 +291,11 @@ fn parked_pushed_from_outside(world: &World) -> (TicketId, CommitSha) {
 
 fn parked_on(world: &World, head: impl FnOnce(&World) -> CommitSha) -> (TicketId, CommitSha) {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     let head = &head(world);
-    let shows = FakeGitHub::snapshot(head, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let shows = FakeCodeHost::snapshot(head, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), shows).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -320,13 +326,13 @@ fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
     // A role commits c2 on top of the pushed c1 in the lane's worktree and
     // pushes it.
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
     assert_eq!(by_hand, sha("c2"));
-    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&by_hand, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -360,8 +366,8 @@ fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
         .unwrap();
     assert_eq!(record[after + 2..], ["check.done"]);
 
-    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&by_hand, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     let record = world.record(ticket);
     let tail: Vec<&str> = record[after + 3..].iter().map(String::as_str).collect();
@@ -373,7 +379,7 @@ fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
     assert_eq!(world.git.pushed(), [sha("c1")]);
     assert!(
         world
-            .github
+            .code_host
             .statuses()
             .iter()
             .any(|(commit, _)| *commit == by_hand)
@@ -441,7 +447,7 @@ fn an_adoption_is_refused_when_the_head_does_not_descend_from_the_pushed_commit(
 fn an_adoption_is_refused_unless_the_last_record_is_a_head_moved_park() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     world.git.leave_unchanged();
     adoption_refused(&world, ticket, "is not a head_moved park");
@@ -463,12 +469,12 @@ fn an_adoption_is_refused_unless_the_last_record_is_a_head_moved_park() {
 /// `head_moved`.
 pub(super) fn hand_pushed(world: &World, state: CheckState) -> (TicketId, CommitSha) {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
-    let shows = FakeGitHub::snapshot(&by_hand, state);
-    world.github.set_pr(PrNumber(1), shows).unwrap();
+    let shows = FakeCodeHost::snapshot(&by_hand, state);
+    world.code_host.set_pr(PrNumber(1), shows).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -493,7 +499,7 @@ fn a_head_moved_park_handed_to_another_taker_is_still_adopted() {
 fn a_review_left_behind_on_the_old_head_is_not_recorded_on_an_adopted_head() {
     let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     // A review of c1 was started, and yardd died before it recorded one.
     let run = world.store.start_run(ticket, "test-host").unwrap();
@@ -502,14 +508,14 @@ fn a_review_left_behind_on_the_old_head_is_not_recorded_on_an_adopted_head() {
     // A role then repairs the lane by hand, and the ticket is adopted on c2.
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
-    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&by_hand, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
     world.git.leave_unchanged_for(2);
     adopt(&world, ticket).unwrap();
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
-    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&by_hand, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 
     let events = world.store.events(ticket).unwrap();
@@ -722,8 +728,8 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     let by_hand = world.git.commit(&worktree, "repair by hand").unwrap();
     assert_eq!(by_hand, sha("c3"));
-    let pending = FakeGitHub::snapshot(&by_hand, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&by_hand, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
     world.git.leave_unchanged_for(2);
     adopt(&world, ticket).unwrap();
@@ -737,8 +743,8 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
-    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&by_hand, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
 
     // The new finding went to a fix, not to the verify left on c2.
@@ -759,8 +765,8 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
 
     // The fix c4 passes CI; a fresh verify on c4 runs, and the one left on c2
     // was discarded and recorded nothing.
-    let fixed = FakeGitHub::snapshot(&sha("c4"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), fixed).unwrap();
+    let fixed = FakeCodeHost::snapshot(&sha("c4"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), fixed).unwrap();
     assert_eq!(world.run(ticket), done());
     assert!(world.jobs.stopped().contains(&left.key));
     let events = world.store.events(ticket).unwrap();
@@ -782,13 +788,13 @@ fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the
     let late = world.git.commit(&worktree, "late edit").unwrap();
     assert_ne!(late, by_hand);
     // Not pushed: GitHub still shows the adopted c2.
-    let green = FakeGitHub::snapshot(&by_hand, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&by_hand, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     // Yard pushed c3 itself; GitHub catches up.
     assert_eq!(world.git.pushed().last(), Some(&late));
-    let caught_up = FakeGitHub::snapshot(&late, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    let caught_up = FakeCodeHost::snapshot(&late, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), caught_up).unwrap();
     let passes = (0..6).take_while(|_| world.run(ticket) != done()).count();
     assert!(passes < 6, "{:?}", world.record(ticket));
 
@@ -818,7 +824,7 @@ fn parked_ci_failed(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
     let failed = failed_not_actions("c1");
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -890,7 +896,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
     unpark(&world, ticket);
     let before = world.record(ticket).len();
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(true),
         refusals: Cell::new(0),
@@ -903,7 +909,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         fresh: None,
         hosts: None,
         others: None,
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
 
@@ -1015,7 +1021,7 @@ fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_thr
     let branch = "fix/widget-count";
     // The PR the old tools opened for the branch, at its last pushed head.
     let existing = world
-        .github
+        .code_host
         .open_pr(&OpenPr {
             draft: false,
             labels: Vec::new(),
@@ -1036,8 +1042,8 @@ fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_thr
         panic!("expected a wait for GitHub to show the pushed head");
     };
     assert_eq!(step, Step::WaitCi);
-    let caught_up = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(existing, caught_up).unwrap();
+    let caught_up = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(existing, caught_up).unwrap();
     assert_eq!(world.run(ticket), done());
 
     // The worktree came from the branch, and the record holds the check,
@@ -1048,8 +1054,8 @@ fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_thr
     for step in ["build.done", "check.done", "review.done", "merge.done"] {
         assert!(record.contains(&step.to_string()), "{step}: {record:?}");
     }
-    assert_eq!(world.github.opened().len(), 1, "a second PR was opened");
-    let pr = world.github.fetch_pr(REPO, existing).unwrap();
+    assert_eq!(world.code_host.opened().len(), 1, "a second PR was opened");
+    let pr = world.code_host.fetch_pr(REPO, existing).unwrap();
     assert_eq!(pr.state, PrState::Merged);
     assert_eq!(world.git.pushed(), [sha("c1")]);
 
@@ -1089,7 +1095,7 @@ fn a_ticket_on_a_branch_with_no_pr_is_told_of_the_work_with_no_pr_number() {
     let told = format!("{EXISTING_WORK}. Read the diff");
     assert!(build.brief.contains(&told), "{}", build.brief);
     // The PR it opened is from the ticket's branch.
-    assert_eq!(world.github.opened()[0].branch, "fix/widget-count");
+    assert_eq!(world.code_host.opened()[0].branch, "fix/widget-count");
 }
 
 #[test]
@@ -1129,7 +1135,7 @@ fn a_branch_deleted_after_the_claim_parks_at_the_push_and_is_not_recreated() {
     assert_eq!(report.reason, ParkReason::BranchMissing);
     assert!(report.seen.contains("fix/widget-count"), "{}", report.seen);
     assert!(world.git.pushed().is_empty());
-    assert!(world.github.opened().is_empty());
+    assert!(world.code_host.opened().is_empty());
 }
 
 #[test]
@@ -1229,7 +1235,7 @@ pub(super) fn posts_on(world: &World, ticket: TicketId) -> Vec<yard::store::Post
 fn unknown_filer_is(unknown_filer: &str) -> ParkRouting {
     ParkRouting {
         unknown_filer: unknown_filer.to_string(),
-        ..ParkRouting::default()
+        ..crate::team::team()
     }
 }
 
@@ -1409,7 +1415,7 @@ fn the_repairs_of_a_failed_check_and_of_a_conflicting_merge_are_told_of_the_exis
         branch: Some(branch.to_string()),
         ..Moved::default()
     });
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     conflict_on(&world, "c1");
     conflict_in_widget(&world);
@@ -1426,7 +1432,7 @@ fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already
     let world = World::new();
     let branch = "fix/widget-count";
     let existing = world
-        .github
+        .code_host
         .open_pr(&OpenPr {
             draft: false,
             labels: Vec::new(),
@@ -1452,7 +1458,7 @@ fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(
-        world.github.fetch_pr(REPO, existing).unwrap().state,
+        world.code_host.fetch_pr(REPO, existing).unwrap().state,
         PrState::Closed
     );
     // The imported branch is the one cleaned up, not yard/t-<n>.
@@ -1681,7 +1687,7 @@ fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer
 fn a_running_ticket_placed_at_fix_under_a_posted_decision_runs_a_fix_with_it() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
 
@@ -1711,10 +1717,10 @@ fn a_running_ticket_placed_at_fix_under_a_posted_decision_runs_a_fix_with_it() {
         },
     );
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&sha("c1"), CheckState::Passed),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed),
         )
         .unwrap();
     world.run(ticket);

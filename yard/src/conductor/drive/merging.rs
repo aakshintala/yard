@@ -291,7 +291,7 @@ impl Conductor<'_> {
             authors: Vec::new(),
             family_preference: None,
             builder: None,
-            tier: self.tier(ticket.id, Step::Merge)?,
+            tier: self.tier(ticket.id, Step::Merge, JobKind::Check)?,
             repair: None,
             conflict: None,
             merge_review: None,
@@ -525,7 +525,7 @@ impl Conductor<'_> {
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
                 let mut read =
-                    self.github
+                    self.code_host
                         .for_ticket(ticket.id)
                         .read_pr(&ticket.repo, pr, pushed)?;
                 // A conflicting PR gets no checks, so it waits on none.

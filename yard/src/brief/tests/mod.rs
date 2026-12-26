@@ -453,7 +453,7 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
 fn a_briefs_dir_without_triage_md_serves_every_other_activation() {
     let (store, _) = store();
     let config = crate::config::Config::parse(
-        &crate::config::testing::text("yard.db"),
+        &crate::config::testing::full("yard.db"),
         std::path::Path::new("etc"),
     )
     .unwrap();
@@ -550,7 +550,7 @@ fn decide(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach) 
 
 /// A decision by surveyor as recorded: a major one awaits flywheel.
 fn propose(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach) -> Post {
-    let major = asked.major || asked.reach == Some(ReachKind::Repo);
+    let major = asked.major;
     let new = NewPost {
         sender: "surveyor".to_string(),
         addressee: Some(if major { "flywheel" } else { ROLE }.to_string()),
@@ -1006,7 +1006,11 @@ fn part_seven_shows_an_unratified_major_decision_as_awaiting_its_ratifier() {
             ..major()
         },
     );
-    let repo = propose(&store, None, "REPO rule", repo_rule(REPO));
+    let repo = NewReach {
+        major: true,
+        ..repo_rule(REPO)
+    };
+    let repo = propose(&store, None, "REPO rule", repo);
     let objected = propose(&store, Some(t1), "OBJECTED ruling", major());
     let objection = NewPost {
         sender: "switchyard".to_string(),
@@ -1041,6 +1045,39 @@ fn part_seven_shows_an_unratified_major_decision_as_awaiting_its_ratifier() {
     assert!(!decisions.contains("OLD ruling"), "{decisions}");
     assert!(!decisions.contains("awaiting"), "{decisions}");
     assert!(decisions.contains("NEW ruling") && decisions.contains("REPO rule"));
+}
+
+/// roles.md section 2b: a minor `repo` decision, to nobody, is in the
+/// repo's next brief, and what it replaces is gone from it at once.
+#[test]
+fn part_seven_shows_a_minor_repo_decision_from_its_posting() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let post = |body: &str, replaces: Option<i64>| {
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Decision,
+            ticket: None,
+            reply_to: None,
+            body: body.to_string(),
+        };
+        let asked = NewReach {
+            replaces,
+            ..repo_rule(REPO)
+        };
+        store
+            .new_post_with(&new, &[], (None, None), Some(&asked))
+            .unwrap()
+    };
+    let old = post("OLD rule", None);
+    post("NEW rule", Some(old.id));
+    let subject = write(&store, PostKind::Post, Some(t1), "What now?");
+    let text = brief(&store, &format!("topic:{}", subject.id)).text();
+    let decisions = &text[text.find("## Decisions").unwrap()..];
+    assert!(decisions.contains("NEW rule"), "{decisions}");
+    assert!(!decisions.contains("OLD rule"), "{decisions}");
+    assert!(!decisions.contains("awaiting"), "{decisions}");
 }
 
 #[test]
@@ -2654,7 +2691,7 @@ fn a_decisions_part_keeps_a_set_that_fits_whole_though_a_prefix_footer_would_not
         })
         .unwrap()
         .id;
-    for (n, size) in [(0, 60), (1, 270)] {
+    for (n, size) in [(0, 54), (1, 264)] {
         clock.advance(Duration::from_secs(1));
         let reach = NewReach {
             repos: vec![repo.clone()],

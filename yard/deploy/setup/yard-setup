@@ -1,0 +1,502 @@
+#!/bin/sh
+# The parts of yard's setup that need root, on Ubuntu 24.04
+# (docs/design/setup.md, sections 1 and 5):
+#
+#   sudo sh yard-setup base <folder of an unpacked release>
+#
+# The folder holds `yard`, `yardd`, `briefs/*.md`, `deploy/...` and, unless
+# `claude` is installed already, `tools/claude`. `base` makes the packages, accounts, folders, programs,
+# config files, services, the worker's token, the update helper and the spare
+# file (steps 5a to 5g; 5g's sudoers rule is the chief's, t-1786). `status`
+# and `login <account> <tool>` are not built yet.
+#
+# It can be run again: each step looks before it acts. A right thing is left,
+# one with another owner or mode stops the program, which names it. A file in
+# /etc/yard that is there is never written over. A run that was stopped names
+# the one folder or account it was making in /var/lib/yard-setup/making, and
+# only that one is finished rather than refused.
+set -eu
+umask 022
+
+# A test sets this to a folder that stands for `/`, with its own commands on
+# PATH. sudo passes neither on.
+R=${YARD_SETUP_TEST_ROOT:-}
+if [ -z "$R" ]; then
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  export PATH
+fi
+
+state=/var/lib/yard-setup
+making=$R$state/making
+briefs=/usr/local/share/yard/briefs
+units=/etc/systemd/system
+# yard's own public repo, where its builds come from. It is not a repo this
+# yard serves, and neither installing the update helper nor `--check` needs a
+# token.
+release_repo=aakshintala/yard
+worker_token=/var/lib/yard-worker/worker.token
+
+die() {
+  echo "yard-setup: $*" >&2
+  exit 1
+}
+
+did() { echo "[done] $*"; }
+had() { echo "[already done] $*"; }
+
+# The one thing being made: written before it is, removed when it is right.
+is_marked() { [ -f "$making" ] && [ "$(cat "$making")" = "$1" ]; }
+mark() {
+  printf '%s\n' "$1" >"$making.new"
+  mv -f "$making.new" "$making"
+}
+unmark() {
+  if is_marked "$1"; then
+    rm -f "$making"
+  fi
+}
+
+# is_right <path> <owner> <group> <mode>: sets `found` to what it has.
+is_right() {
+  found=$(stat -c '%U:%G %a' "$R$1")
+  [ "$found" = "$2:$3 $4" ]
+}
+
+wrong() {
+  die "$1 is $found and should be $2:$3 $4. It may be someone else's: it was left as it is"
+}
+
+# is_folder <path>: what is at the path, if anything, is a folder and no link.
+is_folder() {
+  [ ! -L "$R$1" ] || die "$1 is a link and should be a folder"
+  [ ! -e "$R$1" ] || [ -d "$R$1" ] || die "$1 is not a folder"
+}
+
+# folder <path> <owner> <group> <mode>: a folder below a folder of root's.
+folder() {
+  is_folder "$1"
+  if [ -d "$R$1" ]; then
+    if is_right "$@"; then
+      unmark "$1"
+      had "$1"
+      return
+    fi
+    is_marked "$1" || wrong "$@"
+  else
+    mark "$1"
+    mkdir -m "$4" "$R$1"
+  fi
+  chown "$2:$3" "$R$1"
+  chmod "$4" "$R$1"
+  unmark "$1"
+  did "$1"
+}
+
+# user_folder <path> <user> <mode>: a folder of the user's own, below a home of
+# theirs. Made as that user, so it has its owner and mode from the start and
+# root follows no link the user put there.
+user_folder() {
+  is_folder "$1"
+  if [ -d "$R$1" ]; then
+    is_right "$1" "$2" "$2" "$3" || wrong "$1" "$2" "$2" "$3"
+    had "$1"
+  else
+    runuser -u "$2" -- mkdir -m "$3" "$R$1"
+    did "$1"
+  fi
+}
+
+# account <name> <home> <group of the home> <mode of the home>: a system
+# account and its home, which are one thing to a run that was stopped.
+account() {
+  if entry=$(getent passwd "$1"); then
+    IFS=: read -r _ _ uid _ _ home _ <<PASSWD
+$entry
+PASSWD
+    [ "$uid" != 0 ] || die "the account $1 has uid 0 and must not be root"
+    [ "$home" = "$2" ] || die "the account $1 has the home $home and should have $2"
+    had "account $1"
+  else
+    if ! is_marked "$2"; then
+      if [ -e "$R$2" ] || [ -L "$R$2" ]; then
+        die "$2 is there but there is no account $1"
+      fi
+      if getent group "$1" >/dev/null; then
+        die "the group $1 is there but there is no account $1"
+      fi
+      mark "$2"
+    fi
+    # A stopped useradd may have left the group.
+    if getent group "$1" >/dev/null; then
+      group="--gid $1"
+    else
+      group=--user-group
+    fi
+    # shellcheck disable=SC2086 # One or two arguments.
+    useradd --system $group --create-home --home-dir "$2" --shell /usr/sbin/nologin "$1"
+    did "account $1"
+  fi
+  folder "$2" "$1" "$3" "$4"
+}
+
+# member <user> <group>
+member() {
+  case " $(id -nG "$1") " in
+    *" $2 "*) had "$1 is in $2" ;;
+    *)
+      usermod -aG "$2" "$1"
+      did "$1 is in $2"
+      ;;
+  esac
+}
+
+# git_identity <user> <home>: what is set already is kept. A stopped git leaves
+# its lock behind: it is removed only when the marker says the write was ours.
+git_identity() {
+  for pair in user.name=yard user.email=yard@localhost; do
+    key=${pair%%=*}
+    write="$2/.gitconfig $key"
+    code=0
+    runuser -u "$1" -- env HOME="$R$2" git config --global --get "$key" >/dev/null || code=$?
+    case $code in
+      0)
+        unmark "$write"
+        had "git $key of $1"
+        ;;
+      1)
+        if is_marked "$write"; then
+          runuser -u "$1" -- rm -f "$R$2/.gitconfig.lock"
+        fi
+        mark "$write"
+        runuser -u "$1" -- env HOME="$R$2" git config --global "$key" "${pair#*=}"
+        unmark "$write"
+        did "git $key of $1"
+        ;;
+      *) die "git could not read the config of $1" ;;
+    esac
+  done
+}
+
+# installed <path> <mode>: what is at the path, if anything, is a plain file of
+# root's with this mode.
+installed() {
+  [ ! -L "$R$1" ] || die "$1 is a link and should be a file"
+  [ -e "$R$1" ] || return 0
+  [ -f "$R$1" ] || die "$1 is not a plain file"
+  is_right "$1" root root "$2" || wrong "$1" root root "$2"
+}
+
+# put <source> <path> <mode>: by a rename, so nothing ever sees half a file.
+put() {
+  installed "$2" "$3"
+  if [ -e "$R$2" ] && cmp -s "$1" "$R$2"; then
+    had "$2"
+    return
+  fi
+  rm -f "$R$2.new"
+  cp "$1" "$R$2.new"
+  chown root:root "$R$2.new"
+  chmod "$3" "$R$2.new"
+  mv -f "$R$2.new" "$R$2"
+  did "$2"
+}
+
+# commit_of <program>: the commit in `yard <version>+<commit>`. Fails when the
+# program does not run or says something else.
+commit_of() {
+  said=$("$1" --version 2>/dev/null) || return 1
+  case $said in
+    "yard "*+?*) echo "${said##*+}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# config_file <source> <path> <group>: a file of /etc/yard. One that is there
+# is never written over; a missing one is written whole, by a rename.
+config_file() {
+  [ ! -L "$R$2" ] || die "$2 is a link and should be a file"
+  if [ -e "$R$2" ]; then
+    [ -f "$R$2" ] || die "$2 is not a plain file"
+    is_right "$2" root "$3" 640 || wrong "$2" root "$3" 640
+    had "$2"
+    return
+  fi
+  rm -f "$R$2.new"
+  cp "$1" "$R$2.new"
+  chown "root:$3" "$R$2.new"
+  chmod 640 "$R$2.new"
+  mv -f "$R$2.new" "$R$2"
+  did "$2"
+}
+
+# as_yard <arguments of yard>
+as_yard() {
+  runuser -u yard -- env YARD_CONFIG="$R/etc/yard/yard.toml" "$R/usr/local/bin/yard" "$@"
+}
+
+yardd_answers() { as_yard status >/dev/null 2>&1; }
+
+worker_connected() { as_yard status 2>/dev/null | grep '^host home: connected;' >/dev/null; }
+
+# await <what went wrong> <command>: try the command for a minute.
+await() {
+  what=$1
+  shift
+  tries=60
+  until "$@"; do
+    tries=$((tries - 1))
+    [ "$tries" != 0 ] || die "$what"
+    sleep 1
+  done
+}
+
+# service <name>: enabled and running.
+service() {
+  if systemctl is-enabled --quiet "$1" && systemctl is-active --quiet "$1"; then
+    had "service $1"
+  else
+    systemctl daemon-reload
+    systemctl enable --now "$1"
+    did "service $1"
+  fi
+}
+
+# The worker's token is left when its file is right, yardd lists a live one and
+# no run was stopped while replacing it: then the live one may not be the file's.
+# It is never printed and never an argument of a program: it goes from yardd's
+# answer into a shell variable, and from there down a pipe to yard-worker, which
+# writes the file, so root follows no link in a folder of the worker's.
+issue_worker_token() {
+  [ ! -L "$R$worker_token" ] || die "$worker_token is a link and should be a file"
+  if [ -e "$R$worker_token" ]; then
+    is_right "$worker_token" yard-worker yard-worker 400 ||
+      wrong "$worker_token" yard-worker yard-worker 400
+    live=$(as_yard token list) || die "yard token list failed"
+    if [ ! -e "$R$state/replacing-token" ] && printf '%s\n' "$live" | awk -F '\t' '$2 == "worker:home" { found = 1 } END { exit !found }'; then
+      had "the worker's token"
+      return
+    fi
+  fi
+  # Its own file: `making` may be another step's by the time of a rerun.
+  : >"$R$state/replacing-token"
+  token=$(as_yard token issue --identity worker:home) || die "yardd issued no token for the worker"
+  [ -n "$token" ] || die "yardd issued no token for the worker"
+  # shellcheck disable=SC2016 # The inner shell's own parameter.
+  printf '%s\n' "$token" | runuser -u yard-worker -- sh -c \
+    'umask 277 && rm -f "$1.new" && cat >"$1.new" && mv -f "$1.new" "$1"' sh "$R$worker_token"
+  token=
+  # One that runs read the old one.
+  systemctl try-restart yard-worker.service
+  rm -f "$R$state/replacing-token"
+  did "the worker's token"
+}
+
+# The update helper is there as this release has it, and accepts this host.
+helper_is_installed() {
+  cmp -s "$release/deploy/yard-update.py" "$R/usr/local/sbin/yard-update" || return 1
+  [ -f "$R/etc/yard-update.json" ] || return 1
+  for unit in yard-update-boot.service yard-update.service yard-update.path \
+    yardd.service.d/yard-update.conf yard-runner.service.d/yard-update.conf \
+    yard-worker.service.d/yard-update.conf; do
+    [ -f "$R$units/$unit" ] || return 1
+  done
+  # The installer starts them last: a run stopped before that left only files.
+  systemctl is-enabled --quiet yard-update-boot.service || return 1
+  systemctl is-enabled --quiet yard-update.path || return 1
+  systemctl is-active --quiet yard-update.path || return 1
+  "$R/usr/local/sbin/yard-update" --check >/dev/null 2>&1
+}
+
+# Refusals, all before the first change.
+
+case ${1:-} in
+  base) ;;
+  status | login) die "$1 is not built yet" ;;
+  "") die "usage: yard-setup base <folder>" ;;
+  *) die "there is no subcommand $1" ;;
+esac
+[ $# = 2 ] || die "usage: yard-setup base <folder>"
+[ "$(id -u)" = 0 ] || die "run it as root (sudo)"
+[ "$(uname -s)" = Linux ] || die "this system is not Linux"
+release=$(cd "$2" 2>/dev/null && pwd) || die "there is no folder $2"
+for name in yard yardd; do
+  [ -f "$release/$name" ] || die "the folder has no $name"
+done
+set -- "$release"/briefs/*.md
+[ -f "$1" ] || die "the folder has no briefs/*.md"
+for name in setup/yard.toml setup/worker.toml starter/authority.md starter/auto-mode.json \
+  systemd/yardd.service systemd/yardd.service.d/socket-group.conf systemd/yard-lanes.slice \
+  systemd/yard-runner.service systemd/yard-worker.service yard-update.py \
+  install-update-helper.sh; do
+  [ -f "$release/deploy/$name" ] || die "the folder has no deploy/$name"
+done
+# yard.toml names claude, and `yard doctor` fails without it.
+[ -f "$release/tools/claude" ] || [ -x "$R/usr/local/bin/claude" ] || [ -x "$R/usr/bin/claude" ] ||
+  die "the folder has no tools/claude and claude is not installed"
+if [ -e "$R/etc/yard/yard.toml" ] && [ ! -d "$R$state" ]; then
+  die "yard was installed here by hand (/etc/yard/yard.toml and no $state): nothing was changed"
+fi
+new=$(commit_of "$release/yard") || die "the folder's yard does not run or names no commit"
+# Its owner and mode first: only a program of root's is run.
+installed /usr/local/bin/yard 755
+if [ -e "$R/usr/local/bin/yard" ] && old=$(commit_of "$R/usr/local/bin/yard"); then
+  [ "$old" = "$new" ] ||
+    die "the installed yard is of commit $old and the folder's of $new: base does not upgrade"
+fi
+# The users below may not be able to enter the folder this was started in.
+cd /
+
+# /var/lib/yard-setup comes first: a run stopped after it is not taken for an
+# install made by hand.
+is_folder "$state"
+if [ -d "$R$state" ]; then
+  is_right "$state" root root 755 || wrong "$state" root root 755
+  had "$state"
+else
+  mkdir -m 755 "$R$state"
+  did "$state"
+fi
+
+# 5a: packages.
+missing=""
+for package in git curl zstd python3; do
+  # shellcheck disable=SC2016 # dpkg-query's own placeholder.
+  case $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) in
+    *" ok installed") had "package $package" ;;
+    *) missing="$missing $package" ;;
+  esac
+done
+if [ -n "$missing" ]; then
+  # A stopped install leaves dpkg interrupted, and apt-get then refuses to run.
+  # What this cannot finish is left to apt-get, with -f, to mend or report.
+  DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+  apt-get update
+  # shellcheck disable=SC2086 # One argument for each package.
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -f $missing
+  did "packages$missing"
+fi
+
+# 5b: the group, accounts and folders (deploy/INSTALL.md, sections 2, 3, 5, 9
+# and 10).
+if getent group yard-clients >/dev/null; then
+  had "group yard-clients"
+else
+  groupadd --system yard-clients
+  did "group yard-clients"
+fi
+account yard /var/lib/yard yard 700
+account yard-worker /var/lib/yard-worker yard-worker 750
+# The worker's group passes through, to read the free space on the lanes' disk.
+account yard-lane /var/lib/yard-lane yard-worker 710
+# t-1786: the chief's account, yard-chief, with its folders, goes here.
+for user in yard yard-worker yard-lane; do
+  member "$user" yard-clients
+done
+# So `yard doctor` reads worker.toml and asks the runner.
+member yard yard-worker
+
+for name in clones worktrees jobs tmp; do
+  user_folder "/var/lib/yard/$name" yard 750
+done
+for name in clones worktrees jobs tmp; do
+  user_folder "/var/lib/yard-lane/$name" yard-lane 700
+done
+mkdir -p "$R/srv/backup" "$R/usr/local/share"
+folder /srv/backup/yard yard yard 700
+folder /etc/yard root root 755
+folder /etc/yard/credentials root root 700
+
+if [ -e "$R/var/lib/systemd/linger/yard-lane" ]; then
+  had "linger of yard-lane"
+else
+  loginctl enable-linger yard-lane
+  did "linger of yard-lane"
+fi
+git_identity yard /var/lib/yard
+git_identity yard-lane /var/lib/yard-lane
+git_identity yard-worker /var/lib/yard-worker
+
+# 5c: the programs, the briefs and the agent tool.
+put "$release/yard" /usr/local/bin/yard 755
+put "$release/yardd" /usr/local/bin/yardd 755
+folder /usr/local/share/yard root root 755
+folder "$briefs" root root 755
+for brief in "$release"/briefs/*.md; do
+  put "$brief" "$briefs/${brief##*/}" 644
+done
+if [ -f "$release/tools/claude" ]; then
+  put "$release/tools/claude" /usr/local/bin/claude 755
+else
+  had "the agent tool claude"
+fi
+
+# 5d: /etc/yard (deploy/INSTALL.md, section 10).
+config_file "$release/deploy/setup/yard.toml" /etc/yard/yard.toml yard-clients
+config_file "$release/deploy/setup/worker.toml" /etc/yard/worker.toml yard-worker
+config_file "$release/deploy/starter/authority.md" /etc/yard/authority.md yard-clients
+config_file "$release/deploy/starter/auto-mode.json" /etc/yard/auto-mode.json yard-clients
+folder /etc/yard/roles.d yard yard-clients 2750
+folder /etc/yard/repos.d yard yard-clients 2750
+# t-1786: the chief's table and charter, in roles.d, go here.
+
+# 5e: the services, yardd first, and the worker's token.
+put "$release/deploy/systemd/yardd.service" "$units/yardd.service" 644
+folder "$units/yardd.service.d" root root 755
+put "$release/deploy/systemd/yardd.service.d/socket-group.conf" \
+  "$units/yardd.service.d/socket-group.conf" 644
+for unit in yard-lanes.slice yard-runner.service yard-worker.service; do
+  put "$release/deploy/systemd/$unit" "$units/$unit" 644
+done
+service yardd.service
+await "yardd does not answer: see journalctl -u yardd" yardd_answers
+# The copy of a config this yardd started with (setup.md, section 5).
+config_file "$R/etc/yard/yard.toml" /etc/yard/yard.toml.good yard-clients
+# A new store starts with launching on, and no work may start before the person
+# says so (setup.md, section 4). Once done, a later run leaves launching as it
+# is, so it never undoes a resume.
+if [ -e "$R$state/paused" ]; then
+  had "launching was paused by the first run"
+else
+  as_yard pause --reason "set up: waiting for the first repo" || die "yard pause failed"
+  : >"$R$state/paused"
+  did "launching paused"
+fi
+issue_worker_token
+# t-1786: the chief's token goes here.
+service yard-runner.service
+service yard-worker.service
+await "the worker is not connected: see journalctl -u yard-worker -u yard-runner" worker_connected
+as_yard doctor || die "yard doctor failed: mend what it names, then run this again"
+"$R/usr/local/bin/yard" check-perms --config "$R/etc/yard/yard.toml" \
+  --worker-config "$R/etc/yard/worker.toml" ||
+  die "yard check-perms failed: mend what it names, then run this again"
+
+# 5f: the update helper, by its own installer, which keeps a config that is
+# there.
+if helper_is_installed; then
+  had "the update helper"
+else
+  sh "$release/deploy/install-update-helper.sh" yardd "$release_repo"
+  did "the update helper"
+fi
+
+# 5g: the spare file (setup.md, section 6).
+# t-1786: the sudoers rule that opens the chief goes here.
+spare=$state/spare
+installed "$spare" 600
+if [ -e "$R$spare" ]; then
+  had "$spare"
+else
+  rm -f "$R$spare.new"
+  fallocate -l 1G "$R$spare.new"
+  chmod 600 "$R$spare.new"
+  mv -f "$R$spare.new" "$R$spare"
+  did "$spare"
+fi
+
+if as_yard status | grep '^launching: paused' >/dev/null; then
+  launching=paused
+else
+  launching=on
+fi
+echo "yard runs, with its worker connected. Launching is $launching."

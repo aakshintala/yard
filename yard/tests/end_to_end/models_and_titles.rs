@@ -174,7 +174,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
             .contains(&"finding.evidence".to_string())
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(bodies.iter().all(|(_, body)| !body.contains("## Evidence")));
 }
 
@@ -227,10 +227,10 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
         ),
         "{stopped:?}"
     );
-    assert!(world.github.bodies().is_empty());
+    assert!(world.code_host.bodies().is_empty());
     let before = world.store.events(ticket).unwrap();
     world.git.locate_next(Located::Missing);
-    world.github.fail_next_set_pr_body();
+    world.code_host.fail_next_set_pr_body();
     assert!(matches!(
         conductor.run(ticket),
         Err(ConductorError::NeedsYardd { .. })
@@ -859,10 +859,9 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
     );
 }
 
-/// The tier is read at each job's start: a ticket raised to deep after its
-/// build runs its fix on the deep list.
+/// The tier is read at each job's start: a raise changes reviews, not fixes.
 #[test]
-fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
+fn a_ticket_raised_to_deep_after_its_build_fixes_on_normal_and_reviews_on_deep() {
     let world = World::new();
     for kind in [JobKind::Build, JobKind::Fix] {
         world
@@ -871,6 +870,14 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
         world
             .jobs
             .use_list(kind, Tier::Deep, vec![entry("a-large", "a")]);
+    }
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        world
+            .jobs
+            .use_list(kind, Tier::Normal, vec![entry("b-medium", "b")]);
+        world
+            .jobs
+            .use_list(kind, Tier::Deep, vec![entry("b-large", "b")]);
     }
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.git.set_changed_paths(&["README.md"]);
@@ -917,7 +924,114 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
     );
     assert_eq!(
         model_of(&world, ticket, JobKind::Fix).as_deref(),
-        Some("a-large")
+        Some("a-medium")
+    );
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        assert_eq!(
+            model_of(&world, ticket, kind).as_deref(),
+            Some("b-large"),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn raised_small_and_role_set_deep_keep_their_build_and_fix_tiers() {
+    for (tier, expected) in [(Tier::Small, "a-small"), (Tier::Deep, "a-large")] {
+        let world = World::new();
+        for kind in [JobKind::Build, JobKind::Fix] {
+            world
+                .jobs
+                .use_list(kind, Tier::Small, vec![entry("a-small", "a")]);
+            world
+                .jobs
+                .use_list(kind, Tier::Deep, vec![entry("a-large", "a")]);
+        }
+        world
+            .jobs
+            .use_list(JobKind::Review, Tier::Deep, vec![entry("b-large", "b")]);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.store.set_tier(ticket, tier, "surveyor").unwrap();
+        world.jobs.script(
+            JobKind::Review,
+            JobState::Succeeded,
+            JobOutput::Review {
+                blocks_main: Vec::new(),
+                findings: vec![("A defect".to_string(), Cause::Implementation)],
+                notes: Vec::new(),
+            },
+        );
+        world.git.set_changed_paths(&["yard/src/store/test.rs"]);
+        let mut conductor = world.conductor("lane-a");
+        conductor.repo_mut().deep_paths = vec!["yard/src/store".to_string()];
+        drive_with(&world, &conductor, ticket);
+        assert!(
+            world
+                .store
+                .events(ticket)
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "tier.raised")
+        );
+        for kind in [JobKind::Build, JobKind::Fix] {
+            assert_eq!(
+                model_of(&world, ticket, kind).as_deref(),
+                Some(expected),
+                "{tier:?} {kind:?}"
+            );
+        }
+        assert_eq!(
+            model_of(&world, ticket, JobKind::Review).as_deref(),
+            Some("b-large")
+        );
+    }
+}
+
+#[test]
+fn a_deep_path_in_a_diagnosis_does_not_raise_the_build() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Deep, vec![entry("a-large", "a")]);
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    world.git.set_changed_paths(&["README.md"]);
+    let diagnosed = |kind: JobKind| {
+        if kind == JobKind::Diagnose {
+            world.git.set_changed_paths(&["yard/src/store/test.rs"]);
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &diagnosed,
+        wait: &|| Ok(()),
+    };
+    let mut conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.repo_mut().deep_paths = vec!["yard/src/store".to_string()];
+    drive_with(&world, &conductor, ticket);
+    let jobs = world.store.jobs(ticket).unwrap();
+    let build = jobs.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let raised = events.iter().position(|e| e.name == "tier.raised");
+    let picked = events
+        .iter()
+        .position(|e| e.name == "job.model_picked" && e.payload["job"] == build.id.0);
+    assert!(
+        raised.unwrap() < picked.unwrap(),
+        "raised at {raised:?}, build picked at {picked:?}"
+    );
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Build).as_deref(),
+        Some("a-medium")
     );
 }
 
@@ -1330,7 +1444,7 @@ fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
 /// A ticket at the CI wait on `c1`, its PR now conflicting with main.
 pub(super) fn conflicting_at_ci_wait(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     conflict_on(world, "c1");
     ticket
@@ -1338,10 +1452,10 @@ pub(super) fn conflicting_at_ci_wait(world: &World) -> TicketId {
 
 /// GitHub shows PR 1 at `head`, conflicting with main and so with no checks.
 pub(super) fn conflict_on(world: &World, head: &str) {
-    let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Pending);
+    let mut snapshot = FakeCodeHost::snapshot(&sha(head), CheckState::Pending);
     snapshot.checks.clear();
     snapshot.mergeable = Mergeable::Conflicting;
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
 }
 
 #[test]
@@ -1369,8 +1483,8 @@ fn a_pr_that_conflicts_at_the_ci_wait_gets_main_merged_and_ships_the_new_head() 
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
 
-    let green = FakeGitHub::snapshot(&sha("m1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("m1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 }
 
@@ -1460,7 +1574,7 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
 
     // The PR body says which review rule applies to the repaired head: set
     // at the repair, and again at the push that follows.
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert_eq!(bodies.len(), 2, "{bodies:?}");
     assert_eq!(bodies[0], bodies[1]);
     assert_eq!(bodies[0].0, PrNumber(1));
@@ -1478,7 +1592,7 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
         bodies[0].1
     );
 
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 }

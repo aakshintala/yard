@@ -14,7 +14,7 @@ fn filed_from(world: &World, topic: i64, title: &str) -> TicketId {
 
 /// A ticket titled `title` filed by a flywheel activation of `subject`.
 pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
-    let mut routing = crate::store::ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     let on = crate::store::Activating {
         wake_on: Vec::new(),
         max_parallel: 4,
@@ -47,6 +47,31 @@ pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
         .new_ticket_by(Some("flywheel"), &new)
         .unwrap()
         .id
+}
+
+#[test]
+fn thread_refs_do_not_multiply_ready_list_work() {
+    let (world, _phone) = enrolled_with("threads-refs-ready-work", false);
+    for i in 0..400 {
+        crate::store::testing::ticket(&world.store, &format!("Ready {i}"), &[]);
+    }
+    let topic = thread(&world, "A thread with filed tickets.");
+    for i in 0..40 {
+        let post = reply(&world, "owner", topic, &format!("Reply {i}"));
+        filed_by(&world, &format!("post:{post}"), &format!("Filed {i}"));
+    }
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        world.store.ready_list().unwrap();
+    }
+    let one_ready = started.elapsed() / 3;
+    world.store.count_ready_reads(true);
+    let started = std::time::Instant::now();
+    let read = json_of(&world, &format!("/api/topics/{topic}"));
+    let elapsed = started.elapsed();
+    assert_eq!(world.store.count_ready_reads(false), 1);
+    eprintln!("40-ticket thread read {elapsed:?}; one ready-list read {one_ready:?}");
+    assert_eq!(read["refs"].as_array().unwrap().len(), 40);
 }
 
 #[test]

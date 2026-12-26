@@ -1,0 +1,106 @@
+home "" 0 28 300 692 bg=#202020 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
+home-list "" 0 109 300 567 bg=#202020 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
+- "Channels" 0 145 300 32 bg=#202020 ink=#e0e0e0
+- "General" 48 185 221 20 bg=#202020 ink=#e0e0e0
+- "Identities" 48 221 221 20 bg=#202020 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#202020 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#202020 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#202020 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#202020 ink=#e0e0e0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 221 20 bg=#202020 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#202020 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#202020 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#202020 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#202020 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#202020 ink=#e0e0e0
+home-tickets "" 0 647 300 36 bg=#202020 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#202020 ink=#e0e0e0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
+side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+side-glance "" 49 676 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
+main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
+channel "" 301 36 790 676 bg=#000000 ink=#e0e0e0
+- "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#000000 ink=#c0c0c0
+channel-shelf "" 1031 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
+channel-list "" 301 89 790 470 bg=#000000 ink=#e0e0e0
+- "2 Dec" 681 354 30 12 bg=#000000 ink=#c0c0c0
+- "needs you" 397 382 55 12 bg=#202020 ink=#e0a060
+- "12:58" 466 382 28 12 bg=#000000 ink=#c0c0c0
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 402 720 22 bg=#000000 ink=#e0e0e0
+- "Y" 413 434 8 12 bg=#404040 ink=#e0e0e0
+- "2 replies" 431 434 44 12 bg=#000000 ink=#80c0e0
+- "Last reply 13:00" 481 434 82 12 bg=#000000 ink=#c0c0c0
+mark-owner "" 317 468 28 28 bg=#202020 ink=#202020
+- "12:30" 387 472 28 12 bg=#202020 ink=#c0c0c0
+- "Nothing has merged since noon. What's stuck?" 355 492 720 22 bg=#000000 ink=#e0e0e0
+mark-owner "" 409 523 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 413 525 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 431 525 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:48" 471 525 83 12 bg=#000000 ink=#c0c0c0
+new-replies "" 571 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
+- "1 unread thread" 600 103 96 20 bg=#000000 ink=#e0e0e0
+- "Mark all read" 728 103 81 20 bg=#000000 ink=#e0e0e0
+compose "" 313 563 766 138 bg=#000000 ink=#e0e0e0
+compose-text "" 315 609 762 34 bg=#000000 ink=#e0e0e0
+compose-send "" 1021 642 44 44 bg=#606060 ink=#000000 label="Send"
+glance-panel "" 61 142 336 518 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 61 142 50 21 bg=#202020 ink=#e0e0e0
+panel-word "running" 119 142 47 20 bg=#202020 ink=#e0e0e0
+panel-attention "" 61 179 336 398 bg=#202020 ink=#e0e0e0
+- "Needs attention" 61 179 336 12 bg=#202020 ink=#e0e0e0
+- "main is red in yard" 85 199 312 20 bg=#202020 ink=#e0e0e0
+- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 85 221 312 24 bg=#202020 ink=#e0e0e0
+- "box is past its disk and memory guards" 85 261 312 20 bg=#202020 ink=#e0e0e0
+- "No new lane starts there until it is back under. Switchyard has it." 85 283 312 24 bg=#202020 ink=#e0e0e0
+- "mac is not connected since 2 Dec 13:15" 85 323 312 20 bg=#202020 ink=#e0e0e0
+- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 85 345 312 24 bg=#202020 ink=#e0e0e0
+- "Last night's backup failed. The last good one to second disk is 38 h old." 61 377 336 50 bg=#202020 ink=#e0e0e0 label="Last night's backup failed. The last good one to second disk is 38 h old."
+- "Last night's backup failed" 85 385 312 20 bg=#202020 ink=#e0e0e0
+- "The last good one to second disk is 38 h old." 85 407 312 12 bg=#202020 ink=#e0e0e0
+- "t-49 is running longer than it should" 85 435 312 20 bg=#202020 ink=#e0e0e0
+- "It holds its lane until it ends." 85 457 312 12 bg=#202020 ink=#e0e0e0
+- "Design has no daily budget. 3 posts to it since 2 Dec 09:50 started nothing." 61 477 336 50 bg=#202020 ink=#e0e0e0 label="Design has no daily budget. 3 posts to it since 2 Dec 09:50 started nothing."
+- "Design has no daily budget" 85 485 312 20 bg=#202020 ink=#e0e0e0
+- "3 posts to it since 2 Dec 09:50 started nothing." 85 507 312 12 bg=#202020 ink=#e0e0e0
+- "A topic waits for Surveyor to triage it" 85 535 312 20 bg=#202020 ink=#e0e0e0
+- "Since 2 Dec 10:06." 85 557 312 12 bg=#202020 ink=#e0e0e0
+panel-fuel "" 61 593 336 116 bg=#202020 ink=#e0e0e0
+- "Fuel" 61 593 336 12 bg=#202020 ink=#e0e0e0
+- "Claude" 61 611 336 20 bg=#202020 ink=#e0e0e0
+- "Claude Weekly, 58 percent left, resets in 4 days" 61 637 336 20 bg=#202020 ink=#e0e0e0 label="Claude Weekly, 58 percent left, resets in 4 days"
+- "Weekly" 61 637 45 20 bg=#202020 ink=#e0e0e0
+- "58% left" 305 637 52 20 bg=#202020 ink=#e0e0e0
+- "4d" 381 637 16 20 bg=#202020 ink=#e0e0e0
+- "Codex" 61 663 336 20 bg=#202020 ink=#e0e0e0
+- "Codex Weekly, 44 percent left, resets in 2 days" 61 689 336 20 bg=#000000 ink=#e0e0e0 label="Codex Weekly, 44 percent left, resets in 2 days"
+- "Weekly" 61 689 45 20 bg=#000000 ink=#e0e0e0
+- "44% left" 304 689 53 20 bg=#000000 ink=#202020
+- "2d" 381 689 16 20 bg=#000000 ink=#202020
+panel-machines "" 61 725 336 64 empty
+- "Machines" 61 725 51 12 empty
+- "lanes" 317 725 28 12 empty
+- "builds" 366 725 31 12 empty
+- "box, 4 lanes in use, limit 4, 2 builds in use, limit 2" 61 743 336 20 empty label="box, 4 lanes in use, limit 4, 2 builds in use, limit 2"
+- "box" 61 743 23 20 empty
+- "4/4" 324 743 21 20 empty
+- "2/2" 376 743 21 20 empty
+- "mac, not connected" 61 769 336 20 empty label="mac, not connected"
+- "mac" 61 769 26 20 empty
+- "Not connected" 320 773 77 12 empty
+panel-full "" 61 805 115 24 empty label="Open full page"
+- "Open full page" 73 807 91 20 empty

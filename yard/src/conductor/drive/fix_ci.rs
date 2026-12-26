@@ -195,7 +195,7 @@ impl Conductor<'_> {
         if facts.flake_asked.as_ref() == Some(commit) {
             return self.replay_rerun(ticket, facts, commit, checks);
         }
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let runs = match github.failed_runs(&ticket.repo, commit)? {
             FailedRuns::NotDone => return Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone)),
             FailedRuns::Done(runs) if runs.is_empty() => {
@@ -228,7 +228,7 @@ impl Conductor<'_> {
         checks: Vec<String>,
         runs: &[RunAttempt],
     ) -> Result<(), Halt> {
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let mut taken = Vec::new();
         let mut named: Vec<String> = Vec::new();
         let mut stop: Option<Rerun> = None;
@@ -355,7 +355,7 @@ impl Conductor<'_> {
         failure: &CiFailure,
         round: u32,
     ) -> Result<String, Halt> {
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let logs = fix_ci_logs(
             github.failed_logs(&ticket.repo, &failure.commit)?,
             &failure.checks,
@@ -401,6 +401,19 @@ impl Conductor<'_> {
                     .new
                     .iter()
                     .map(|test| format!("- `{test}`"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        // Named above the logs: a line can be above the tail sent (t-1770).
+        let fix_first = ci_repeat::fix_first_names(self.fix_first().as_ref(), &logs);
+        if !fix_first.is_empty() {
+            log_text.push_str(&format!(
+                "### What only a change clears\n\nCI's logs name these. Neither a rerun nor a \
+                 merge of main clears them, so neither was tried:\n\n{}\n\n",
+                fix_first
+                    .iter()
+                    .map(|name| format!("- `{name}`"))
                     .collect::<Vec<_>>()
                     .join("\n")
             ));

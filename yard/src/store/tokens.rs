@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::{Store, StoreError};
-use crate::config::DEFAULT_ROLES;
+use crate::config::BARE_TOKEN_ROLES;
 use crate::types::{TicketId, Timestamp};
 
 /// A token's row, without its hash.
@@ -237,7 +237,8 @@ impl Store {
     /// Insert the token of a running activation: identity `role:<role>`,
     /// bound to the activation by `tokens.activation_id`. It is valid only
     /// while that activation is `running` ([`Store::token_used`]) and is
-    /// revoked when it ends (roles.md section 7).
+    /// revoked when it ends (roles.md section 7). It is accepted from any uid
+    /// and over the network; [`Store::issue_activation_token_for`] binds one.
     pub fn issue_activation_token(
         &self,
         activation: i64,
@@ -245,12 +246,27 @@ impl Store {
         hash: &str,
         expires_at: Timestamp,
     ) -> Result<Token, StoreError> {
+        self.issue_activation_token_for(activation, role, hash, expires_at, None)
+    }
+
+    /// [`Store::issue_activation_token`] for a session that runs in its role's
+    /// own account: with `account`, that account's uid, the token is accepted
+    /// from that uid over the local socket only, and never over the network
+    /// (identities.md section 3, A Unix user per role).
+    pub fn issue_activation_token_for(
+        &self,
+        activation: i64,
+        role: &str,
+        hash: &str,
+        expires_at: Timestamp,
+        account: Option<u32>,
+    ) -> Result<Token, StoreError> {
         let tx = self.transaction()?;
         let new = NewToken {
             identity: format!("role:{role}"),
             hash: hash.to_string(),
             scope: serde_json::json!({}),
-            bind_uid: None,
+            bind_uid: account,
             ticket: None,
             claim_gen: None,
             expires_at: Some(expires_at),
@@ -488,7 +504,7 @@ impl Store {
         let now = self.now();
         let (filter, value): (&str, Option<rusqlite::types::Value>) = match which {
             Revoke::Id(id) => ("AND id = ?3 AND ?4 IS NULL", Some((*id).into())),
-            // A row of a built-in role may carry the bare name (D-55-1): both
+            // An old team's row may carry the bare name (D-55-1): both
             // spellings name the one identity.
             Revoke::Identity(identity) => (
                 "AND (identity = ?3 OR identity = ?4)",
@@ -498,8 +514,8 @@ impl Store {
         };
         let legacy = match which {
             Revoke::Identity(identity) => match identity.strip_prefix("role:") {
-                Some(role) => DEFAULT_ROLES.contains(&role).then(|| role.to_string()),
-                None => DEFAULT_ROLES
+                Some(role) => BARE_TOKEN_ROLES.contains(&role).then(|| role.to_string()),
+                None => BARE_TOKEN_ROLES
                     .contains(identity)
                     .then(|| format!("role:{identity}")),
             },
@@ -775,6 +791,23 @@ mod tests {
             ]
         );
         assert!(store.conn.execute("DELETE FROM audit", []).is_err());
+    }
+
+    /// D-1708-1: the old team's rows carry the bare name, a newer one
+    /// `role:<name>`; either spelling ends both.
+    #[test]
+    fn an_old_bare_name_token_is_revoked_by_either_spelling() {
+        for spelling in ["surveyor", "role:surveyor"] {
+            let (store, _) = store();
+            store.issue_token(&new("surveyor", "h1"), "admin").unwrap();
+            store
+                .issue_token(&new("role:surveyor", "h2"), "admin")
+                .unwrap();
+            let which = Revoke::Identity(spelling);
+            let revoked = store.revoke_tokens(&which, "admin").unwrap();
+            assert_eq!(revoked.len(), 2, "{spelling}");
+            assert!(store.live_tokens().unwrap().is_empty(), "{spelling}");
+        }
     }
 
     #[test]

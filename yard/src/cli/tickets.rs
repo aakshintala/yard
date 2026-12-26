@@ -22,6 +22,7 @@ pub(super) fn commitment_command(
             on_time,
             ticket,
             no_event,
+            normal_model,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
@@ -49,11 +50,16 @@ pub(super) fn commitment_command(
                 Some(ticket) => store.add_commitment_about(*ticket, when, add),
                 None => add(),
             };
-            match no_event {
-                Some(no_event) => store.add_commitment_standing_in(no_event, about)?,
-                None => about()?,
+            let standing = || match no_event {
+                Some(no_event) => store.add_commitment_standing_in(no_event, about),
+                None => about(),
+            };
+            match normal_model {
+                true => store.add_commitment_on_normal_model(standing)?,
+                false => standing()?,
             }
         }
+        CommitmentCommand::Mark { id, clear, .. } => store.mark_commitment(*id, !*clear)?,
         CommitmentCommand::List { role, state } => {
             let states: &[CommitmentState] = match state.as_deref() {
                 Some("open") => &[CommitmentState::Open],
@@ -98,12 +104,15 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
     if commitment.repeat {
         state = format!("{state}, repeats, fired {}", commitment.fires);
     }
+    if commitment.normal_model {
+        state = format!("{state}, normal model");
+    }
     format!(
         "{}\t{}\t{}\t{}\t{}",
         commitment.name(),
         commitment.role,
         state,
-        commitment.trigger,
+        crate::store::shown_trigger(&commitment.trigger),
         escape(&commitment.text)
     )
 }
@@ -206,7 +215,13 @@ pub(super) fn ticket_command(
                 ..Output::new(ticket, text)?
             })
         }
-        TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
+        TicketCommand::Show(TicketShowArgs { ticket, short }) => {
+            let mut output = show(store, *ticket)?;
+            if *short {
+                output.text = short_show(store, *ticket)?;
+            }
+            Ok(output)
+        }
         TicketCommand::Template(TicketTemplateArgs { repo }) => {
             if let Some(repo) = repo
                 .as_ref()
@@ -391,11 +406,7 @@ pub(super) fn ticket_command(
                 text,
             )
         }
-        TicketCommand::Ready => ready(
-            store.ready_ordered()?,
-            &store.started()?,
-            &store.milestone_order()?,
-        ),
+        TicketCommand::Ready => ready_direct(store, config),
         TicketCommand::Return(_) => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close(TicketCloseArgs {
             ticket,
@@ -438,7 +449,17 @@ pub(super) fn ticket_command(
                     Output::new(row, format!("{ticket} closed"))
                 }
                 crate::store::CloseDone::Requested(row) => {
-                    let text = format!("{ticket} close requested; yardd's next pass closes it");
+                    let repo = store.ticket(*ticket)?.repo;
+                    let text = match config.repos.contains_key(&repo) {
+                        true => format!("{ticket} close requested; yardd's next pass closes it"),
+                        // No pass runs over a repo the config no longer names
+                        // (t-1776): yardd closes it with no git or GitHub call.
+                        false => format!(
+                            "{ticket} close requested; its repo {repo} is not in the config, \
+                             so yardd closes it with no git or GitHub call and leaves its \
+                             worktree, branch, PR and issue as they are"
+                        ),
+                    };
                     Output::new(row, text)
                 }
             }
@@ -651,7 +672,7 @@ pub(super) fn run_pass(
     };
     let redactor = Redactor::from_config(env.config, Box::new(issued));
     let github = Redacting {
-        github: env.github,
+        code_host: env.code_host,
         redactor: &redactor,
     };
     // This path hears no worker: the hosts a diagnosis may name are read
@@ -665,7 +686,7 @@ pub(super) fn run_pass(
         hosts: Some(&hosts),
         others: None,
         store: env.store,
-        github: &github,
+        code_host: &github,
         jobs: env.jobs,
         git: env.git,
         holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
@@ -780,7 +801,7 @@ pub(super) fn hold(
         Some("") if clear => holds.push(Hold::Date {
             until: Timestamp(0),
         }),
-        Some(day) => match crate::store::parse_day(day) {
+        Some(day) => match store.day_named(day).map(|day| day.start) {
             Some(until) if !clear => holds.push(Hold::Date { until }),
             Some(_) => return usage("--clear --until takes no day"),
             None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
@@ -855,12 +876,115 @@ fn merge_held_output(store: &Store, ticket: TicketId, by: &str) -> Result<Output
 }
 
 /// A hold as `yard ticket show` prints it.
-pub(super) fn hold_line(hold: &Hold) -> String {
+pub(super) fn hold_line(store: &Store, hold: &Hold) -> String {
     match hold {
-        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Date { until } => format!("until {}", store.hold_end(*until)),
         Hold::Sighting => "until the next sighting on its issue".to_string(),
         Hold::Issue { issue } => format!("until issue #{issue} closes"),
     }
+}
+
+/// A compact human view; the JSON value remains the complete ticket.
+pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError> {
+    let ticket = store.ticket(id)?;
+    let mut lines = vec![
+        ticket_line(&ticket),
+        format!("revision: {}", ticket.revision),
+    ];
+    let blockers = store.open_blockers(id)?;
+    if !blockers.is_empty() {
+        lines.push(format!("blocked by: {}", ids(&blockers)));
+    }
+    for hold in store.holds(id)? {
+        lines.push(format!("held {}", hold_line(store, &hold)));
+    }
+    if let Some(hold) = store.merge_hold(id)? {
+        lines.push(format!("merge held by {}: {}", hold.by, escape(&hold.why)));
+    }
+    if let Some(wait) = store.shown_wait(id)? {
+        let mut line = wait.line();
+        if let Some(cause) = &wait.cause {
+            line += &format!(", cause {cause}");
+        }
+        if let Some(detail) = &wait.detail {
+            line += &format!(": {}", escape(detail));
+        }
+        lines.push(line);
+    }
+    if let Some(park) = store.open_park(id)? {
+        lines.push(format!("park taken by: {} (P-{})", park.addressee, park.id));
+    }
+    if let Some(trigger) = store.pending_until(id)? {
+        lines.push(format!(
+            "unparks when {}",
+            crate::store::shown_trigger(&trigger)
+        ));
+    }
+    let events = store.events(id)?;
+    if let Some(stop) = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "parked" || event.name == "spend.stopped")
+    {
+        let reason = stop
+            .payload
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or(if stop.name == "spend.stopped" {
+                "spend.stopped"
+            } else {
+                "unknown"
+            });
+        lines.push(format!(
+            "last stop: {reason} ({})",
+            crate::store::shown_at(stop.at)
+        ));
+        if let Some(seen) = stop.payload.get("seen").and_then(Value::as_str) {
+            let line = escape(seen);
+            let end = line
+                .char_indices()
+                .nth(200)
+                .map_or(line.len(), |(at, _)| at);
+            lines.push(format!(
+                "  {}{}",
+                &line[..end],
+                if end < line.len() { "…" } else { "" }
+            ));
+        }
+    }
+    if let Some(edit) = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "ticket.edited" || event.name == "ticket.body_changed")
+    {
+        let by = edit
+            .payload
+            .get("by")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let revision = edit
+            .payload
+            .get("revision")
+            .and_then(Value::as_i64)
+            .map_or(String::new(), |n| format!(", revision {n}"));
+        lines.push(format!(
+            "last ticket edit: by {by}{revision} ({})",
+            crate::store::shown_at(edit.at)
+        ));
+    }
+    let recent: Vec<_> = events.iter().rev().take(3).collect();
+    if !recent.is_empty() {
+        lines.push(format!(
+            "recent changes: {}",
+            recent
+                .iter()
+                .map(|event| format!("{} ({})", event.name, crate::store::shown_at(event.at)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    lines.push(format!("full ticket: yard ticket show {id}"));
+    Ok(lines.join("\n"))
 }
 
 pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
@@ -879,16 +1003,27 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let effective = conductor::Facts::fold(&events).tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;
+    // The builds that quit with no edit, and where each moved (models.md
+    // section 3).
+    let mut gave_up = Vec::new();
     for event in &events {
         match event {
+            Event::JobRetried {
+                job,
+                rule,
+                model,
+                text,
+                next,
+                ..
+            } if rule == "gave_up" => gave_up.push((*job, model, text, next)),
             Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
             Event::CloseSavedDeleted { .. } => saved = None,
             _ => {}
         }
     }
-    text += &format!("\ntier: {effective}");
+    text += &format!("\ntier: {}", ticket.tier);
     if effective != ticket.tier {
-        text += &format!(" (set {}, raised by the conductor)", ticket.tier);
+        text += &format!(", review {effective} (raised by the conductor)");
     }
     text += &format!("\nfiled by: {}", ticket.filed_by);
     text += &format!("\nrevision: {}", ticket.revision);
@@ -932,20 +1067,26 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     let holds = store.holds(id)?;
     for hold in &holds {
-        text += &format!("\nheld {}", hold_line(hold));
+        text += &format!("\nheld {}", hold_line(store, hold));
     }
     let merge_hold = store.merge_hold(id)?;
     if let Some(hold) = &merge_hold {
         text += &format!(
             "\nmerge held by {} since {}: {}",
             hold.by,
-            format_at(hold.since),
+            crate::store::shown_at(hold.since),
             hold.why
         );
         if let Some((until, never)) = store.merge_hold_until(id)? {
             text += &match never {
-                false => format!("\nmerge hold clears when {until}"),
-                true => format!("\nmerge hold stays: {until} can no longer fire"),
+                false => format!(
+                    "\nmerge hold clears when {}",
+                    crate::store::shown_trigger(&until)
+                ),
+                true => format!(
+                    "\nmerge hold stays: {} can no longer fire",
+                    crate::store::shown_trigger(&until)
+                ),
             };
         }
     }
@@ -974,6 +1115,23 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             job.kind, job.key
         );
     }
+    let gave_up = gave_up
+        .into_iter()
+        .map(|(id, model, said, next)| {
+            let key = jobs.iter().find(|job| job.id == id).map(|job| &job.key);
+            json!({ "job": key, "model": model, "text": said, "next": next })
+        })
+        .collect::<Vec<_>>();
+    for moved in &gave_up {
+        let field = |name: &str| moved[name].as_str();
+        text += &format!(
+            "\njob.retried gave_up: build job {} on {} gave up, next {}: {}",
+            field("job").unwrap_or("unknown"),
+            field("model").unwrap_or("unknown"),
+            field("next").unwrap_or("not chosen, waiting for quota"),
+            field("text").unwrap_or_default(),
+        );
+    }
     if let Some((reference, commit)) = saved {
         text += &format!("\nsaved work: {reference} at {commit}");
     }
@@ -985,7 +1143,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!("\n\n{}", post_text(&park));
     }
     if let Some(trigger) = &unparks {
-        text += &format!("\nunparks when {trigger}");
+        text += &format!("\nunparks when {}", crate::store::shown_trigger(trigger));
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -1018,6 +1176,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                         "wrote": wrote })
             })
             .collect();
+    }
+    if !gave_up.is_empty() {
+        value["gave_up"] = gave_up.into();
     }
     Output::new(value, text)
 }
@@ -1111,10 +1272,7 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     let hours = |secs: i64| format!("{:.1}h", secs as f64 / 3600.0);
     let mut text = format!("where waiting went, last {days} days");
     if report.held_from > since {
-        text += &format!(
-            " (since {})",
-            &crate::store::format_at(report.held_from)[..10]
-        );
+        text += &format!(" (since {})", store.date_of(report.held_from));
     }
     if report.held.is_empty() {
         text += "\nno waits recorded";
@@ -1139,10 +1297,7 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     let blocked = store.blocked_report(since)?;
     text += &format!("\n\nblocked on a ticket, last {days} days");
     if blocked.blocked_from > since {
-        text += &format!(
-            " (since {})",
-            &crate::store::format_at(blocked.blocked_from)[..10]
-        );
+        text += &format!(" (since {})", store.date_of(blocked.blocked_from));
     }
     match blocked.blocked.is_empty() {
         true => text += "\nno ticket was blocked by another",
@@ -1168,6 +1323,29 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
         "blocked_from": blocked.blocked_from.0,
     });
     Output::new(value, text)
+}
+
+/// `ticket ready` with no service: yardd answers it over its live sets, and
+/// here no dispatcher runs, so they are empty (order.md section 3).
+fn ready_direct(store: &Store, config: &Config) -> Result<Output, CliError> {
+    let none = BTreeSet::new();
+    let config = crate::settings::in_force(config, store)?;
+    let shares = Shares::count(store, &config, &none, &none)?;
+    ready_shared(store, &config, shares)
+}
+
+/// `yard ticket ready` with a repo's lanes counted in `shares`: the order
+/// the dispatcher will use.
+pub(super) fn ready_shared(
+    store: &Store,
+    config: &Config,
+    shares: Shares,
+) -> Result<Output, CliError> {
+    ready(
+        shares.ready_list(store, config, store.ready_ordered()?)?,
+        &store.started()?,
+        &store.milestone_order()?,
+    )
 }
 
 /// `yard ticket ready`: each ticket's line and its priority, in start order,

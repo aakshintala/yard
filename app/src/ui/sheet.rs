@@ -1,5 +1,6 @@
-//! A role's sheet, opened and shut by the name atop its Direct page (console-api.md, "A role's
-//! sheet"): a head with its picture, name and state in words; what it is doing now and waits on;
+//! A role's sheet (console-api.md, "A role's sheet"), opened and shut by the name atop its Direct
+//! page, and opened over a thread by the role's row among its subscribers: a head with its
+//! picture, name and state in words; what it is doing now and waits on;
 //! and four tabs, Today, Threads, To do and Lessons. On a wide window it opens in the rail under
 //! an "About" bar. Read-only: the owner changes a lesson or a commitment by a note to the role,
 //! written in the conversation.
@@ -99,6 +100,10 @@ fn sheets<'a>(st: &'a mut State, role: &'a str) -> impl Iterator<Item = &'a mut 
 /// thread opened over it, the sheet comes back, as the shelf does.
 pub(super) fn toggle(st: &mut State, role: &str) {
     let ours = |s: &Screen| matches!(s, Screen::Sheet(s) if s.role == role);
+    // Another role's sheet, opened from the thread beside this page, closes first.
+    if !ours(st.top()) {
+        super::places::drop_sheet(st);
+    }
     let open: Vec<&Screen> = st.open().collect();
     if open.iter().rev().take(2).any(|s| ours(s)) {
         return super::back(st);
@@ -149,24 +154,46 @@ pub(super) fn revive(st: &mut State, role: &str) {
 
 /// Opens `role`'s sheet and reads it and its threads with the owner.
 pub fn open(st: &mut State, role: &str) {
-    let Some(origin) = st.kept() else { return };
+    let Some((origin, sheet)) = build(st, role) else {
+        return;
+    };
+    super::open_thread(st, sheet);
+    read(st, origin, role.to_owned());
+}
+
+/// Opens `role`'s sheet over the thread on top, which Back shows again as it was. On a wide window
+/// it stands in the thread's place (`nav::sheet_over_thread`).
+pub(super) fn open_from_thread(st: &mut State, role: &str) {
+    let ours = |s: &Screen| matches!(s, Screen::Sheet(s) if s.role == role);
+    let there = st.nav.entries().iter().rev().copied().find(|id| ours(st.screen(*id)));
+    super::places::conceal(st);
+    if let Some(id) = there {
+        // The sheet is under the thread: it is on the stack a second time, so it is the one
+        // screen, on the tab it was left on.
+        drop(st.nav.push_at(id, st.clock));
+    } else if let Some((origin, sheet)) = build(st, role) {
+        super::push(st, sheet);
+        read(st, origin, role.to_owned());
+    }
+}
+
+/// A new sheet of `role`, not read yet, and the address to read it from.
+fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
+    let origin = st.kept()?;
     let (mark, picture) = home::nav(st).map_or((None, None), |n| {
         (n.mark(role).cloned(), n.picture(role).map(str::to_owned))
     });
-    super::open_thread(
-        st,
-        Screen::Sheet(Sheet {
-            role: role.to_owned(),
-            origin: origin.clone(),
-            mark,
-            picture,
-            read: Read::Loading,
-            tab: Tab::Today,
-            opened: HashSet::new(),
-            older: Older::Idle,
-        }),
-    );
-    read(st, origin, role.to_owned());
+    let sheet = Screen::Sheet(Sheet {
+        role: role.to_owned(),
+        origin: origin.clone(),
+        mark,
+        picture,
+        read: Read::Loading,
+        tab: Tab::Today,
+        opened: HashSet::new(),
+        older: Older::Idle,
+    });
+    Some((origin, sheet))
 }
 
 /// Whether `row` of a role's list is its standing topic with the owner: rooted by `yardd`, with
@@ -176,22 +203,32 @@ fn is_standing(row: &Row) -> bool {
     row.from.as_deref() == Some("yardd") && row.root_text.is_empty()
 }
 
-/// The standing topic's row is the role's own conversation, so it shows the role's Direct page,
-/// the one under the sheet, and Back returns to the sheet (app.md, Inbox rows). A page still
-/// loading, or one that could not be read, is shown as it is. From 900 points that page is
-/// already beside the sheet.
+/// The standing topic's row is the role's own conversation, so it shows the role's Direct page
+/// (app.md, Inbox rows). From 900 points the press changes nothing with that page beside the
+/// sheet; else it is a move to that place. Under 900 the page opens over the sheet, and Back
+/// returns to the sheet: the page under the sheet if one is, still loading or not read as it may
+/// be, else a new one.
 fn open_direct_page(st: &mut State, role: &str) {
+    let ours = |s: &Screen| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Role(r) if r == role));
+    let place = Place::Role(role.to_owned());
     if st.width.get() >= super::WIDE {
+        if ours(super::layout::main_screen(st)) {
+            // A thread's sheet drawn over the page closes with its thread, so the page shows.
+            super::uncover_main(st);
+        } else {
+            super::channel::open(st, place);
+        }
         return;
     }
-    let page = st.nav.entries().iter().copied().find(|e| {
-        matches!(st.screen(*e), Screen::Channel(c) if matches!(&c.place, Place::Role(r) if r == role))
-    });
+    let page = st.nav.entries().iter().copied().find(|e| ours(st.screen(*e)));
     if let Some(page) = page {
         // The page is on the stack a second time, over the sheet, so it is the one screen with
         // its draft and its place in the list.
         drop(st.nav.push_at(page, st.clock));
+    } else {
+        super::channel::open_over(st, place.clone());
     }
+    super::places::over(st, place);
 }
 
 /// Reads `name`'s sheet and its threads with the owner, for each sheet of it on the stack.
@@ -708,3 +745,6 @@ pub(crate) fn settled(st: &State) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod from_thread_tests;

@@ -807,13 +807,15 @@ pub fn authorize(
                 check(Ok(owner == own), "add a commitment for another role")
             }
             (
-                CommitmentCommand::Done { id, .. } | CommitmentCommand::Drop { id, .. },
+                CommitmentCommand::Done { id, .. }
+                | CommitmentCommand::Drop { id, .. }
+                | CommitmentCommand::Mark { id, .. },
                 Who::Role(own),
             ) => check(
                 facts.commitment_role(*id).map(|owner| owner == own),
-                "finish or drop another role's commitment",
+                "change another role's commitment",
             ),
-            _ => refuse("add, finish or drop a commitment"),
+            _ => refuse("add, mark, finish or drop a commitment"),
         },
         Command::Lesson { command } => match (command, who) {
             (LessonCommand::List { .. }, _) | (_, Admin) => Ok(()),

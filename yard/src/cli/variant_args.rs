@@ -214,10 +214,11 @@ pub struct StatusArgs {
     #[arg(long, requires = "role")]
     pub waiting: Vec<String>,
     /// `<owner/name>`: start the repo's status note now (roles.md section
-    /// 3): one `status` activation of the repo's role. Prints the
-    /// activation's id; it does not wait for the post. Refused, naming the
-    /// reason, when the repo has no role, the role has activations off, or a
-    /// note of the repo is queued or running.
+    /// 3): one `status` activation of the repo's role, or first its
+    /// preparation run, whose end starts the note. Prints the activation's
+    /// id; it does not wait for the post. Refused, naming the reason, when
+    /// the repo has no role, the role has activations off, or a note or
+    /// preparation run of the repo is queued or running.
     #[arg(long, conflicts_with_all = ["role", "doing", "waiting"])]
     #[serde(default)]
     pub note: Option<String>,
@@ -257,6 +258,10 @@ pub struct QueryArgs {
     /// Print the tables a query may read and their columns.
     #[arg(long)]
     pub schema: bool,
+    /// Print complete text cells and all returned rows.
+    #[arg(long)]
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// The flags of `yard export`.
@@ -333,6 +338,10 @@ pub struct WaitsArgs {
 pub struct TicketShowArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
+    /// Show the state and recent activity without the ticket body.
+    #[arg(long)]
+    #[serde(default)]
+    pub short: bool,
 }
 
 /// The flags of `yard ticket template`.

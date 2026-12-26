@@ -107,6 +107,8 @@ mod filing;
 mod fix_cancel;
 mod fix_ci;
 mod forms;
+mod gave_up;
+use gave_up::GAVE_UP;
 mod generated;
 mod group_check;
 mod host_checks;
@@ -155,7 +157,7 @@ pub struct HostFacts {
 
 pub struct Conductor<'a> {
     pub store: &'a Store,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
     /// The name this conductor claims tickets under. One per lane.
@@ -992,6 +994,8 @@ fn retry_chain_of(
     while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
         match retried[&job.id].as_str() {
             QUOTA => tried.extend(job.model),
+            // The move off a model: the next job does not stay on it.
+            GAVE_UP => {}
             _ if last => same = job.model,
             _ => {}
         }
@@ -1129,8 +1133,10 @@ const SESSION_REFUSED: &str = "session_refused";
 fn session_refused(text: &str) -> bool {
     // Claude's wording; Fiber's hub refusing to subscribe to a session it
     // does not hold, or refusing the `model` switch a resumed session is
-    // sent before its prompt (t-1165).
+    // sent before its prompt (t-1165); Grok Build's, which a run stopped
+    // before grok saved its session meets too.
     text.contains("No conversation found")
+        || text.contains("No session found with ID")
         || text.contains("hub rejected subscribe")
         || text.contains("hub rejected model")
 }
@@ -1352,6 +1358,7 @@ fn why_said(why: &str) -> &'static str {
         "reset" => "a role reset it",
         "cut" => "its last job was cut short",
         "context" => "its last job filled its context",
+        "gave_up" => "its last job gave up with nothing changed",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

@@ -21,16 +21,13 @@ name = "yard-notify"
 path = "src/bin/notify.rs"
 
 [dependencies]
-# Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
-rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false, features = ["markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout"] }
 # Takes accented letters apart, so that Search finds a name with or without its accents.
-rune-unicode = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
+rune-unicode = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 # The shelf reads a post as the rendered post is read, to find its links outside code.
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = "3"
 # Fits the owner's picture to yardd's limits before it is sent (t-367). Rune already builds it.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # The content hash `yardd` names a picture by is the SHA-256 of its bytes; a picture is checked
@@ -45,6 +42,22 @@ emojis = "0.9.1"
 # HPKE suite as `yardd` (app.md, Encrypted notifications; `src/push_key.rs`).
 hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "nistp", "aes"] }
 
+# Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+# Not in the web build: a browser does its own HTTP, and ureq's TLS does not build for it.
+ureq = "3"
+
+# The web build (build-web.sh). Rune's default `jspi` feature stays off, because Rune's WEB.md
+# says Safari needs that; the rest of the defaults a browser can use are named here.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["a11y-tree", "aat", "animated", "animated-icons", "autohint", "bmp", "cpu-boot", "css-grid", "embedded-fonts", "full-runtime", "gif", "icc", "ico", "icons", "jpeg", "json", "layer-effects", "partial-damage", "png", "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "web-browser", "webp"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+# The browser's random source for both versions of getrandom that ring and hpke use.
+getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
 # The passkey (`src/platform/passkey.rs`) and the Mac's character palette, through the
 # Objective-C runtime. The pickers are Rune's (`Tx::open_file`, `Tx::pick_photos`, `Tx::pick_files`).
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
@@ -58,12 +71,11 @@ block2 = "0.6"
 
 # Notifications: permission, the shown notification, a press on one and the iPhone's badge
 # (`src/platform/notify.rs`). Apple only: on Linux it pulls D-Bus, which the app does not use.
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 
-# Rune's open panel on the Mac: `Tx::open_file` and `Tx::open_files` show AppKit's `NSOpenPanel`
-# as a sheet, never modally (t-827). Off the Mac it would add D-Bus, which nothing here uses.
-[target.'cfg(target_os = "macos")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", features = ["native-file-dialog"] }
+# Rune's desktop file dialogs: AppKit on the Mac and the desktop portal on Linux.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["native-file-dialog"] }
 
 [dev-dependencies]
 # The icon test renders each of the Icon Composer file's layers (tests/install.rs). Rune already
@@ -71,7 +83,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7
 resvg = { version = "0.50", default-features = false }
 # The share test answers the share sheet the runtime was asked to show (`Runtime::take_share`,
 # t-1515), which Rune compiles only with its test helpers.
-rune-runtime = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", features = ["test-helpers"] }
+rune-runtime = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["test-helpers"] }
 
 # As Rune's own workspace: no debug info for dependencies, line tables for the app.
 [profile.dev]

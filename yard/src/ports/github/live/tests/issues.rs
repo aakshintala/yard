@@ -11,7 +11,7 @@ fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
             reply("GET /repos/example/widgets/issues/50", status, body),
         ]);
         let h = harness(&stub, "issue-state");
-        h.github.issue_state(REPO, IssueNumber(50))
+        h.code_host.issue_state(REPO, IssueNumber(50))
     };
     assert_eq!(
         answer(200, r#"{"state": "open"}"#).unwrap(),
@@ -55,7 +55,7 @@ fn issues_since_lists_every_state_by_update_and_leaves_out_pulls() {
     ]);
     let h = harness(&stub, "issues-since");
     let polled = h
-        .github
+        .code_host
         .issues_since(REPO, Some("2026-12-01T10:00:00Z"))
         .unwrap();
     let read: Vec<(i64, IssueState, &str, Option<&str>)> = polled
@@ -112,7 +112,7 @@ fn create_and_write_issue_find_the_milestone_and_send_each_change() {
     ]);
     let h = harness(&stub, "create-write-issue");
     let number = h
-        .github
+        .code_host
         .create_issue(&NewIssue {
             repo: REPO.to_string(),
             title: "Made in yard".to_string(),
@@ -122,7 +122,7 @@ fn create_and_write_issue_find_the_milestone_and_send_each_change() {
         })
         .unwrap();
     assert_eq!(number, IssueNumber(12));
-    h.github
+    h.code_host
         .write_issue(
             REPO,
             number,
@@ -171,11 +171,15 @@ fn an_export_comment_is_edited_in_place_or_left_alone() {
         reply(comments, 200, &posted),
     ]);
     let h = harness(&stub, "export-comment");
-    let wrote = h.github.upsert_comment(REPO, IssueNumber(9), EXPORT, "new");
+    let wrote = h
+        .code_host
+        .upsert_comment(REPO, IssueNumber(9), EXPORT, "new");
     assert_eq!(wrote.unwrap(), CommentWrite::Edited);
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
     assert_eq!(sent["body"], format!("{EXPORT}\n\nnew"));
-    let same = h.github.upsert_comment(REPO, IssueNumber(9), EXPORT, "old");
+    let same = h
+        .code_host
+        .upsert_comment(REPO, IssueNumber(9), EXPORT, "old");
     assert_eq!(same.unwrap(), CommentWrite::Unchanged);
     assert_eq!(stub.lines().len(), 5, "{:?}", stub.lines());
 }
@@ -195,8 +199,10 @@ fn a_process_label_is_added_and_a_missing_one_removed_quietly() {
         ),
     ]);
     let h = harness(&stub, "export-labels");
-    h.github.add_label(REPO, IssueNumber(9), "blocked").unwrap();
-    h.github
+    h.code_host
+        .add_label(REPO, IssueNumber(9), "blocked")
+        .unwrap();
+    h.code_host
         .remove_label(REPO, IssueNumber(9), "needs triage")
         .unwrap();
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
@@ -246,7 +252,10 @@ fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_
         ),
     ]);
     let h = harness(&stub, "workflow-runs");
-    let runs = h.github.workflow_runs(REPO, "release.yml", "main").unwrap();
+    let runs = h
+        .code_host
+        .workflow_runs(REPO, "release.yml", "main")
+        .unwrap();
     assert_eq!(
         runs,
         [
@@ -273,7 +282,7 @@ fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_
         ]
     );
     let jobs = h
-        .github
+        .code_host
         .run_jobs(REPO, RunAttempt { run: 9, attempt: 2 })
         .unwrap();
     assert_eq!(
@@ -347,13 +356,13 @@ fn an_import_does_not_ask_for_comments_once_per_closed_issue() {
     });
     let h = harness(&stub, "import-comments");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), Path::new("etc"))
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), Path::new("etc"))
             .unwrap();
 
     let plan = crate::import::plan(
         &h.store,
         &config,
-        &h.github,
+        &h.code_host,
         REPO,
         &Default::default(),
         "surveyor",

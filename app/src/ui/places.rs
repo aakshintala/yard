@@ -7,7 +7,9 @@
 //! was. Search and Settings open over the place and keep the thread. A thread opened by a route
 //! (a link, search, Next thread that needs you) moves to its home with the thread beside it. On
 //! iPhone, one screen at a time, a move closes the thread and nothing is opened again: Back
-//! walks the stack. A role's page keeps its open sheet the same way, under the thread.
+//! walks the stack. A role's page keeps its open sheet the same way, under the thread. A sheet
+//! opened from a thread is no part of a place: on a wide window a move closes it first, and the
+//! place keeps the thread.
 
 use std::collections::HashMap;
 
@@ -90,6 +92,10 @@ pub(super) struct Places {
     under: Option<Under>,
     /// The channel's list an image or a text file was opened over on a wide window, when scrolled up.
     list: Option<channel::Covered>,
+    /// The threads a role's sheet was opened from, each by its uid, and where its posts were
+    /// scrolled up to: under 900 points one can be under another. Apart from `under`: a picture
+    /// opened from the sheet records its own.
+    behind: Vec<(u64, f32)>,
 }
 
 /// Where the pane under a full-size image was scrolled. The image takes the whole window, so on
@@ -116,10 +122,59 @@ fn open_thread(st: &State) -> Option<u64> {
         .find(|id| super::thread(st.screen(*id)))
 }
 
+/// Closes a role's sheet opened from a thread, on a wide window, so the thread is on top.
+pub(super) fn drop_sheet(st: &mut State) {
+    if !wide(st) || super::sheet_over_thread(st).is_none() {
+        return;
+    }
+    let _ = st.nav.pop();
+    st.nav.settle();
+    st.prune();
+}
+
+/// Before a role's sheet opens in the place of the thread on top, or over it: keeps where a
+/// thread the owner had scrolled up was, for [`reveal`].
+pub(super) fn conceal(st: &mut State) {
+    let Screen::Thread(t) = st.top() else {
+        return;
+    };
+    let (uid, y) = (t.uid(), thread::keep::offset(t));
+    drop_behind(st, uid);
+    st.places.behind.extend(y.map(|y| (uid, y)));
+}
+
+/// Forgets where the thread `uid` was: it is to open at a post of its own.
+pub(super) fn drop_behind(st: &mut State, uid: u64) {
+    st.places.behind.retain(|(u, _)| *u != uid);
+}
+
+/// Once a sheet opened from a thread has closed, however it did, has the thread scrolled to
+/// where it was. Held while the thread is under another screen. Returns whether anything changed.
+fn reveal(st: &mut State) -> bool {
+    let mut behind = std::mem::take(&mut st.places.behind);
+    behind.retain(|(uid, _)| {
+        st.open()
+            .any(|s| matches!(s, Screen::Thread(t) if t.uid() == *uid))
+    });
+    st.places.behind = behind;
+    let Screen::Thread(t) = st.top() else {
+        return false;
+    };
+    let uid = t.uid();
+    let Some(&(_, y)) = st.places.behind.iter().find(|(u, _)| *u == uid) else {
+        return false;
+    };
+    let _ = thread::keep::rewind(t);
+    drop_behind(st, uid);
+    st.places.scroll = Some((uid, Some(y)));
+    true
+}
+
 /// Takes the open thread off the stack and keeps it for the place in the main column, or
 /// forgets the one kept for it when none is open. Leaves only Home on the stack. Changes
 /// nothing kept while the place is not on the stack (Home, Settings or a tab took it).
 pub(super) fn stash(st: &mut State) {
+    drop_sheet(st);
     let Some(here) = st.places.here.clone() else {
         return;
     };
@@ -150,15 +205,18 @@ pub(super) fn stash(st: &mut State) {
     st.prune();
 }
 
-/// On a wide window, takes an open role's sheet for its page, before the stack is cleared. A
+/// On a wide window, takes the open sheet of the role's page here, before the stack is cleared. A
 /// stub that the clearing drops stands in its place on the stack.
 fn keep_sheet(st: &mut State) {
     if !wide(st) {
         return;
     }
+    let Some(Spot::Channel(Place::Role(page))) = st.places.here.clone() else {
+        return;
+    };
     let open = st.nav.entries().to_vec();
     let kept = st.screens.iter_mut().find_map(|(id, screen)| match screen {
-        Screen::Sheet(s) if open.contains(id) => {
+        Screen::Sheet(s) if s.role == page && open.contains(id) => {
             let role = s.role.clone();
             let gone = Screen::Stub(super::stub::Stub::new(""));
             Some((role, std::mem::replace(screen, gone)))
@@ -203,6 +261,7 @@ fn take(st: &mut State, id: u64) -> Option<Screen> {
 /// open thread for the place left, and on a wide window adds the place to the ones Back returns
 /// to. Choosing the place already there, or a screen that opens over it, is no move.
 pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
+    drop_sheet(st);
     let Some(to) = Spot::of(screen) else {
         keep_sheet(st);
         return false;
@@ -295,6 +354,7 @@ pub(super) fn restoring(st: &State, uid: u64) -> bool {
 /// Takes the open thread off the stack, keeping it for the place, while a page opens over the
 /// place (a ticket's): Back returns to the place and opens it again.
 pub(super) fn hold(st: &mut State) {
+    drop_sheet(st);
     if !wide(st) || !matches!(st.top(), Screen::Thread(_)) {
         return;
     }
@@ -317,7 +377,18 @@ pub(super) fn returned(st: &mut State) {
     let to = top.and_then(Spot::of);
     if to.is_some() {
         arrive(st, to);
+    } else if !wide(st)
+        && let Some(under) = st.open().filter_map(Spot::of).last()
+    {
+        // A role's page opened over its sheet has closed: the place is the one under the sheet.
+        st.places.here = Some(under);
     }
+}
+
+/// On a narrow window `place` was opened over the screens there, not from Home: it is the place
+/// here until Back closes it.
+pub(super) fn over(st: &mut State, place: Place) {
+    st.places.here = Some(Spot::Channel(place));
 }
 
 /// Home: the place and its thread are kept, and choosing the place opens both.
@@ -363,6 +434,7 @@ pub(super) fn close_thread(st: &mut State) {
 /// needs you): `open` opens thread `id`. The thread open before is kept for the place, and the
 /// new one goes to its home once read ([`tick`]).
 pub(super) fn route(st: &mut State, id: u64, open: impl FnOnce(&mut State)) {
+    drop_sheet(st);
     if let Screen::Thread(t) = st.top()
         && t.id != id
         && let Some(here) = st.places.here.clone()
@@ -465,6 +537,7 @@ pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
         }
     }
     changed |= uncover(st, tx);
+    changed |= reveal(st);
     if let Some((uid, y)) = st.places.scroll
         && let Screen::Thread(t) = st.top()
     {

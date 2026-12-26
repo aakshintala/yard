@@ -24,8 +24,10 @@
 //!   enters when it cannot enter the job's own (`docs/design/worker.md`). A `send` is taken only from a
 //!   user other than the supervisor's own, the worker's, unless the
 //!   supervisor was started with `--own-uid-sends`, as on a host where the
-//!   worker and the jobs are one user; a refused one is closed unanswered
-//!   and counted in the record's `/yard/sendsRefused`.
+//!   worker and the jobs are one user. With `--sender-uid <uid>`, as under a
+//!   role runner, a `send` is taken from that user alone, its own included
+//!   in those refused. A refused one is closed unanswered and counted in the
+//!   record's `/yard/sendsRefused`.
 //!
 //! The harness's own error or limit message goes to `stderr` as it is, and
 //! to the `end` event with its secrets removed: unredacted text is never
@@ -37,6 +39,8 @@
 //!   ([`ending`]).
 //! - `session-tmpdir`: on such a harness, the `TMPDIR` an activation's
 //!   session was started with (see [`super::activation_tmp`]).
+//! - `fiber-session-mark`: on Fiber, the mark of the session the job runs,
+//!   absent for a session started before sessions had one.
 //! - `system.md`: an activation's fixed part, on Claude Code, which appends
 //!   it to the system prompt (`Order::system`).
 //!
@@ -50,7 +54,9 @@
 //! Once the harness has ended, however it did, everything the job started is
 //! killed, what left its group, session and environment included, and what
 //! could not be is named in `stderr` ([`super::live::end_started`]). A Fiber
-//! job's end only closes its session (`docs/design/worker.md`, section 7).
+//! job's end closes its session, then kills what carries the session's mark
+//! and names in `stderr` what it could not end ([`super::live::end_fiber`],
+//! `docs/design/worker.md`, section 7).
 //!
 //! Holds: `yard supervise --builtin`, which holds every model job with the
 //! harness layer.
@@ -71,7 +77,8 @@ use serde_json::{Value, json};
 
 use super::activation_tmp;
 use super::live::{
-    CHECK_ID, ORDER, Order, Reaper, adopt_orphans, end_started, leads_session, mark_started,
+    CHECK_ID, FIBER_MARK, ORDER, Order, Reaper, adopt_orphans, end_fiber, end_started,
+    leads_session, mark_started, record_fiber_mark,
 };
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
@@ -127,13 +134,15 @@ fn invalid(message: String) -> io::Error {
 /// beside it, and a lease that has ended stops the job as [`LOST`].
 /// With `own_uid_sends` a `send` on `ctl` is taken from the supervisor's
 /// own user too. With `send_socket` the supervisor listens there as well,
-/// for a worker that cannot enter the job's directory.
+/// for a worker that cannot enter the job's directory. With `sender_uid` a
+/// `send` on either is taken from that user alone.
 pub fn run(
     dir: &Path,
     lease: Option<(&Path, Duration)>,
     job_timeout: Option<Duration>,
     own_uid_sends: bool,
     send_socket: Option<&Path>,
+    sender_uid: Option<u32>,
 ) -> io::Result<String> {
     let text = fs::read_to_string(dir.join(ORDER))?;
     let order: Order = serde_json::from_str(&text).map_err(|e| invalid(format!("{ORDER}: {e}")))?;
@@ -235,6 +244,7 @@ pub fn run(
             None => None,
         };
         spec.startup = Some(harness::Startup {
+            tools: order.role_tools.clone(),
             system_file,
             settings_file,
         });
@@ -250,6 +260,13 @@ pub fn run(
     {
         spec.env.push(window);
     }
+    // What a Fiber session starts is known by this mark at the job's end.
+    if driver == harness::Driver::Fiber {
+        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+        if let Some(mark) = record_fiber_mark(dir, from.as_deref())? {
+            spec.env.push((FIBER_MARK.into(), mark));
+        }
+    }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
     let mut events = OpenOptions::new()
@@ -261,7 +278,8 @@ pub fn run(
 
     let handle = Handle::default();
     // A Fiber session runs below the shared hub, out of this process's
-    // reach: its driver closes it (t-1762). Every other harness runs below
+    // reach: its driver closes it, and what it started is ended by the
+    // session's mark ([`end_fiber`], t-1762). Every other harness runs below
     // this process, which ends all the job started (t-1757).
     let ends_all = driver != harness::Driver::Fiber && leads_session();
     if ends_all {
@@ -285,12 +303,17 @@ pub fn run(
         });
     }
     let refused = Arc::new(AtomicU32::new(0));
-    listen(dir, &dir.join(CTL), &handle, own_uid_sends, &refused);
+    let senders = match sender_uid {
+        Some(uid) => Senders::Only(uid),
+        None if own_uid_sends => Senders::Any,
+        None => Senders::Others,
+    };
+    listen(dir, &dir.join(CTL), &handle, senders, &refused);
     if let Some(path) = send_socket {
         if let Some(parent) = path.parent() {
             let _ = make_dir(parent);
         }
-        listen(dir, path, &handle, own_uid_sends, &refused);
+        listen(dir, path, &handle, senders, &refused);
     }
 
     let session = dir.join(SESSION);
@@ -391,6 +414,7 @@ pub fn run(
     // worktree.
     let mut left = match ends_all {
         true => end_started(dir, true, Some(began.elapsed()), Some(&order.worktree)),
+        false if driver == harness::Driver::Fiber => end_fiber(dir),
         false => None,
     };
     let turn = &finished.last.last_turn;
@@ -861,7 +885,7 @@ fn make_dir(dir: &Path) -> io::Result<()> {
 /// thread, once it can be. A socket that cannot be made, such as for a path
 /// too long for one, is noted in `supervise.log`: the runner then stops the
 /// job by its session, as for a check, and no message reaches it.
-fn listen(dir: &Path, path: &Path, handle: &Handle, own_uid_sends: bool, refused: &Arc<AtomicU32>) {
+fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
     let _ = fs::remove_file(path);
     let bound = UnixListener::bind(path).and_then(|listener| {
         use std::os::unix::fs::PermissionsExt;
@@ -882,13 +906,43 @@ fn listen(dir: &Path, path: &Path, handle: &Handle, own_uid_sends: bool, refused
             // A client that connects and says nothing holds the loop only
             // this long.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            serve(stream, &handle, own_uid_sends, &refused);
+            serve(stream, &handle, senders, &refused);
         }
     });
 }
 
+/// Whose `send` a supervisor takes.
+#[derive(Clone, Copy)]
+enum Senders {
+    Any,
+    /// Any user but the supervisor's own.
+    Others,
+    /// The user with this uid alone.
+    Only(u32),
+}
+
+impl Senders {
+    fn take(self, stream: &UnixStream) -> bool {
+        use std::os::fd::AsRawFd;
+        let peer = crate::worker::runner::peer_ids(stream.as_raw_fd());
+        // SAFETY: geteuid cannot fail.
+        let own = unsafe { libc::geteuid() };
+        self.takes(peer.map(|(uid, _)| uid), own)
+    }
+
+    /// Whether a supervisor running as `own` takes a `send` from the user
+    /// `peer`, `None` where the kernel will not name one.
+    fn takes(self, peer: Option<u32>, own: u32) -> bool {
+        match self {
+            Senders::Any => true,
+            Senders::Others => peer.is_some_and(|peer| peer != own),
+            Senders::Only(uid) => peer == Some(uid),
+        }
+    }
+}
+
 /// One line on a socket, and its answer.
-fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &AtomicU32) {
+fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &AtomicU32) {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
@@ -900,7 +954,7 @@ fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &Ato
         "stopping"
     } else if let Some(text) = line.strip_prefix("send ") {
         // A message has a decision's standing: never from a job.
-        if !own_uid_sends && !from_another_user(&stream) {
+        if !senders.take(&stream) {
             refused.fetch_add(1, Ordering::SeqCst);
             return;
         }
@@ -925,15 +979,6 @@ fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &Ato
         "unknown"
     };
     let _ = writeln!(&stream, "{answer}");
-}
-
-/// Whether the peer of `stream` is a user other than this process's own.
-/// A peer the kernel will not name is not.
-fn from_another_user(stream: &UnixStream) -> bool {
-    use std::os::fd::AsRawFd;
-    // SAFETY: geteuid cannot fail.
-    let own = unsafe { libc::geteuid() };
-    crate::worker::runner::peer_ids(stream.as_raw_fd()).is_some_and(|(uid, _)| uid != own)
 }
 
 /// A message written to a supervisor's socket and not yet answered.
@@ -1110,6 +1155,18 @@ pub fn session(dir: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Three users: the supervisor's own, the one a role runner named and
+    /// another role's. `ctl` and the send socket both ask this.
+    #[test]
+    fn a_named_sender_is_the_only_user_a_supervisor_takes() {
+        let (own, named, third) = (1001, 1002, 1003);
+        let takes = |peer| Senders::Only(named).takes(peer, own);
+        assert!(takes(Some(named)));
+        assert!(!takes(Some(own)));
+        assert!(!takes(Some(third)));
+        assert!(!takes(None));
+    }
+
     /// A line with no newline is left for the next read while the job runs,
     /// and is a line, `unreadable` when it is not JSON, once the job has
     /// ended: nothing more will be written to complete it (D21).
@@ -1212,7 +1269,7 @@ mod tests {
             },
         });
         fs::write(job.join(ORDER), order.to_string()).unwrap();
-        let _ = run(&job, None, None, false, None);
+        let _ = run(&job, None, None, false, None, None);
         let sent = fs::read_to_string(job.join("stdin")).unwrap();
         assert!(sent.contains("do the subject"), "{sent}");
         assert!(

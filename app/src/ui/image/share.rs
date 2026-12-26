@@ -4,15 +4,22 @@
 //! overwrite each other and the file keeps its name in the sheet. A sheet closed with nothing
 //! chosen, or a share that failed, deletes its folder at once; one that a service was chosen for
 //! is kept, since the service may still read it. At each start the folders more than a day old
-//! go, and newer ones stay: a mail draft can outlive a restart.
+//! go, and newer ones stay: a mail draft can outlive a restart. On Linux there is no share
+//! sheet: a save dialog writes the original bytes to the chosen path instead.
 
 use std::fs;
+#[cfg(any(test, not(target_os = "linux")))]
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+#[cfg(any(test, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
+#[cfg(any(test, not(target_os = "linux")))]
+use std::time::UNIX_EPOCH;
 
-use rune::{Share, ShareResult, Tx};
+use rune::Tx;
+#[cfg(any(test, not(target_os = "linux")))]
+use rune::{Share, ShareResult};
 
 use crate::ui::{State, attach};
 
@@ -20,6 +27,7 @@ use crate::ui::{State, attach};
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The key of the Share button, which the sheet anchors to.
+#[cfg(any(test, not(target_os = "linux")))]
 const ANCHOR: &str = "image-share";
 
 #[cfg(test)]
@@ -36,6 +44,10 @@ fn dir() -> PathBuf {
 /// Deletes the shared folders that are more than a day old, as the app starts. A folder that
 /// cannot be deleted is skipped and tried at the next start; nothing here fails the start.
 pub fn sweep_at_start() {
+    // A browser has no temporary directory, and asking for one panics.
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     sweep(&dir(), SystemTime::now());
 }
 
@@ -64,7 +76,12 @@ pub(super) fn press(st: &mut State, origin: &str, id: u64, name: &str, tx: &mut 
     let Some(bytes) = super::full_bytes(origin, id) else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    save(name, &bytes, tx);
+    #[cfg(not(target_os = "linux"))]
     share(st, &dir(), name, &bytes, tx);
+    #[cfg(target_os = "linux")]
+    let _ = st;
 }
 
 /// [`press`] for a role's picture, `title` its display name.
@@ -72,11 +89,33 @@ pub(super) fn press_face(st: &mut State, origin: &str, face: &super::face::Face,
     let Some(bytes) = super::face::bytes(origin, face) else {
         return;
     };
-    share(st, &dir(), &super::face::file_name(title, &bytes), &bytes, tx);
+    let name = super::face::file_name(title, &bytes);
+    #[cfg(target_os = "linux")]
+    { let _ = st; save(&name, &bytes, tx); }
+    #[cfg(not(target_os = "linux"))]
+    share(st, &dir(), &name, &bytes, tx);
+}
+
+/// Saves the original bytes at the desktop user's chosen path, without writing on cancel.
+#[cfg(target_os = "linux")]
+fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
+    let options = rune::FileDialogOptions { file_name: Some(cleaned(name)), ..Default::default() };
+    let name = name.to_owned();
+    let bytes = bytes.to_vec();
+    tx.save_file(options, move |st: &mut State, result, tx| match result {
+        Ok(Some(path)) => {
+            if fs::write(path, bytes).is_err() {
+                attach::notice(st, notice_line(&name), tx);
+            }
+        }
+        Ok(None) => {},
+        Err(_) => attach::notice(st, "Couldn't open the file picker.", tx),
+    });
 }
 
 /// Writes `bytes` as `name` in a folder of its own under `dir` and opens the sheet on it. A write
 /// that fails shows the notice and opens no sheet.
+#[cfg(any(test, not(target_os = "linux")))]
 fn share(st: &mut State, dir: &Path, name: &str, bytes: &[u8], tx: &mut Tx) {
     let folder = match write(dir, name, bytes) {
         Ok(folder) => folder,
@@ -98,6 +137,7 @@ fn share(st: &mut State, dir: &Path, name: &str, bytes: &[u8], tx: &mut Tx) {
 
 /// The sheet's result: a service chosen keeps the folder; a sheet closed with nothing chosen, or
 /// a share that failed, deletes it, and a failed share says so.
+#[cfg(any(test, not(target_os = "linux")))]
 fn done(st: &mut State, folder: &Path, name: &str, result: ShareResult, tx: &mut Tx) {
     match result {
         Ok(Some(_)) => {}
@@ -109,6 +149,7 @@ fn done(st: &mut State, folder: &Path, name: &str, result: ShareResult, tx: &mut
     }
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 fn discard(folder: &Path) {
     let _ = fs::remove_dir_all(folder);
 }
@@ -119,6 +160,7 @@ fn notice_line(name: &str) -> String {
 
 /// Writes `bytes` as `name` in a new folder under `dir`, and returns the folder. The folder is
 /// removed again when the write fails.
+#[cfg(any(test, not(target_os = "linux")))]
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir)?;
@@ -196,13 +238,41 @@ mod tests {
     fn a_loaded_picture_shares_a_file_with_its_name_and_its_bytes() {
         let mut rt = open_wide();
         tap(&mut rt, "image-share");
-        // A service chosen keeps the file, so the bytes can be read after the callback ran.
-        let files = answer(&mut rt, Ok(Some("Mail".into())));
-        let [file] = files.as_slice() else {
-            panic!("one file shared, got {files:?}");
-        };
-        assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("wide.png"));
-        assert_eq!(fs::read(file).unwrap(), bytes());
+        #[cfg(target_os = "linux")]
+        {
+            let path = scratch("saved-picture");
+            assert_eq!(rt.file_dialog().unwrap().1.file_name.as_deref(), Some("wide.png"));
+            rt.resolve_file_dialog(Some(path.clone())).unwrap();
+            rt.frame(1.0 / 60.0);
+            assert_eq!(fs::read(path).unwrap(), bytes());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let files = answer(&mut rt, Ok(Some("Mail".into())));
+            let [file] = files.as_slice() else { panic!("one file shared, got {files:?}"); };
+            assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("wide.png"));
+            assert_eq!(fs::read(file).unwrap(), bytes());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn save_cancel_and_write_failure() {
+        let mut rt = open_wide();
+        tap(&mut rt, "image-share");
+        rt.resolve_file_dialog(None).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(notice(&mut rt), None);
+        tap(&mut rt, "image-share");
+        let missing = scratch("missing-parent").join("image.png");
+        rt.resolve_file_dialog(Some(missing.clone())).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert!(!missing.exists());
+        assert_eq!(notice(&mut rt).as_deref(), Some("Couldn't share wide.png"));
+        tap(&mut rt, "image-share");
+        rt.core_mut().refuse_file_dialog("no portal");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(notice(&mut rt).as_deref(), Some("Couldn't open the file picker."));
     }
 
     #[test]

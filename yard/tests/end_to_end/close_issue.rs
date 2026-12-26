@@ -46,12 +46,12 @@ fn each_value_closes_the_issue_on_a_merge_or_leaves_it_open() {
 
         let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
         assert_eq!(
-            world.github.comments(),
+            world.code_host.comments(),
             [(ISSUE, note.to_string())],
             "{key:?}"
         );
         let closed: Vec<_> = want.into_iter().map(|how| (ISSUE, how)).collect();
-        assert_eq!(world.github.closed_issues(), closed, "{key:?}");
+        assert_eq!(world.code_host.closed_issues(), closed, "{key:?}");
         let steps = after_merge(&world, ticket);
         let recorded = steps.iter().any(|name| name == "after_merge.issue_closed");
         assert_eq!(recorded, want.is_some(), "{key:?}: {steps:?}");
@@ -75,12 +75,12 @@ fn each_value_closes_the_issue_on_a_close_without_a_merge_or_leaves_it_open() {
 
         let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
         assert_eq!(
-            world.github.comments(),
+            world.code_host.comments(),
             [(ISSUE, note.to_string())],
             "{key:?}"
         );
         let closed: Vec<_> = want.into_iter().map(|how| (ISSUE, how)).collect();
-        assert_eq!(world.github.closed_issues(), closed, "{key:?}");
+        assert_eq!(world.code_host.closed_issues(), closed, "{key:?}");
         let steps = after_merge(&world, ticket);
         let recorded = steps.iter().any(|name| name == "after_merge.issue_closed");
         assert_eq!(recorded, want.is_some(), "{key:?}: {steps:?}");
@@ -90,7 +90,7 @@ fn each_value_closes_the_issue_on_a_close_without_a_merge_or_leaves_it_open() {
 
         // A later pass does not close it either.
         run_under(&world, ticket, key);
-        assert_eq!(world.github.closed_issues(), closed, "{key:?}");
+        assert_eq!(world.code_host.closed_issues(), closed, "{key:?}");
     }
 }
 
@@ -147,12 +147,12 @@ fn a_park_after_a_close_request_leaves_the_close_to_run_with_no_merge_of_main() 
         );
         assert!(record.contains(&"after_merge.pr_closed".to_string()));
         assert_eq!(
-            world.github.fetch_pr(REPO, PrNumber(1)).unwrap().state,
+            world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap().state,
             PrState::Closed
         );
         assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
         let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
-        assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+        assert_eq!(world.code_host.comments(), [(ISSUE, note.to_string())]);
         let state = world.store.ticket(ticket).unwrap().state;
         assert_eq!(state, TicketState::Closed, "unparked {unparked}");
     }

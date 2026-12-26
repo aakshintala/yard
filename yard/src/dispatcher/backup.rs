@@ -8,13 +8,14 @@
 //! Edit it for: The backup schedule, its copies' names and pruning, what runs
 //! beside what.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::{DAY_MS, DispatchError, Dispatcher, said};
+use super::{DispatchError, Dispatcher, said};
 use crate::config::{Config, Service};
 use crate::ports::clock::Clock;
 use crate::service::backup_push;
@@ -116,36 +117,110 @@ pub(crate) fn now(
         #[cfg(test)]
         before_sync: None,
     };
-    let copy = copier.write(clock.now())?;
+    let mut written = copier.write(clock.now())?;
     let pushes = match destinations.is_empty() {
         true => Vec::new(),
         false => sync_and_push(
             &copier.store,
             &config.service,
             destinations,
-            &copy,
+            &mut written,
             clock.now(),
         ),
     };
-    Ok(Made { copy, pushes })
+    Ok(Made {
+        copy: written.path,
+        pushes,
+    })
 }
 
-/// Bring the backup's `files/` up to the live one, then push `copy` and it to
-/// `destinations`. When `files/` cannot be brought up, nothing is sent, as
+/// A copy written, with what its `files/` is checked against.
+#[derive(Debug, Clone)]
+pub(super) struct Written {
+    pub(super) path: PathBuf,
+    /// The hashes the copy's rows that are not removed use.
+    pub(super) used: BTreeSet<String>,
+    /// The hashes whose bytes the live store already lacked before the copy
+    /// was taken: they do not fail the backup.
+    pub(super) already_missing: BTreeSet<String>,
+}
+
+/// Bring the backup's `files/` up to the live one and check that it holds
+/// every file `written` uses. A purge may have run since the copy was taken:
+/// then the copy is taken again in place, once, and the check run again.
+fn sync_copy_files(store: &Store, backup_dir: &Path, written: &mut Written) -> Result<(), String> {
+    let live = store.files_dir().map_err(|error| error.to_string())?;
+    let files = backup_dir.join("files");
+    let sync = || crate::store::sync_files(&live, &files).map_err(|error| error.to_string());
+    let lacking = |written: &Written| -> Vec<String> {
+        written
+            .used
+            .difference(&written.already_missing)
+            .filter(|hash| !files.join(hash).is_file())
+            .cloned()
+            .collect()
+    };
+    sync()?;
+    if lacking(written).is_empty() {
+        return Ok(());
+    }
+    remake(store, backup_dir, written)
+        .map_err(|error| format!("taking the database copy again: {error}"))?;
+    sync()?;
+    match lacking(written) {
+        missing if missing.is_empty() => Ok(()),
+        missing => Err(format!(
+            "the backup lacks files its database copy uses: {}",
+            missing.join(", ")
+        )),
+    }
+}
+
+/// Take the database copy at `written.path` again, under the same name. It is
+/// made in `.remake/`, where the hourly copy's cleanup of `.partial` names
+/// does not look.
+fn remake(store: &Store, backup_dir: &Path, written: &mut Written) -> std::io::Result<()> {
+    let dir = backup_dir.join(".remake");
+    match std::fs::remove_dir_all(&dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    std::fs::create_dir_all(&dir)?;
+    let name = written.path.file_name().unwrap_or_default();
+    let partial = dir.join(name).with_extension("partial");
+    let used = take_copy(store, &partial)?;
+    let copy = crate::store::compress_copy(&partial)?;
+    std::fs::rename(copy, &written.path)?;
+    written.used = used;
+    Ok(())
+}
+
+/// Copy the database to `partial` and check it reads whole: the hashes it
+/// uses. A copy that fails either is removed.
+fn take_copy(store: &Store, partial: &Path) -> std::io::Result<BTreeSet<String>> {
+    store.backup_into(partial).map_err(std::io::Error::other)?;
+    crate::store::check_backup(partial)
+        .and_then(|()| crate::store::used_hashes(partial).map_err(|error| error.to_string()))
+        .map_err(|source| {
+            let _ = std::fs::remove_file(partial);
+            std::io::Error::other(source)
+        })
+}
+
+/// Bring the backup's `files/` up to the live one, then push `written` and it
+/// to `destinations`. When `files/` cannot be brought up, nothing is sent, as
 /// the copy would lack attachments, and each destination's push failed.
 fn sync_and_push(
     store: &Store,
     service: &Service,
     destinations: &[String],
-    copy: &Path,
+    written: &mut Written,
     at: Timestamp,
 ) -> Vec<BackupPushed> {
     let files = service.backup_dir.join("files");
-    let synced = store
-        .files_dir()
-        .map_err(|error| error.to_string())
-        .and_then(|live| crate::store::sync_files(&live, &files).map_err(|e| e.to_string()))
+    let synced = sync_copy_files(store, &service.backup_dir, written)
         .map_err(|error| format!("syncing the backup's files before the push: {error}"));
+    let copy = &written.path;
     match synced {
         Ok(()) => {
             let limits = backup_push::Limits::of(service);
@@ -158,7 +233,7 @@ fn sync_and_push(
 /// The hourly copy on its own thread: what it returns, with the monotonic
 /// reading when it ended, and the wall clock of the tick that started it.
 pub(super) struct Running {
-    pub(super) handle: JoinHandle<(Result<PathBuf, DispatchError>, Duration)>,
+    pub(super) handle: JoinHandle<(Result<Written, DispatchError>, Duration)>,
     now: Timestamp,
 }
 
@@ -177,7 +252,7 @@ pub(super) struct Copier {
 /// A test's stand-in for the copy `tick` starts.
 #[cfg(test)]
 pub(super) type TestWrite =
-    Arc<dyn Fn(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + Sync>;
+    Arc<dyn Fn(&Copier, Timestamp) -> Result<Written, DispatchError> + Send + Sync>;
 
 impl Dispatcher {
     /// Start a backup when none was tried in this run of the service or the
@@ -187,7 +262,7 @@ impl Dispatcher {
     /// tick never waits for it (t-1092). The schedule runs on the monotonic
     /// clock, read when the attempt ends: `backup_secs` after a backup
     /// written, `backup_retry_secs` after one that failed, however long the
-    /// failing one took. A failure alerts the owner, once a UTC day. The name
+    /// failing one took. A failure alerts the owner, once a day. The name
     /// carries the wall clock, so after the wall clock steps back the new
     /// backup sorts first, and the prune never deletes it.
     pub(super) fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
@@ -201,7 +276,7 @@ impl Dispatcher {
     fn backup_with(
         &mut self,
         now: Timestamp,
-        write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
+        write: impl FnOnce(&Copier, Timestamp) -> Result<Written, DispatchError> + Send + 'static,
     ) -> Result<(), DispatchError> {
         if let Some(written) = self.backup_by(now, write)? {
             self.start_push(now, written);
@@ -216,8 +291,8 @@ impl Dispatcher {
     pub(super) fn backup_by(
         &mut self,
         now: Timestamp,
-        write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
-    ) -> Result<Option<PathBuf>, DispatchError> {
+        write: impl FnOnce(&Copier, Timestamp) -> Result<Written, DispatchError> + Send + 'static,
+    ) -> Result<Option<Written>, DispatchError> {
         let ended = self.end_backup(false);
         // A tick that takes a copy starts no other: its push starts first,
         // so the next copy never syncs `files/` under it.
@@ -249,7 +324,7 @@ impl Dispatcher {
         &mut self,
         now: Timestamp,
         run: BackupRun,
-        write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
+        write: impl FnOnce(&Copier, Timestamp) -> Result<Written, DispatchError> + Send + 'static,
     ) {
         let file = self.file.clone();
         let clock = self.clock.clone();
@@ -278,7 +353,7 @@ impl Dispatcher {
     /// `wait`, once it ends: set when the next is due and alert the owner on
     /// a failure. `None` when none was started, or without `wait` while one
     /// runs.
-    pub(super) fn end_backup(&mut self, wait: bool) -> Option<Result<PathBuf, DispatchError>> {
+    pub(super) fn end_backup(&mut self, wait: bool) -> Option<Result<Written, DispatchError>> {
         if !wait && !self.backup.as_ref()?.handle.is_finished() {
             return None;
         }
@@ -300,10 +375,9 @@ impl Dispatcher {
         };
         self.next_backup = Some(ended + Duration::from_secs(wait));
         if let Err(error) = &written {
-            let day = crate::store::format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
-            let key = format!("the store's backup on {}", &day[..10]);
+            let key = format!("the store's backup on {}", self.store.date_of(now));
             let body = format!(
-                "{key} (UTC) failed: {error}. yardd tries again every {} s and alerts once a day.",
+                "{key} failed: {error}. yardd tries again every {} s and alerts once a day.",
                 service.backup_retry_secs
             );
             if let Err(error) = self.store.alert_owner_once(None, &key, &body) {
@@ -316,31 +390,36 @@ impl Dispatcher {
     /// Write one compressed backup on this thread, with a store connection of
     /// its own, as the backup's thread does.
     #[cfg(test)]
-    pub(super) fn write_backup(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
-        self.write_backup_pausing(now, None)
+    pub(super) fn write_backup(&self, now: Timestamp) -> Result<Written, DispatchError> {
+        self.copier(None)?.write(now)
     }
 
     /// [`Dispatcher::write_backup`] running `pause` just before the copy
-    /// decides whether to sync `files/`.
+    /// decides whether to sync `files/`: the copy's path.
     #[cfg(test)]
     pub(super) fn write_backup_pausing(
         &self,
         now: Timestamp,
         pause: Option<Box<dyn Fn() + Send>>,
     ) -> Result<PathBuf, DispatchError> {
-        let copier = Copier {
+        Ok(self.copier(pause)?.write(now)?.path)
+    }
+
+    #[cfg(test)]
+    fn copier(&self, pause: Option<Box<dyn Fn() + Send>>) -> Result<Copier, DispatchError> {
+        Ok(Copier {
             store: Store::open_configured(&self.file, self.clock.clone())?,
             service: self.config.service.clone(),
             push_busy: self.push_busy.clone(),
             before_sync: pause,
-        };
-        copier.write(now)
+        })
     }
 }
 
 impl Copier {
-    /// Write one compressed backup, check it opens and reads whole, and prune.
-    pub(super) fn write(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
+    /// Write one compressed backup, check it opens and reads whole, bring
+    /// `files/` up to it, and prune.
+    pub(super) fn write(&self, now: Timestamp) -> Result<Written, DispatchError> {
         let service = &self.service;
         let dir = &service.backup_dir;
         let error = |source| DispatchError::Backup {
@@ -371,22 +450,25 @@ impl Copier {
             at += 1;
         }
         let partial = dir.join(format!("yard-{at}.db.partial"));
-        self.store.backup_into(&partial)?;
+        // Read before the copy: what was gone already is not its loss.
+        let already_missing = self.store.missing_hashes()?.into_iter().collect();
         // A copy that does not read whole is no backup: it goes, so the
         // prune never keeps it in place of a good one.
-        if let Err(source) = crate::store::check_backup(&partial) {
-            let _ = std::fs::remove_file(&partial);
-            return Err(DispatchError::Backup {
-                path: partial,
-                source: std::io::Error::other(source),
-            });
-        }
+        let used = take_copy(&self.store, &partial).map_err(|source| DispatchError::Backup {
+            path: partial.clone(),
+            source,
+        })?;
         // A copy that fails to compress is a failed backup; nothing is left.
-        let written =
+        let path =
             crate::store::compress_copy(&partial).map_err(|source| DispatchError::Backup {
                 path: partial.clone(),
                 source,
             })?;
+        let mut written = Written {
+            path,
+            used,
+            already_missing,
+        };
         // One `files/` beside the copies, synced after each (D-318-1 part 2).
         // While a push reads `files/` it is left as it is: the push thread
         // syncs before it reads, so a pushed copy's files are all there.
@@ -395,12 +477,16 @@ impl Copier {
             pause();
         }
         if !self.push_busy.load(Ordering::SeqCst) {
-            crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
+            sync_copy_files(&self.store, dir, &mut written)
+                .map_err(|why| error(std::io::Error::other(why)))?;
         }
         // The hourly copies, whatever their ending, to `backup_keep`;
         // the one just written is kept whatever its name.
         let hourly = copies(dir, crate::store::hourly_copy_time).map_err(error)?;
-        let hourly: Vec<_> = hourly.into_iter().filter(|(_, p)| *p != written).collect();
+        let hourly: Vec<_> = hourly
+            .into_iter()
+            .filter(|(_, p)| *p != written.path)
+            .collect();
         prune(hourly, service.backup_keep.saturating_sub(1)).map_err(error)?;
         // The copies taken before migrating, `yard-before-<migration>-<UTC
         // time>` and a copy suffix, are kept to the newest 3 of their own.
@@ -414,7 +500,7 @@ impl Dispatcher {
     /// Push `copy` to the destinations due one, on its own thread, unless
     /// the last push or `yard backup now` is still running: then the next
     /// hourly backup does.
-    pub(super) fn start_push(&mut self, now: Timestamp, copy: PathBuf) {
+    pub(super) fn start_push(&mut self, now: Timestamp, mut written: Written) {
         let destinations = self.config.service.backup_push.clone();
         if destinations.is_empty() {
             return;
@@ -451,7 +537,7 @@ impl Dispatcher {
                     // The backup may have left `files/` unsynced while the
                     // last push ran; it is brought up to the copy before it
                     // is read, here and not on the tick's thread.
-                    sync_and_push(&store, &service, &due, &copy, now);
+                    sync_and_push(&store, &service, &due, &mut written, now);
                 }
                 Err(error) => eprintln!("yardd: opening the store to push the backup: {error}"),
             }

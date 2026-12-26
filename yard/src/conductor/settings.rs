@@ -273,6 +273,12 @@ impl<'a> Settings<'a> {
         self.repo()?.failed_test_pattern.clone()
     }
 
+    /// The repo's `fix_first_pattern`: the CI log lines only a change to the
+    /// branch can clear. `None`: no line is one.
+    pub fn fix_first_pattern(&self) -> Option<TestPatterns> {
+        self.repo()?.fix_first_pattern.clone()
+    }
+
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub fn second_review(&self) -> Option<SecondReviewGate> {
@@ -283,7 +289,8 @@ impl<'a> Settings<'a> {
     /// overlapping ticket ahead before it repairs anyway. A repo the config
     /// does not name waits 240 minutes.
     pub fn overlap_wait(&self) -> Duration {
-        Duration::from_secs(60 * self.repo().map_or(240, |repo| repo.overlap_wait_minutes))
+        let minutes = self.repo().map_or(240, |repo| repo.overlap_wait_minutes);
+        Duration::from_secs(minutes.saturating_mul(60))
     }
 
     /// The repo's `close_issue`: which closes of a ticket close its issue

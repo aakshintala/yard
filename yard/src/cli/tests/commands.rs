@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_repos_check_timeout_reaches_its_check() {
     let dir = temp_dir("repo-check-timeout");
-    let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+    let text = testing::full(dir.join("yard.db").to_str().unwrap()).replacen(
         "check = \"cargo test\"\n",
         "check = \"cargo test\"\ncheck_timeout_secs = 5400\ncheck_env = [\"CI\"]\n\
              failed_test_pattern = '^FAIL (\\S+)$'\nrunning_test_pattern = '^SLOW (\\S+)$'\n",
@@ -69,7 +69,7 @@ fn a_repos_check_timeout_reaches_its_check() {
     assert_eq!(check.running_test_pattern.as_deref(), Some("^SLOW (\\S+)$"));
 
     let global =
-        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        Config::parse(&testing::full(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
     let check = order(&global);
     assert_eq!(check.check_timeout_ms, 1_800_000);
     assert_eq!(check.base_timeout_ms, Some(1_800_000));
@@ -85,7 +85,7 @@ fn a_repos_check_timeout_reaches_its_check() {
 #[test]
 fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() {
     let dir = temp_dir("repo-own-briefs");
-    let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+    let text = testing::full(dir.join("yard.db").to_str().unwrap()).replacen(
         "check = \"cargo test\"\n",
         "check = \"cargo test\"\nbriefs = \"own-briefs\"\n",
         1,
@@ -150,7 +150,7 @@ fn live_ports_built_twice_share_one_token() {
         },
     );
     let key = key_file("cli-shared-token");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", stub.url),
@@ -164,7 +164,7 @@ fn live_ports_built_twice_share_one_token() {
     let tokens = TokenCache::default();
     for _ in 0..2 {
         let live = live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
-        live.github
+        live.code_host
             .find_pr("example/widgets", "yard/t-1", None)
             .unwrap();
     }
@@ -181,7 +181,7 @@ fn live_ports_built_twice_share_one_token() {
 
 #[test]
 fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "# token_file = \"surveyor.token\"",
         "token_file = \"missing.token\"",
         1,
@@ -246,7 +246,7 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
 /// the request would otherwise fail.
 #[test]
 fn the_credential_helper_answers_with_a_github_token_it_is_given() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "# token_file = \"surveyor.token\"",
         "token_file = \"missing.token\"",
         1,
@@ -267,7 +267,7 @@ fn the_credential_helper_answers_with_a_github_token_it_is_given() {
 
 #[test]
 fn the_credential_helper_answers_only_get_for_a_configured_github_repo() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("etc")).unwrap();
     let asked = std::cell::RefCell::new(Vec::new());
     let gh_token = |repo: &str| {
         asked.borrow_mut().push(repo.to_string());
@@ -845,7 +845,10 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
 #[test]
 fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
     use crate::store::alerts::{AlertKind, Raise};
-    let world = World::new("alert-hand");
+    let world = World::on(
+        "alert-hand",
+        &testing::team_alerts(&testing::full("yard.db")),
+    );
     world.store.waiter_opened("switchyard", None).unwrap();
     let alert = world
         .store
@@ -902,7 +905,7 @@ fn topic_place_over_the_socket_refuses_a_destination_that_is_not_exactly_one() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };
@@ -991,7 +994,10 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
     let database = dir.join("yard.db");
     let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml")
         .replace("parks = [\"merge_workflow\"]", "parks = []");
-    let text = format!("{}\n{fixture}", testing::text(database.to_str().unwrap()));
+    let text = testing::own_roles(&format!(
+        "{}\n{fixture}",
+        testing::full(database.to_str().unwrap())
+    ));
     let path = dir.join("candidate.toml");
     std::fs::write(&path, text).unwrap();
     let cli = Cli::try_parse_from([
@@ -1031,6 +1037,12 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
         "{}",
         output.value
     );
+    // `--against` keeps the report, its facts and the exit 1, and adds after.
+    let against = check_file(&path, Some(&path)).unwrap();
+    assert_eq!(against.code, 1, "{}", against.text);
+    assert_eq!(against.text, format!("{}\nno change", output.text));
+    assert_eq!(against.value["changed"], output.value["changed"]);
+    assert_eq!(against.value["alerts"], output.value["alerts"]);
     assert!(!database.exists(), "the check opened no store");
 }
 
@@ -1042,7 +1054,7 @@ fn pipeline_show_prints_a_group_and_its_members() {
     use crate::conductor::pipeline_load::Loaded;
     let dir = temp_dir("pipeline-show-group");
     let mut config =
-        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        Config::parse(&testing::full(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
     let mut pipeline = Pipeline::default_pipeline().clone();
     pipeline.name = "grouped".to_string();
     let mut group = pipeline.node("publish").unwrap().clone();
@@ -1085,7 +1097,7 @@ fn pipeline_show_names_a_nodes_label_gate() {
     use crate::conductor::pipeline_load::Loaded;
     let dir = temp_dir("pipeline-show-label");
     let mut config =
-        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        Config::parse(&testing::full(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
     let mut pipeline = Pipeline::default_pipeline().clone();
     pipeline.name = "gated".to_string();
     pipeline
@@ -1114,4 +1126,129 @@ fn pipeline_show_names_a_nodes_label_gate() {
         .find(|node| node["node"] == "diagnose")
         .unwrap();
     assert_eq!(diagnose["when"], json!({ "label": "needs-plan" }));
+}
+
+/// `config check` of `new`, against `live` when given one.
+fn check_file(new: &Path, live: Option<&Path>) -> Result<Output, CliError> {
+    let mut args = vec!["yard", "--config", new.to_str().unwrap(), "config", "check"];
+    if let Some(live) = live {
+        args.extend(["--against", live.to_str().unwrap()]);
+    }
+    crate::cli::run_in(&Cli::try_parse_from(args).unwrap(), &|_| None)
+}
+
+/// A loadable config whose one repo lists `workflows`, written to `name`.
+fn with_workflows(dir: &Path, name: &str, workflows: &[(&str, bool)]) -> std::path::PathBuf {
+    let database = dir.join("yard.db");
+    let mut text = testing::full(database.to_str().unwrap());
+    let config = Config::parse(&text, dir).unwrap();
+    let repo = config.repos.keys().next().unwrap();
+    for (workflow, jobs) in workflows {
+        text.push_str(&format!(
+            "\n[[repos.{repo:?}.alert_workflows]]\nworkflow = \"{workflow}\"\n"
+        ));
+        if *jobs {
+            text.push_str("jobs = [\"mutants\"]\n");
+        }
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// P-13526: a new block one line early takes `jobs` from the entry before it.
+#[test]
+fn config_check_against_shows_the_entry_a_line_moved_into() {
+    let dir = temp_dir("config-check-against");
+    let live = with_workflows(&dir, "live.toml", &[("scheduled.yml", true)]);
+    let new = with_workflows(
+        &dir,
+        "new.toml",
+        &[("scheduled.yml", false), ("mutants-scheduled.yml", true)],
+    );
+    let output = check_file(&new, Some(&live)).unwrap();
+    // The differences leave the exit code as the park routes set it.
+    assert_eq!(output.code, check_file(&new, None).unwrap().code);
+    let diff = "alert_workflows\n  \
+        changed: { jobs = [\"mutants\"], workflow = \"scheduled.yml\" } -> \
+        { workflow = \"scheduled.yml\" }\n  \
+        added: { jobs = [\"mutants\"], workflow = \"mutants-scheduled.yml\" }";
+    assert!(output.text.ends_with(diff), "{}", output.text);
+    assert_eq!(
+        output.value["against"][0]["added"][0],
+        "{ jobs = [\"mutants\"], workflow = \"mutants-scheduled.yml\" }"
+    );
+
+    // Both entries in both files: `jobs` moves from one to the other.
+    let live = with_workflows(&dir, "live.toml", &[("a.yml", true), ("b.yml", false)]);
+    let new = with_workflows(&dir, "new.toml", &[("a.yml", false), ("b.yml", true)]);
+    let text = check_file(&new, Some(&live)).unwrap().text;
+    let diff = "alert_workflows\n  \
+        changed: { jobs = [\"mutants\"], workflow = \"a.yml\" } -> { workflow = \"a.yml\" }\n  \
+        changed: { workflow = \"b.yml\" } -> { jobs = [\"mutants\"], workflow = \"b.yml\" }";
+    assert!(text.ends_with(diff), "{text}");
+}
+
+#[test]
+fn config_check_without_against_is_unchanged_and_names_a_live_file_it_cannot_read() {
+    let dir = temp_dir("config-check-plain");
+    let new = with_workflows(&dir, "new.toml", &[("a.yml", true)]);
+    let config = Config::load(&new).unwrap();
+    let (mut expected, found) = crate::config::route_check::report(&config);
+    let alerts = crate::config::route_check::repo_alerts(&config);
+    for alert in &alerts {
+        expected.push_str(&format!("\n{alert}"));
+    }
+    let plain = check_file(&new, None).unwrap();
+    assert_eq!(plain.text, expected);
+    assert_eq!(plain.value, json!({ "changed": found, "alerts": alerts }));
+    let same = check_file(&new, Some(&new)).unwrap();
+    assert_eq!(same.text, format!("{expected}\nno change"));
+
+    // A live file this build would refuse is still compared.
+    let old = dir.join("old.toml");
+    std::fs::write(&old, "no_such_key = 1\n").unwrap();
+    let text = check_file(&new, Some(&old)).unwrap().text;
+    assert!(
+        text.contains("\nno_such_key\n  old: 1\n  new: (not set)"),
+        "{text}"
+    );
+
+    let missing = dir.join("missing.toml");
+    std::fs::write(&old, "not toml [").unwrap();
+    for live in [&missing, &old] {
+        let error = check_file(&new, Some(live)).unwrap_err();
+        assert_eq!(error.code(), 1);
+        assert!(
+            error.to_string().contains(live.to_str().unwrap()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn config_check_against_reads_each_files_own_role_files() {
+    let dir = temp_dir("config-check-roles");
+    let new = with_workflows(&dir, "new.toml", &[]);
+    let roles = dir.join("roles.d");
+    std::fs::create_dir(&roles).unwrap();
+    std::fs::write(
+        roles.join("extra.toml"),
+        "activations = false\nratifier = \"surveyor\"\n",
+    )
+    .unwrap();
+    // One folder: nothing differs.
+    let beside = dir.join("live.toml");
+    std::fs::copy(&new, &beside).unwrap();
+    let text = check_file(&new, Some(&beside)).unwrap().text;
+    assert!(text.ends_with("\nno change"), "{text}");
+    // Another folder, with no roles.d: the role is only the new side's.
+    std::fs::create_dir(dir.join("other")).unwrap();
+    let apart = dir.join("other/live.toml");
+    std::fs::copy(&new, &apart).unwrap();
+    let text = check_file(&new, Some(&apart)).unwrap().text;
+    assert!(
+        text.contains("roles.extra.ratifier\n  old: (not set)\n  new: \"surveyor\""),
+        "{text}"
+    );
 }

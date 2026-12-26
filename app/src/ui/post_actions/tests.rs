@@ -13,7 +13,9 @@ use crate::fixtures::Fake;
 use crate::ui::Screen;
 use crate::ui::channel::Place;
 use crate::ui::thread::tests::opened;
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_ready, inbox, press, read, rect, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, WIDE, compare, has, home_ready, inbox, press, read, rect, texts, until,
+};
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
     for _ in 0..n {
@@ -70,6 +72,34 @@ fn radius(rt: &Runtime<State>, key: &str) -> Option<f32> {
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
         .map(|e| e.radius)
+}
+
+/// The height and the corner radius drawn on the element keyed `key`. The stored radius may be
+/// larger than half the height, which the renderer clamps, so the radius is the clamped one.
+fn pill(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+    let e = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .expect(key);
+    let [_, _, w, h] = e.rect;
+    (h, e.radius.min(w.min(h) / 2.0))
+}
+
+/// The colour rendered at `dx` points across from the middle of the element keyed `key` and `dy`
+/// points down from its top, as `[r, g, b]`.
+fn pixel(rt: &mut Runtime<State>, key: &str, dx: f32, dy: f32) -> [u8; 3] {
+    let screen = rect(rt, "kit-root");
+    let [x, y, w, _] = rect(rt, key);
+    let (pw, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = pw as f32 / screen[2];
+    let px = ((x + w / 2.0 + dx) * scale) as u32;
+    let py = ((y + dy) * scale) as u32;
+    let i = ((py * pw + px) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
 }
 
 fn keys(rt: &Runtime<State>) -> Vec<String> {
@@ -302,6 +332,92 @@ fn on_the_mac_hovering_a_chip_names_who_reacted() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     assert_eq!(tooltip(&mut rt, "acts-90-chip-0").as_deref(), Some("You"));
+}
+
+#[test]
+fn a_chip_is_a_pill_as_tall_as_its_button_at_every_text_size() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    let (h0, _) = pill(&rt, "acts-90-chip-0");
+    // The owner's "+1" on post 90, at the default and at larger text sizes: the kit's button grows
+    // with the text, so its corners must follow its height, not a fixed 24 points.
+    for scale in [1.0, 1.5, 2.0] {
+        rt.set_system_text_scale(scale);
+        frames(&mut rt, 2);
+        let (h, r) = pill(&rt, "acts-90-chip-0");
+        assert_eq!(r, h / 2.0, "at text scale {scale}: height {h}, radius {r}");
+        if scale > 1.0 {
+            assert!(
+                h > h0,
+                "text scale {scale} did not grow the chip: {h} <= {h0}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chip_keeps_the_owners_tint_and_every_chip_has_the_same_hairline_ring() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = general_with(&fake, WIDE, |t| {
+        t["reactions"] = json!([
+            {"emoji": "+1", "by": ["owner"]},
+            {"emoji": "🎉", "by": ["design"]},
+        ]);
+    });
+    frames(&mut rt, 2);
+    let (mine, other) = ("acts-entry-75-chip-0", "acts-entry-75-chip-1");
+    let k = crate::ui::theme::kit(false);
+    // The owner's chip is the kit's neutral button, so its fill is the neutral button's colour.
+    assert_eq!(
+        pixel(&mut rt, mine, 0.0, 3.0),
+        rgb(k.c.bg_button_neutral),
+        "the owner's chip lost its fill"
+    );
+    // Both chips have the same hairline ring, a point inside the edge, and it shows against the fill.
+    let ring = pixel(&mut rt, mine, 0.0, 0.5);
+    assert_eq!(ring, pixel(&mut rt, other, 0.0, 0.5), "the rings differ");
+    assert_ne!(
+        ring,
+        rgb(k.c.bg_button_neutral),
+        "the owner's chip has no ring"
+    );
+}
+
+/// A kit colour as the `[r, g, b]` a render gives, its alpha dropped.
+fn rgb(c: Color) -> [u8; 3] {
+    let h = c.hex();
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).expect("a hex colour");
+    [byte(1), byte(3), byte(5)]
+}
+
+#[test]
+fn on_the_iphone_many_chips_on_an_entry_are_pills_and_wrap_inside_the_row() {
+    let fake = Arc::new(Fake::console());
+    let emoji = [
+        "👍", "🎉", "🚀", "👀", "❤️", "😂", "🙏", "✅", "🔥", "💯", "😄", "🤔",
+    ];
+    let many: Vec<Value> = emoji
+        .iter()
+        .map(|e| json!({"emoji": e, "by": ["owner", "design"]}))
+        .collect();
+    let mut rt = general_with(&fake, PHONE, |t| t["reactions"] = json!(many));
+    frames(&mut rt, 2);
+    let [rx, _, rw, _] = rect(&rt, "acts-entry-75-chips");
+    let mut lines: Vec<f32> = Vec::new();
+    for i in 0..emoji.len() {
+        let key = format!("acts-entry-75-chip-{i}");
+        let [x, y, w, _] = rect(&rt, &key);
+        let (h, r) = pill(&rt, &key);
+        assert_eq!(r, h / 2.0, "{key}: height {h}, radius {r}");
+        assert!(
+            x >= rx && x + w <= rx + rw,
+            "{key} runs past the post: {x} {w} in {rx} {rw}"
+        );
+        if !lines.iter().any(|l| (l - y).abs() < 1.0) {
+            lines.push(y);
+        }
+    }
+    assert!(lines.len() > 1, "twelve chips stay on one line: {lines:?}");
 }
 
 #[test]
@@ -652,6 +768,12 @@ fn on_the_iphone_a_tap_outside_closes_the_pill_and_the_menu() {
 fn copy_text_copy_link_and_share_take_the_post() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 90);
+    #[cfg(target_os = "linux")]
+    let clip = {
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        clip
+    };
     long_press(&mut rt, "acts-91");
     crate::ui_tests::tap(&mut rt, "menu-copy");
     frames(&mut rt, 2);
@@ -673,6 +795,17 @@ fn copy_text_copy_link_and_share_take_the_post() {
         shared,
         vec![format!("> About two hours.\n\n— {who}, in {who}")]
     );
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            clip.text().as_deref().map(|s| s.as_str()),
+            Some(shared[0].as_str())
+        );
+        assert_eq!(
+            read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+            Some("Copied")
+        );
+    }
 }
 
 #[test]
@@ -1370,6 +1503,33 @@ fn copy_text_on_a_stand_ups_cut_entry_takes_its_summary_not_its_root() {
 }
 
 #[test]
+fn share_and_forward_on_a_stand_ups_entry_name_who_wrote_its_text() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = general_with(&fake, TALL, |t| {
+        t["root_text"] = json!("All is well.");
+        t["root_more"] = json!(false);
+        t["standup"] = json!({"post": 76, "post_sender": "flywheel", "post_at": 2});
+    });
+    let name = crate::ui::home::name("flywheel");
+    hover(&mut rt, "acts-entry-75");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-more");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "menu-share");
+    until(&mut rt, |st| !st.acts.shared.is_empty());
+    let shared = read(&mut rt, |st| st.acts.shared[0].clone());
+    assert!(shared.contains(&format!("— {name}, in")), "{shared}");
+    hover(&mut rt, "acts-entry-75");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-forward");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "forward-general");
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if c.draft.edit.text.contains("Forwarded from Flywheel in"))
+        })
+    });
+}
+
+#[test]
 fn forward_of_a_cut_entry_quotes_the_whole_post() {
     let whole = format!("{}THE END", "mid ".repeat(300));
     let fake = Arc::new(Fake::console());
@@ -1848,4 +2008,36 @@ fn put_on_shelf_on_a_cut_entry_offers_a_link_past_the_cut() {
         has(&rt, "shelf-to-general"),
         "the whole post was read and its link is asked for"
     );
+}
+
+/// Thread 90 with the owner's "+1" on its root, as the fixture has it, and another role's "🎉"
+/// only on its reply: drawn at the phone's and the Mac's size, light and dark, as the kept drawings
+/// `reactions-{phone,mac}-{light,dark}`. Both posts' chips stay whole on the screen in each.
+#[test]
+fn a_post_with_the_owners_reaction_and_one_with_anothers_are_drawn_at_each_size_and_mode() {
+    let body = crate::fixtures::thread::serve("/api/topics/90").expect("thread 90 is served");
+    let mut topic: Value = serde_json::from_str(body).expect("the fixture is JSON");
+    for p in topic["posts"].as_array_mut().expect("posts") {
+        if p["id"] == 91 {
+            p["reactions"] = json!([{"emoji": "🎉", "by": ["design"]}]);
+        }
+    }
+    for (size, on) in [(PHONE, "phone"), (MAC, "mac")] {
+        for dark in [false, true] {
+            let fake = Arc::new(Fake::console());
+            fake.serve("/api/topics/90", topic.to_string());
+            let mut rt = opened(&fake, size, 90);
+            rt.set_system_dark(dark);
+            frames(&mut rt, 2);
+            let shade = if dark { "dark" } else { "light" };
+            for key in ["acts-90-chip-0", "acts-91-chip-0"] {
+                let [x, y, w, h] = rect(&rt, key);
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1,
+                    "{key} is cut off at {size:?}, {shade}: {x} {y} {w} {h}"
+                );
+            }
+            compare(&mut rt, &format!("reactions-{on}-{shade}"));
+        }
+    }
 }

@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::store::testing::{new_ticket, store};
-use crate::store::{Activating, ActivationState, NewPost, ParkRouting};
+use crate::store::{Activating, ActivationState, NewPost};
 use serde_json::json;
 
 fn setup() -> Store {
     let (store, _) = store();
-    let mut routing = ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     routing.activating.insert(
         "surveyor".into(),
         Activating {

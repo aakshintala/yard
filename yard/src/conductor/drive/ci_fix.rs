@@ -46,7 +46,7 @@ impl Conductor<'_> {
         };
         // A suspect is a fact about the failure, park or round alike.
         self.note_cache_suspect(ticket, facts, pr)?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let pattern = self
             .settings()
             .failed_test_pattern()
@@ -83,6 +83,12 @@ impl Conductor<'_> {
                 }
             }
         }
+        // What `fix_first_pattern` names, for the round to be told (t-1770).
+        let fix_first = ci_repeat::fix_first_names(
+            self.fix_first().as_ref(),
+            logs.iter()
+                .filter(|log| failed.iter().any(|check| check.name == log.job)),
+        );
         // A head that parks is evidence for the next ticket's comparison
         // as much as one that is sent a round (t-847).
         let record = || -> Result<(), Halt> {
@@ -115,8 +121,13 @@ impl Conductor<'_> {
             names
         };
         let (checks, no_log) = (names(&with_log), names(&no_log));
-        // With no test name there is nothing to compare (D-847-1).
-        let (shared, elsewhere) = self.shared_failures(ticket, facts, &tests)?;
+        // With no test name there is nothing to compare (D-847-1). With a
+        // match of `fix_first_pattern` the branch needs a change whatever
+        // else failed, so nothing parks as shared (t-1770).
+        let (shared, elsewhere) = match fix_first.is_empty() {
+            true => self.shared_failures(ticket, facts, &tests)?,
+            false => Default::default(),
+        };
         if !elsewhere.is_empty() {
             let elsewhere: Vec<String> = elsewhere.iter().map(TicketId::to_string).collect();
             return park_noting(format!(
@@ -166,10 +177,16 @@ impl Conductor<'_> {
                 message: format!("the spend brake stopped {} {about}", ticket.id),
             })));
         }
+        let mut told = tests;
+        for name in fix_first {
+            if !told.contains(&name) {
+                told.push(name);
+            }
+        }
         let event = Event::CiFixSent {
             commit,
             checks,
-            tests,
+            tests: told,
             no_log,
             refused,
         };

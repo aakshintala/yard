@@ -2,6 +2,7 @@ home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 home-list "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 7 61 34 bg=#e0e0e0 ink=#202020
 home-health "" 85 17 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+home-glance "" 278 2 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 54 390 32 bg=#e0e0e0 ink=#202020
 - "General" 48 94 311 20 bg=#e0e0e0 ink=#202020
@@ -15,7 +16,8 @@ home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Release notes" 48 274 326 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 302 390 32 bg=#e0e0e0 ink=#808080
 stuck-coordinator "" 30 356 11 11 bg=#e0e0e0 ink=#a04040
-- "Coordinator" 48 343 326 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 343 311 20 bg=#e0e0e0 ink=#202020
+- "1" 369 347 5 12 bg=#e0e0e0 ink=#202020
 working-surveyor "" 30 394 11 11 bg=#e0e0e0 ink=#008020
 - "Surveyor" 48 381 326 20 bg=#e0e0e0 ink=#202020
 idle-flywheel "" 30 432 11 11 bg=#e0e0e0 ink=#606060

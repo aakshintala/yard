@@ -46,6 +46,156 @@ fn with_no_standing_report_the_tab_says_nothing_of_them() {
 }
 
 #[test]
+fn repo_choice_filters_written_reports_and_keeps_range() {
+    let fake = Arc::new(Fake::console());
+    let source = crate::fixtures::reports::WEEK;
+    let mut data: serde_json::Value = serde_json::from_str(source).unwrap();
+    data["repos"] = serde_json::json!(["example/empty", "example/fiber", "example/yard"]);
+    data["not_tied_usd"] = serde_json::json!(4.0);
+    for day in data["days"].as_array_mut().unwrap() {
+        day["spend_by_kind"] = serde_json::json!({"build": 1.0, "fix": 2.0, "review": 0.0, "prepare": 0.0, "roles": 0.0, "other": 0.0});
+    }
+    let answer = data.to_string();
+    fake.serve("/api/reports?range=week", answer.clone());
+    fake.serve("/api/reports?range=week&repo=example%2Ffiber", answer.clone());
+    fake.serve("/api/reports?range=30d&repo=example%2Ffiber", answer.clone());
+    fake.serve("/api/reports?range=30d&repo=example%2Fempty", answer);
+    let mut rt = list(&fake, PHONE);
+    assert!(has(&rt, "reports-repos"));
+    assert!(shows(&rt, "Not tied to a repo"));
+    crate::ui_tests::tap(&mut rt, "reports-repo-example/fiber");
+    until(&mut rt, report_read);
+    assert!(shows(&rt, "Fiber's health"));
+    assert!(!shows(&rt, "Where yard stands"));
+    range(&mut rt, "range-30d");
+    assert!(fake.asked().iter().any(|p| p.contains("range=30d&repo=example%2Ffiber")));
+    rt.update(|st, _| week::choose_repo(st, Some("example/empty".into())));
+    until(&mut rt, report_read);
+    assert!(!shows(&rt, "Standing"));
+    assert!(!shows(&rt, "Fiber's health"));
+    assert!(!shows(&rt, "Where yard stands"));
+}
+
+/// The fixture's week of `range`, split by kind, with two repos to choose from and every read of
+/// it, by either repo too, served. Each day spends $56, but the first has no review.
+fn split() -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    let mut data: serde_json::Value = serde_json::from_str(crate::fixtures::reports::WEEK).unwrap();
+    data["repos"] = serde_json::json!(["example/fiber", "example/yard"]);
+    data["not_tied_usd"] = serde_json::json!(12.0);
+    for (i, day) in data["days"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let review = if i == 0 { 0.0 } else { 10.0 };
+        day["spend_by_kind"] = serde_json::json!({"build": 20.0, "fix": 15.0, "review": review, "prepare": 5.0, "roles": 4.0, "other": 2.0});
+        day["spend_usd"] = serde_json::json!(46.0 + review);
+    }
+    let answer = data.to_string();
+    for repo in ["", "&repo=example%2Ffiber", "&repo=example%2Fyard"] {
+        fake.serve(&format!("/api/reports?range=week{repo}"), answer.clone());
+    }
+    fake
+}
+
+#[test]
+fn breakdown_draws_for_both_choices_on_each_device_and_mode() {
+    let fake = split();
+    for (device, size) in [("phone", PHONE), ("mac", MAC)] {
+        for (mode, dark) in [("light", false), ("dark", true)] {
+            for (choice, one) in [("all", false), ("one", true)] {
+                let mut rt = list(&fake, size);
+                rt.set_system_dark(dark);
+                for _ in 0..30 {
+                    rt.frame(1.0 / 60.0);
+                }
+                if one {
+                    crate::ui_tests::tap(&mut rt, "reports-repo-example/fiber");
+                    until(&mut rt, report_read);
+                    for _ in 0..30 {
+                        rt.frame(1.0 / 60.0);
+                    }
+                }
+                let chosen = if one { "example/fiber" } else { "All repos" };
+                assert!(crate::ui_tests::selected(&rt, chosen), "{chosen}");
+                compare(&mut rt, &format!("reports-repos-{device}-{mode}-{choice}"));
+                // The findings at the foot of the window leave the chart and its lines above.
+                show(&mut rt, "week-findings");
+                assert!(said(&rt, "chart-spend-box").contains("Build $140"));
+                assert_eq!(shows(&rt, "Not tied to a repo"), !one);
+                compare(&mut rt, &format!("reports-breakdown-{device}-{mode}-{choice}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_day_of_stacked_spend_names_its_kinds_above_zero() {
+    let fake = split();
+    let mut rt = list(&fake, MAC);
+    let first = "Thu 26 Nov: $46.00 spent: Build $20.00, Fix $15.00, Prepare $5.00, Roles $4.00, Other $2.00";
+    let second = "Fri 27 Nov: $56.00 spent: Build $20.00, Fix $15.00, Review $10.00, Prepare $5.00, Roles $4.00, Other $2.00";
+    assert_eq!(label(&rt, "spend-day-0").as_deref(), Some(first));
+    assert_eq!(label(&rt, "spend-day-1").as_deref(), Some(second));
+    show(&mut rt, "chart-spend");
+    for (day, words) in [("spend-day-0", first), ("spend-day-1", second)] {
+        let (x, y) = centre(&rt, day);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(said(&rt, "chart-spend-box"), words);
+    }
+}
+
+#[test]
+fn an_open_report_of_another_repo_closes_on_the_choice() {
+    let fake = split();
+    let mut rt = list(&fake, WIDE);
+    open(&mut rt, "reports-example-fiber");
+    let is_open = |rt: &mut Runtime<State>| read(rt, |st| matches!(st.top(), Screen::Report(_)));
+    // Its own repo leaves it open.
+    crate::ui_tests::tap(&mut rt, "reports-repo-example/fiber");
+    until(&mut rt, report_read);
+    assert!(is_open(&mut rt));
+    crate::ui_tests::tap(&mut rt, "reports-repo-example/yard");
+    until(&mut rt, report_read);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!is_open(&mut rt));
+    assert!(!has(&rt, "report"));
+}
+
+#[test]
+fn the_tab_opens_on_all_repos_each_time() {
+    let fake = split();
+    let mut rt = list(&fake, MAC);
+    crate::ui_tests::tap(&mut rt, "reports-repo-example/fiber");
+    until(&mut rt, report_read);
+    rt.frame(1.0 / 60.0);
+    assert!(crate::ui_tests::selected(&rt, "example/fiber"));
+    assert!(!shows(&rt, "Where yard stands"));
+    crate::ui::system_tests::tab(&mut rt, "overview");
+    crate::ui::system_tests::tab(&mut rt, "reports");
+    until(&mut rt, report_read);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(crate::ui_tests::selected(&rt, "All repos"));
+    assert!(!crate::ui_tests::selected(&rt, "example/fiber"));
+    assert!(shows(&rt, "Where yard stands") && shows(&rt, "Fiber's health"));
+}
+
+#[test]
+fn old_answers_need_no_new_fields() {
+    let week: Week = serde_json::from_str(r#"{"range":"week","days":[{"day":"2026-12-24","spend_usd":3.5}]}"#).unwrap();
+    assert!(week.repos.is_empty());
+    assert!(week.not_tied_usd.is_none());
+    assert!(week.days[0].spend_by_kind.is_none());
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/reports?range=week", r#"{"range":"week","days":[{"day":"2026-12-24","spend_usd":3.5}]}"#);
+    let rt = list(&fake, PHONE);
+    assert!(has(&rt, "chart-spend"));
+    assert!(!has(&rt, "reports-repos"));
+}
+
+#[test]
 fn the_standing_reports_yardd_answers_are_the_apps() {
     // Each path is written from `fixtures/` on, as `fixture_audit` looks for it.
     macro_rules! served {

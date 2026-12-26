@@ -24,12 +24,19 @@ const DEPLOYING: i32 = 30;
 /// How far yardd's ticks, one a second, must go on while it is unconfirmed.
 pub const TICKED_MS: i64 = 6_000;
 
-/// What every role shares.
+/// What every role shares, in the example's `[roles]`.
 const ROLES: &str = r#"
 [roles]
+standup_chair = "surveyor"
 authority = "authority.md"
 auto_mode_rules = "auto-mode.json"
 "#;
+
+/// The example's `[roles]`, which [`ROLES`] replaces.
+const EXAMPLES: &str = "\n[roles]\nstandup_chair = \"surveyor\"\n";
+
+/// The example's table of flywheel, which [`FLYWHEEL`]'s file replaces.
+const TABLE: &str = "\n[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n";
 
 /// The role flywheel, which a post to it activates.
 const FLYWHEEL: &str = r#"charter = "roles.d/flywheel.md"
@@ -56,14 +63,17 @@ pub fn with_role(name: &str, held: Held) -> Pass {
     ] {
         fs::write(root.join(file), text).unwrap();
     }
-    pass.rig.yard.edit_config(|text| text + ROLES);
+    pass.rig.yard.edit_config(|text| {
+        assert!(text.contains(EXAMPLES) && text.contains(TABLE));
+        text.replacen(EXAMPLES, ROLES, 1).replacen(TABLE, "\n", 1)
+    });
     pass
 }
 
 /// The requests that changed something on GitHub: every one but a read and
 /// the exchange of an App's key for its token.
 pub fn writes(pass: &Pass) -> Vec<String> {
-    let mut seen = pass.github.seen();
+    let mut seen = pass.code_host.seen();
     seen.retain(|line| !line.starts_with("GET ") && !line.contains("/access_tokens "));
     seen
 }
@@ -181,7 +191,7 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
         report()
     );
     assert_eq!(writes(&pass), Vec::<String>::new(), "{}", report());
-    let remote = pass.github.state().remote().to_path_buf();
+    let remote = pass.code_host.state().remote().to_path_buf();
     let branches = github::git(&remote, &["for-each-ref", "--format=%(refname)"]);
     assert_eq!(branches.unwrap().trim(), "refs/heads/main");
     assert!(store.live_tokens().unwrap().is_empty());
@@ -189,7 +199,7 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     // The updater kept the build: the ticket merges and the role runs.
     fs::write(&result, answered(&keep, "keep", "installed")).unwrap();
     assert_eq!(pass.settle(ticket), "merged", "{}", report());
-    assert_eq!(pass.github.pulls().len(), 1);
+    assert_eq!(pass.code_host.pulls().len(), 1);
     assert!(!writes(&pass).is_empty());
     pass.wait("the activation to start", || {
         states()
@@ -204,7 +214,7 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
 fn a_ticket_closed_in_a_deploy_has_its_issue_closed_only_once_it_is_kept() {
     let mut pass = Pass::new("deploy-close", Held::Nothing, Model::default());
     let (title, body) = ("Build the widget", "It should hold three items.");
-    let issue = pass.github.file_issue(title, body);
+    let issue = pass.code_host.file_issue(title, body);
     let ticket = pass.ticket_with(Some(IssueNumber(issue)));
     let store = pass.rig.yard.store();
     let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
@@ -227,10 +237,10 @@ fn a_ticket_closed_in_a_deploy_has_its_issue_closed_only_once_it_is_kept() {
     assert_eq!(state(), TicketState::Closed);
 
     tick_on(&pass);
-    assert!(pass.github.issue_open(issue), "{}", pass.report(ticket));
+    assert!(pass.code_host.issue_open(issue), "{}", pass.report(ticket));
     assert_eq!(writes(&pass), Vec::<String>::new());
 
     fs::write(&result, answered(&keep, "keep", "installed")).unwrap();
-    pass.wait("the issue to close", || !pass.github.issue_open(issue));
+    pass.wait("the issue to close", || !pass.code_host.issue_open(issue));
     assert_eq!(state(), TicketState::Closed);
 }

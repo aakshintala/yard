@@ -64,8 +64,8 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
             main: yard::types::CommitSha("main1".to_string()),
             paths: vec!["src/widget.rs".to_string()],
         });
-        let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
-        let github = world.lanes.github.lock().unwrap();
+        let failed = FakeCodeHost::snapshot(&head, CheckState::Failed);
+        let github = world.lanes.code_host.lock().unwrap();
         github.set_pr(yard::types::PrNumber(1), failed).unwrap();
     }
     world.clock.advance(WAIT);
@@ -330,7 +330,9 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
     use yard::gauges::{DiskGauge, Gauges, Memory};
     use yard::store::{PostFilter, PostKind};
 
-    let mut world = World::new("disk-floor");
+    let mut world = World::with("disk-floor", |text| {
+        text + "\n[alerts]\nhost = \"switchyard\"\n"
+    });
     let reading = |free_gb| Gauges {
         disks: vec![DiskGauge {
             path: "/w".to_string(),

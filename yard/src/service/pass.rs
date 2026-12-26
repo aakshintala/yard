@@ -28,7 +28,7 @@ use super::*;
 /// The ports one pass runs with.
 pub struct Ports<'a> {
     pub store: &'a Store,
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
 }
@@ -89,7 +89,7 @@ pub fn run_pass_reaching(
     let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
     let redactor = Redactor::from_config(config, Box::new(issued));
     let redacted = Redacting {
-        github: ports.github,
+        code_host: ports.code_host,
         redactor: &redactor,
     };
     // Read at the merge from the config in force then, so a reload of
@@ -103,7 +103,7 @@ pub fn run_pass_reaching(
             .is_none_or(|settings| settings.red_main_holds_merges)
     };
     let github = HoldMerges {
-        github: &redacted,
+        code_host: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
         pass: Some((ports.store, ticket)),
@@ -181,7 +181,7 @@ pub fn run_pass_reaching(
     let fresh = || now.get();
     let conductor = Conductor {
         store: ports.store,
-        github: &github,
+        code_host: &github,
         jobs: &jobs,
         git: ports.git,
         holder: held_by.clone(),
@@ -820,6 +820,21 @@ pub(super) fn dequeue_stopped(
     Ok(())
 }
 
+/// Free every slot held for those of `jobs` the store now has as ended: no
+/// pass may be waiting on one `yard job stop` ended, to free them (t-1969).
+/// One whose stop failed has not ended and keeps its slots.
+pub(super) fn free_ended(
+    store: &Store,
+    shared: &Shared,
+    jobs: &[crate::store::Job],
+) -> Result<(), StoreError> {
+    let keys: Vec<String> = jobs.iter().map(|job| job.key.clone()).collect();
+    for (key, _) in store.ended_jobs(&keys)? {
+        shared.free_ended(&key);
+    }
+    Ok(())
+}
+
 /// The line logged when a job's stop fails.
 pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
     format!("yardd: stopping {ticket}'s job {key}: {error}")
@@ -847,12 +862,26 @@ pub fn stop_jobs(
     ticket: TicketId,
     keys: Option<&[String]>,
 ) -> Result<(), ServiceError> {
+    let listed = store.unfinished_jobs_on(host)?;
+    stop_listed(store, host, shared, jobs, ticket, listed, keys)
+}
+
+/// [`stop_jobs`] over the jobs `listed` as `host`'s.
+pub(super) fn stop_listed(
+    store: &Store,
+    host: &str,
+    shared: &Shared,
+    jobs: &dyn JobRunner,
+    ticket: TicketId,
+    listed: Vec<UnfinishedJob>,
+    keys: Option<&[String]>,
+) -> Result<(), ServiceError> {
     let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
     let slots = shared.slots(host);
     let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
     let recorded = recorded_stopped(store, ticket)?;
-    for job in store.unfinished_jobs_on(host)? {
+    for job in listed {
         if job.ticket != ticket || !wanted(&job.key) {
             continue;
         }

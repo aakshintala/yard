@@ -10,7 +10,7 @@ const SECOND: &str =
 
 /// The sample config with `keys` in the repo's table and `tables` after it.
 fn load(keys: &str, tables: &str) -> Result<Config, String> {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let header = "[repos.\"example/widgets\"]\n";
     assert!(text.contains(header), "the sample repo table moved");
     let text = text.replacen(header, &format!("{header}{keys}"), 1);

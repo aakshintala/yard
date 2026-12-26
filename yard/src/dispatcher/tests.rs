@@ -10,6 +10,7 @@ mod cpu;
 mod deploy;
 mod error_counts;
 mod fix_first;
+mod gone_close;
 mod hand_ci;
 mod harness_waits;
 mod host_fit;
@@ -31,8 +32,10 @@ mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod reserve;
+mod share;
 mod stops;
 mod test_slots;
+mod tick_timing;
 mod wait_rows;
 mod wakes;
 mod watch;
@@ -44,6 +47,15 @@ use crate::testing::TempDir;
 use error_counts::reasons;
 use host_fit::{Gap, two_hosts};
 use main_red::MainFailing;
+
+/// A copy that is not there and uses no files.
+fn no_copy() -> backup::Written {
+    backup::Written {
+        path: PathBuf::from("backups/none.db.zst"),
+        used: Default::default(),
+        already_missing: Default::default(),
+    }
+}
 
 /// Every pass ends in an error before reaching the conductor.
 struct Failing;
@@ -92,7 +104,11 @@ impl Clock for Watching {
 /// as long as the config is in use.
 fn config(name: &str) -> (Config, TempDir) {
     let dir = TempDir::new("disp", name);
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     // No repo names its checks: any failed check on main makes it red.
     for repo in config.repos.values_mut() {
         repo.required_checks.clear();
@@ -127,7 +143,7 @@ fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
                 path: PathBuf::from("backups"),
                 source: std::io::Error::other("never released"),
             })?;
-        Ok(PathBuf::from("backups/first.db.zst"))
+        Ok(no_copy())
     }));
 
     // The copy is blocked until released, so this returning shows the tick
@@ -397,7 +413,7 @@ fn an_untriaged_bug_is_posted_to_the_repos_role() {
     let dir = TempDir::new("disp", "triage-role");
     let text = format!(
         "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"switchyard\"\n",
-        crate::config::testing::text("yard.db")
+        crate::config::testing::full("yard.db")
     );
     let config = Config::parse(&text, dir.path()).unwrap();
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
@@ -423,6 +439,46 @@ fn an_untriaged_bug_is_posted_to_the_repos_role() {
         .find(|event| event.name == crate::store::TRIAGE_ASKED)
         .unwrap();
     assert_eq!(asked.payload["to"], "flywheel");
+}
+
+/// A `failure_group_hours` set with `yard set` is the window from the next
+/// tick's config, in place of the file's.
+#[test]
+fn failures_are_grouped_over_the_set_window() {
+    let (config, _dir) = config("set-window");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let a = ticket(&store, "a", &[]).id;
+    let b = ticket(&store, "b", &[]).id;
+    let seen = |id| {
+        store
+            .append_event(id, "flake.seen", &serde_json::json!({"test": "t::flaky"}))
+            .unwrap();
+    };
+    seen(a);
+    fake.advance(Duration::from_secs(30 * 60 * 60));
+    seen(b);
+    let grouped = || {
+        let events = store.events(b).unwrap();
+        events
+            .iter()
+            .any(|event| event.name == crate::store::FAILURE_GROUPED)
+    };
+    crate::settings::set(
+        &config,
+        &store,
+        "repos.example/widgets.failure_group_hours",
+        Some("48"),
+        "flywheel",
+        "slow CI",
+    )
+    .unwrap();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.take_config().unwrap();
+    dispatcher.group_failures();
+    assert!(grouped());
 }
 
 /// With a cap of one, ticket A finishing and ticket B starting never
@@ -896,4 +952,35 @@ fn quota_posts(store: &Store) -> Vec<crate::store::Post> {
         .into_iter()
         .filter(|post| post.body.starts_with("Wait quota:"))
         .collect()
+}
+
+#[test]
+fn a_requested_close_of_a_placed_ticket_whose_repo_left_the_config_closes_it() {
+    let (mut config, _dir) = config("close-gone-repo");
+    let host = config.service.host.clone();
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "a", &[]).id;
+    store
+        .append_event(id, PLACED, &json!({ "host": host }))
+        .unwrap();
+    let close = json!({"reason": "abandon", "by": "owner"});
+    let done = store
+        .close_or_request(id, None, "close.requested", &close, || Ok(()))
+        .unwrap();
+    assert!(matches!(done, crate::store::CloseDone::Requested(_)));
+    config.repos.clear();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+
+    for _ in 0..3 {
+        dispatcher.tick().unwrap();
+        dispatcher.settle();
+    }
+    assert_eq!(
+        store.ticket(id).unwrap().state,
+        crate::store::TicketState::Closed
+    );
 }

@@ -22,7 +22,8 @@ needs-you "" 0 141 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Flaky tests" 48 397 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 425 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 479 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 466 236 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 466 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 470 5 12 bg=#e0e0e0 ink=#202020
 idle-surveyor "" 30 517 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 504 236 20 bg=#e0e0e0 ink=#202020
 working-flywheel "" 30 555 11 11 bg=#e0e0e0 ink=#008020
@@ -37,6 +38,7 @@ home-tickets "" 0 679 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 home-system "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
 - "System" 16 723 268 20 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
 - "#General" 317 52 74 21 bg=#e0e0e0 ink=#202020

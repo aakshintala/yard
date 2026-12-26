@@ -61,6 +61,11 @@ impl Lanes for LiveLanes {
         // first; the plain open only refuses a store with a migration pending.
         let store = Store::open(&self.config.get().database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
+        // With its repo gone the ticket is only closing (t-1776): each job
+        // is stopped where it was placed, not on the ticket's host.
+        if !self.config.get().repos.contains_key(&repo) {
+            return self.stop_where_placed(&store, &repo, ticket, keys, shared);
+        }
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
         let jobs = self.jobs(
             host,
@@ -76,7 +81,7 @@ impl Lanes for LiveLanes {
 
     fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok((Box::new(live.git), Box::new(live.github)))
+        Ok((Box::new(live.git), Box::new(live.code_host)))
     }
 
     fn edit_git(&self, repo: &str) -> Result<Box<dyn Git>, ConductorError> {
@@ -89,7 +94,7 @@ impl Lanes for LiveLanes {
         pr: crate::types::PrNumber,
     ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(Some(live.github.fetch_pr(repo, pr)?.state))
+        Ok(Some(live.code_host.fetch_pr(repo, pr)?.state))
     }
 
     fn ticket_pr_snapshot(
@@ -98,7 +103,7 @@ impl Lanes for LiveLanes {
         pr: crate::types::PrNumber,
     ) -> Result<Option<crate::ports::github::PrSnapshot>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(Some(live.github.fetch_pr(repo, pr)?))
+        Ok(Some(live.code_host.fetch_pr(repo, pr)?))
     }
 
     fn main_since(
@@ -109,7 +114,7 @@ impl Lanes for LiveLanes {
     ) -> Result<Vec<MainSince>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(crate::conductor::main_since(
-            &live.github,
+            &live.code_host,
             repo,
             shas,
             counted,
@@ -118,12 +123,20 @@ impl Lanes for LiveLanes {
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(live.github.base_ci(repo)?)
+        Ok(live.code_host.base_ci(repo)?)
+    }
+
+    fn main_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.code_host.base_finished_run(repo)?)
     }
 
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(live.github.base_failed(repo)?)
+        Ok(live.code_host.base_failed(repo)?)
     }
 
     fn main_run(
@@ -134,7 +147,7 @@ impl Lanes for LiveLanes {
     ) -> Result<Option<MainRun>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(dispatcher::read_main_run(
-            &live.github,
+            &live.code_host,
             repo,
             counted,
             filed,
@@ -143,7 +156,7 @@ impl Lanes for LiveLanes {
 
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(live.github.allows_auto_merge(repo)?)
+        Ok(live.code_host.allows_auto_merge(repo)?)
     }
 
     fn workflow_runs(
@@ -153,7 +166,7 @@ impl Lanes for LiveLanes {
         branch: &str,
     ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(live.github.workflow_runs(repo, workflow, branch)?)
+        Ok(live.code_host.workflow_runs(repo, workflow, branch)?)
     }
 
     fn hand_verdicts(
@@ -163,7 +176,7 @@ impl Lanes for LiveLanes {
         repo: &str,
     ) -> Result<Vec<crate::conductor::HandVerdict>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        crate::conductor::hand_verdicts(store, &live.github, settings, repo)
+        crate::conductor::hand_verdicts(store, &live.code_host, settings, repo)
     }
 
     fn run_jobs(
@@ -172,7 +185,7 @@ impl Lanes for LiveLanes {
         run: crate::ports::github::RunAttempt,
     ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(live.github.run_jobs(repo, run)?)
+        Ok(live.code_host.run_jobs(repo, run)?)
     }
 
     fn remove_worktree(&self, host: &str, repo: &str, ticket: TicketId) -> Result<(), PortError> {
@@ -199,7 +212,7 @@ impl Lanes for LiveLanes {
         let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
         let redactor = Redactor::from_config(&self.config.get(), Box::new(issued));
         let github = Redacting {
-            github: &live.github,
+            code_host: &live.code_host,
             redactor: &redactor,
         };
         let clean = |text: &str| github.clean(text);
@@ -230,7 +243,7 @@ impl Lanes for LiveLanes {
             Some(_) => Box::new(live.git),
             None => self.git(&host, live.git)?,
         };
-        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note, rewritten)
+        crate::conductor::adopt(&store, &*git, &live.code_host, ticket, by, note, rewritten)
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
@@ -395,7 +408,7 @@ impl Lanes for LiveLanes {
                 message: error.to_string(),
             },
         )?;
-        live.github.base_head(repo)
+        live.code_host.base_head(repo)
     }
 
     fn worktree_state(
@@ -746,7 +759,7 @@ impl LiveLanes {
             ),
             None => {
                 let live = self.pass_ports(config, &repo, host)?;
-                let github = live.github;
+                let github = live.code_host;
                 let git = self.pass_git(&store, config, host, ticket, live.git)?;
                 self.pass_on(
                     &store, &file, config, ticket, shared, &repo, host, &github, &*git, local,
@@ -815,7 +828,7 @@ impl LiveLanes {
         let jobs = &routed as &dyn JobRunner;
         let ports = Ports {
             store,
-            github,
+            code_host: github,
             jobs,
             git,
         };
@@ -875,7 +888,11 @@ impl LiveLanes {
     /// The review worker's runner for `repo`'s review, behaviour and verify
     /// jobs (identities.md ticket 6). A [`ReviewRouter`] uses it from
     /// `yard review trust-on` on, and not before.
-    fn review_jobs(&self, config: &Config, repo: &str) -> Result<RemoteJobRunner, StoreError> {
+    pub(super) fn review_jobs(
+        &self,
+        config: &Config,
+        repo: &str,
+    ) -> Result<RemoteJobRunner, StoreError> {
         Ok(RemoteJobRunner {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
@@ -907,7 +924,11 @@ impl LiveLanes {
 
     /// `host`'s job runner: its worker's when it has a `worker_token`,
     /// otherwise `live`, in this process.
-    fn jobs(&self, host: &str, live: LiveJobRunner) -> Result<Box<dyn JobRunner>, PortError> {
+    pub(super) fn jobs(
+        &self,
+        host: &str,
+        live: LiveJobRunner,
+    ) -> Result<Box<dyn JobRunner>, PortError> {
         known(&self.config.get(), host)?;
         let host = &host.to_string();
         Ok(match self.config.get().remote(host) {

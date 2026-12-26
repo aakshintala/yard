@@ -46,8 +46,12 @@ mod fix_again;
 mod fix_cancel;
 #[path = "end_to_end/fix_ci.rs"]
 mod fix_ci;
+#[path = "end_to_end/fix_first.rs"]
+mod fix_first;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/gave_up.rs"]
+mod gave_up;
 #[path = "end_to_end/group.rs"]
 mod group;
 #[path = "end_to_end/group_checks.rs"]
@@ -80,6 +84,8 @@ mod models_and_titles;
 mod no_verdict_retries;
 #[path = "end_to_end/nodes_and_second_review.rs"]
 mod nodes_and_second_review;
+#[path = "end_to_end/placed_check.rs"]
+mod placed_check;
 #[path = "end_to_end/placed_reviews.rs"]
 mod placed_reviews;
 #[path = "end_to_end/prefer_different.rs"]
@@ -108,6 +114,8 @@ mod second_review_carry;
 mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
+#[path = "support/team.rs"]
+mod team;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]
@@ -163,7 +171,7 @@ use yard::ports::git::fake::{FakeGit, FakeRepair};
 use yard::ports::git::{
     Git, Located, MergeMain, Migrations, Remerged, Renumber, Start, Undone, VersionFormat, Worktree,
 };
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, Mergeable, OpenPr, PrSnapshot, PrState, PrWait,
     Rerun, Reruns, ReviewStatus, Squash,
@@ -288,7 +296,7 @@ mod workflow_edit {
             .set_workflow_files(&[file(&edited, Some(&edited))]);
         assert_eq!(world.run(ticket), done());
         assert_eq!(world.git.pushed(), Vec::<CommitSha>::new());
-        assert_eq!(world.github.opened()[0].head, sha("c1"));
+        assert_eq!(world.code_host.opened()[0].head, sha("c1"));
         let record = world.record(ticket);
         let at = record.iter().position(|name| name == "unparked").unwrap();
         assert_eq!(record[at + 1], "open_pr.done");
@@ -449,7 +457,7 @@ mod workflow_edit {
         *remote.lock().unwrap() = Some(sha("c1"));
         world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         assert_eq!(world.run(ticket), done());
-        assert_eq!(world.github.opened()[0].head, sha("c1"));
+        assert_eq!(world.code_host.opened()[0].head, sha("c1"));
     }
 
     /// The ticket's record from its build to its first push, each event with
@@ -501,7 +509,7 @@ mod workflow_edit {
         assert!(!record.contains(&"push.held".to_string()), "{record:?}");
         assert!(!record.contains(&"parked".to_string()), "{record:?}");
         assert_eq!(world.git.pushed(), [sha("c2")]);
-        assert_eq!(world.github.opened()[0].head, sha("c2"));
+        assert_eq!(world.code_host.opened()[0].head, sha("c2"));
     }
 
     /// The park text for a first push GitHub refuses on a workflow only
@@ -540,7 +548,7 @@ mod workflow_edit {
                 "push.done m1",
             ]
         );
-        assert_eq!(world.github.opened()[0].head, sha("m1"));
+        assert_eq!(world.code_host.opened()[0].head, sha("m1"));
     }
 
     /// A conflict in that merge takes the route of any conflict with main:
@@ -596,7 +604,7 @@ mod workflow_edit {
             ]
         );
         assert_eq!(world.git.pushed(), [sha("m1")]);
-        assert_eq!(world.github.opened()[0].head, sha("m1"));
+        assert_eq!(world.code_host.opened()[0].head, sha("m1"));
     }
 
     /// The same refusal, where the merge of main conflicts: the merge repair
@@ -903,7 +911,7 @@ mod workflow_edit {
         )]);
         assert_eq!(world.run(ticket), done());
         assert!(fixes(&world).is_empty());
-        assert_eq!(world.github.opened()[0].head, sha("c1"));
+        assert_eq!(world.code_host.opened()[0].head, sha("c1"));
     }
 
     /// The third row: a plain unpark with nothing pushed is refused, naming
@@ -1336,7 +1344,7 @@ mod workflow_edit {
         world
             .git
             .set_workflow_files(&[file(&edited, Some(&edited))]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         let report = world.run(ticket);
         assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
         assert!(world.record(ticket).contains(&"open_pr.done".to_string()));

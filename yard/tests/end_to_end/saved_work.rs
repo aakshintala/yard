@@ -31,14 +31,14 @@ fn notes_on(world: &World, ticket: TicketId) -> Vec<String> {
 fn a_kept_save_is_not_laid_over_by_the_steps_of_yardd_up_to_the_merge() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
 
     // A reroot at `wait_ci` kept a save: the steps of yardd's up to the merge
     // of main are not a job, and none of them lays it over.
     world.git.keep_save(sha("s1"));
-    let passed = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), passed).unwrap();
+    let passed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), passed).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(world.git.restored(), Vec::<CommitSha>::new());
 }
@@ -60,9 +60,9 @@ fn a_kept_save_is_laid_over_when_the_same_ticket_reaches_a_job_from_wait_ci() {
     // repair job takes the same ticket from this step, and its start lays the
     // save over, once.
     let head = world.git.current_head(&world.worktree(ticket)).unwrap();
-    let mut failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    let mut failed = FakeCodeHost::snapshot(&head, CheckState::Failed);
     failed.checks[0].name = "lint".to_string();
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     conflict_against(&world, 1);
     let report = world.run(ticket);
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::github::live::stub::{Reply, Stub, reply};
 use crate::ports::github::live::tests::key_file;
 use crate::ports::github::live::{AppConfig, LiveConfig, LiveGitHub, TokenSource};
@@ -45,6 +45,13 @@ impl Lanes for LiveMain {
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         Ok(self.github().base_ci(repo)?)
+    }
+
+    fn main_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        Ok(self.github().base_finished_run(repo)?)
     }
 
     fn main_failed(&self, repo: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
@@ -171,9 +178,9 @@ fn answer(repo: &str, phase: Phase, line: &str) -> Reply {
 /// Whether a merge into `repo` is held, as the merge step's port reads the
 /// dispatcher's state.
 fn merge_held(shared: &Shared, repo: &str) -> bool {
-    let fake = FakeGitHub::new();
+    let fake = FakeCodeHost::new();
     let hold = HoldMerges {
-        github: &fake,
+        code_host: &fake,
         shared,
         wait: Duration::from_secs(60),
         pass: None,
@@ -194,6 +201,177 @@ fn merge_held(shared: &Shared, repo: &str) -> bool {
     hold.post_status(repo, &head, ReviewStatus::Approved)
         .unwrap();
     hold.merge(repo, pr, &head, &Squash::default()).is_err()
+}
+
+#[test]
+fn a_failed_run_behind_a_waiting_head_alerts() {
+    older_failure_alerts(false);
+}
+
+#[test]
+fn a_passing_app_run_does_not_hide_an_older_failed_yard_run() {
+    older_failure_alerts(true);
+}
+
+fn older_failure_alerts(with_app: bool) {
+    let (mut config, _dir) = config("main-read-older-failure");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let settings = config.repos.get_mut(&repo).unwrap();
+    settings.required_checks = vec!["check".to_string()];
+    settings.main_checks = vec!["check".to_string()];
+    let named = repo.clone();
+    let stub = Stub::serve(move |line| {
+        if line.contains("/actions/runs?") && !line.contains("head_sha=") {
+            let app = if with_app {
+                r#"{"id":4,"workflow_id":20,"name":"app","head_sha":"newer","status":"completed","conclusion":"success"},"#
+            } else {
+                ""
+            };
+            return reply(
+                "",
+                200,
+                &format!(
+                    r#"{{"total_count":4,"workflow_runs":[{{"id":2,"workflow_id":10,"name":"yard","head_sha":"4d057ec2","status":"pending","conclusion":null}},{app}{{"id":3,"workflow_id":10,"name":"yard","head_sha":"cancelled","status":"completed","conclusion":"cancelled"}},{{"id":1,"workflow_id":10,"name":"yard","head_sha":"older","status":"completed","conclusion":"failure"}}]}}"#
+                ),
+            );
+        }
+        if line.contains("/commits/newer/check-runs?") {
+            return reply("", 200, r#"{"total_count":0,"check_runs":[]}"#);
+        }
+        if line.contains("/commits/newer/status?") {
+            return reply("", 200, r#"{"state":"pending","statuses":[]}"#);
+        }
+        if line.contains("/commits/older/check-runs?") {
+            return reply(
+                "",
+                200,
+                r#"{"total_count":1,"check_runs":[{"id":4,"name":"check-macos","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}]}"#,
+            );
+        }
+        if line.starts_with(&format!("GET /repos/{named}/actions/jobs/")) {
+            return reply(
+                "",
+                200,
+                r#"{"run_id":1,"run_attempt":1,"labels":["macOS"]}"#,
+            );
+        }
+        if line.contains("/commits/older/status?") {
+            return reply("", 200, r#"{"state":"pending","statuses":[]}"#);
+        }
+        answer(&named, Phase::Queued, line)
+    });
+    let key = key_file("dispatcher-main-older-failure");
+    let lanes = Arc::new(LiveMain {
+        api: stub.url.clone(),
+        key: key.to_path_buf(),
+    });
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes, shared).unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let store = Store::open(&config.database, clock).unwrap();
+    let alerts = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(
+        alerts.len(),
+        1,
+        "the failed older run should alert once: {alerts:?}"
+    );
+    let text = format!(
+        "{} {}",
+        alerts[0].body,
+        alerts[0].detail.as_deref().unwrap_or("")
+    );
+    assert!(text.contains("older") && text.contains("run 1"), "{text}");
+}
+
+#[test]
+fn failures_without_an_actions_run_still_alert_once_per_day() {
+    for kind in ["status", "external-app", "missing-job"] {
+        let (mut config, _dir) = config(&format!("main-read-{kind}"));
+        let repo = config.repos.keys().next().unwrap().clone();
+        let settings = config.repos.get_mut(&repo).unwrap();
+        settings.main_checks = vec!["check".to_string()];
+        let named = repo.clone();
+        let stub = Stub::serve(move |line| {
+            if line.contains("/actions/runs?") {
+                let runs = if kind == "status" {
+                    "[]"
+                } else {
+                    r#"[{"id":7,"workflow_id":10,"head_sha":"4d057ec2","status":"completed","conclusion":"failure"}]"#
+                };
+                return reply("", 200, &format!(r#"{{"workflow_runs":{runs}}}"#));
+            }
+            if line.contains("/check-runs?") {
+                let app = if kind == "missing-job" {
+                    "github-actions"
+                } else {
+                    "external"
+                };
+                let checks = if kind == "status" {
+                    "[]".to_string()
+                } else {
+                    format!(
+                        r#"[{{"id":4,"name":"outside","status":"completed","conclusion":"failure","app":{{"slug":"{app}"}}}}]"#
+                    )
+                };
+                return reply("", 200, &format!(r#"{{"check_runs":{checks}}}"#));
+            }
+            if line.contains("/commits/4d057ec2/status?") {
+                return reply(
+                    "",
+                    200,
+                    if kind == "status" {
+                        r#"{"statuses":[{"context":"outside","state":"failure"}]}"#
+                    } else {
+                        r#"{"statuses":[]}"#
+                    },
+                );
+            }
+            if line.contains("/actions/jobs/") {
+                return reply("", 404, r#"{"message":"Not Found"}"#);
+            }
+            answer(&named, Phase::Passed, line)
+        });
+        let key = key_file(&format!("dispatcher-main-{kind}"));
+        let lanes = Arc::new(LiveMain {
+            api: stub.url.clone(),
+            key: key.to_path_buf(),
+        });
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes, shared).unwrap();
+        dispatcher.read_main();
+        dispatcher.read_main();
+        let store = Store::open(&config.database, clock).unwrap();
+        let alerts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap();
+        assert_eq!(alerts.len(), 1, "{kind}: {alerts:?}");
+        let text = format!(
+            "{} {}",
+            alerts[0].body,
+            alerts[0].detail.as_deref().unwrap_or("")
+        );
+        assert!(
+            text.contains("outside") && text.contains("4d057ec2"),
+            "{kind}: {text}"
+        );
+        assert!(!text.contains("The run:"), "{kind}: {text}");
+    }
 }
 
 #[test]

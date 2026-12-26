@@ -63,15 +63,24 @@ fn thread(world: &World) -> String {
     root
 }
 
+/// The fixture, with its times as this host's zone shows them.
+fn fixture() -> String {
+    let mut text = include_str!("../../../tests/fixtures/export/thread.md").to_string();
+    for minute in [1, 2, 4] {
+        text = text.replace(
+            &format!("<minute {minute}>"),
+            &crate::store::shown_at(crate::types::Timestamp(minute * 60_000)),
+        );
+    }
+    text
+}
+
 #[test]
 fn export_topic_prints_the_thread_as_the_fixture() {
     let world = World::new("export-topic");
     let root = thread(&world);
     let output = world.yard(&["export", "--topic", &root]).unwrap();
-    assert_eq!(
-        output.text,
-        include_str!("../../../tests/fixtures/export/thread.md")
-    );
+    assert_eq!(output.text, fixture());
     assert_eq!(output.value["markdown"], json!(output.text));
 }
 
@@ -91,10 +100,7 @@ fn export_topic_out_refuses_an_existing_file_without_force() {
     let wrote = export_out(&world, &["--topic", &root, "--out", path]).unwrap();
     assert_eq!(wrote.text, format!("wrote {path}"));
     let markdown = std::fs::read_to_string(&out).unwrap();
-    assert_eq!(
-        markdown,
-        include_str!("../../../tests/fixtures/export/thread.md")
-    );
+    assert_eq!(markdown, fixture());
     std::fs::write(&out, "kept").unwrap();
     let refused = export_out(&world, &["--topic", &root, "--out", path])
         .unwrap_err()

@@ -134,7 +134,7 @@ pub(super) fn admit_caller(
         if used >= cap {
             return Err(format!(
                 "{caller} has used {used} of its {cap} tokens today (max_tokens_per_day): \
-                 it starts no job until the UTC day turns"
+                 it starts no job until the day turns"
             ));
         }
     }
@@ -441,6 +441,7 @@ fn launch_with_token(
             compact_window_tokens: 0,
             prompt_cache: None,
             // Nor does it ratify: no auto-mode rules.
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),

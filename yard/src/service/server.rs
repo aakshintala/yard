@@ -928,6 +928,7 @@ impl Server {
                 // No start of the ticket runs between the stop of a job and
                 // its record, so a job waiting for a slot cannot slip by.
                 let _fence = self.shared.starts.stop(*ticket);
+                let jobs = store.unfinished_jobs(*ticket)?;
                 let output = stop_jobs(&store, *ticket, by, why, until, state, &|key| {
                     super::hosts::stop_or_lease(
                         self.lanes.stop_job(*ticket, key),
@@ -936,7 +937,10 @@ impl Server {
                         now,
                     )
                 });
-                super::pass::dequeue_stopped(&store, &self.shared, *ticket)?;
+                let dequeued = super::pass::dequeue_stopped(&store, &self.shared, *ticket);
+                // Whatever failed, a job that did end gives its slots back.
+                super::pass::free_ended(&store, &self.shared, &jobs)?;
+                dequeued?;
                 output
             }
             Command::Job {
@@ -1231,6 +1235,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod bound_token_tests;
+#[cfg(test)]
 mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;
@@ -1249,6 +1255,10 @@ mod post_edit_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]
+mod share_tests;
+#[cfg(test)]
 mod slot_host_tests;
+#[cfg(test)]
+mod stop_slot_tests;
 #[cfg(test)]
 pub(crate) mod tests;

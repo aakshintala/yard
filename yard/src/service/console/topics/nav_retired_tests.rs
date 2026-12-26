@@ -84,3 +84,116 @@ fn a_name_or_a_mark_alone_makes_a_retired_role() {
     assert_eq!(gone["retired"]["switchyard"]["mark"]["glyph"], "key");
     assert_eq!(gone["retired"]["design"]["picture"], Value::Null);
 }
+
+/// Only the roles `[roles]` names are current (t-1708).
+#[test]
+fn a_config_naming_its_roles_has_no_others() {
+    let tables =
+        "\n[roles]\nstandup_chair = \"chief\"\n[roles.chief]\n[roles.fiber]\n[roles.yard]\n";
+    let text = format!("{}{tables}", crate::config::testing::text("yard.db"))
+        .replacen("role = \"flywheel\"", "role = \"yard\"", 1)
+        .replacen(
+            "unknown_filer = \"surveyor\"",
+            "unknown_filer = \"yard\"",
+            1,
+        );
+    let config = crate::config::Config::parse(&text, std::path::Path::new("")).unwrap();
+    let (store, _clock) = crate::store::testing::store();
+    let gone = read(&store, &config.role_names());
+    assert_eq!(ids(&gone["roles"]), ["chief", "fiber", "yard"]);
+}
+
+/// t-1708: with only chief, fiber and yard configured, the old team's three
+/// roles are retired once they have posted, by their posts alone. The owner,
+/// yardd and a lane post too and are no roles.
+#[test]
+fn the_old_teams_roles_are_retired_when_they_have_posted() {
+    let tables =
+        "\n[roles]\nstandup_chair = \"chief\"\n[roles.chief]\n[roles.fiber]\n[roles.yard]\n";
+    let text = crate::config::testing::only("yard.db", "yard") + tables;
+    let config = crate::config::Config::parse(&text, std::path::Path::new("")).unwrap();
+    let current = ["chief", "fiber", "yard"];
+    let (store, _clock) = crate::store::testing::store();
+    let before = read(&store, &config.role_names());
+    assert_eq!(before["retired"], json!({}), "none has posted");
+
+    for sender in [
+        "surveyor",
+        "flywheel",
+        "switchyard",
+        "yard",
+        "owner",
+        "yardd",
+        "lane-t-5",
+    ] {
+        store
+            .new_post(&crate::store::NewPost {
+                sender: sender.to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: crate::store::PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "a note".to_string(),
+            })
+            .unwrap();
+    }
+    let nav = read(&store, &config.role_names());
+    assert_eq!(ids(&nav["roles"]), current);
+    let direct = nav["direct"].as_array().unwrap();
+    let mut direct: Vec<&str> = direct
+        .iter()
+        .map(|row| row["role"].as_str().unwrap())
+        .collect();
+    direct.sort_unstable();
+    assert_eq!(direct, current);
+    assert_eq!(ids(&nav["retired"]), ["flywheel", "surveyor", "switchyard"]);
+}
+
+/// t-1708: a role that only posted is retired under its derived mark. The
+/// senders that never were roles are not.
+#[test]
+fn a_role_that_only_posted_is_retired_with_its_derived_mark() {
+    let current = ["chief", "fiber", "yard"];
+    let (store, _clock) = crate::store::testing::store();
+    for sender in [
+        "design",
+        "coordinator",
+        "owner",
+        "admin",
+        "yardd",
+        "lane",
+        "t-5",
+        "lane-t-5",
+    ] {
+        store
+            .new_post(&crate::store::NewPost {
+                sender: sender.to_string(),
+                addressee: Some("chief".to_string()),
+                kind: crate::store::PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "a note".to_string(),
+            })
+            .unwrap();
+    }
+    assert!(store.picture_hashes().unwrap().is_empty());
+    assert!(store.role_names().unwrap().is_empty());
+    assert!(store.picked_marks().unwrap().is_empty());
+
+    let nav = read(&store, &current);
+    assert_eq!(ids(&nav["retired"]), ["coordinator", "design"]);
+    assert_eq!(ids(&nav["roles"]), current);
+    let direct = nav["direct"].as_array().unwrap();
+    let mut direct: Vec<&str> = direct
+        .iter()
+        .map(|row| row["role"].as_str().unwrap())
+        .collect();
+    direct.sort_unstable();
+    assert_eq!(direct, current);
+    let marks = store
+        .marks(&["chief", "fiber", "yard", "coordinator", "design"])
+        .unwrap();
+    for role in ["coordinator", "design"] {
+        assert_eq!(nav["retired"][role]["mark"], json!(marks[role].mark));
+    }
+}

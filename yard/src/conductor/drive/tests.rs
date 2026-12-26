@@ -493,6 +493,13 @@ fn a_hub_refusing_the_resumed_models_switch_is_a_refused_session() {
 }
 
 #[test]
+fn grok_finding_no_session_to_resume_is_a_refused_session() {
+    let errors =
+        "Error: No session found with ID: 3d81548b-4aa9-4d56-85a2-b4d5d9737e27. Sessions saved";
+    assert!(session_refused(errors));
+}
+
+#[test]
 fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
     let dir = crate::testing::temp_path("passes");
     let id = TicketId(1);
@@ -537,12 +544,12 @@ fn a_lanes_amendments_carry_ticket_decision_posts_and_not_a_replaced_one() {
     assert!(!text.contains("old crate"), "{text}");
 }
 
-/// roles.md section 2b (R19): a `repo` decision is major, so it is in
-/// no lane's Amendments until its ratifier ratifies it, and the
-/// decision it replaces is until then; an objected one is in none, and
-/// a minor decision is in them from the moment it is recorded.
+/// roles.md section 2b (R19): a major `repo` decision is in no lane's
+/// Amendments until its ratifier ratifies it, and the decision it
+/// replaces is until then; an objected one is in none, and a minor one,
+/// for the ticket or the repo, is in them from the moment it is recorded.
 #[test]
-fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
+fn a_major_repo_decision_reaches_the_amendments_only_once_ratified() {
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, NewReach, PostKind, ReachKind};
     let (store, _) = store();
@@ -560,6 +567,7 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
         doc: Some("docs/contracts.md".to_string()),
         replaces,
         repos: vec!["example/widgets".to_string()],
+        major: true,
         ..NewReach::default()
     };
     let ratify = |decision: i64| {
@@ -614,6 +622,28 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
         .new_post(&post("switchyard", PostKind::Post, Some(minor.id), &body))
         .unwrap();
     assert!(amendments(&store, id).unwrap().contains("One more round."));
+    // A minor repo rule, to nobody, is in them at once and replaces the
+    // one it names.
+    let rule = |body: &str, replaces: Option<i64>| {
+        let new = NewPost {
+            addressee: None,
+            ..post("surveyor", PostKind::Decision, None, body)
+        };
+        let asked = NewReach {
+            major: false,
+            ..repo(replaces)
+        };
+        store
+            .new_post_with(&new, &[], (None, None), Some(&asked))
+            .unwrap()
+            .id
+    };
+    let first = rule("Each crate has a README.", None);
+    assert!(amendments(&store, id).unwrap().contains("has a README"));
+    rule("Each crate has a changelog.", Some(first));
+    let text = amendments(&store, id).unwrap();
+    assert!(text.contains("has a changelog"), "{text}");
+    assert!(!text.contains("has a README"), "{text}");
 }
 
 /// parks.md section 3: `yard note` on a ticket that is not parked goes
@@ -993,7 +1023,7 @@ fn restart_ends_a_job_whose_stored_handle_is_missing_from_the_runner() {
 
     let dir = temp_dir("t1336-missing-job");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1057,7 +1087,7 @@ fn stop_jobs_ends_a_missing_job_without_a_stopped_event() {
 
     let dir = temp_dir("t1336-stop-missing");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1100,7 +1130,7 @@ fn stop_jobs_keeps_an_unreadable_result_when_the_job_still_exists() {
 
     let dir = temp_dir("t1336-unreadable");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1141,7 +1171,7 @@ fn stop_jobs_retries_when_find_fails_after_result_fails() {
 
     let dir = temp_dir("t1336-find-failed");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
@@ -1232,7 +1262,7 @@ fn stop_jobs_ends_each_kind_of_job_its_worker_ended_stopped_with_no_files() {
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t920-stop-jobs");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(
         &config,
         std::sync::Arc::new(crate::ports::clock::SystemClock),
@@ -1298,7 +1328,7 @@ fn stop_jobs_of_a_failed_remote_stop_logs_the_workers_error_and_no_local_path() 
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t849-stop-jobs");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(
         &config,
         std::sync::Arc::new(crate::ports::clock::SystemClock),
@@ -1332,7 +1362,7 @@ fn t888_stop_of_a_job_the_store_records_stopped_is_dropped() {
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t888-stop-jobs");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(
         &config,
         std::sync::Arc::new(crate::ports::clock::SystemClock),
@@ -1389,7 +1419,7 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
 
     let dir = temp_dir("t967");
     let config =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store =
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;

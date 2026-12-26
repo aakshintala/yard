@@ -69,6 +69,11 @@ check_tests = "cargo test -- --exact"
 # `test <name> ... ok`; a runner that prints another line (nextest's) must set
 # it, or its reruns never pass a test.
 # passed_test_pattern = 'PASS \[.*\] \S+ (.+)'
+# The CI log lines only a change to the branch can clear, such as a missed
+# mutant's, written as `failed_test_pattern` is: the group names the failure.
+# A failed check whose log has one goes to the fix with no merge of main and
+# no CI rerun. Unset, none does.
+# fix_first_pattern = '^MISSED +(.+)$'
 # Yard's own repo: libtest, then console/check.sh's app.test.js and
 # browser.test.js lines.
 #   failed_test_pattern = [
@@ -102,7 +107,8 @@ check_tests = "cargo test -- --exact"
 # sighting_logins = ["tester"]
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
-# deep. Default none. Yard's own repo lists its core directories.
+# deep for review, behaviour review and verify, not build or fix. Default
+# none. Yard's own repo lists its core directories.
 deep_paths = ["yard/src/conductor", "yard/src/store", "yard/src/service", "yard/src/ports"]
 # Optional: whole minutes (at least 1) a PR at the pushed head may wait with
 # no check started on it before its ticket parks as `ci_missing`. The window
@@ -317,7 +323,7 @@ role_resume_max_tokens = 40000
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
-# for "claude", "fiber", "muse" and "cursor" only: a harness of any other
+# for "claude", "fiber", "muse" and "grok" only: a harness of any other
 # name fails the load.
 # A host that must not run a harness lists it in its worker.toml
 # refuse_harness (deploy/INSTALL.md).
@@ -350,13 +356,16 @@ carries_env = false
 program = "muse"
 models = ["muse/"]
 
+# Antigravity telemetry is an account choice; yard cannot switch it off.
+
 # The models per model job kind, as the harness takes them, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is
 # an ordered list, the first entry the one wanted: a job takes the first
 # entry the family rules allow. One table is a list of one. A step may
 # instead be a table of the ticket tiers, small, normal and deep, each a
-# list: a job takes the list of the ticket's tier when it starts. All three
-# tiers are required.
+# list: a job takes the tier a role set when it starts. Review, behaviour
+# review and verify use the higher of that tier and a deep-path raise. All
+# three tiers are required.
 # Optional on an entry: provider, the subscription it draws on (default
 # model:<model>); quota_key, a limit inside the provider for this model
 # alone.
@@ -571,9 +580,10 @@ worker_token_days = 30
 # over https: bare host names, matched exactly. Anything else stops yardd
 # at start. An empty list lets a page load nothing.
 # file_script_hosts = ["cdnjs.cloudflare.com"]
-# The time zone, an IANA name, that the times on a card to the owner are
-# written in. yardd refuses to start on a name the system's zone database
-# lacks. Absent, the zone of the host yardd runs on.
+# The owner's time zone, an IANA name: card text and printed times are
+# written in it, and a typed `at:` without `Z` is read in it. yardd refuses
+# to start on a name the system's zone database lacks. Absent, the zone of
+# the host yardd runs on.
 # time_zone = "Europe/Berlin"
 
 # Optional: the tools' repo. Each worker with a `tools` directory installs a
@@ -589,7 +599,9 @@ worker_token_days = 30
 # a script would reach its siblings through. Default none.
 # forbid = ["/home/"]
 
-# Optional: the roles. Each role's table is a file of its own,
+# The roles, and no others: a name with no table here is not a role, and a
+# config with no role fails the load, since a repo's role and [tickets]
+# unknown_filer must each name one. Each role's table is a file of its own,
 # roles.d/<name>.toml beside this file, holding the keys of the role's
 # [roles.<name>] table with no table header; its charter is
 # roles.d/<name>.md (docs/design/roles.md, Amendment 2026-12-09). The file
@@ -601,14 +613,13 @@ worker_token_days = 30
 # file still loads, with a warning naming the file it moves to
 # (deploy/INSTALL.md, "Moving a role to roles.d").
 # A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
-# Absent, the roles are surveyor, flywheel and switchyard, with defaults.
 # Two settings sit in [roles] itself, here (docs/design/roles.md,
 # section 4): the role that chairs the stand-up, which must have a table
 # (unset, the only role with a table chairs; with two or more it must be
 # set); and the minutes after the stand-up opens that the chair starts
 # though the others have not all ended, default 30.
-# [roles]
-# standup_chair = "coordinator"
+[roles]
+standup_chair = "surveyor"
 # standup_wait_minutes = 30
 # The authority file, the owner's alone: carried whole before the charter in
 # every brief, and yard role charter apply never writes it. Required once a
@@ -627,8 +638,8 @@ worker_token_days = 30
 # roles.d/coordinator.toml, every key optional:
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30
-# Whether yardd starts the role's activations. Default true for a role with
-# a table; a role with none is a long session.
+# Whether yardd starts the role's activations. Default true; a role with
+# false is a long session.
 # activations = true
 # Tokens its activations may spend in a day. An activating role without it
 # is warned about at load, another role's tag of it is refused, and another
@@ -653,9 +664,9 @@ worker_token_days = 30
 # when `yard post --kind decision --major` leaves out --to
 # (docs/design/roles.md, section 2b). Another configured role, not this one.
 # It also takes this role's own "failed twice" alert when [alerts]
-# activation_failed names this role first (roles.md, section 3). Defaults:
-# flywheel for surveyor, surveyor for flywheel and switchyard; any other role
-# has none and needs --to. Coordinator and design ratify each other, one
+# activation_failed names this role first (roles.md, section 3). Default: the
+# role with chief = true. The chief has none and needs --to, as does every
+# role of a config with no chief. Coordinator and design ratify each other, one
 # line in each role's file:
 # roles.d/coordinator.toml: ratifier = "design"
 # roles.d/design.toml: ratifier = "coordinator"
@@ -678,10 +689,22 @@ worker_token_days = 30
 # brief_max_bytes = 98304
 # Every role holds every role command (docs/design/identities.md, section
 # 1). The one grant is workflows: a gh-token that may push workflow files.
-# Switchyard holds it by default; may gives it to another role and may_not
-# takes it from switchyard. Any other name fails the load.
+# No role holds it by default: may gives it, and may_not takes back one that
+# may gives. Any other name fails the load.
 # may = ["workflows"]
 # may_not = []
+
+# This file's roles, each a long session.
+[roles.surveyor]
+activations = false
+ratifier = "flywheel"
+[roles.flywheel]
+activations = false
+ratifier = "surveyor"
+[roles.switchyard]
+activations = false
+ratifier = "surveyor"
+may = ["workflows"]
 
 # How long a wait lasts before yardd tells the role that can act
 # (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
@@ -707,7 +730,8 @@ github_call_days = 30
 # or of its provider's under [quota.providers.<name>], marks the provider
 # depleted until the epoch seconds a named group `reset` captured, else for
 # backoff_minutes, and starts again on the next entry of its list. With no
-# entry left, tickets wait on quota:<step> and flywheel hears once. A
+# entry left, tickets wait on quota:<step> and the [alerts] quota role hears
+# once. A
 # pattern that does not compile fails the load.
 # [quota]
 # limit_patterns = ["usage limit reached(?: until (?P<reset>\\d+))?"]
@@ -749,10 +773,12 @@ every_hours = 4
 # what it is about, cannot be reached (no connected `yard wait` and no
 # activation that can start), hands it on with `yard alert hand`, or has not
 # answered it for owner_after_minutes (at least 1). The keys after it route the
-# wait conditions' alerts (docs/design/parks.md, section 1); `fit` unset goes
-# to the role `host` names. `main`, `release`, `workflow_failed`, `ci` and
-# `check_outside_main` unset go to the repo's role; set one only to send every
-# repo's to the same roles.
+# wait conditions' alerts (docs/design/parks.md, section 1). A key left unset
+# goes to the role with `chief = true`, or with no chief to the role [tickets]
+# `unknown_filer` names, but for these: `fit` unset goes to the role `host`
+# names. `main`, `release`, `workflow_failed`, `ci` and `check_outside_main`
+# unset go to the repo's role; set one only to send every repo's to the same
+# roles.
 # [alerts]
 # host = "switchyard"
 # github_repo = "switchyard"
@@ -768,8 +794,7 @@ every_hours = 4
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
 # open PR with no event for 45 minutes, a ticket churning, a host's lanes idle
 # while tickets wait. `stall` and `churn` unset go to the role of the ticket's
-# repo; set one only to send every repo's to the same roles. `idle` unset goes
-# to the coordinator role when one is configured, else to flywheel.
+# repo; set one only to send every repo's to the same roles.
 # idle = "flywheel"
 
 # Who takes a question park, by its kind (docs/design/pipeline.md, section 2).

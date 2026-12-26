@@ -41,7 +41,7 @@ fn set(world: &World, ms: i64, role: &str, doing: &str, waiting: &[&str]) {
     let waiting: Vec<String> = waiting.iter().map(|item| item.to_string()).collect();
     world
         .store
-        .set_role_status(&crate::config::DEFAULT_ROLES, role, doing, &waiting)
+        .set_role_status(&crate::config::testing::ROLES, role, doing, &waiting)
         .unwrap();
 }
 
@@ -80,8 +80,8 @@ fn role_reads_rebuild_the_fixtures() {
             major: false,
             repos: vec!["example/yard".to_string()],
         };
-        // A repo decision is major (roles.md section 2b): surveyor, to whom
-        // it is addressed, ratifies it, so it stands.
+        // Surveyor, to whom it is addressed, ratifies it (roles.md
+        // section 2b).
         let new = NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
@@ -467,7 +467,7 @@ const TWO_ROLES: &str =
     "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
 
 #[test]
-fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
+fn the_roles_are_the_configs_roles_tables_in_file_order() {
     let world = world_config("roles-config", TWO_ROLES);
     let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
         .as_array()
@@ -478,11 +478,11 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
     assert_eq!(
         names,
         [
-            json!("coordinator"),
-            json!("design"),
             json!("surveyor"),
             json!("flywheel"),
-            json!("switchyard")
+            json!("switchyard"),
+            json!("coordinator"),
+            json!("design")
         ]
     );
     assert_eq!(status(&owner_get(&world, "/api/roles/coordinator")), "200");
@@ -490,7 +490,7 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
 }
 
 #[test]
-fn with_no_roles_table_the_three_defaults_are_the_roles() {
+fn the_example_configs_three_tables_are_its_roles() {
     let world = world("roles-default", Duration::from_secs(5));
     let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
         .as_array()
@@ -759,4 +759,47 @@ fn a_role_added_with_no_restart_is_listed_under_direct_and_a_removed_one_is_not(
     crate::service::roles_d::remove(&world.live, &world.store, &world.shared, "admin", "scout")
         .unwrap();
     assert!(!direct(&world).contains(&"scout".to_string()));
+}
+
+/// `yard activation cost` and the console's role usage count the same
+/// activation on the same day, the owner's.
+#[test]
+fn the_cost_and_the_console_put_an_activation_on_the_same_day_of_the_owners() {
+    let world = world("roles-activations-zone", Duration::from_secs(5));
+    world.clock.set_los_angeles();
+    let ms = |text| crate::store::parse_at(text).unwrap().0;
+    // 11:59 pm on the 23rd and 4:01 pm on the 24th, Pacific.
+    for ended in ["2026-12-24T07:59Z", "2026-12-25T00:01Z"] {
+        crate::store::testing::ended_activation(
+            &world.store,
+            "flywheel",
+            (ms(ended) - 60_000, ms(ended)),
+            [Some(1), Some(1), Some(1), Some(1), Some(1)],
+            "4c1f9a7e20d1b6aa",
+        );
+    }
+    at(&world, ms("2026-12-25T02:00Z"));
+    let cost: Vec<(String, i64)> = world
+        .store
+        .cost_days(&["flywheel"], 3)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.day, row.activations))
+        .collect();
+    let table = json_of(&world, "/api/roles/flywheel/activations?days=3");
+    let shown: Vec<(String, i64)> = table["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|day| {
+            (
+                day["day"].as_str().unwrap().to_string(),
+                day["activations"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    let days = [("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 0)];
+    assert_eq!(cost, days.map(|(day, n)| (day.to_string(), n)));
+    assert_eq!(shown, cost);
+    assert_eq!(table["rows"].as_array().unwrap().len(), 2);
 }

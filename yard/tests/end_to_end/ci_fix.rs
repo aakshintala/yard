@@ -19,9 +19,9 @@ fn long_log(lines: usize) -> String {
 fn failed_after_rerun(world: &World, log: &str) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
-    world.github.add_failed_log(&sha("c1"), "ci", log);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.add_failed_log(&sha("c1"), "ci", log);
+    let failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     ticket
 }
 
@@ -166,12 +166,14 @@ fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
     assert_eq!(world.git.pushed().last(), Some(&sha("c2")));
 
     // The round's head fails, and fails its rerun too.
-    world.github.add_failed_log(&sha("c2"), "ci", &long_log(3));
-    let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world
+        .code_host
+        .add_failed_log(&sha("c2"), "ci", &long_log(3));
+    let failed = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world.run(ticket);
-    let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let failed = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let report = ci_park(world.run(ticket));
     assert_eq!(report.seen, "failed checks after a rerun: ci");
     assert_eq!(fixes(&world).len(), 1);
@@ -215,10 +217,10 @@ fn an_old_failure_or_one_on_a_related_head_is_not_shared() {
 fn a_check_that_is_not_an_actions_job_parks_as_today() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failed_not_actions("c1"))
         .unwrap();
     let report = ci_park(world.run(ticket));
@@ -227,7 +229,7 @@ fn a_check_that_is_not_an_actions_job_parks_as_today() {
         "failed checks that are not GitHub Actions jobs and cannot be rerun: ci"
     );
     assert!(fixes(&world).is_empty());
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert!(!world.record(ticket).contains(&"ci_fix.sent".to_string()));
 }
 
@@ -237,16 +239,16 @@ fn a_check_that_is_not_an_actions_job_parks_as_today() {
 fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "ci", "error: could not compile\n");
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     let mut other = failed_not_actions("c1").checks.remove(0);
     other.name = "buildkite".to_string();
     snapshot.checks.push(other);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let fixes = fixes(&world);
     assert_eq!(fixes.len(), 1);
@@ -260,7 +262,7 @@ fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
         "{brief}"
     );
     assert!(brief.contains("error: could not compile"), "{brief}");
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 /// A world on a file, so a fix job can end through a second connection as
@@ -275,7 +277,7 @@ fn not_this_change_world(name: &str) -> (World, TicketId, std::path::PathBuf) {
         passes: dir,
         clock: clock.clone(),
         store: Store::open(&path, clock.clone()).unwrap(),
-        github: FakeGitHub::new(),
+        code_host: FakeCodeHost::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
         pipelines: parking_ci_pipelines(),
@@ -328,8 +330,8 @@ fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
 fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_the_refusal() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
-    world.github.answer_next_rerun(Rerun::NotYet);
+    world.code_host.open_with(CheckState::Failed);
+    world.code_host.answer_next_rerun(Rerun::NotYet);
     assert_eq!(
         world.run(ticket).outcome,
         Outcome::Wait {
@@ -340,7 +342,7 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_
 
     // A refused rerun goes on as if it had failed: yardd sends its own CI
     // fix round, whose event names the refusal (D-847-1).
-    world.github.answer_next_rerun(Rerun::Refused(
+    world.code_host.answer_next_rerun(Rerun::Refused(
         "403: Must have admin rights to Repository.".to_string(),
     ));
     world.run(ticket);
@@ -354,7 +356,7 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_
         "403: Must have admin rights to Repository."
     );
     // Not retried: only one rerun was asked, and neither is recorded.
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
     assert!(
         !world
@@ -409,9 +411,11 @@ fn the_round_limit_stops_the_ci_fix_round_with_its_note() {
         ..Moved::default()
     });
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
-    world.github.add_failed_log(&sha("c1"), "ci", &long_log(3));
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world
+        .code_host
+        .add_failed_log(&sha("c1"), "ci", &long_log(3));
+    let failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -520,17 +524,19 @@ fn a_park_that_cannot_be_written_rolls_back_fix_done_and_the_retry_parks_with_th
 fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
-    world.github.add_failed_log(&sha("c1"), "ci", &long_log(3));
-    world.github.add_failed_log(&sha("c1"), "lint", "  \n");
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    world
+        .code_host
+        .add_failed_log(&sha("c1"), "ci", &long_log(3));
+    world.code_host.add_failed_log(&sha("c1"), "lint", "  \n");
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     for name in ["lint", "docs"] {
         let mut other = snapshot.checks[0].clone();
         other.name = name.to_string();
         snapshot.checks.push(other);
     }
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let sent = world
         .store
@@ -555,11 +561,11 @@ fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
 fn an_actions_job_whose_log_is_empty_still_sends_the_round_naming_it() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
-    world.github.add_failed_log(&sha("c1"), "ci", "");
-    let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.add_failed_log(&sha("c1"), "ci", "");
+    let failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let fixes = fixes(&world);
     assert_eq!(fixes.len(), 1);
@@ -577,9 +583,11 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
     let first = failed_after_rerun(&world, &long_log(3));
     let sent = world.run_with(first, |repo| repo.rerun_failed_checks = false);
     assert_eq!(fixes(&world).len(), 1, "{sent:?}");
-    world.github.add_failed_log(&sha("c2"), "ci", &long_log(3));
-    let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world
+        .code_host
+        .add_failed_log(&sha("c2"), "ci", &long_log(3));
+    let failed = FakeCodeHost::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     ci_park(world.run_with(first, |repo| repo.rerun_failed_checks = false));
     let seen = world
         .store
@@ -593,7 +601,7 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
 
     // The next ticket, on commits of its own, fails the same test.
     let second = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run_with(second, |repo| repo.rerun_failed_checks = false);
     let head = world
         .store
@@ -605,9 +613,11 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
         .expect("push.done");
     // The fake chains every push onto the last; this branch is cut from main.
     world.git.add_commit(&head, "m0");
-    world.github.add_failed_log(&sha(&head), "ci", &long_log(3));
-    let failed = FakeGitHub::snapshot_at(&sha(&head), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(2), failed).unwrap();
+    world
+        .code_host
+        .add_failed_log(&sha(&head), "ci", &long_log(3));
+    let failed = FakeCodeHost::snapshot_at(&sha(&head), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(2), failed).unwrap();
     let report = ci_park(world.run_with(second, |repo| repo.rerun_failed_checks = false));
     assert_eq!(
         report.seen,
@@ -641,13 +651,13 @@ fn a_head_on_a_branch_merged_as_a_second_parent_is_related() {
 fn a_stale_quarantine_entry_goes_to_the_fix_with_no_rerun_and_never_groups() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     let entry = "scripts/quarantine/app/ui::cards::tests::a_card";
     let log = format!(
         "quarantine-skips: error: {entry} names no test in the app workspace; \
          rename it to the test's new full name or delete it\n"
     );
-    world.github.add_failed_log(&sha("c1"), "ci", &log);
+    world.code_host.add_failed_log(&sha("c1"), "ci", &log);
 
     world.run(ticket);
 
@@ -677,4 +687,39 @@ fn a_stale_quarantine_entry_goes_to_the_fix_with_no_rerun_and_never_groups() {
         .group_failures(REPO, 24 * 60 * 60 * 1000)
         .unwrap();
     assert!(posts.is_empty(), "{posts:?}");
+}
+
+/// A missed mutant is cleared only by a test the branch lacks: with its line
+/// named by `fix_first_pattern`, the failure goes to the fix with no merge of
+/// main, though main moved, and no rerun (t-1770).
+#[test]
+fn a_fix_first_match_goes_to_the_fix_with_no_merge_of_main_or_rerun() {
+    let world = World::new().parking_ci();
+    let ticket = ci_failed_after_main_moved(&world);
+    let mutant = "src/a.rs:12:5: replace f with ()";
+    world
+        .code_host
+        .add_failed_log(&sha("c1"), "ci", &format!("MISSED   {mutant}\n"));
+
+    world.run_with(ticket, |repo| {
+        // A table that does not load leaves the repo as it was, so the
+        // assertions below say what the conductor does with the log.
+        if let Ok(mut keyed) = toml::from_str::<yard::config::Repo>(
+            "base_branch = \"main\"\ncheck = \"false\"\n\
+             fix_first_pattern = '^MISSED +(.+)$'\n",
+        ) {
+            keyed.pipeline = repo.pipeline.clone();
+            *repo = keyed;
+        }
+    });
+
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"wait_ci.merged_main_before_rerun".to_string()),
+        "{record:?}"
+    );
+    assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
+    let fixes = fixes(&world);
+    assert_eq!(fixes.len(), 1, "{record:?}");
+    assert!(fixes[0].brief.contains(mutant), "{}", fixes[0].brief);
 }

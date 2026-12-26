@@ -399,8 +399,8 @@ pub enum Event {
     #[serde(rename = "build.main_refreshed")]
     BuildMainRefreshed { commit: CommitSha },
     /// Before the check or the push, the worktree's head was `commit`, not the
-    /// head the record gives: someone committed there by hand. Or, at the
-    /// merge-main step, a new head that is not a merge of main. The fold takes
+    /// head the record gives, or a check placement had no recorded head. Or,
+    /// at the merge-main step, a new head that is not a merge of main. The fold takes
     /// `commit` as the head, not yet checked, and, unless a fix waits on its
     /// verify, forgets the reviews: both run again on it.
     #[serde(rename = "worktree.moved")]
@@ -526,8 +526,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<String>,
         /// For a repo without `ci_verdict`: each test the logs of the failed
-        /// `checks` name, and `job:<workflow>/<job>` for a check whose log
-        /// names none. Only the failure groups read it (t-1213); `new` is
+        /// `checks` name, each match of `fix_first_pattern` in them, and
+        /// `job:<workflow>/<job>` for a check whose log names none. Only the failure groups read it (t-1213); `new` is
         /// what the fix brief tells the job.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tests: Vec<String>,
@@ -569,7 +569,7 @@ pub enum Event {
     /// the failure is not main's: yardd sends one CI fix round itself
     /// (repos.md, `rerun_failed_checks`). `checks` are the failed Actions jobs
     /// with a log, `no_log` the failed checks without one, `tests` the failing
-    /// tests the logs named, and `refused` is GitHub's reason when it refused
+    /// tests the logs named and what `fix_first_pattern` matched in them, and `refused` is GitHub's reason when it refused
     /// the rerun. The next fix job is that round; a `wait_ci.done` ends it
     /// (t-847).
     #[serde(rename = "ci_fix.sent")]
@@ -1189,7 +1189,9 @@ pub enum Event {
     /// once more; or it failed on its provider's limit (`rule` `quota`), and
     /// the conductor starts it on the next entry of its list; or its context
     /// filled up (`rule` `context_full`), and the conductor starts it once
-    /// with reading limits, one such retry per step since the last unpark.
+    /// with reading limits, one such retry per step since the last unpark;
+    /// or a build ended `blocked` of kind `other` with nothing changed
+    /// (`rule` `gave_up`), and the build moves once to the next model.
     /// `commit` is the head it ran on, absent before the build: the other
     /// rules give one retry per kind and commit.
     #[serde(rename = "job.retried")]
@@ -1204,6 +1206,16 @@ pub enum Event {
         /// may still be running (`docs/design/parks.md`, section 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         may_still_run: Option<String>,
+        /// Under `gave_up`: the entry the job ran on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Under `gave_up`: what the job said when it quit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Under `gave_up`: the entry the build moves to; none when the
+        /// others are out for now and the ticket waits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
     },
     /// The start of a job that picks no model (a check): `revision` is the
     /// ticket revision its brief was built from, read in the transaction that

@@ -54,9 +54,11 @@ impl Waiting {
         let config = yard::config::Config::load(&path).unwrap();
         let mut world = World::new();
         // The conductor and the watch read one store.
-        world.store = yard::store::Store::open(&config.database, world.clock.clone()).unwrap();
+        world.store = yard::store::Store::open(&config.database, world.clock.clone())
+            .unwrap()
+            .with_routing(config.park_routing());
         let ticket = world.ticket(TicketKind::Task, &[]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         world.run(ticket);
         Waiting {
             world,
@@ -70,7 +72,7 @@ impl Waiting {
     /// The head's checks become these, each a name, a state and whether it
     /// is pending without having started.
     pub(super) fn checks(&self, checks: &[(&str, CheckState, bool)]) {
-        let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+        let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
         let one = snapshot.checks.remove(0);
         snapshot.checks = checks
             .iter()
@@ -83,7 +85,7 @@ impl Waiting {
                 check
             })
             .collect();
-        self.world.github.set_pr(PrNumber(1), snapshot).unwrap();
+        self.world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     }
 
     pub(super) fn at(&mut self, minute: u64) {

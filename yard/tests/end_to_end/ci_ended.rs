@@ -17,7 +17,7 @@ const ROLE: &str = "switchyard";
 fn add(world: &World, conductor: &Conductor<'_>, ticket: TicketId) -> Result<(), StoreError> {
     let trigger = format!("ticket:{ticket}:ci_ended");
     check_ci_ended_add::<StoreError>(&world.store, &conductor.config, &trigger, |repo, pr| {
-        Ok(Some(world.github.fetch_pr(repo, pr).unwrap()))
+        Ok(Some(world.code_host.fetch_pr(repo, pr).unwrap()))
     })?;
     world
         .store
@@ -28,7 +28,7 @@ fn add(world: &World, conductor: &Conductor<'_>, ticket: TicketId) -> Result<(),
 /// The dispatcher's look at the ticket.
 fn look(world: &World, conductor: &Conductor<'_>, ticket: TicketId) {
     end_unwaited_ci(&world.store, &conductor.config, ticket, |repo, pr| {
-        Some(world.github.fetch_pr(repo, pr).unwrap())
+        Some(world.code_host.fetch_pr(repo, pr).unwrap())
     })
     .unwrap();
 }
@@ -64,7 +64,7 @@ fn refused(world: &World, conductor: &Conductor<'_>, ticket: TicketId, why: &str
 
 /// A snapshot at `head` whose checks are `ci` and `late`, in these states.
 fn two_checks(head: &str, ci: CheckState, late: CheckState) -> PrSnapshot {
-    let mut snapshot = FakeGitHub::snapshot(&sha(head), ci);
+    let mut snapshot = FakeCodeHost::snapshot(&sha(head), ci);
     let check = snapshot.checks[0].clone();
     snapshot.checks.push(Check {
         name: "late".to_string(),
@@ -85,7 +85,7 @@ fn requiring_ci(world: &World) -> Conductor<'_> {
 /// A ticket whose ready PR waits on its pending check.
 fn waiting_on_ci(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(
         world.run(ticket).outcome,
         Outcome::Wait {
@@ -114,7 +114,7 @@ fn a_failed_head_is_told_the_checks_that_failed_and_a_later_add_is_refused() {
     let world = World::new().zero_fix_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = requiring_ci(&world);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     conductor.run(ticket).unwrap();
     add(&world, &conductor, ticket).unwrap();
     // Yard is waiting and the check is pending: nothing to tell.
@@ -122,7 +122,7 @@ fn a_failed_head_is_told_the_checks_that_failed_and_a_later_add_is_refused() {
     assert!(told(&world).is_empty());
 
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failed_not_actions("c1"))
         .unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
@@ -150,10 +150,10 @@ fn a_failure_main_has_too_is_told_as_a_pass_naming_it() {
     let ticket = waiting_on_ci(&world);
     let conductor = requiring_ci(&world);
     add(&world, &conductor, ticket).unwrap();
-    world.github.set_main_red("m-red", &["ci"]);
-    let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    world.code_host.set_main_red("m-red", &["ci"]);
+    let mut failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     failed.checks[0].name = "ci".to_string();
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
 
     conductor.run(ticket).unwrap();
     assert_told(
@@ -179,12 +179,12 @@ fn a_draft_marked_ready_before_its_checks_end_is_told_of_the_required_ones() {
     let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = draft_conductor(&world);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     conductor.run(ticket).unwrap();
     add(&world, &conductor, ticket).unwrap();
 
-    world.github.mark_ready(REPO, PrNumber(1)).unwrap();
-    world.github.set_pr(PrNumber(1), late_passed()).unwrap();
+    world.code_host.mark_ready(REPO, PrNumber(1)).unwrap();
+    world.code_host.set_pr(PrNumber(1), late_passed()).unwrap();
     conductor.run(ticket).unwrap();
     assert_told(&world, "required checks", ": pass");
 }
@@ -195,7 +195,7 @@ fn a_parked_ticket_follows_its_head_and_is_told_what_github_shows() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = draft_conductor(&world);
-    world.github.fail_next_ready(ReadyFailure::Refused);
+    world.code_host.fail_next_ready(ReadyFailure::Refused);
     assert!(matches!(
         conductor.run(ticket).unwrap().outcome,
         Outcome::Park(_)
@@ -205,18 +205,18 @@ fn a_parked_ticket_follows_its_head_and_is_told_what_github_shows() {
 
     // Marked ready by hand, the head is judged by the required checks, which
     // have not ended; then it moves.
-    world.github.mark_ready(REPO, PrNumber(1)).unwrap();
+    world.code_host.mark_ready(REPO, PrNumber(1)).unwrap();
     let pending = two_checks("c1", CheckState::Passed, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     add(&world, &conductor, ticket).unwrap();
     look(&world, &conductor, ticket);
     let moved = two_checks("h2", CheckState::Pending, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), moved).unwrap();
+    world.code_host.set_pr(PrNumber(1), moved).unwrap();
     look(&world, &conductor, ticket);
     assert!(told(&world).is_empty());
 
     let ended = two_checks("h2", CheckState::Passed, CheckState::Failed);
-    world.github.set_pr(PrNumber(1), ended).unwrap();
+    world.code_host.set_pr(PrNumber(1), ended).unwrap();
     look(&world, &conductor, ticket);
     look(&world, &conductor, ticket);
     assert_told(
@@ -247,13 +247,13 @@ fn a_push_during_the_read_of_the_old_head_moves_the_wait_to_the_new_one() {
             .store
             .append_event(ticket, "push.done", &serde_json::json!({"commit": "h2"}))
             .unwrap();
-        Some(FakeGitHub::snapshot(&sha("c1"), CheckState::Passed))
+        Some(FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed))
     })
     .unwrap();
     assert!(told(&world).is_empty(), "{:?}", told(&world));
 
-    let ended = FakeGitHub::snapshot(&CommitSha("h2".to_string()), CheckState::Failed);
-    world.github.set_pr(PrNumber(1), ended).unwrap();
+    let ended = FakeCodeHost::snapshot(&CommitSha("h2".to_string()), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), ended).unwrap();
     look(&world, &conductor, ticket);
     assert_told(
         &world,
@@ -267,9 +267,9 @@ fn an_add_is_refused_when_github_shows_a_merge_yard_has_not_recorded() {
     let world = World::new();
     let ticket = waiting_on_ci(&world);
     let conductor = requiring_ci(&world);
-    let mut merged = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    let mut merged = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
     merged.state = PrState::Merged;
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
 
     refused(&world, &conductor, ticket, "merged, so no CI wait is left");
     assert!(world.store.ci_waits().unwrap().is_empty());
@@ -281,21 +281,21 @@ fn a_failure_with_a_check_still_pending_is_told_once_all_have_ended() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let mut conductor = requiring_ci(&world);
     conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     conductor.run(ticket).unwrap();
     add(&world, &conductor, ticket).unwrap();
 
     // `ci` is no Actions job, so yard parks on it without a rerun.
     let mut failed = two_checks("c1", CheckState::Failed, CheckState::Pending);
     failed.checks[0].run = None;
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     look(&world, &conductor, ticket);
     assert!(told(&world).is_empty(), "{:?}", told(&world));
 
     let ended = two_checks("c1", CheckState::Failed, CheckState::Failed);
-    world.github.set_pr(PrNumber(1), ended).unwrap();
+    world.code_host.set_pr(PrNumber(1), ended).unwrap();
     look(&world, &conductor, ticket);
     look(&world, &conductor, ticket);
     assert_told(
@@ -311,21 +311,22 @@ fn a_failed_rerun_with_a_check_still_pending_is_not_told_yet() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let mut conductor = requiring_ci(&world);
     conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     conductor.run(ticket).unwrap();
     assert_eq!(world.record(ticket).last().unwrap(), "wait_ci.rerun");
     add(&world, &conductor, ticket).unwrap();
 
     let mut failed = two_checks("c1", CheckState::Failed, CheckState::Pending);
-    failed.checks[0] = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2).checks[0].clone();
-    world.github.set_pr(PrNumber(1), failed.clone()).unwrap();
+    failed.checks[0] =
+        FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2).checks[0].clone();
+    world.code_host.set_pr(PrNumber(1), failed.clone()).unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     look(&world, &conductor, ticket);
     assert!(told(&world).is_empty(), "{:?}", told(&world));
 
     failed.checks[1].state = CheckState::Passed;
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     look(&world, &conductor, ticket);
     assert_told(
         &world,
@@ -340,7 +341,7 @@ fn a_ticket_held_during_a_rerun_of_a_judged_head_is_told_the_reruns_result() {
     let ticket = waiting_on_ci(&world);
     let conductor = requiring_ci(&world);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failed_not_actions("c1"))
         .unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
@@ -349,8 +350,8 @@ fn a_ticket_held_during_a_rerun_of_a_judged_head_is_told_the_reruns_result() {
 
     // Released while the check runs again, yard waits on the head it judged.
     world.store.unpark(ticket, "flywheel", || Ok(())).unwrap();
-    let pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let outcome = conductor.run(ticket).unwrap().outcome;
     assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
     add(&world, &conductor, ticket).unwrap();
@@ -358,8 +359,8 @@ fn a_ticket_held_during_a_rerun_of_a_judged_head_is_told_the_reruns_result() {
     look(&world, &conductor, ticket);
     assert!(told(&world).is_empty());
 
-    let passed = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), passed).unwrap();
+    let passed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), passed).unwrap();
     look(&world, &conductor, ticket);
     assert_told(
         &world,
@@ -373,19 +374,19 @@ fn a_ticket_held_just_after_a_rerun_is_not_told_the_old_attempts_failure() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = requiring_ci(&world);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     conductor.run(ticket).unwrap();
     assert_eq!(world.record(ticket).last().unwrap(), "wait_ci.rerun");
     // GitHub still shows the attempt before the rerun.
-    let old = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 1);
-    world.github.set_pr(PrNumber(1), old).unwrap();
+    let old = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    world.code_host.set_pr(PrNumber(1), old).unwrap();
     hold(&world, ticket);
     add(&world, &conductor, ticket).unwrap();
     look(&world, &conductor, ticket);
     assert!(told(&world).is_empty(), "{:?}", told(&world));
 
-    let passed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
-    world.github.set_pr(PrNumber(1), passed).unwrap();
+    let passed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.code_host.set_pr(PrNumber(1), passed).unwrap();
     look(&world, &conductor, ticket);
     assert_told(
         &world,
@@ -409,9 +410,9 @@ fn a_pr_merged_first_meets_the_commitment_with_no_post() {
     let ticket = waiting_on_ci(&world);
     let conductor = requiring_ci(&world);
     add(&world, &conductor, ticket).unwrap();
-    let mut merged = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    let mut merged = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
     merged.state = PrState::Merged;
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
 
     look(&world, &conductor, ticket);
     assert!(told(&world).is_empty());

@@ -98,7 +98,7 @@ impl Conductor<'_> {
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
                     store: self.store,
-                    github: self.github,
+                    code_host: self.code_host,
                     jobs,
                     git,
                     holder: self.holder.clone(),
@@ -361,7 +361,7 @@ impl Conductor<'_> {
             authors: Vec::new(),
             family_preference: None,
             builder: None,
-            tier: self.tier(ticket.id, step)?,
+            tier: self.tier(ticket.id, step, JobKind::Check)?,
             repair: None,
             conflict: None,
             merge_review: None,

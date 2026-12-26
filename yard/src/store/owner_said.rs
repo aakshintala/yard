@@ -521,7 +521,7 @@ impl Store {
             (super::Life::Until, Some(until)) if until.0 <= now.0 => {
                 return Err(StoreError::OwnerSaid(format!(
                     "--life until:{} is in the past",
-                    super::format_at(until)
+                    super::shown_at(until)
                 )));
             }
             (super::Life::Until, Some(until)) => Some(until.0),
@@ -1420,7 +1420,7 @@ mod tests {
     fn a_retraction_park_gets_the_hints_its_text_matches() {
         let (store, _clock) = store();
         let mut config = crate::config::Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new(""),
         )
         .unwrap();

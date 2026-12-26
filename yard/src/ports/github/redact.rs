@@ -1,7 +1,8 @@
 //! The one redaction pass every free-text field yard sends to GitHub goes
 //! through (descriptions.md, section 4): PR titles and bodies, issue
 //! comments, resolution notes and close reasons, whoever wrote them. It
-//! works on values yardd knows, and on the shape of a home path.
+//! works on values yardd knows, and on the shapes of a GitHub token and a
+//! home path.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::ports::PortError;
+use crate::session_log::GITHUB_TOKEN;
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// What [`Redactor::redact`] removes.
@@ -55,8 +57,8 @@ impl<'a> Redactor<'a> {
         }
     }
 
-    /// `text` with every secret, worktree root, home path and host name
-    /// replaced.
+    /// `text` with every secret, GitHub token, worktree root, home path and
+    /// host name replaced.
     pub fn redact(&self, text: &str) -> String {
         self.redact_with(text, &[])
     }
@@ -70,13 +72,11 @@ impl<'a> Redactor<'a> {
 
 impl Known {
     pub fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
-        let mut secrets: Vec<String> = secrets
+        let secrets = secrets
             .into_iter()
             .map(|secret| secret.trim().to_string())
             .filter(|secret| secret.len() >= 8)
             .collect();
-        // The longest first, so a key's whole text goes before its lines.
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         let hosts = hosts
             .into_iter()
             .map(|host| host.to_ascii_lowercase())
@@ -93,8 +93,10 @@ impl Known {
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
     pub fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
-        files.extend(config.github.agents.key_path.as_ref());
-        files.extend(config.github.reviewer.key_path.as_ref());
+        for github in config.github.iter() {
+            files.extend(github.agents.key_path.as_ref());
+            files.extend(github.reviewer.key_path.as_ref());
+        }
         files.extend(config.client.token_file.as_ref());
         files.extend(
             config
@@ -126,8 +128,9 @@ impl Known {
         Known::new(secrets, Some(&config.worktrees), hosts)
     }
 
-    /// `text` with every secret, every value in `held`, each yard token
-    /// `issued` accepts, worktree root, home path and host name replaced.
+    /// `text` with every secret, every value in `held`, every GitHub token
+    /// by its shape, each yard token `issued` accepts, worktree root, home
+    /// path and host name replaced.
     pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
         self.redact_hosts(text, held, issued, true)
     }
@@ -142,12 +145,8 @@ impl Known {
         issued: &dyn Fn(&str) -> bool,
         mask: bool,
     ) -> String {
-        let mut text = text.to_string();
-        let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
-        held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        for secret in held.into_iter().chain(&self.secrets) {
-            text = text.replace(secret.as_str(), "[redacted]");
-        }
+        let held = held.iter().filter(|secret| secret.len() >= 8);
+        let text = secrets_removed(text, held.chain(&self.secrets));
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
@@ -171,6 +170,39 @@ impl Known {
                 .then(|| format!("[host]{}", &word[name.len()..]))
         })
     }
+}
+
+/// `text` with every value in `values` and every GitHub token replaced. All
+/// are looked for in `text` as it came, and matches that overlap are removed
+/// as one, so a value inside a token cannot leave the rest of it behind.
+fn secrets_removed<'v>(text: &str, values: impl Iterator<Item = &'v String>) -> String {
+    let mut found: Vec<(usize, usize)> = GITHUB_TOKEN
+        .find_iter(text)
+        .map(|token| (token.start(), token.end()))
+        .collect();
+    for value in values {
+        found.extend(
+            text.match_indices(value.as_str())
+                .map(|(at, value)| (at, at + value.len())),
+        );
+    }
+    found.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in found {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in merged {
+        out.push_str(&text[at..start]);
+        out.push_str("[redacted]");
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `word` with each yard token `issued` accepts replaced: a token may sit
@@ -388,7 +420,7 @@ fn home_paths(text: &str) -> String {
 
 /// A [`GitHub`] whose every free-text field is redacted before it is sent.
 pub struct Redacting<'a> {
-    pub github: &'a dyn GitHub,
+    pub code_host: &'a dyn GitHub,
     pub redactor: &'a Redactor<'a>,
 }
 
@@ -396,7 +428,8 @@ impl Redacting<'_> {
     /// `text` redacted, with the tokens the GitHub adapter holds now: the
     /// text as GitHub receives it, which is also what a sync compares with.
     pub fn clean(&self, text: &str) -> String {
-        self.redactor.redact_with(text, &self.github.held_tokens())
+        self.redactor
+            .redact_with(text, &self.code_host.held_tokens())
     }
 
     /// The squash commit's title and message, each redacted.
@@ -416,7 +449,7 @@ impl GitHub for Redacting<'_> {
             body: self.clean(&request.body),
             ..request.clone()
         };
-        self.github.open_pr(&request)
+        self.code_host.open_pr(&request)
     }
 
     fn find_pr(
@@ -425,11 +458,11 @@ impl GitHub for Redacting<'_> {
         branch: &str,
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError> {
-        self.github.find_pr(repo, branch, created_since)
+        self.code_host.find_pr(repo, branch, created_since)
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        self.github.fetch_pr(repo, pr)
+        self.code_host.fetch_pr(repo, pr)
     }
 
     fn fetch_pr_within(
@@ -438,7 +471,7 @@ impl GitHub for Redacting<'_> {
         pr: PrNumber,
         within: std::time::Duration,
     ) -> Result<PrSnapshot, PortError> {
-        self.github.fetch_pr_within(repo, pr, within)
+        self.code_host.fetch_pr_within(repo, pr, within)
     }
 
     fn post_status(
@@ -447,15 +480,15 @@ impl GitHub for Redacting<'_> {
         commit: &CommitSha,
         status: ReviewStatus,
     ) -> Result<(), PortError> {
-        self.github.post_status(repo, commit, status)
+        self.code_host.post_status(repo, commit, status)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
-        self.github.set_pr_body(repo, pr, &self.clean(body))
+        self.code_host.set_pr_body(repo, pr, &self.clean(body))
     }
 
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
-        self.github.set_pr_title(repo, pr, &self.clean(title))
+        self.code_host.set_pr_title(repo, pr, &self.clean(title))
     }
 
     fn merge(
@@ -465,11 +498,11 @@ impl GitHub for Redacting<'_> {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
-        self.github.merge(repo, pr, head, &self.squash(squash))
+        self.code_host.merge(repo, pr, head, &self.squash(squash))
     }
 
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
-        self.github.mark_ready(repo, pr)
+        self.code_host.mark_ready(repo, pr)
     }
 
     fn merge_unless_lost(
@@ -480,7 +513,7 @@ impl GitHub for Redacting<'_> {
         squash: &Squash,
         watch: &std::sync::Arc<crate::types::LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.github
+        self.code_host
             .merge_unless_lost(repo, pr, head, &self.squash(squash), watch)
     }
 
@@ -492,7 +525,7 @@ impl GitHub for Redacting<'_> {
         body: &str,
     ) -> Result<(), PortError> {
         let body = self.clean(body);
-        self.github.post_resolution(repo, issue, marker, &body)
+        self.code_host.post_resolution(repo, issue, marker, &body)
     }
 
     fn close_issue(
@@ -501,7 +534,7 @@ impl GitHub for Redacting<'_> {
         issue: IssueNumber,
         how: IssueClose,
     ) -> Result<(), PortError> {
-        self.github.close_issue(repo, issue, how)
+        self.code_host.close_issue(repo, issue, how)
     }
 
     fn close_pr(
@@ -511,15 +544,15 @@ impl GitHub for Redacting<'_> {
         marker: &str,
         body: &str,
     ) -> Result<(), PortError> {
-        self.github.close_pr(repo, pr, marker, &self.clean(body))
+        self.code_host.close_pr(repo, pr, marker, &self.clean(body))
     }
 
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
-        self.github.rerun_failed(repo, commit)
+        self.code_host.rerun_failed(repo, commit)
     }
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
-        self.github.past_reruns(repo, commit)
+        self.code_host.past_reruns(repo, commit)
     }
 
     fn failed_runs(
@@ -527,7 +560,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         commit: &CommitSha,
     ) -> Result<crate::ports::github::FailedRuns, PortError> {
-        self.github.failed_runs(repo, commit)
+        self.code_host.failed_runs(repo, commit)
     }
 
     fn rerun_failed_jobs(
@@ -536,19 +569,19 @@ impl GitHub for Redacting<'_> {
         commit: &CommitSha,
         runs: &[crate::ports::github::RunAttempt],
     ) -> Result<Rerun, PortError> {
-        self.github.rerun_failed_jobs(repo, commit, runs)
+        self.code_host.rerun_failed_jobs(repo, commit, runs)
     }
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
-        self.github.failed_logs(repo, commit)
+        self.code_host.failed_logs(repo, commit)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
-        self.github.base_ci(repo)
+        self.code_host.base_ci(repo)
     }
 
     fn open_issues(&self, repo: &str) -> Result<Vec<crate::ports::github::Issue>, PortError> {
-        self.github.open_issues(repo)
+        self.code_host.open_issues(repo)
     }
 
     fn issue_comments(
@@ -556,7 +589,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
-        self.github.issue_comments(repo, issue)
+        self.code_host.issue_comments(repo, issue)
     }
 
     fn repo_comments(
@@ -564,7 +597,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         instead_of: usize,
     ) -> Result<Option<Vec<(IssueNumber, crate::ports::github::IssueComment)>>, PortError> {
-        self.github.repo_comments(repo, instead_of)
+        self.code_host.repo_comments(repo, instead_of)
     }
 
     fn issue_state(
@@ -572,15 +605,15 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<crate::ports::github::IssueState, PortError> {
-        self.github.issue_state(repo, issue)
+        self.code_host.issue_state(repo, issue)
     }
 
     fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
-        self.github.issue_labels(repo, issue)
+        self.code_host.issue_labels(repo, issue)
     }
 
     fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
-        self.github.reopen_issue(repo, issue)
+        self.code_host.reopen_issue(repo, issue)
     }
 
     fn base_runs_since(
@@ -588,7 +621,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         since: crate::types::Timestamp,
     ) -> Result<u32, PortError> {
-        self.github.base_runs_since(repo, since)
+        self.code_host.base_runs_since(repo, since)
     }
 
     fn issues_since(
@@ -596,11 +629,11 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         since: Option<&str>,
     ) -> Result<Vec<crate::ports::github::PolledIssue>, PortError> {
-        self.github.issues_since(repo, since)
+        self.code_host.issues_since(repo, since)
     }
 
     fn own_login(&self, repo: &str) -> Result<String, PortError> {
-        self.github.own_login(repo)
+        self.code_host.own_login(repo)
     }
 
     fn polled_issue(
@@ -608,7 +641,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<crate::ports::github::PolledIssue, PortError> {
-        self.github.polled_issue(repo, issue)
+        self.code_host.polled_issue(repo, issue)
     }
 
     fn create_issue(
@@ -620,7 +653,7 @@ impl GitHub for Redacting<'_> {
             body: self.clean(&issue.body),
             ..issue.clone()
         };
-        self.github.create_issue(&issue)
+        self.code_host.create_issue(&issue)
     }
 
     fn write_issue(
@@ -634,7 +667,7 @@ impl GitHub for Redacting<'_> {
             body: write.body.as_deref().map(|body| self.clean(body)),
             ..write.clone()
         };
-        self.github.write_issue(repo, issue, &write)
+        self.code_host.write_issue(repo, issue, &write)
     }
 
     fn upsert_comment(
@@ -644,28 +677,35 @@ impl GitHub for Redacting<'_> {
         marker: &str,
         body: &str,
     ) -> Result<crate::ports::github::CommentWrite, PortError> {
-        self.github
+        self.code_host
             .upsert_comment(repo, issue, marker, &self.clean(body))
     }
 
     fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
-        self.github.add_label(repo, issue, label)
+        self.code_host.add_label(repo, issue, label)
     }
 
     fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
-        self.github.remove_label(repo, issue, label)
+        self.code_host.remove_label(repo, issue, label)
+    }
+
+    fn base_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
+        self.code_host.base_finished_run(repo)
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
-        self.github.base_failed(repo)
+        self.code_host.base_failed(repo)
     }
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
-        self.github.base_head(repo)
+        self.code_host.base_head(repo)
     }
 
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
-        self.github.allows_auto_merge(repo)
+        self.code_host.allows_auto_merge(repo)
     }
 
     fn merged_pr(
@@ -674,11 +714,11 @@ impl GitHub for Redacting<'_> {
         commit: &CommitSha,
         pr: Option<crate::types::PrNumber>,
     ) -> Result<Option<crate::ports::github::PrText>, PortError> {
-        self.github.merged_pr(repo, commit, pr)
+        self.code_host.merged_pr(repo, commit, pr)
     }
 
     fn active_runs(&self, repo: &str) -> Result<Vec<crate::ports::github::ActiveRun>, PortError> {
-        self.github.active_runs(repo)
+        self.code_host.active_runs(repo)
     }
 
     fn cancel_run(
@@ -686,7 +726,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         run: crate::ports::github::RunAttempt,
     ) -> Result<crate::ports::github::RunAttempt, PortError> {
-        self.github.cancel_run(repo, run)
+        self.code_host.cancel_run(repo, run)
     }
 
     fn rerun_run(
@@ -694,11 +734,11 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         run: crate::ports::github::RunAttempt,
     ) -> Result<(), PortError> {
-        self.github.rerun_run(repo, run)
+        self.code_host.rerun_run(repo, run)
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
-        self.github.pending_runs(repo, reference)
+        self.code_host.pending_runs(repo, reference)
     }
 
     fn workflow_runs(
@@ -707,7 +747,7 @@ impl GitHub for Redacting<'_> {
         workflow: &str,
         branch: &str,
     ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
-        self.github.workflow_runs(repo, workflow, branch)
+        self.code_host.workflow_runs(repo, workflow, branch)
     }
 
     fn run_jobs(
@@ -715,7 +755,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         run: crate::ports::github::RunAttempt,
     ) -> Result<Vec<crate::ports::github::RunJob>, PortError> {
-        self.github.run_jobs(repo, run)
+        self.code_host.run_jobs(repo, run)
     }
 
     fn commit_runs(
@@ -723,7 +763,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         commit: &str,
     ) -> Result<Vec<crate::ports::github::CommitRun>, PortError> {
-        self.github.commit_runs(repo, commit)
+        self.code_host.commit_runs(repo, commit)
     }
 
     fn open_prs(
@@ -731,7 +771,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         base: &str,
     ) -> Result<Vec<crate::ports::github::OpenPull>, PortError> {
-        self.github.open_prs(repo, base)
+        self.code_host.open_prs(repo, base)
     }
 
     fn run_artifact(
@@ -740,7 +780,7 @@ impl GitHub for Redacting<'_> {
         run: crate::ports::github::RunAttempt,
         name: &str,
     ) -> Result<Option<crate::ports::github::ArtifactFiles>, PortError> {
-        self.github.run_artifact(repo, run, name)
+        self.code_host.run_artifact(repo, run, name)
     }
 
     fn post_ci_status(
@@ -750,12 +790,12 @@ impl GitHub for Redacting<'_> {
         state: &str,
         description: &str,
     ) -> Result<(), PortError> {
-        self.github
+        self.code_host
             .post_ci_status(repo, commit, state, &self.clean(description))
     }
 
     fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
-        self.github.base_commits(repo, n)
+        self.code_host.base_commits(repo, n)
     }
 
     fn base_commits_from(
@@ -763,7 +803,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         commit: &str,
     ) -> Result<Option<Vec<CommitSha>>, PortError> {
-        self.github.base_commits_from(repo, commit)
+        self.code_host.base_commits_from(repo, commit)
     }
 
     fn commit_ci(
@@ -771,7 +811,7 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         commit: &str,
     ) -> Result<crate::ports::github::CommitCi, PortError> {
-        self.github.commit_ci(repo, commit)
+        self.code_host.commit_ci(repo, commit)
     }
 
     fn commit_main_state(
@@ -780,7 +820,7 @@ impl GitHub for Redacting<'_> {
         commit: &str,
         counted: &[String],
     ) -> Result<crate::ports::github::BaseCi, PortError> {
-        self.github.commit_main_state(repo, commit, counted)
+        self.code_host.commit_main_state(repo, commit, counted)
     }
 
     fn commit_passed(
@@ -789,19 +829,19 @@ impl GitHub for Redacting<'_> {
         commit: &str,
         counted: &[String],
     ) -> Result<bool, PortError> {
-        self.github.commit_passed(repo, commit, counted)
+        self.code_host.commit_passed(repo, commit, counted)
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
-        self.github.commit_failed(repo, commit)
+        self.code_host.commit_failed(repo, commit)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {
-        self.github.set_ticket(ticket);
+        self.code_host.set_ticket(ticket);
     }
 
     fn held_tokens(&self) -> Vec<String> {
-        self.github.held_tokens()
+        self.code_host.held_tokens()
     }
 }
 
@@ -832,6 +872,42 @@ mod tests {
             "Token [redacted] and [redacted]. Edited src/a.rs and ~/notes.txt; ran on \
              [host]. and [host]."
         );
+    }
+
+    #[test]
+    fn github_tokens_are_removed_by_shape_as_well_as_by_value() {
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        let part = "Ab1-_".repeat(8);
+        let tokens = [
+            format!("ghs_{}", "a1B2".repeat(9)),
+            format!("ghs_1234567_{part}.{part}.{part}"),
+            format!("github_pat_{}", "Ab1_".repeat(10)),
+        ];
+        for token in &tokens {
+            for (before, after) in [
+                ("", ""),
+                (r#"{"token":""#, r#""}"#),
+                ("https://x-access-token:", "@github.com/acme/app.git"),
+                ("The job saw ", "."),
+            ] {
+                assert_eq!(
+                    redactor.redact(&format!("{before}{token}{after}")),
+                    format!("{before}[redacted]{after}")
+                );
+            }
+        }
+        assert_eq!(redactor.redact("ghs_x stays"), "ghs_x stays");
+    }
+
+    #[test]
+    fn a_github_token_is_removed_whole_when_a_value_matches_part_of_it() {
+        let token = format!("ghs_{}", "a1B2".repeat(9));
+        let loaded = token[12..24].to_string();
+        let redactor = Redactor::new(vec![loaded], Box::new(|_| false), None, Vec::new());
+        let text = format!("saw {token}.");
+        assert_eq!(redactor.redact(&text), "saw [redacted].");
+        let held = [token[..12].to_string(), token[8..20].to_string()];
+        assert_eq!(redactor.redact_with(&text, &held), "saw [redacted].");
     }
 
     #[test]

@@ -33,7 +33,7 @@ use yard::dispatcher::Dispatcher;
 const MAX_ERRORS: u32 = yard::config::Limits::DEFAULT.pass_errors;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState, Usage};
@@ -50,7 +50,7 @@ struct FakeLanes {
     /// The config in force, which a reload replaces: each pass reads it.
     live: yard::config::Live,
     clock: Arc<FakeClock>,
-    github: Mutex<FakeGitHub>,
+    code_host: Mutex<FakeCodeHost>,
     jobs: Mutex<FakeJobRunner>,
     git: Mutex<FakeGit>,
     green: AtomicBool,
@@ -82,7 +82,7 @@ impl Lanes for FakeLanes {
         }
         let store = Store::open(&self.config.database, self.clock.clone())?
             .with_routing(self.config.park_routing());
-        let github = self.github.lock().unwrap();
+        let github = self.code_host.lock().unwrap();
         let jobs = self.jobs.lock().unwrap();
         let remote = self.remote.lock().unwrap();
         let jobs: &dyn JobRunner = match &*remote {
@@ -92,7 +92,7 @@ impl Lanes for FakeLanes {
         let git = self.git.lock().unwrap();
         let ports = Ports {
             store: &store,
-            github: &*github,
+            code_host: &*github,
             jobs,
             git: &*git,
         };
@@ -138,7 +138,7 @@ impl Lanes for FakeLanes {
 
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
         use yard::ports::github::GitHub;
-        Ok(self.github.lock().unwrap().allows_auto_merge(repo)?)
+        Ok(self.code_host.lock().unwrap().allows_auto_merge(repo)?)
     }
 
     fn workflow_runs(
@@ -148,7 +148,7 @@ impl Lanes for FakeLanes {
         branch: &str,
     ) -> Result<Vec<yard::ports::github::WorkflowRun>, ConductorError> {
         use yard::ports::github::GitHub;
-        let github = self.github.lock().unwrap();
+        let github = self.code_host.lock().unwrap();
         Ok(github.workflow_runs(repo, workflow, branch)?)
     }
 
@@ -158,7 +158,7 @@ impl Lanes for FakeLanes {
         run: yard::ports::github::RunAttempt,
     ) -> Result<Vec<yard::ports::github::RunJob>, ConductorError> {
         use yard::ports::github::GitHub;
-        let github = self.github.lock().unwrap();
+        let github = self.code_host.lock().unwrap();
         Ok(github.run_jobs(repo, run)?)
     }
 
@@ -212,7 +212,7 @@ impl Lanes for FakeLanes {
     ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
         let store = Store::open(&self.config.database, self.clock.clone())?
             .with_routing(self.config.park_routing());
-        let github = self.github.lock().unwrap();
+        let github = self.code_host.lock().unwrap();
         let git = self.git.lock().unwrap();
         yard::conductor::adopt(&store, &*git, &*github, ticket, by, note, rewritten)
     }
@@ -304,6 +304,25 @@ fn private_dir(name: &str) -> PathBuf {
     unreachable!()
 }
 
+/// `text`, the example config and what a test adds, less the example's
+/// `[roles]` and its table of flywheel or switchyard where the test adds its
+/// own.
+fn own_roles(mut text: String) -> String {
+    for part in [
+        "\n[roles]\nstandup_chair = \"surveyor\"\n",
+        "\n[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n",
+        "\n[roles.switchyard]\nactivations = false\nratifier = \"surveyor\"\n\
+         may = [\"workflows\"]\n",
+    ] {
+        assert!(text.contains(part), "yard.example.toml has no {part}");
+        let header = part.split_inclusive(']').next().unwrap_or(part);
+        if text.matches(&format!("{header}\n")).count() > 1 {
+            text = text.replacen(part, "\n", 1);
+        }
+    }
+    text
+}
+
 struct World {
     dir: PathBuf,
     config_path: PathBuf,
@@ -330,7 +349,7 @@ impl World {
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         let config_path = dir.join("yard.toml");
-        std::fs::write(&config_path, edit(example.to_string())).unwrap();
+        std::fs::write(&config_path, own_roles(edit(example))).unwrap();
         let config = Config::load(&config_path).unwrap();
         let socket = config.service.socket.as_os_str().len();
         assert!(
@@ -346,7 +365,7 @@ impl World {
             live: config.clone().into(),
             config: config.clone(),
             clock: clock.clone(),
-            github: Mutex::new(FakeGitHub::new()),
+            code_host: Mutex::new(FakeCodeHost::new()),
             jobs: Mutex::new(FakeJobRunner::new()),
             git: Mutex::new(FakeGit::new()),
             green: AtomicBool::new(true),
@@ -438,14 +457,14 @@ impl World {
     fn pr_green_at_pushed_head(&self) {
         let pushed = self.lanes.git.lock().unwrap().pushed();
         if let Some(head) = pushed.last() {
-            let green = FakeGitHub::snapshot(head, CheckState::Passed);
-            let github = self.lanes.github.lock().unwrap();
+            let green = FakeCodeHost::snapshot(head, CheckState::Passed);
+            let github = self.lanes.code_host.lock().unwrap();
             github.set_pr(yard::types::PrNumber(1), green).unwrap();
         }
     }
 
     fn pending_ci(&self) {
-        let github = self.lanes.github.lock().unwrap();
+        let github = self.lanes.code_host.lock().unwrap();
         github.open_with(CheckState::Pending);
     }
 }

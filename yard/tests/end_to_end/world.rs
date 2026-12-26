@@ -94,7 +94,7 @@ pub(crate) struct World {
     pub(crate) passes: std::path::PathBuf,
     pub(crate) clock: Arc<FakeClock>,
     pub(crate) store: Store,
-    pub(crate) github: FakeGitHub,
+    pub(crate) code_host: FakeCodeHost,
     pub(crate) jobs: FakeJobRunner,
     pub(crate) git: FakeGit,
     /// The repo's pipelines: the built-in default unless a test pins one.
@@ -117,7 +117,7 @@ impl World {
     pub(crate) fn new() -> World {
         World::routed(ParkRouting {
             repo_roles: [(REPO.to_string(), "switchyard".to_string())].into(),
-            ..ParkRouting::default()
+            ..crate::team::team()
         })
     }
 
@@ -130,7 +130,7 @@ impl World {
                 .unwrap()
                 .with_routing(routing),
             clock,
-            github: FakeGitHub::new(),
+            code_host: FakeCodeHost::new(),
             jobs: FakeJobRunner::new(),
             git: FakeGit::new(),
             pipelines: Default::default(),
@@ -184,7 +184,7 @@ impl World {
             hosts: None,
             others: None,
             store: &self.store,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs,
             git: &self.git,
             holder: holder.to_string(),
@@ -253,6 +253,7 @@ impl World {
                 name != "placed"
                     && name != "job.started"
                     && name != "build.baseline"
+                    && name != "build.start_state"
                     && !name.starts_with("ci.queued_")
             })
             // A wip save follows every job; `wip_saves` reads them.
@@ -313,7 +314,7 @@ pub(crate) fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
         passes: dir,
         clock,
         store,
-        github: FakeGitHub::new(),
+        code_host: FakeCodeHost::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
         pipelines: Default::default(),

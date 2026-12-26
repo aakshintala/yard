@@ -327,6 +327,7 @@ impl Store {
                     ..Moved::default()
                 };
                 let ticket = self.new_ticket_moved_by(Some(&parent.filed_by), &new, &moved)?;
+                self.copy_split_merge_hold(parent.id, ticket.id)?;
                 self.conn.execute(
                     "UPDATE tickets SET priority = (SELECT priority FROM tickets WHERE id = ?2),
                          priority_by = (SELECT priority_by FROM tickets WHERE id = ?2),

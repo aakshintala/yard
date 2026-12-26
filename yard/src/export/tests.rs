@@ -7,7 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::github::{Issue, IssueComment};
 use crate::store::testing::store;
 use crate::store::{DecisionKind, NewTicket, TicketKind};
@@ -32,7 +32,7 @@ parked = "needs-triage"
 "#;
 
 fn config_with(settings: &str) -> Config {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nonly_label = \"yard\"\n",
         1,
@@ -60,8 +60,8 @@ fn issue(number: i64, labels: &[&str], body: &str) -> Issue {
 /// Four issues: #1 and #3 `ready-for-agent`, #2 and #4 `needs-plan`, both
 /// labels mapping to ready. #1 carries a ruling and a plan; #4 a park file
 /// naming its branch.
-fn issues() -> FakeGitHub {
-    let github = FakeGitHub::new();
+fn issues() -> FakeCodeHost {
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, &["ready-for-agent"], "One."));
     github.add_comment(
         IssueNumber(1),
@@ -92,7 +92,7 @@ struct World {
     store: Store,
     config: Config,
     git: FakeGit,
-    github: FakeGitHub,
+    code_host: FakeCodeHost,
 }
 
 fn world() -> World {
@@ -109,7 +109,7 @@ fn world() -> World {
         store,
         config,
         git: FakeGit::new(),
-        github,
+        code_host: github,
     }
 }
 
@@ -132,11 +132,11 @@ impl World {
     }
 
     fn export(&self) -> Result<Report, ExportError> {
-        super::github(&self.store, &self.config, &self.git, &self.github, REPO)
+        super::github(&self.store, &self.config, &self.git, &self.code_host, REPO)
     }
 
     fn comments(&self, issue: i64) -> Vec<String> {
-        self.github
+        self.code_host
             .comments()
             .into_iter()
             .filter(|(n, _)| *n == IssueNumber(issue))
@@ -148,7 +148,7 @@ impl World {
     fn process_labels(&self, issue: i64) -> Vec<String> {
         let repo = &self.config.repos[REPO];
         let known = process_labels(repo);
-        self.github
+        self.code_host
             .labels(IssueNumber(issue))
             .into_iter()
             .filter(|label| known.contains(label.as_str()))
@@ -284,9 +284,12 @@ fn an_export_refuses_a_running_ticket_or_an_unmapped_state_and_writes_nothing() 
     let error = w.export().unwrap_err().to_string();
     assert!(error.contains(&format!("{running} is running")), "{error}");
     assert!(error.contains(&format!("{} is parked", w.id(4))), "{error}");
-    assert!(w.github.comments().is_empty());
+    assert!(w.code_host.comments().is_empty());
     assert_eq!(w.git.remote_branch(&format!("yard/{}", w.id(1))), None);
-    assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+    assert_eq!(
+        w.code_host.labels(IssueNumber(1)),
+        ["ready-for-agent", "yard"]
+    );
 }
 
 /// A decision the repo's `ruling_pattern` does not find refuses the export.
@@ -300,7 +303,7 @@ fn an_export_refuses_a_decision_the_ruling_pattern_misses() {
     let error = w.export().unwrap_err().to_string();
     assert!(error.contains("D-1-1"), "{error}");
     assert!(error.contains("ruling_pattern"), "{error}");
-    assert!(w.github.comments().is_empty());
+    assert!(w.code_host.comments().is_empty());
 }
 
 /// An open ticket with no issue is listed to file by hand, not refused.
@@ -342,7 +345,7 @@ fn a_return_writes_one_ticket_takes_the_trial_label_off_and_closes_it() {
         &w.store,
         &w.config,
         &w.git,
-        &w.github,
+        &w.code_host,
         four,
         "two ci_missing parks",
         "flywheel",
@@ -353,9 +356,9 @@ fn a_return_writes_one_ticket_takes_the_trial_label_off_and_closes_it() {
     let comments = w.comments(4);
     assert_eq!(comments.len(), 1);
     assert!(comments[0].contains("Sent back from yard: two ci_missing parks"));
-    assert_eq!(w.github.labels(IssueNumber(4)), ["needs-triage"]);
+    assert_eq!(w.code_host.labels(IssueNumber(4)), ["needs-triage"]);
     assert_eq!(w.store.ticket(four).unwrap().state, TicketState::Closed);
-    assert!(w.github.closed_issues().is_empty());
+    assert!(w.code_host.closed_issues().is_empty());
     let events = w.store.events(four).unwrap();
     let close = events
         .iter()
@@ -373,7 +376,13 @@ fn a_return_refuses_a_running_closed_or_issueless_ticket() {
     let w = world();
     let back = |id| {
         return_ticket(
-            &w.store, &w.config, &w.git, &w.github, id, "why", "flywheel",
+            &w.store,
+            &w.config,
+            &w.git,
+            &w.code_host,
+            id,
+            "why",
+            "flywheel",
         )
     };
     let one = w.id(1);
@@ -401,7 +410,7 @@ fn a_return_refuses_a_running_closed_or_issueless_ticket() {
     back(two).unwrap();
     assert!(back(two).unwrap_err().to_string().contains("closed"));
     assert!(
-        w.github
+        w.code_host
             .comments()
             .iter()
             .all(|(n, _)| *n == IssueNumber(2))
@@ -415,10 +424,19 @@ fn a_return_with_no_only_label_takes_no_label_but_the_process_ones() {
     w.config.repos.get_mut(REPO).unwrap().only_label = None;
     let one = w.id(1);
     return_ticket(
-        &w.store, &w.config, &w.git, &w.github, one, "why", "flywheel",
+        &w.store,
+        &w.config,
+        &w.git,
+        &w.code_host,
+        one,
+        "why",
+        "flywheel",
     )
     .unwrap();
-    assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+    assert_eq!(
+        w.code_host.labels(IssueNumber(1)),
+        ["ready-for-agent", "yard"]
+    );
 }
 
 /// A decision found only in the fragment, not in the comment as posted (its
@@ -434,14 +452,14 @@ fn a_pattern_is_checked_against_the_comment_as_posted() {
     let error = anchored.export().unwrap_err().to_string();
     assert!(error.contains("D-1-1"), "{error}");
     assert!(error.contains("ruling_pattern"), "{error}");
-    assert!(anchored.github.comments().is_empty());
+    assert!(anchored.code_host.comments().is_empty());
     let anchored = World {
         config: config_with(&SETTINGS.replace("(?m)^## Plan", "^## Plan")),
         ..world()
     };
     let error = anchored.export().unwrap_err().to_string();
     assert!(error.contains("plan_pattern"), "{error}");
-    assert!(anchored.github.comments().is_empty());
+    assert!(anchored.code_host.comments().is_empty());
     // The multi-line forms find both in the posted comment.
     w.export().unwrap();
 }
@@ -477,8 +495,11 @@ fn an_unchanged_imported_label_does_not_skip_the_export_table() {
             "{error}"
         );
     }
-    assert!(w.github.comments().is_empty());
-    assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+    assert!(w.code_host.comments().is_empty());
+    assert_eq!(
+        w.code_host.labels(IssueNumber(1)),
+        ["ready-for-agent", "yard"]
+    );
 }
 
 /// A ticket's latest wip save having failed after an earlier one held
@@ -497,13 +518,13 @@ fn a_failed_latest_save_refuses_an_export_and_a_return() {
     let error = w.export().unwrap_err().to_string();
     assert!(error.contains("latest wip save failed"), "{error}");
     assert!(error.contains("disk full"), "{error}");
-    assert!(w.github.comments().is_empty());
+    assert!(w.code_host.comments().is_empty());
     assert_eq!(w.git.remote_branch(&format!("yard/{}", w.id(1))), None);
     let error = return_ticket(
         &w.store,
         &w.config,
         &w.git,
-        &w.github,
+        &w.code_host,
         w.id(1),
         "why",
         "flywheel",
@@ -540,7 +561,7 @@ fn an_import_reads_every_decision_of_an_exported_comment() {
         .unwrap();
     w.export().unwrap();
     let posted = w.comments(1)[0].clone();
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.add_issue(issue(1, &["ready-for-agent"], "One."));
     github.add_comment(
         IssueNumber(1),
@@ -599,7 +620,7 @@ fn a_ticket_cannot_be_claimed_while_an_export_or_a_return_writes() {
             }
         });
     }
-    super::github(&store, &w.config, &w.git, &w.github, REPO).unwrap();
+    super::github(&store, &w.config, &w.git, &w.code_host, REPO).unwrap();
     assert_eq!(*tried.borrow(), [true, true, true, true]);
     let (one, three) = (
         store
@@ -619,7 +640,13 @@ fn a_ticket_cannot_be_claimed_while_an_export_or_a_return_writes() {
 
     tried.borrow_mut().clear();
     return_ticket(
-        &store, &w.config, &w.git, &w.github, three, "why", "flywheel",
+        &store,
+        &w.config,
+        &w.git,
+        &w.code_host,
+        three,
+        "why",
+        "flywheel",
     )
     .unwrap();
     // Only the ticket sent back is fenced.
@@ -634,16 +661,25 @@ fn a_ticket_cannot_be_claimed_while_an_export_or_a_return_writes() {
 fn a_return_closes_the_ticket_before_it_takes_the_trial_label_off() {
     let w = world();
     let one = w.id(1);
-    w.github.fail_remove_label(true);
+    w.code_host.fail_remove_label(true);
     let error = return_ticket(
-        &w.store, &w.config, &w.git, &w.github, one, "why", "flywheel",
+        &w.store,
+        &w.config,
+        &w.git,
+        &w.code_host,
+        one,
+        "why",
+        "flywheel",
     )
     .unwrap_err()
     .to_string();
     assert!(error.contains("closed and returned"), "{error}");
     assert!(error.contains("#1"), "{error}");
     assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Closed);
-    assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+    assert_eq!(
+        w.code_host.labels(IssueNumber(1)),
+        ["ready-for-agent", "yard"]
+    );
 }
 
 /// A claim that lapses and is taken mid-handoff stops the run before the
@@ -666,14 +702,22 @@ fn a_return_stops_when_its_claim_is_taken_mid_handoff() {
                 .unwrap();
         });
     }
-    let error = return_ticket(&store, &w.config, &w.git, &w.github, one, "why", "flywheel")
-        .unwrap_err()
-        .to_string();
+    let error = return_ticket(
+        &store,
+        &w.config,
+        &w.git,
+        &w.code_host,
+        one,
+        "why",
+        "flywheel",
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         error.contains("stopped before any further write"),
         "{error}"
     );
-    assert_eq!(w.github.comments(), []);
+    assert_eq!(w.code_host.comments(), []);
     assert_eq!(store.ticket(one).unwrap().state, TicketState::Open);
     assert_eq!(
         store.live_holder(one).unwrap().as_deref(),
@@ -697,7 +741,7 @@ fn an_export_stops_when_a_claim_is_taken_mid_handoff() {
             let _ = store.claim(one, "dispatcher", Duration::from_secs(60));
         });
     }
-    let error = super::github(&store, &w.config, &w.git, &w.github, REPO)
+    let error = super::github(&store, &w.config, &w.git, &w.code_host, REPO)
         .unwrap_err()
         .to_string();
     assert!(
@@ -705,7 +749,7 @@ fn an_export_stops_when_a_claim_is_taken_mid_handoff() {
         "{error}"
     );
     assert!(
-        w.github
+        w.code_host
             .comments()
             .iter()
             .all(|(n, _)| *n != IssueNumber(1))

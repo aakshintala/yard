@@ -27,12 +27,10 @@ use super::{
     Cli, CliError, Command, EntryCommand, JournalCommand, Output, TicketCommand, TicketListArgs,
     TicketShowArgs, board, entry, journal, tickets, token,
 };
-use crate::config::{Config, DEFAULT_ROLES};
+use crate::config::{BARE_TOKEN_ROLES, Config};
 use crate::ports::clock::SystemClock;
 use crate::service::actor;
-use crate::store::{
-    Store, copy_reader, format_at, hourly_copy_time, is_compressed, pre_migration_copy_time,
-};
+use crate::store::{Store, copy_reader, hourly_copy_time, is_compressed, pre_migration_copy_time};
 use crate::types::Timestamp;
 
 /// The reads that run over a copy. Every other command is refused.
@@ -227,10 +225,12 @@ fn role_in_copy(
         .filter(|row| {
             row.live(store.now()) && row.bind_uid.is_none_or(|uid| uid == actor::own_uid())
         })
-        .map(|row| match DEFAULT_ROLES.contains(&row.identity.as_str()) {
-            true => format!("role:{}", row.identity),
-            false => row.identity,
-        });
+        .map(
+            |row| match BARE_TOKEN_ROLES.contains(&row.identity.as_str()) {
+                true => format!("role:{}", row.identity),
+                false => row.identity,
+            },
+        );
     identity
         .as_deref()
         .and_then(actor::role_of)
@@ -255,6 +255,10 @@ pub(super) fn run(
     refuse_writes(&cli.command)?;
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let token = token(config.as_ref(), env)?;
+    match &config {
+        Some(config) => super::set_command_zone(config)?,
+        None => crate::store::cards::set_command_zone(None).map_err(CliError::Usage)?,
+    }
     let copy = pick(path)?;
     // Declared before the store, so the store's connection closes first.
     let _scratch;
@@ -275,8 +279,14 @@ pub(super) fn run(
         Command::Journal { command } => journal::journal_command(command, &store)?,
         Command::Entry { command } if command.reads() => entry::read(command, &store)?,
         Command::Ticket {
-            command: TicketCommand::Show(TicketShowArgs { ticket }),
-        } => tickets::show(&store, *ticket)?,
+            command: TicketCommand::Show(TicketShowArgs { ticket, short }),
+        } => {
+            let mut output = tickets::show(&store, *ticket)?;
+            if *short {
+                output.text = tickets::short_show(&store, *ticket)?;
+            }
+            output
+        }
         Command::Ticket {
             command: TicketCommand::List(TicketListArgs { label, milestone }),
         } => tickets::tickets(store.list_tickets_where(label, milestone.as_deref())?)?,
@@ -291,7 +301,7 @@ fn headed(mut output: Output, copy: &Copy) -> Output {
     let line = format!(
         "backup: {}, taken {}",
         copy.path.display(),
-        format_at(copy.taken)
+        crate::store::shown_at(copy.taken)
     );
     output.text = match output.text.is_empty() {
         true => line,

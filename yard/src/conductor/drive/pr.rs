@@ -98,7 +98,7 @@ impl Conductor<'_> {
         pr: PrNumber,
         facts: &Facts,
     ) -> Result<(), Halt> {
-        let error = match self.github.for_ticket(ticket).mark_ready(repo, pr) {
+        let error = match self.code_host.for_ticket(ticket).mark_ready(repo, pr) {
             Ok(()) => {
                 self.append(ticket, &Event::PrMarkedReady { pr })?;
                 return Ok(());
@@ -366,8 +366,8 @@ impl Conductor<'_> {
     ///
     /// Reads the record and the set tier afresh on every call, so a raise or a
     /// role's change made during this pass is seen by the next job.
-    pub(super) fn tier(&self, ticket: TicketId, step: Step) -> Result<Tier, Halt> {
-        let facts = Facts::fold(&self.events(ticket)?);
+    pub(super) fn tier(&self, ticket: TicketId, step: Step, kind: JobKind) -> Result<Tier, Halt> {
+        let mut facts = Facts::fold(&self.events(ticket)?);
         let set = self.store.ticket(ticket)?.tier;
         let launches = matches!(
             step,
@@ -386,10 +386,10 @@ impl Conductor<'_> {
             if touches_deep(&self.settings().deep_paths(), &paths) {
                 let to = Tier::Deep;
                 self.append(ticket, &Event::TierRaised { to, paths })?;
-                return Ok(to);
+                facts.raised = Some(to);
             }
         }
-        Ok(facts.tier(set))
+        Ok(facts.job_tier(set, kind))
     }
 
     /// What every model job is started with: the ticket, its split parent's
@@ -473,7 +473,7 @@ impl Conductor<'_> {
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
             for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
                 if !known.iter().any(|(listed, _)| *listed == test) {
@@ -491,7 +491,7 @@ impl Conductor<'_> {
         let Some(branch) = &ticket.branch else {
             return Ok(None);
         };
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         // This lookup is for the ticket's own moved branch, which may have
         // existed before the ticket was filed; it must not use the lane-branch
         // creation-time cutoff used by close.rs.
@@ -556,7 +556,7 @@ impl Conductor<'_> {
             Some(template) => self.subject(&current, template, "commit_message", step)?,
             None => format!("{title} (#{pr})"),
         };
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
@@ -716,7 +716,7 @@ impl Conductor<'_> {
         };
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
         let body = self.pr_body(ticket, repairs.as_deref())?;
-        self.github
+        self.code_host
             .for_ticket(ticket.id)
             .set_pr_body(&ticket.repo, pr, &body)?;
         Ok(())

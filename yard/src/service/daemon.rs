@@ -189,12 +189,16 @@ pub(super) fn bind_new(path: &Path, gid: Option<u32>) -> Result<UnixListener, Se
     }
 }
 
+/// What `yardd.service`'s `SetCredential=` gives a key whose file is not in
+/// the credentials directory.
+const NO_KEY: &[u8] = b"not-connected";
+
 /// Refuse to start where a pass could not run: a directory yardd writes
 /// that it cannot, or a brief it cannot read.
 /// Read each App's key once, so a `key_credential` that systemd did not
-/// load stops yardd at startup instead of failing the first pass. The key
-/// is dropped at once: it is read again for each signature. Returns the
-/// Apps whose key was read.
+/// load, or that cannot sign, stops yardd at startup instead of failing the
+/// first pass. The key is dropped at once: it is read again for each signature. Returns the
+/// Apps whose key was read: none with no `[github]`.
 pub(super) fn load_keys(config: &Config) -> Result<Vec<String>, String> {
     let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
     load_keys_in(config, dir.as_deref())
@@ -203,19 +207,28 @@ pub(super) fn load_keys(config: &Config) -> Result<Vec<String>, String> {
 /// [`load_keys`] with `dir` as `$CREDENTIALS_DIRECTORY`.
 pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, String> {
     let mut loaded = Vec::new();
-    for (name, app) in [
-        ("agents", &config.github.agents),
-        ("reviewer", &config.github.reviewer),
-    ] {
-        if app.key_credential.is_none() {
+    let Some(github) = &config.github else {
+        return Ok(loaded);
+    };
+    for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
+        let Some(credential) = &app.key_credential else {
             continue;
-        }
+        };
         let path = app
             .key_file_in(dir)
             .map_err(|why| format!("[github.{name}] {why}"))?;
-        std::fs::read(&path)
-            .map(drop)
+        let key = std::fs::read(&path)
             .map_err(|error| format!("[github.{name}] key {}: {error}", path.display()))?;
+        if key.trim_ascii() == NO_KEY {
+            return Err(format!(
+                "[github.{name}] the key file is missing: put {credential} in {}. \
+                 (key_credential {credential} reads not-connected, which yardd.service \
+                 sets when that file is not there)",
+                crate::cli::check_perms::CREDENTIALS
+            ));
+        }
+        crate::ports::github::live::check_key(&key)
+            .map_err(|why| format!("[github.{name}] key {}: {why}", path.display()))?;
         loaded.push(name.to_string());
     }
     Ok(loaded)
@@ -406,6 +419,25 @@ impl gate::HoldLedger for StoreHolds {
         });
     }
 
+    fn ended(&self, keys: &[String]) -> Vec<String> {
+        let Some(shared) = self.shared.upgrade() else {
+            return Vec::new();
+        };
+        match Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.ended_jobs(keys))
+        {
+            Ok(ended) => ended
+                .into_iter()
+                .filter(|(_, ticket)| ticket.is_none_or(|ticket| !shared.starts.under_way(ticket)))
+                .map(|(key, _)| key)
+                .collect(),
+            Err(error) => {
+                eprintln!("yardd: reading which jobs that hold a slot have ended: {error}");
+                Vec::new()
+            }
+        }
+    }
+
     /// A configured host with no worker: yardd's own processes. The review
     /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {
@@ -455,8 +487,6 @@ pub fn started(
     store.waiters_reset()?;
     // Every role is present for `[alerts] present_minutes` from now.
     store.service_started()?;
-    // Each role's standing topic with the owner (roles.md section 10).
-    store.open_standing_topics(&config.role_names())?;
     // The roles may have changed while yardd was down.
     store.free_role_ids(&config.role_names())?;
     Ok(shared)
@@ -646,7 +676,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
         move |repo, pr, sha| {
             let live = live_ports(&read_config.get(), &read_yard, Some(repo), &read_tokens).ok()?;
             let text = crate::ports::github::GitHub::merged_pr(
-                &live.github,
+                &live.code_host,
                 repo,
                 &crate::types::CommitSha(sha.to_string()),
                 pr.map(crate::types::PrNumber),
@@ -779,7 +809,7 @@ mod tests {
     fn an_expired_hold_stays_until_its_host_confirms_the_set_aside() {
         let root = crate::testing::TempDir::new("daemon", "record-expired");
         let db = root.join("yard.db");
-        let text = crate::config::testing::text(&db.display().to_string());
+        let text = crate::config::testing::full(&db.display().to_string());
         let config = Config::parse(&text, &root).unwrap();
         let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
         let id = crate::store::testing::ticket(&store, "t", &[]).id;
