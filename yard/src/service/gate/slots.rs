@@ -75,6 +75,9 @@ pub(super) struct Taken {
     /// wait recorded for a build is all of it (repos.md section 6). In memory
     /// only.
     places: HashMap<String, order::Place>,
+    /// Each waiting ticket's place in the order, kept across its jobs and
+    /// checks. In memory only.
+    tickets: HashMap<TicketId, order::TicketPlace>,
     /// The keys `yard job stop` took out of the queue: none waits or is given
     /// a slot again. A key names one job, so none is used twice. In memory
     /// only; after a restart the gate reads the stop from the record.
@@ -1018,6 +1021,11 @@ impl BuildSlots {
         let mut need = need.clone();
         let mut asked = Instant::now();
         let mut synced = false;
+        // Read before the slots' lock is taken.
+        let stops = match (&self.ledger.get(), need.ticket) {
+            (Some((_, ledger)), Some(ticket)) => ledger.stops(ticket),
+            _ => None,
+        };
         let mut taken = self.lock();
         if taken.withdrawn.contains(key) {
             return Err(HeldBack::Stopped);
@@ -1032,7 +1040,7 @@ impl BuildSlots {
         }
         taken.queued += 1;
         let now = taken.monotonic();
-        taken.arrive(key, now);
+        taken.arrive(key, &need, stops, now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -1262,10 +1270,14 @@ impl BuildSlots {
             // group's pid, its running): the next build waits from the
             // latest, also for a hold a restart found already claimed.
             let first = taken.unclaimed.remove(key).is_some();
-            if first && let Some(number) = taken.numbers.get(key) {
-                self.log("claim", key, *number, None);
+            // Only that first claim ends places: naming the pid later must
+            // not end one the ticket began since.
+            if first {
+                if let Some(number) = taken.numbers.get(key) {
+                    self.log("claim", key, *number, None);
+                }
+                taken.claimed(key);
             }
-            taken.claimed(key);
             taken.started();
         }
         Ok(true)
