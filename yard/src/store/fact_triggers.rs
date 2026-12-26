@@ -394,8 +394,7 @@ impl Store {
                            AND (other.subject_kind = ?3
                                 OR (other.subject_kind IN ('post', 'topic')
                                     AND ?3 IN ('post', 'topic')))
-                           AND other.fired_post IS NULL
-                           AND other.fired_at >= activations.queued_at)))",
+                           AND other.fired_post IS NULL)))",
             params![
                 commitment.role,
                 commitment.id.to_string(),

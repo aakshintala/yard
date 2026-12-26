@@ -605,6 +605,21 @@ fn a_kept_helper_read_or_killed_while_its_start_is_queued_starts_nothing() {
 /// A queued start with another reason stays: another helper's unread end, or
 /// another event on the subject, before or after the helper's end.
 #[test]
+fn an_unread_helper_keeps_its_wake_when_fired_before_queue_timestamp() {
+    let (h, _, subject, helpers) = busy_elsewhere(2);
+    end_all_kept(&h, &helpers);
+    // Model the millisecond boundary between recording the first fire and
+    // inserting its queue, without making the test depend on wall time.
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE commitments SET fired_at = fired_at - 1 WHERE id = ?1",
+        [commitment(&h, &helpers[0]).id],
+    );
+    read(&h, &helpers[1]);
+    assert_eq!(queued(&h), [subject]);
+}
+
+#[test]
 fn a_queued_start_with_another_reason_outlives_the_read_of_a_kept_helper() {
     let (h, _, subject, helpers) = busy_elsewhere(2);
     end_all_kept(&h, &helpers);
