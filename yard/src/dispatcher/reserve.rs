@@ -153,7 +153,7 @@ impl Dispatcher {
             // pipeline's entries.
             let placed = match held_on {
                 Some(host) => Some(host.clone()),
-                None => pinned(&self.store.events(*id)?, &self.config),
+                None => pinned(&self.store.history(*id)?, &self.config),
             };
             let rule = kinds::kind_rule(&self.config, &ticket);
             let hosts: Vec<String> = match placed {
