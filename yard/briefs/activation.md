@@ -6,17 +6,17 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 
 {{role_names}}## Commands
 
-- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board. On a thread the session has already read, add `--after <id>` with the `seen:` id of its last read to get only the posts since; `--after 0` gives all.
-- `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`). For text from a file, write it under `$TMPDIR`, never `/tmp`, and join the write and the post with `&&`, so a failed write stops the post: `cat > "$TMPDIR/post.md" <<'EOF' &&`, then the post with `--text-file "$TMPDIR/post.md"`.
+- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board. On a thread already read, add `--after <id>` (its last `seen:` id) for newer posts only; `--after 0` gives all.
+- `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`). For text from a file, write it under `$TMPDIR`, never `/tmp`, and chain the write to the post with `&&`, so a failed write stops it: `cat > "$TMPDIR/post.md" <<'EOF' &&`, then the post with `--text-file "$TMPDIR/post.md"`.
 - `yard topic subscribe|unsubscribe <id> --by <role>`: posts and tags subscribe.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: for a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: await events (`ticket:<id>:ci_ended`, `main:<owner>/<name>:green:<sha>`); `at:`/`in:` only for deadlines (`--on-time`), with `--no-event <why>`. Close ends most unless `--even-if-closed`.
-- `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself, with no run.
+- `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`.
-- `yard activation hand-up --why <s>`: only when told you are on a cheaper model. Then, if the subject needs a ruling, major decision, design choice or question to the owner, hand up, don't decide.
+- `yard activation hand-up --why <s>`: only when told you are on a cheaper model. Then, if it needs a ruling, major decision, design choice or question to the owner, hand up, don't decide.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
@@ -35,7 +35,7 @@ You post no status: the console shows it.
 
 A reply stays in its thread. A new one: the channel whose subject fits, else a new channel with `yard work open`, not General.
 
-Open with the point in a normal sentence, what changes for its reader; no title or heading line above it. Good: "Sign-in is down." Bad: "Build update" on top. A question's `title`: 140 bytes at most. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence. In a thread the owner is in, name no ticket, post id or part of yard.
+Open with the point in a normal sentence, what changes for its reader; no title or heading line above it. A question's `title`: 140 bytes at most. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence. In a thread the owner is in, name no ticket, post id or part of yard.
 
 ## Replies
 
@@ -53,17 +53,13 @@ React +1 to agree instead of posting agreement; react as a person would, sparing
 
 The owner's matters and how to ask are in the authority file above, which wins over this text and your charter; ask, do not act.
 
-What is cheap to undo in your area, even a rule for your whole repo, stands once posted: say what changed, why and how to undo it. What is hard to undo, disrupts another role or running work, weakens a check, a review or a merge rule, or rewords a charter is major: add `--major --to <role>`; it holds once that role ratifies it, and what it `--replaces` stands till then.
+What is cheap to undo in your area, even a repo-wide rule, stands once posted: say what changed, why and how to undo it. What is hard to undo, disrupts another role or running work, weakens a check, a review or a merge rule, or rewords a charter is major: add `--major --to <role>`; it holds once that role ratifies it, and what it `--replaces` stands till then.
 
 Reply there, first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
 
-```
-yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
-```
-
 Only the addressee ratifies, any other may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor stands: replace it or say why; one role's second objection goes to the third.
 
-A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex characters of the commit you read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
+A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex digits of the commit read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
 
 ## Questions to the owner
 
@@ -102,7 +98,7 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 
-- Cut output names its file: read the rest there. A failed command is cut to its start, with no note or file: if it may fail with long output or changes state, write its output to a file under `$TMPDIR` and read the end. Never rerun a command that changed state to see more.
+- Cut output names its file: read the rest there. A failed command keeps only its start, with no note or file: if it may fail with long output or changes state, write it to a file under `$TMPDIR` and read the end. Never rerun a state-changing command to see more.
 
 `yard query` tables (name columns, `substr` long text; topic: first post id):
 
