@@ -20,32 +20,60 @@ fn pulling_inbox_starts_homes_read() {
     crate::ui_tests::pull_down(&mut rt);
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
-        if fake.blocked() > 0 { break; }
+        if fake.blocked() > 0 {
+            break;
+        }
     }
-    assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
-    assert!(fake.asked().len() > before, "the gesture starts Home's combined read before its timer");
+    assert!(
+        fake.blocked() > 0,
+        "the gesture held its read within a few frames"
+    );
+    assert!(
+        fake.asked().len() > before,
+        "the gesture starts Home's combined read before its timer"
+    );
     assert!(has(&rt, "inbox-pull-spinner"));
     rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
-    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
     let asked = fake.asked().len();
     crate::ui_tests::pull_down(&mut rt);
-    for _ in 0..10 { rt.frame(1.0 / 60.0); }
-    assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
-    assert!(has(&rt, "inbox-pull-spinner"), "the first read remains visibly busy");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        fake.asked().len(),
+        asked,
+        "a second pull while busy starts no read"
+    );
+    assert!(
+        has(&rt, "inbox-pull-spinner"),
+        "the first read remains visibly busy"
+    );
     fake.release_reads();
     until(&mut rt, |st| !home::pull_busy(st));
     assert!(!has(&rt, "inbox-pull-spinner"));
 
     let rows_before = texts(&rt);
     rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
-    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
     let asked_before_failure = fake.asked().len();
     fake.fail_reads("/api/nav", Some(500));
     crate::ui_tests::pull_down(&mut rt);
     until(&mut rt, |st| !home::pull_busy(st));
-    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(
+        fake.asked().len() > asked_before_failure,
+        "the failed pull issued a read"
+    );
     assert!(!has(&rt, "inbox-pull-spinner"));
-    assert_eq!(texts(&rt), rows_before, "a failed refresh keeps the Inbox content");
+    assert_eq!(
+        texts(&rt),
+        rows_before,
+        "a failed refresh keeps the Inbox content"
+    );
 }
 
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
@@ -1081,7 +1109,7 @@ fn count_line(rt: &mut Runtime<State>) -> String {
 }
 
 #[test]
-fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
+fn unread_lists_each_unread_thread_with_its_latest_post_and_writer() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
     assert!(fake.asked().iter().any(|u| u.ends_with("/api/inbox")));
@@ -1090,18 +1118,124 @@ fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
         assert!(has(&rt, &format!("unread-{id}")), "{id}: {:?}", texts(&rt));
     }
     let shown = texts(&rt);
-    assert!(
-        shown
-            .iter()
-            .any(|t| t.starts_with("The socket test passes on the Mac"))
-    );
-    assert!(shown.contains(&"Surveyor: Found it: the runner keeps /run between jobs.".to_owned()));
-    assert!(shown.contains(&"You: Only for the signed writes.".to_owned()));
-    assert!(shown.contains(&"#console".to_owned()));
+    assert!(shown.contains(&"Replying to: Socket test fails on the box only".to_owned()));
+    assert!(shown.contains(&"Found it: the runner keeps /run between jobs.".to_owned()));
+    assert!(shown.contains(&"Only for the signed writes.".to_owned()));
+    assert!(shown.contains(&"Surveyor".to_owned()));
+    assert!(shown.contains(&"You".to_owned()));
+    assert!(shown.contains(&"in #console".to_owned()));
+    assert!(has(&rt, "unread-divider-50"));
+    assert!(!has(&rt, "unread-divider-80"));
     // Five owed threads and the answer recorded in the owner's name.
     assert_eq!(count_line(&mut rt), "6 need you, 4 unread");
     assert!(shown.contains(&"6 need you, 4 unread".to_owned()));
     compare(&mut rt, "inbox-unread");
+}
+
+#[test]
+fn unread_root_and_reply_choose_the_post_and_context() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        json!({"unread": [
+            {"id": 501, "title": "Root title", "place": "General", "last_id": 501,
+             "root_text": "Full root message", "last_at": 1796219000000i64,
+             "last": {"by": "owner", "line": "Short root"}},
+            {"id": 502, "title": "Channel subject", "place": "#console", "last_id": 503,
+             "root_text": "Older root", "last_at": 1796219000000i64,
+             "ticket": "t-123", "ticket_title": "A ticket",
+             "last": {"by": "surveyor", "line": "A reply"}},
+            {"id": 504, "title": "design", "place": "Direct", "direct_role": "design",
+             "last_id": 505, "root_text": "Standing topic secret", "last_at": 1796219000000i64,
+             "last": {"by": "design", "line": "Direct message"}}
+        ]})
+        .to_string(),
+    );
+    let rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    for expected in [
+        "Full root message",
+        "A reply",
+        "Replying to: Channel subject",
+        "Direct message",
+        "You",
+        "in General",
+        "Direct",
+        "About t-123: A ticket",
+    ] {
+        assert!(
+            shown.contains(&expected.to_owned()),
+            "missing {expected}: {shown:?}"
+        );
+    }
+    assert!(!shown.contains(&"Short root".to_owned()));
+    assert!(!shown.contains(&"Older root".to_owned()));
+    assert!(!shown.contains(&"Standing topic secret".to_owned()));
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t == "Replying to: Root title" || t == "Replying to: design")
+    );
+    assert!(has(&rt, "unread-divider-501"));
+    assert!(has(&rt, "unread-divider-502"));
+    assert!(!has(&rt, "unread-divider-504"));
+}
+
+#[test]
+fn unread_writer_picture_and_mark_share_the_row_action() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["roles"]["reader"] = nav["roles"]["surveyor"].clone();
+    nav["roles"]["reader"]["picture"] = json!("unread-test-picture");
+    nav["roles"]["marker"] = nav["roles"]["surveyor"].clone();
+    fake.serve("/api/nav", nav.to_string());
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    inbox["unread"][0]["last"]["by"] = json!("reader");
+    inbox["unread"][1]["last"]["by"] = json!("marker");
+    fake.serve("/api/inbox", inbox.to_string());
+    let mut rt = needs(&fake, PHONE);
+    super::super::mark::land("unread-test-picture", 1, 1, vec![255, 0, 0, 255]);
+    rt.update(|st, _| st.text_size = 100);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "picture-reader"));
+    assert!(has(&rt, "mark-marker"));
+    assert_eq!(&rect(&rt, "mark-marker")[2..], &[36.0, 36.0]);
+    rt.update(|_, tx| tx.scroll_into_view_in("needs-list", "unread-50"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(&rect(&rt, "picture-reader")[2..], &[36.0, 36.0]);
+    click(&mut rt, "picture-reader");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 50),
+    );
+}
+
+#[test]
+fn unread_draws_on_phone_and_mac_in_both_themes_and_at_narrow_width() {
+    for (size, width, theme, mode) in [
+        (PHONE, "phone", rune::ColorScheme::Light, "light"),
+        (PHONE, "phone", rune::ColorScheme::Dark, "dark"),
+        (WIDE, "mac", rune::ColorScheme::Light, "light"),
+        (WIDE, "mac", rune::ColorScheme::Dark, "dark"),
+        ((320.0, 568.0), "narrow", rune::ColorScheme::Light, "light"),
+    ] {
+        let fake = Arc::new(Fake::console());
+        fake.serve(
+            "/api/needs-you",
+            r#"{"topics":[{"id":999,"title":"Hi","asked_by":"design","last_at":1796219000000}],"recorded_answers":[]}"#,
+        );
+        fake.set_token(KEPT, Some("tok".into()));
+        let mut rt = runtime(&fake, kept(KEPT), size);
+        rt.update(move |st, _| {
+            st.theme = theme;
+            home::refresh(st);
+        });
+        until(&mut rt, home_settled);
+        rt.update(|st, _| home::open_needs(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Needs(_)));
+        assert!(has(&rt, "unread-50"));
+        compare(&mut rt, &format!("unread-{width}-{mode}"));
+    }
 }
 
 #[test]
@@ -1132,7 +1266,7 @@ fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
     assert!(
-        shown.contains(&"Design: Filed t-1166: the Inbox row.".to_owned()),
+        shown.contains(&"Filed t-1166: the Inbox row.".to_owned()),
         "{shown:?}"
     );
     assert!(
@@ -1164,10 +1298,10 @@ fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it(
     let shown = texts(&rt);
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(
-        shown.contains(&"The Inbox row for a Direct reply".to_owned()),
+        shown.contains(&"Replying to: The Inbox row for a Direct reply".to_owned()),
         "{shown:?}"
     );
-    assert!(!shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
     assert!(
         !shown.iter().any(|t| t.contains("standing topic")),
         "{shown:?}"
@@ -1548,7 +1682,11 @@ fn home_inbox_keeps_its_card_header_while_home_loads_or_fails() {
 fn inbox_and_needs_you_rows_read_with_the_display_name() {
     let fake = Arc::new(Fake::console());
     let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
-    for (role, name) in [("surveyor", "Theodolite"), ("flywheel", "Lantern"), ("design", "Night Owl")] {
+    for (role, name) in [
+        ("surveyor", "Theodolite"),
+        ("flywheel", "Lantern"),
+        ("design", "Night Owl"),
+    ] {
         nav["roles"][role]["name"] = json!(name);
     }
     fake.serve("/api/nav", nav.to_string());
@@ -1561,7 +1699,7 @@ fn inbox_and_needs_you_rows_read_with_the_display_name() {
         rt.frame(1.0 / 60.0);
     }
     seen.extend(texts(&rt));
-    for part in ["Theodolite in ", "Lantern in ", "Night Owl: "] {
+    for part in ["Theodolite in ", "Lantern in ", "Night Owl"] {
         assert!(seen.iter().any(|t| t.contains(part)), "{part}: {seen:?}");
     }
 }
