@@ -341,7 +341,8 @@ fn a_topic_is_replied_to_read_listed_and_settled_through_the_cli() {
         "why?",
     ])
     .unwrap();
-    assert_eq!(reply.value["addressee"], "all");
+    // The thread is Direct with surveyor, so the owner's post is stored to it.
+    assert_eq!(reply.value["addressee"], "surveyor");
     assert!(
         yard(&[
             "post",

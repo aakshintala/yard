@@ -296,7 +296,7 @@ fn a_fix_that_is_a_round_starts_the_count_of_check_only_fixes_again() {
 fn a_passed_check_starts_the_count_of_check_only_fixes_again() {
     let world = grouped_world();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     fails_the_check(&world);
     fails_the_check(&world);
     let pending = Outcome::Wait {
@@ -306,8 +306,8 @@ fn a_passed_check_starts_the_count_of_check_only_fixes_again() {
     assert_eq!(drive(&world, ticket), pending);
     assert_eq!(times(&world, ticket, "check.fixed"), 2);
     // Main moves and CI fails: main is merged in and checked.
-    let failed = FakeGitHub::snapshot(&sha("c3"), CheckState::Failed);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let failed = FakeCodeHost::snapshot(&sha("c3"), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     for _ in 0..3 {
         fails_the_check(&world);
@@ -475,7 +475,7 @@ fn a_red_main_is_waited_for_only_with_no_finding_open() {
         check_fails(&world, &["widgets::on_main"], &["widgets::on_main"]);
     }
     finds(&world, JobKind::Review, FINDING);
-    world.github.set_main_red("m-red", &["ci"]);
+    world.code_host.set_main_red("m-red", &["ci"]);
 
     let outcome = drive(&world, ticket);
 
@@ -494,7 +494,7 @@ fn a_red_main_is_waited_for_only_with_no_finding_open() {
     assert!(!fixes[0].brief.contains("The local check failed"));
 
     // Main is green with its fix: merged in, checked and pushed.
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert_eq!(drive(&world, ticket), Outcome::Done);
     assert_eq!(count(&world, JobKind::Fix), 1);
@@ -525,13 +525,13 @@ fn a_format_failure_on_a_branch_behind_main_goes_to_a_check_only_fix_with_no_mer
 fn a_repaired_merge_that_fails_the_check_gets_check_only_fixes_then_job_failed() {
     let world = grouped_world();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     let conflicting = PrSnapshot {
         mergeable: Mergeable::Conflicting,
-        ..FakeGitHub::snapshot(&sha("c1"), CheckState::Passed)
+        ..FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed)
     };
-    world.github.set_pr(PrNumber(1), conflicting).unwrap();
+    world.code_host.set_pr(PrNumber(1), conflicting).unwrap();
     conflict_in_widget(&world);
     for _ in 0..3 {
         fails_the_check(&world);

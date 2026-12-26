@@ -190,7 +190,7 @@ fn a_conductor_with_a_fresh_config_reads_it_and_not_the_one_the_pass_began_with(
     // conductor does next, not only by the runner.
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Passed);
+    world.code_host.open_with(CheckState::Passed);
     // The config in force now requires a check GitHub has not listed; the
     // one the pass began with requires none, so CI would be green.
     let mut now = world.conductor("lane-a");
@@ -1120,7 +1120,7 @@ fn a_check_that_fails_again_after_that_unpark_parks_with_no_repair() {
 fn a_rerun_after_that_unpark_that_fails_on_the_base_too_parks_and_files_no_host_ticket() {
     let world = World::new();
     let ticket = unparked_after_a_repair_that_changed_nothing(&world);
-    world.github.set_base(BaseCi::Green);
+    world.code_host.set_base(BaseCi::Green);
     let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
 
@@ -1374,8 +1374,8 @@ pub(super) fn drive_with(world: &World, conductor: &Conductor<'_>, ticket: Ticke
         else {
             return outcome;
         };
-        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(pushed, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
     }
     panic!("the ticket did not settle in ten passes");
 }
@@ -1486,7 +1486,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     assert!(verifies[1].findings[0].body.contains("leaks the handle"));
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c3"), ReviewStatus::Approved)]
     );
 }
@@ -1527,7 +1527,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     };
     assert_eq!(report.reason, ParkReason::Surveyor);
     assert!(report.seen.contains('1'));
-    assert_eq!(world.github.statuses(), Vec::new());
+    assert_eq!(world.code_host.statuses(), Vec::new());
     // Parked again on the next pass: no second fix starts.
     assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
     let fixes = world.job_kinds().into_iter().filter(|k| *k == JobKind::Fix);

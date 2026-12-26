@@ -283,7 +283,7 @@ The review worker reads a head not yet pushed to its branch from `refs/yard/wip/
 
 `yard pipeline show [<name>]` prints a pipeline as a table of node, type and edges, a group with its members and each member with its group. `yard pipeline check <file>` runs the load rules on a file and prints each refusal.
 
-A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a major decision (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
+A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a minor decision unless it would stop or strand running tickets, which makes it major (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
 
 ## 2. A job ends through a tool
 
@@ -557,6 +557,8 @@ A wake signal ends the pause early (t-1101). It is raised by:
 A woken pause returns once `[service] wake_floor_secs` (default 2, never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
 
 A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `yard status` with how long it has run and the step it is in, until it ends (D-1694-1). The figure is a constant, not a key: a wrong one costs one line of output. Nothing alerts. The line and its JSON field: `yard/docs/contracts.md`.
+
+A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
 
 ## 8. The watch
 

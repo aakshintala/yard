@@ -780,7 +780,14 @@ pub enum ConfigCommand {
     /// old import triage. Exits 1, naming each route that moved; the
     /// coordinator runs it with the new build against the live yard.toml
     /// before a deploy, and a difference blocks the deploy.
-    Check,
+    Check {
+        /// The live file: also show each key `--config` changes against it,
+        /// with the old and the new value as yard reads them. Differences do
+        /// not change the exit code.
+        #[arg(long, value_name = "LIVE_FILE")]
+        #[serde(default)]
+        against: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

@@ -13,11 +13,11 @@ const TIMEOUT: &str = "TIMEOUT  src/a.rs:30:5: replace g with 0\n";
 /// seen pending; main has not moved. The pass after it is the caller's.
 fn ci_failed(world: &World, log: &str) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
-    let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
-    world.github.add_failed_log(&sha("c1"), "ci", log);
+    let failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.add_failed_log(&sha("c1"), "ci", log);
     ticket
 }
 
@@ -70,18 +70,18 @@ fn a_match_is_not_rerun_where_main_has_not_moved() {
 fn a_second_failed_check_with_no_match_changes_nothing() {
     let world = World::new().parking_ci();
     let ticket = ci_failed_after_main_moved(&world);
-    let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let mut failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     let roll_up = Check {
         name: "CI (draft)".to_string(),
         ..failed.checks[0].clone()
     };
     failed.checks.push(roll_up);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "ci", &format!("MISSED   {MUTANT}\n"));
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "CI (draft)", "a needed job failed\n");
 
     run_keyed(&world, ticket);
@@ -153,17 +153,17 @@ fn a_shared_failure_beside_a_match_does_not_park() {
 fn a_match_in_a_check_main_fails_too_is_still_sent_to_the_fix() {
     let world = World::new();
     let ticket = ci_failed(&world, &format!("MISSED   {MUTANT}\n"));
-    let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let mut failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     let other = Check {
         name: "lint".to_string(),
         ..failed.checks[0].clone()
     };
     failed.checks.push(other);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "lint", "a lint failed\n");
-    world.github.set_main_red("m-red", &["ci"]);
+    world.code_host.set_main_red("m-red", &["ci"]);
 
     run_keyed(&world, ticket);
 
@@ -178,7 +178,7 @@ fn a_match_in_a_check_main_fails_too_is_still_sent_to_the_fix() {
 fn a_timeout_alone_still_merges_main_that_moved() {
     let world = World::new().parking_ci();
     let ticket = ci_failed_after_main_moved(&world);
-    world.github.add_failed_log(&sha("c1"), "ci", TIMEOUT);
+    world.code_host.add_failed_log(&sha("c1"), "ci", TIMEOUT);
 
     run_keyed(&world, ticket);
 
@@ -207,7 +207,7 @@ fn with_the_key_unset_a_missed_mutant_is_merged_or_rerun_as_before() {
     let moved = World::new().parking_ci();
     let ticket = ci_failed_after_main_moved(&moved);
     let log = format!("MISSED   {MUTANT}\n");
-    moved.github.add_failed_log(&sha("c1"), "ci", &log);
+    moved.code_host.add_failed_log(&sha("c1"), "ci", &log);
     moved.run(ticket);
     let record = moved.record(ticket);
     assert!(

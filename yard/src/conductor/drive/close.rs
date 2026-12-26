@@ -24,7 +24,7 @@ impl Conductor<'_> {
         // just before the merge) would otherwise stay running and hold its
         // slot after the ticket closes (t-1221).
         self.stop_jobs(ticket, facts)?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         // The record names the PR once its open is recorded. A crash between
         // the open and that event leaves no number, so a close looks the lane
         // branch's PR up. A moved ticket's PR is on its own `branch`, which
@@ -516,7 +516,9 @@ impl Conductor<'_> {
             .retried
             .into_iter()
             .filter(|(k, c, rule)| {
-                *k == kind && *c == facts.head && rule != QUOTA && rule != CONTEXT_FULL
+                *k == kind
+                    && *c == facts.head
+                    && ![QUOTA, CONTEXT_FULL, GAVE_UP].contains(&rule.as_str())
             })
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();

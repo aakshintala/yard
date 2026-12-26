@@ -30,7 +30,7 @@ fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
     let stub = Stub::start(script);
     let h = harness(&stub, "retry");
 
-    let read = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let read = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(read.checks, [check("build", CheckState::Passed)]);
     assert_eq!(
         *h.slept.borrow(),
@@ -75,7 +75,7 @@ fn a_secondary_rate_limit_with_no_wait_given_is_waited_out_for_a_minute() {
     let stub = Stub::start(vec![installation(), token(1), limited(), limited()]);
     let h = harness(&stub, "secondary");
 
-    let error = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let error = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     // One wait of GitHub's minimum, then the repeat goes to the conductor.
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
     assert!(
@@ -110,7 +110,7 @@ fn a_graphql_rate_limit_answered_with_200_is_waited_out_and_retried() {
     ]);
     let h = harness(&stub, "graphql-limit");
 
-    h.github.mark_ready(REPO, PrNumber(7)).unwrap();
+    h.code_host.mark_ready(REPO, PrNumber(7)).unwrap();
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(9)]);
 }
 
@@ -126,7 +126,7 @@ fn a_graphql_rate_limit_that_outlasts_the_retries_is_a_rate_limit_not_a_failure(
     ]);
     let h = harness(&stub, "graphql-limit-twice");
 
-    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    let error = h.code_host.mark_ready(REPO, PrNumber(7)).unwrap_err();
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
     assert!(
         matches!(&error, PortError::RateLimited { message, .. }
@@ -149,7 +149,7 @@ fn a_graphql_refusal_that_is_no_rate_limit_is_a_failure() {
     ]);
     let h = harness(&stub, "graphql-refused");
 
-    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    let error = h.code_host.mark_ready(REPO, PrNumber(7)).unwrap_err();
     assert!(matches!(error, PortError::Failed { .. }), "{error}");
     assert!(error.to_string().contains("not accessible"), "{error}");
     assert!(h.slept.borrow().is_empty());
@@ -166,8 +166,8 @@ fn the_read_of_a_pr_shows_whether_it_is_a_draft() {
     ));
     let stub = Stub::start(script);
     let h = harness(&stub, "draft-read");
-    assert!(h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
-    assert!(!h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+    assert!(h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+    assert!(!h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
 }
 
 #[test]
@@ -187,10 +187,10 @@ fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
     let stub = Stub::start(script);
     let h = harness(&stub, "bound");
 
-    let limited = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let limited = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     assert!(limited.to_string().contains("rate limited"), "{limited}");
     assert_eq!(h.slept.borrow().len(), 3);
-    let forbidden = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let forbidden = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     assert!(
         forbidden.to_string().contains("not accessible"),
         "{forbidden}"
@@ -253,7 +253,7 @@ fn a_failed_check_or_status_on_a_later_page_is_not_missed() {
     ]);
     let h = harness(&stub, "pages");
 
-    let snapshot = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let snapshot = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(snapshot.checks.len(), 202);
     let failed: Vec<&str> = snapshot
         .checks
@@ -274,7 +274,7 @@ fn a_wait_past_the_cap_is_returned_with_the_time_github_gave_and_not_slept() {
     ]);
     let h = harness(&stub, "long-wait");
 
-    let error = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let error = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     match error {
         PortError::RateLimited { wait, .. } => assert_eq!(wait, Duration::from_secs(3600)),
         other => panic!("expected RateLimited, got {other}"),
@@ -300,9 +300,9 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     let head = CommitSha("c1".to_string());
 
     for error in [
-        h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.github
+        h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
+        h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
+        h.code_host
             .merge(REPO, PrNumber(7), &head, &Squash::default())
             .unwrap_err(),
     ] {
@@ -334,7 +334,7 @@ fn a_refused_connection_is_a_wait_and_not_a_failure() {
     let stub = refused_stub();
     let h = harness(&stub, "refused");
 
-    match h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
+    match h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
         PortError::RateLimited { wait, message, .. } => {
             assert_eq!(wait, OUTAGE_WAIT);
             assert!(message.contains("GET "), "{message}");
@@ -363,7 +363,7 @@ fn a_refused_connection_test_must_not_reach_a_listener_that_took_its_port() {
     taken.set_nonblocking(true).unwrap();
     let h = harness(&stub, "refused-taken");
 
-    let _ = h.github.fetch_pr(REPO, PrNumber(7));
+    let _ = h.code_host.fetch_pr(REPO, PrNumber(7));
 
     // fetch_pr has returned: any connection it made is in the backlog already.
     let accepted = taken.accept();
@@ -384,7 +384,7 @@ fn calls_are_logged_with_the_ticket_they_were_made_for() {
     ]);
     let h = harness(&stub, "ticket-log");
     let commit = CommitSha("c1".to_string());
-    let github: &dyn GitHub = &h.github;
+    let github: &dyn GitHub = &h.code_host;
 
     github
         .for_ticket(TicketId(3))
@@ -433,7 +433,7 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
         ..open_pr_request()
     };
 
-    assert_eq!(h.github.open_pr(&request).unwrap(), PrNumber(7));
+    assert_eq!(h.code_host.open_pr(&request).unwrap(), PrNumber(7));
 }
 
 #[test]
@@ -455,7 +455,10 @@ fn a_create_that_loses_the_race_returns_the_pr_that_won() {
     ]);
     let h = harness(&stub, "race");
 
-    assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(9));
+    assert_eq!(
+        h.code_host.open_pr(&open_pr_request()).unwrap(),
+        PrNumber(9)
+    );
 }
 
 #[test]
@@ -476,7 +479,7 @@ fn another_validation_error_on_create_still_fails() {
     ]);
     let h = harness(&stub, "invalid");
 
-    let error = h.github.open_pr(&open_pr_request()).unwrap_err();
+    let error = h.code_host.open_pr(&open_pr_request()).unwrap_err();
     assert!(error.to_string().contains("422"), "{error}");
 }
 
@@ -507,13 +510,13 @@ fn a_wait_over_a_minute_is_returned_at_once_and_one_within_it_is_slept() {
         PortError::RateLimited { wait, .. } => wait,
         other => panic!("expected RateLimited, got {other}"),
     };
-    let header = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let header = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     assert_eq!(waits(header), Duration::from_secs(61));
-    let reset = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let reset = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     assert_eq!(waits(reset), Duration::from_secs(601));
     assert!(h.slept.borrow().is_empty());
 
-    h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
 }
 
@@ -528,7 +531,7 @@ fn a_body_that_fails_to_read_is_logged_with_the_status_that_came() {
     ]);
     let h = harness(&stub, "cut");
 
-    assert!(h.github.fetch_pr(REPO, PrNumber(7)).is_err());
+    assert!(h.code_host.fetch_pr(REPO, PrNumber(7)).is_err());
     let calls = h.store.github_calls(Timestamp(0)).unwrap();
     let last = &calls.last().unwrap().1;
     assert_eq!((last.status, last.remaining), (Some(200), Some(4000)));

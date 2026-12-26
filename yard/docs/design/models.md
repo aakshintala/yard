@@ -171,7 +171,7 @@ A job that fails on a limit is started again by a fresh pick over the whole list
 
 A second retry stands apart: a job that failed without reaching a model for another reason, such as a hub that refused the prompt, is started once more on the same model (contracts.md). The two are counted apart, so a quota move does not use up that retry and that retry does not move the job along the list. That retry starts on the entry the failed job ran on, whatever the readings say since: if its provider has run out in between, the job fails on the limit and moves along by the quota rule. The entries a job's quota retries have tried are those of its own chain of retries; a job that ended with no retry starts the next one over.
 
-A job that fails for any other reason parks `job_failed`. Quota moves a job along the list by itself; failure never does (#2). Moving a failed ticket to a stronger model is a decision, and it is the role's that takes the park:
+A job that fails for any other reason parks `job_failed`. Quota moves a job along the list by itself; failure never does (#2), with one exception, the build that gives up (below). Moving a failed ticket to a stronger model is a decision, and it is the role's that takes the park:
 
 | Item | Rule |
 |---|---|
@@ -182,7 +182,21 @@ A job that fails for any other reason parks `job_failed`. Quota moves a job alon
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it. The choice is a pin (D-185-1): later jobs at that step run only on the chosen entry; when its provider is out, or critical for a ticket not in flight, the job waits on `quota:<step>` with a wait that names the pinned model, and a job that fails on a limit starts again on the same entry once its provider has room, so the fresh pick over the whole list applies only to a step with no pin. A pin whose entry no tier's list holds now (config was reloaded) waits and names it; a ticket closed and opened again starts with no pin |
 | The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
 
-A failed job never moves up a rung by itself: a stronger model seldom fixes what stopped a weaker one, and the role that takes the park reads why the job failed first. Section 5 counts how often its choice merged.
+A failed job never moves up a rung by itself: a stronger model seldom fixes what stopped a weaker one, and the role that takes the park reads why the job failed first. Section 5 counts how often its choice merged. The one exception is a build that gives up.
+
+A build that quits with no edit moves to the next model by itself:
+
+| Item | Rule |
+|---|---|
+| Which jobs | A build step's build job only. A fix, repair, diagnosis or question job that ends the same way parks |
+| When | It ends `blocked` with kind `other`, and nothing changed: nothing uncommitted (untracked files too) when it started, nothing when it ended, and the same branch head. Commits of an earlier part or job are no change. The start is recorded as `build.start_state` before the job starts; a start that was dirty, or a state that cannot be read, parks |
+| How often | Once per ticket and step. When the next model ends `blocked` too, the ticket parks `job_failed`, and the park names both jobs and what each said |
+| Which model is next | The first entry of the same tier's list, other than the one that quit, that the picking rules above allow, wherever it sits, in a fresh session. When the others are only out of quota or stopped, the ticket waits as for any pick (`quota:build`). When no other entry exists or can run on the host, it parks |
+| It sticks | Later build jobs of the ticket skip the entry that quit. This is no role's pin: `yard unpark --model` still works and replaces it |
+| A pinned model | When a role chose the model and it quits, the ticket parks: the role's choice is not overridden |
+| Reviews | The job that quit wrote nothing, so its family does not count as an author's |
+| Other limits | The quota retry and the no-model retry are counted apart. The job that quit keeps its cost on the ticket |
+| The record | `job.retried` with `rule` `gave_up`: the job, its `model`, its `text`, and `next`, the entry it moved to, absent when the ticket is to wait for one. `yard ticket show` prints a line with the job, its model, the next entry and the text |
 
 The spend brake and a list. The brake stops a ticket whose cost is more than eight times the upper median of the cost of its repo's merged tickets (spec section 4.4, contracts.md). It counts cost, not tokens: with a list, a ticket moved to a stronger entry uses fewer, dearer tokens, and one moved to a cheaper entry would trip a token brake on tokens that cost little. The brake counts each job's recorded cost, estimated by the runner or not, on both sides of the comparison. The price list's cost is what a token on an entry costs, so an entry carries no weight of its own. `spend.stopped` always has `measure` `cost` and carries `cost_usd` and `median_cost_usd` beside the raw token counts.
 

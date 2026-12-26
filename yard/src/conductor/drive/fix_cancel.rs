@@ -110,7 +110,7 @@ impl Conductor<'_> {
                 );
             }
         }
-        let github = self.github.for_ticket(fix.id);
+        let github = self.code_host.for_ticket(fix.id);
         let candidates: Vec<Candidate> = github
             .active_runs(&fix.repo)?
             .iter()
@@ -192,7 +192,7 @@ impl Conductor<'_> {
             return Ok(());
         }
         let effective = self.store.effective_priorities()?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         for payload in owed {
             // The rerun endpoint takes the run alone; an event written before
             // it recorded `attempt` is requeued all the same (t-913).

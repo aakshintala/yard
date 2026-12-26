@@ -53,7 +53,7 @@ React +1 to agree instead of posting agreement; react as a person would, sparing
 
 The owner's matters and how to ask are in the authority file above, which wins over this text and your charter; ask, do not act.
 
-A minor decision (in your area, on one ticket, cheap to undo) stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it, and what it `--replaces` stands till then. Without `--to` your area's default ratifier gets it; `--to` any other role whose area it touches.
+What is cheap to undo in your area, even a rule for your whole repo, stands once posted: say what changed, why and how to undo it. What is hard to undo, disrupts another role or running work, weakens a check, a review or a merge rule, or rewords a charter is major: add `--major --to <role>`; it holds once that role ratifies it, and what it `--replaces` stands till then.
 
 Reply there, first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
 

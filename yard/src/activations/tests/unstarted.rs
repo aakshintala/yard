@@ -369,7 +369,9 @@ fn a_lone_roles_unnamed_reply_is_taken_in_a_thread_yardd_wrote() {
     let park = h.store.old_park_root(t1).unwrap();
     unnamed(&h, ROLE, park).unwrap();
 
-    let own = h.post(ROLE, "owner", PostKind::Post, None);
+    let own = h
+        .store
+        .outside_standing(|| h.post(ROLE, "owner", PostKind::Post, None));
     let refused = unnamed(&h, ROLE, own).unwrap_err().to_string();
     assert!(refused.contains("reach nobody"), "{refused}");
 }

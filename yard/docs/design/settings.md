@@ -77,6 +77,9 @@ Operating settings, the whole list:
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
 | `repos.<name>.fix_cancel_after_secs` | 60 | At least 1. Seconds a red main's fix's required check waits for a runner before yard cancels other tickets' runs (ci-throughput.md section 6; repos.md section 4). `fix_cancel_max_fraction` is the file's alone |
+| `repos.<name>.pr_title`, `repos.<name>.commit_message` | The file's | A one-line template over `{id}`, `{title}` and `{issue}`, with no CI skip marker (Repo settings, below) |
+| `repos.<name>.overlap_wait_minutes` | The file's | At least 0 |
+| `repos.<name>.failure_group_hours` | The file's | At least 0 |
 | `repos.<name>.share_milestones` | `[]` | A list of milestone names, each once, or `[]`. The milestones a share of the repo's lanes goes to (order.md section 3, A share of lanes for some milestones) |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
 
@@ -94,9 +97,9 @@ Rejected: every key settable by command. A role could then grant itself a right,
 
 ## Repo settings: approved rollout (t-1746)
 
-This section is the approved design. Only the chief override protection is built in t-2044; the repo-key groups, decision checks, command options, reload message and decision display below are later slices. Until those slices land, the existing operating-key list and command behavior below remain in force. `yard set` stores values and never writes `yard.toml`.
+This section is the approved design. Built: the chief override protection (t-2044); and the Alone group, the ownership rule, the refusals, the template markers, `--dry-run` and the reload message (t-2045). The decision-gated groups, the decision checks, `--decision` and the decision display are a later slice: until it lands `yard set` refuses those keys and takes no `--decision`. `yard set` stores values and never writes `yard.toml`.
 
-| Planned repo keys | Default and bound |
+| Repo keys | Default and bound |
 |---|---|
 | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours` | The file's; templates refuse the skip markers below |
 | `pull_requests.labels`, `pull_requests.draft`, `pull_requests.draft_checks`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` | The file's; a ratified decision is required |
@@ -106,7 +109,7 @@ For `repos.<name>.*`, the role must own the repo (`role` names it), irrespective
 
 | Group | Keys and bounds |
 |---|---|
-| Alone | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs` |
+| Alone | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent` |
 | Ratified decision | `pull_requests.labels`, `pull_requests.draft`, `pull_requests.draft_checks`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` |
 | Ratified decision, preserving file entries | `deep_paths`; the value must contain every entry in the file's list |
 | Refused | Every other repo key, including `milestones`, `required_checks`, `added_checks`, `review`, `merge_approval`, `no_ci` and check commands |
@@ -124,12 +127,13 @@ The decision must be the caller's own major post, ratified by an authorized role
 ```
 yard set <key> <value> --why <text>     # value is TOML: 3, "x", ["a", "b"]
 yard set <key> --clear --why <text>     # back to the file's value
+yard set <key> <value> --dry-run        # repos.<name>.* only: old and new state, nothing written (also with --clear)
 yard settings [--json]                  # every operating key: in force, the file's, who set it, when, why
 ```
 
 | Rule | Detail |
 |---|---|
-| Who | Every role and admin; no lane and no worker. identities.md section 1 gains the row `set`, `settings`. `--why` is required, at most 200 bytes |
+| Who | Every role and admin; no lane and no worker. identities.md section 1 gains the row `set`, `settings`. `--why` is required, at most 200 bytes, except with `--dry-run`. A `repos.<name>.*` key also needs the role to own the repo (Repo settings, above) |
 | Stored | One row per key in the store: value, by, why, at. `setting.changed` {`key`, `from`, `to`, `by`, `why`} is appended; `to` is null on `--clear` |
 | Checked | The value is checked against its bound, then the file with every set value applied is checked as config load checks it. A failure is refused with that message and writes nothing |
 | Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value |
@@ -150,6 +154,7 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 `yard config reload` (admin) makes `yardd` read `yard.toml` again.
 
 - The file is loaded and checked, then the set values are applied in the order "A set value the file no longer allows" gives. A file that fails alone changes nothing and prints the load error.
+- A key the file changed that a set value still overrides is named, with who set it: `<key>: the file changed, but the value set by <by> is still in force`.
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
 - Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start), and `github`: adding or removing the whole `[github]` table (setup.md section 8; a change inside an existing table is reloaded). A reload whose file changes one is refused, naming the key and saying a restart is needed.
 - Stored values are the `settings` table's rows (key, TOML value, who, why, when, and the reason the value is ignored). A reload reads them after the file passes: a model list that names a model the new file's `[models]` and roles' lists no longer hold is marked ignored, and `setting.ignored` (an `audit` row of `key` and `reason`) is appended once.
@@ -157,6 +162,23 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 - A running job keeps what it started with.
 
 Rejected: rereading on a signal. The caller gets no error back when the file is wrong. Rejected: watching the file. A half-written edit would be loaded.
+
+## `yard config check --against`
+
+`yard --config <new file> config check --against <live file>` shows what the new file changes, as yard reads it, before it is installed. A file can load and still be wrong: a block added one line early moves a line into the next entry of a list. A reload names the changed keys, but only once they are in force, and for a list only the list.
+
+It needs no `yardd`, token or store. The new file is loaded and checked as without `--against`, and the park-route output and its exit 1 are unchanged. After them come the differences, or `no change`; they never change the exit code. `--json` carries the same facts under `against`.
+
+The live file is only read as TOML, so it need not pass this build's load checks; one that cannot be read or parsed exits 1 and is named. Each side reads the `roles.d` folder beside its own file, so two files in one folder show no difference in role files. A charter is not compared.
+
+There is one block per changed key, the keys being those a reload names (so a table with no keys is not named): the dotted key, then the old and the new value written from the parsed value, never copied from the file's text, with `(not set)` for a file that lacks the key. Unlike a reload, this prints values.
+
+A list is compared entry by entry when every item on each side that has the key is a table. Any other list, such as a model list that mixes names and tables, shows its whole old and new value. By entry:
+
+- Equal entries are matched first, first to first. They are not printed, only counted.
+- Of those left, an old and a new entry are one changed entry when they hold the same naming key with the same value and no other entry left on either side does. The naming key is the first of `name`, `workflow`, `job`, `path`, `paths`, `pattern`, `model` that the entry holds as a string. Its line shows the old and the new inline table.
+- Any other entry left is removed or added. Entries are never paired by position or likeness.
+- One line says the order changed when the entries on both sides, equal or changed, do not follow each other in the same order. An entry added or removed ahead of them is not a change of order.
 
 ## What a check runs with
 

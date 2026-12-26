@@ -145,14 +145,14 @@ fn a_ci_fix_after_a_repeat_fix_reads_none_of_the_method() {
             verify(&[], Vec::new(), &[]),
         ],
     );
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     let rerun = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
     };
     assert_eq!(drive(&world, ticket), rerun);
-    let failed = FakeGitHub::snapshot_at(&sha("c3"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let failed = FakeCodeHost::snapshot_at(&sha("c3"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world.run(ticket);
 
     let fixes = fixes(&world);

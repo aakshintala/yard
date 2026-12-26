@@ -237,7 +237,8 @@ impl Store {
     /// Insert the token of a running activation: identity `role:<role>`,
     /// bound to the activation by `tokens.activation_id`. It is valid only
     /// while that activation is `running` ([`Store::token_used`]) and is
-    /// revoked when it ends (roles.md section 7).
+    /// revoked when it ends (roles.md section 7). It is accepted from any uid
+    /// and over the network; [`Store::issue_activation_token_for`] binds one.
     pub fn issue_activation_token(
         &self,
         activation: i64,
@@ -245,12 +246,27 @@ impl Store {
         hash: &str,
         expires_at: Timestamp,
     ) -> Result<Token, StoreError> {
+        self.issue_activation_token_for(activation, role, hash, expires_at, None)
+    }
+
+    /// [`Store::issue_activation_token`] for a session that runs in its role's
+    /// own account: with `account`, that account's uid, the token is accepted
+    /// from that uid over the local socket only, and never over the network
+    /// (identities.md section 3, A Unix user per role).
+    pub fn issue_activation_token_for(
+        &self,
+        activation: i64,
+        role: &str,
+        hash: &str,
+        expires_at: Timestamp,
+        account: Option<u32>,
+    ) -> Result<Token, StoreError> {
         let tx = self.transaction()?;
         let new = NewToken {
             identity: format!("role:{role}"),
             hash: hash.to_string(),
             scope: serde_json::json!({}),
-            bind_uid: None,
+            bind_uid: account,
             ticket: None,
             claim_gen: None,
             expires_at: Some(expires_at),

@@ -3,7 +3,7 @@
 //! share a failing test noted on it, a closed one never reopened.
 
 use super::*;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::github::{Check, CommitCi, GitHub};
 use crate::types::{CommitSha, Priority};
 
@@ -51,8 +51,8 @@ impl RedRun {
         *self.history.lock().unwrap() = history;
     }
 
-    fn github(&self) -> FakeGitHub {
-        let github = FakeGitHub::new();
+    fn github(&self) -> FakeCodeHost {
+        let github = FakeCodeHost::new();
         let head = self.head.lock().unwrap().clone();
         github.set_main_red_attempt(&head, &["test"], *self.attempt.lock().unwrap());
         let heads = self.heads.lock().unwrap().clone();
@@ -328,7 +328,7 @@ fn a_rerun_at_the_same_commit_is_a_new_run() {
 /// read and the failed checks must be one snapshot.
 #[test]
 fn a_head_that_moves_during_the_read_is_not_filed() {
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     github.set_main_red("ccc333", &["test"]);
     github.queue_base_heads(&["ccc333", "ddd444"]);
     let none = |_: &str| false;
