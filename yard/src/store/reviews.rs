@@ -467,6 +467,15 @@ impl Store {
                 }
             }
             self.file_each(held.ticket, "sighting.filed", "text", elsewhere)?;
+            // The verdict can close only findings it was sent. A review may
+            // have raised other findings while this verify was in flight; the
+            // event is the complete open set, not just the verdict's scope.
+            kept.extend(
+                still
+                    .iter()
+                    .map(|finding| finding.id)
+                    .filter(|id| !sent.contains(id)),
+            );
             kept.extend_from_slice(&ids);
             let (name, payload) = event(&kept, &surveyor, &causes)?;
             self.append_event(held.ticket, &name, &payload)?;

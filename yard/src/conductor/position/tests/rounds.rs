@@ -6,7 +6,7 @@ use super::*;
 fn an_older_verify_preserves_a_new_reviews_unsent_finding() {
     let mut events = up_to_review(&[1]);
     let mut fixing = round_open(1, &[], &[]);
-    let original_verify = fixing.pop().expect("the round ends with verify");
+    let mut original_verify = fixing.pop().expect("the round ends with verify");
     events.extend(fixing);
     // The resumed verify was sent F1 before a new review on the same head
     // raised F2. Its empty verdict answers F1, not the unsent F2.
@@ -15,7 +15,58 @@ fn an_older_verify_preserves_a_new_reviews_unsent_finding() {
         *commit = sha("f1");
     }
     events.push(new_review);
-    assert_eq!(Facts::fold(&events).open_findings, [FindingId(1), FindingId(2)]);
+    assert_eq!(
+        Facts::fold(&events).open_findings,
+        [FindingId(1), FindingId(2)]
+    );
+    // Construct the event through the store, as the conductor does: the
+    // verdict is scoped to F1, but the event must report every open finding.
+    let (store, _) = crate::store::testing::store();
+    let ticket = crate::store::testing::ticket(&store, "work", &[]).id;
+    let lease = std::time::Duration::from_secs(60);
+    store.claim(ticket, "lane-a", lease).unwrap();
+    let held = crate::store::Held {
+        ticket,
+        holder: "lane-a",
+        lease,
+    };
+    let run = store.start_run(ticket, "test-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
+    for (id, body) in [(FindingId(1), "first"), (FindingId(2), "second")] {
+        let (_, ids) = store
+            .record_review(
+                held,
+                ReviewKind::Code,
+                &sha("f1"),
+                job,
+                &[(body.to_string(), Cause::Implementation)],
+                |_, _| Ok(("review.test".to_string(), serde_json::json!({}))),
+            )
+            .unwrap();
+        assert_eq!(ids, [id]);
+    }
+    let commit = sha("f1");
+    let verdict = crate::store::Verdict {
+        commit: &commit,
+        job,
+        sent: &[FindingId(1)],
+        open: &[],
+        surveyor: &[],
+        blocks_main: &[],
+        new: &[],
+        preexisting: &[],
+        causes: &[],
+        elsewhere: &[],
+        branch: &[],
+    };
+    store
+        .record_verify(held, verdict, |open, _, _| {
+            if let Event::Verified { open: recorded, .. } = &mut original_verify {
+                *recorded = open.to_vec();
+            }
+            original_verify.to_record()
+        })
+        .unwrap();
     events.push(original_verify);
     assert_eq!(Facts::fold(&events).open_findings, [FindingId(2)]);
     let green = pr_read("f1", PrState::Open, &[CheckState::Passed]);

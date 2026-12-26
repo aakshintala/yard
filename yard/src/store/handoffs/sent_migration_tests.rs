@@ -73,6 +73,27 @@ fn closing(findings: &[FindingId]) -> Value {
     json!({ "findings": closed })
 }
 
+#[test]
+fn a_retried_verify_keeps_its_original_sent_findings_after_settlement() {
+    let (store, clock) = store();
+    let (id, verify, sent) = in_flight(&store, || clock.advance(TICK));
+    store.set_job_sent(verify.id, &sent).unwrap();
+    settle(&store, id, &sent[..1]);
+    // A start failed after writing its order; the next attempt sees only the
+    // finding still open, but the runner takes the original order from disk.
+    store.set_job_sent(verify.id, &sent[1..]).unwrap();
+    assert_eq!(store.job_sent(verify.id).unwrap(), Some(sent.to_vec()));
+    store
+        .end_job_with_form(
+            id,
+            Some(&verify.key),
+            &verify.key,
+            "approved",
+            &closing(&sent).to_string(),
+        )
+        .expect("the original verify form remains valid");
+}
+
 /// Findings settled before the migration, after it, or both: the running
 /// verify ends with the form that names what it was sent.
 #[test]

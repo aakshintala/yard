@@ -906,7 +906,8 @@ pub enum Event {
         why: String,
     },
     /// The verify job `job` judged the open findings on `commit`. `open` are
-    /// the finding ids still open, including any the verify added. `surveyor`
+    /// all finding ids still open, including findings not sent to this verify
+    /// and any the verify added. `surveyor`
     /// are those of `open` held `UNDECIDED` for surveyor, whose proposed doc
     /// line changes what a user sees; empty when absent. `causes` maps finding
     /// id to cause for every finding whose cause the verify set: each it

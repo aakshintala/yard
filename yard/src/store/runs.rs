@@ -520,10 +520,10 @@ impl Store {
     }
 
     /// Record the findings a verify job is started with, before the runner
-    /// is asked to start it (t-1529).
+    /// is asked to start it (t-1529). A retry retains the first input list.
     pub fn set_job_sent(&self, job: JobId, findings: &[FindingId]) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET sent_findings = ?2 WHERE id = ?1",
+            "UPDATE jobs SET sent_findings = ?2 WHERE id = ?1 AND sent_findings IS NULL",
             params![job.0, serde_json::to_string(findings)?],
         )?;
         Ok(())
