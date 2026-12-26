@@ -309,7 +309,8 @@ impl Store {
 
     /// Start a run of `yardd` running `version`: end every open row at the
     /// last run's `last_seen_at`, never before the row started, and write
-    /// the new run's row with its version, and fire the commitments a new
+    /// the new run's row with its version, open again each row of a ticket
+    /// waiting on GitHub's checks without a lane (worker.md section 6a), and fire the commitments a new
     /// run fires (`deploy:done`, `live:`), in one transaction.
     pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
         self.seen_running.borrow_mut().clear();
@@ -324,6 +325,18 @@ impl Store {
                 )
                 .optional()?;
             let last_version = last.as_ref().map(|(_, version)| version.clone());
+            // Read before every row ends. A row that gave its ticket's lane
+            // up is the only record of it, so it opens again in this run.
+            let released: Vec<i64> = self
+                .conn
+                .prepare(
+                    "SELECT id FROM ticket_waits WHERE ended_at IS NULL
+                     AND holds_lane = 0 AND reason IN (?1, ?2) ORDER BY id",
+                )?
+                .query_map([Reason::Ci.name(), Reason::CiQueued.name()], |row| {
+                    row.get(0)
+                })?
+                .collect::<Result<_, _>>()?;
             if let Some((last, _)) = last {
                 self.conn.execute(
                     "UPDATE ticket_waits SET ended_at = MAX(started_at, ?1) WHERE ended_at IS NULL",
@@ -343,6 +356,15 @@ impl Store {
                 "INSERT INTO yardd_runs (started_at, last_seen_at, version) VALUES (?1, ?1, ?2)",
                 params![now, version],
             )?;
+            for id in released {
+                self.conn.execute(
+                    "INSERT INTO ticket_waits
+                         (ticket, reason, host, cause, detail, holds_lane, started_at)
+                     SELECT ticket, reason, host, cause, detail, holds_lane, ?2
+                     FROM ticket_waits WHERE id = ?1",
+                    params![id, now],
+                )?;
+            }
             self.fire_on_yardd_run(last_version, version)
         })
     }
@@ -383,16 +405,25 @@ impl Store {
     }
 
     /// A tick of the newest run: its first sets `first_tick_at`, and each
-    /// moves `last_seen_at` to now.
+    /// moves `last_seen_at` to now. A row the start of the run opened again
+    /// begins at the first tick, so every row lies in a run's recorded time.
     pub fn yardd_ticked(&self) -> Result<(), StoreError> {
         let now = self.now().0;
-        self.conn.execute(
-            "UPDATE yardd_runs SET first_tick_at = COALESCE(first_tick_at, ?1),
-                 last_seen_at = MAX(last_seen_at, ?1)
-             WHERE id = (SELECT MAX(id) FROM yardd_runs)",
-            [now],
-        )?;
-        Ok(())
+        self.joined(|| {
+            if !self.run_ticked()? {
+                self.conn.execute(
+                    "UPDATE ticket_waits SET started_at = ?1 WHERE ended_at IS NULL",
+                    [now],
+                )?;
+            }
+            self.conn.execute(
+                "UPDATE yardd_runs SET first_tick_at = COALESCE(first_tick_at, ?1),
+                     last_seen_at = MAX(last_seen_at, ?1)
+                 WHERE id = (SELECT MAX(id) FROM yardd_runs)",
+                [now],
+            )?;
+            Ok(())
+        })
     }
 
     /// The open row of `ticket`, if any.
@@ -586,11 +617,13 @@ impl Store {
         let from = since.0.max(began.unwrap_or(i64::MIN)).max(cut).min(now);
         let mut statement = self.conn.prepare(
             "SELECT ticket, reason, host, holds_lane, started_at, ended_at FROM ticket_waits
-             WHERE ended_at IS NULL OR ended_at > ?1 ORDER BY id",
+             WHERE (ended_at IS NULL AND ?2) OR ended_at > ?1 ORDER BY id",
         )?;
         type Row = (i64, String, Option<String>, bool, i64, Option<i64>);
+        // Before the newest run ticks, its open rows are those it opened
+        // again at its start: that time is recorded by no run.
         let rows: Vec<Row> = statement
-            .query_map([from], |row| {
+            .query_map(params![from, self.run_ticked()?], |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,

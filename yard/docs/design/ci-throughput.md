@@ -275,11 +275,11 @@ order.md section 4 already makes a `fixes_main` ticket urgent, first in order, f
 
 ### It may take a waiting ticket's lane
 
-When no host that can run the fix (it serves the repo and can run the fix's steps) has a free lane and none is under its `capacity`, yardd parks one ticket on such a host to free a lane. The victim is a ticket in `wait_ci` with no job running, the one last in the order of order.md section 3. A ticket running a job is never a victim, nor is another `fixes_main` ticket. With no such ticket, the fix waits for a lane as today.
+When no host that can run the fix (it serves the repo and can run the fix's steps) has a free lane and none is under its `capacity`, yardd parks one ticket on such a host to free a lane. The victim is a ticket in `wait_ci` with no job running that holds a lane, the one last in the order of order.md section 3. One that gave its lane up to wait on GitHub's checks (worker.md section 6a) is never a victim, since parking it frees no lane. A ticket running a job is never a victim, nor is another `fixes_main` ticket. With no such ticket, the fix waits for a lane as today.
 
 The victim is parked with reason `evicted`. A parked ticket keeps its claim and takes no lane (contracts.md, Service), so nothing about claims changes: its pass ends at the wait, its worktree, branch and PR stay, and CI goes on running on GitHub. yardd unparks it when a lane frees on that host or when the fix merges or closes, whichever comes first; an unparked ticket that holds a placement goes ahead of unplaced work, as today. The park records `ticket.evicted` {`by`, `for`}.
 
-order.md section 3's "A running ticket is never stopped or held for another" stays true of running tickets. A ticket waiting on CI is held for a red main's fix, under the rule above. worker.md section 6a rejected letting a waiting ticket give up its lane in general, because a ticket one fix from done would wait behind new work. Here it waits only behind the fix, and goes before new work when it comes back.
+order.md section 3's "A running ticket is never stopped or held for another" stays true of running tickets. A ticket waiting on CI is held for a red main's fix, under the rule above. In general a ticket waiting on GitHub's checks gives up its lane by itself, up to the host's `ci_released` (worker.md section 6a), and takes it back without waiting; so this rule is for the tickets past that bound, or for a host where it is 0. An evicted ticket waits only behind the fix, and goes before new work when it comes back.
 
 ### It may cancel CI runs ahead of it
 

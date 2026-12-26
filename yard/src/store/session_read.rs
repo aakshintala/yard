@@ -633,6 +633,41 @@ mod tests {
         assert_eq!(hits.iter().map(|h| h.run).collect::<Vec<_>>(), [earlier]);
     }
 
+    #[test]
+    fn a_build_job_sees_neither_the_reviewers_events_nor_a_tools_action() {
+        let (mut store, _) = store();
+        let t = ticket(&store, "t", &[]);
+        let key = format!("t-{}-build-100-1", t.id.0);
+        let batch = [
+            json!({"kind": "tool", "at": 1, "name": "Bash", "text": "{}", "action": "a1"}),
+            json!({"kind": "permission", "at": 2, "text": "deletes data", "action": "a1",
+                "decision": "deny", "decided_by": "reviewer"}),
+            json!({"kind": "reviewer_usage", "at": 3, "action": "a1", "cost": 0.5}),
+        ];
+        store.log_append(&key, 0, &batch).unwrap();
+        let run = store.session_run(&key).unwrap().unwrap().id;
+
+        let (_, all) = store.show_session_run(run, 0, None).unwrap().unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].meta["action"], "a1");
+
+        let me = format!("t-{}-build-200-2", t.id.0);
+        caller(&mut store, &format!("lane:{}", t.id), Some(&me));
+        let (_, events) = store.show_session_run(run, 0, None).unwrap().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].meta, json!({"name": "Bash"}));
+        for kind in ["permission", "reviewer_usage"] {
+            let (_, events) = store.show_session_run(run, 0, Some(kind)).unwrap().unwrap();
+            assert!(events.is_empty(), "{kind}");
+        }
+        assert!(
+            store
+                .search_session_log("deletes", &RunFilter::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     /// A job's search does not match text that is only in a tool's result,
     /// nor the `end` event's text.
     #[test]

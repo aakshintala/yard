@@ -858,9 +858,9 @@ pub fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
     section
 }
 
-/// The author nodes whose handoffs a new author session is sent: every one
-/// but the question pass, whose answers are decisions on the ticket.
-pub const SESSION_NODES: &[&str] = &["diagnose", "build", "repair", "merge", "fix"];
+/// The author nodes whose handoffs a new author session is sent, including
+/// the question pass's state for the build.
+pub const SESSION_NODES: &[&str] = &["questions", "diagnose", "build", "repair", "merge", "fix"];
 
 /// The nodes whose handoffs describe the branch: the PR's description reads
 /// the newest of them.
@@ -1288,6 +1288,38 @@ mod tests {
             Err(StoreError::Refused { reason, .. }) => reason,
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    #[test]
+    fn fresh_session_receives_the_latest_question_pass_state() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "work", &[]).id;
+        let run = store.start_run(ticket, "test-host").unwrap();
+        let first = store.new_job(run, ticket, JobKind::Questions).unwrap();
+        let latest = store.new_job(run, ticket, JobKind::Questions).unwrap();
+        store
+            .insert_handoff(
+                first.id,
+                ticket,
+                "questions",
+                "done",
+                &json!({"questions": [], "state": "old document"}),
+            )
+            .unwrap();
+        store
+            .insert_handoff(latest.id, ticket, "questions", "done", &json!({"questions": [], "state": "Update docs/design/widget.md for the new behaviour"}))
+            .unwrap();
+
+        let handoffs = store.newest_session_handoffs(ticket).unwrap();
+        assert_eq!(handoffs.len(), 1);
+        assert_eq!(handoffs[0].job, latest.id);
+        let brief = earlier_handoffs_section(&handoffs, "the session expired");
+        assert!(brief.contains("### questions"), "{brief}");
+        assert!(
+            brief.contains("Update docs/design/widget.md for the new behaviour"),
+            "{brief}"
+        );
+        assert!(!brief.contains("old document"), "{brief}");
     }
 
     #[test]

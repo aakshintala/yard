@@ -232,7 +232,14 @@ fn an_answered_question_pass_resumes_the_questions_session() {
 #[test]
 fn a_fix_on_another_model_starts_new_and_is_sent_the_builds_handoff() {
     let world = World::new("lane-model");
-    let ticket = world.ticket();
+    let ticket = world.ticket_of(TicketKind::Task);
+    world.ends_with(
+        JobKind::Questions,
+        ticket,
+        "done",
+        json!({"questions": [], "estimate": 100, "state": "Update docs/design/widget.md"})
+            .to_string(),
+    );
     world.jobs.resumable();
     world.jobs.use_model(JobKind::Build, "example/a-1", "a");
     world.jobs.use_model(JobKind::Fix, "example/b-1", "b");
@@ -261,7 +268,18 @@ fn a_fix_on_another_model_starts_new_and_is_sent_the_builds_handoff() {
         .iter()
         .find(|spec| spec.kind == JobKind::Build)
         .unwrap();
-    assert!(!build.brief.contains("## Earlier work"), "{}", build.brief);
+    assert!(
+        build.brief.contains("## Earlier work on this ticket"),
+        "{}",
+        build.brief
+    );
+    assert!(build.brief.contains("### questions"), "{}", build.brief);
+    assert!(
+        build.brief.contains("Update docs/design/widget.md"),
+        "{}",
+        build.brief
+    );
+    assert!(!build.brief.contains("### build (job"), "{}", build.brief);
     let sessions = job_sessions(&world, ticket);
     let of = |kind| {
         sessions

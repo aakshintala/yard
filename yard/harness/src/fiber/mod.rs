@@ -27,11 +27,13 @@
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
 //! lane's session compacts at as `compaction.tokens`; [`answers`], which says
 //! whether the hub answers; and [`forget`], which deletes a removed
-//! worktree's sessions through the hub.
+//! worktree's sessions through the hub; and the log events for the
+//! reviewer's decisions and calls (`reviewer`).
 
 pub mod answers;
 pub mod forget;
 pub mod hub;
+mod reviewer;
 pub mod stop;
 
 use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
@@ -607,6 +609,8 @@ struct FiberState {
     last_assistant: Option<String>,
     phase: Option<String>,
     usage_by_generation: HashMap<String, Tokens>,
+    /// The last `reviewer_usage` event logged for each generation.
+    reviewer_logged: HashMap<String, Event>,
     /// First response action and generation; usage is held until the generation ends.
     call1_action: Option<String>,
     call1_generation: Option<String>,
@@ -685,6 +689,7 @@ impl FiberState {
                 input: r.input.clone().unwrap_or_default(),
                 result: String::new(),
                 failed: false,
+                action: r.action_id.clone(),
             })
             .collect()
     }
@@ -853,6 +858,8 @@ fn record_resolution(ev: &serde_json::Value, state: &mut FiberState) {
             decided_by: non_empty(payload, "decided_by"),
             reason: non_empty(payload, "reason"),
         });
+        let event = reviewer::permission(payload, rec.action_id.clone());
+        state.log.push(event);
     }
 }
 
@@ -869,6 +876,7 @@ fn record_completion(ev: &serde_json::Value, state: &mut FiberState) -> Option<E
         input: rec.input.clone().unwrap_or_default(),
         result: crate::claude::result_text(payload.and_then(|p| p.get("content"))),
         failed: status != "completed",
+        action: rec.action_id.clone(),
     });
     rec.completion = Some(ActionCompletion {
         status,
@@ -954,6 +962,14 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             }
             if state.model.is_none() {
                 state.model = non_empty(payload, "model");
+            }
+            if let Some(event) = reviewer::usage(payload, generation)
+                && state.reviewer_logged.get(generation) != Some(&event)
+            {
+                state
+                    .reviewer_logged
+                    .insert(generation.to_string(), event.clone());
+                state.log.push(event);
             }
             let tokens = payload.and_then(|p| p.get("tokens"));
             let action = ev.get("action_id").and_then(Value::as_str);
@@ -1360,6 +1376,7 @@ mod tests {
                     input: r#"{"command":"ls"}"#.into(),
                     result: "boom".into(),
                     failed: true,
+                    action: Some("a1".into()),
                 },
             ]
         );
@@ -1370,6 +1387,7 @@ mod tests {
                 input: r#"{"command":"ls"}"#.into(),
                 result: String::new(),
                 failed: false,
+                action: Some("a2".into()),
             }]
         );
     }

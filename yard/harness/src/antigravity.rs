@@ -146,6 +146,7 @@ impl Parser {
                             input,
                             result: info["output"].as_str().unwrap_or("").to_string(),
                             failed: info.get("error").is_some_and(|e| !e.is_null()),
+                            action: None,
                         });
                     }
                 }
@@ -252,6 +253,7 @@ impl Stream for Parser {
                 input,
                 result: String::new(),
                 failed: false,
+                action: None,
             })
             .collect()
     }

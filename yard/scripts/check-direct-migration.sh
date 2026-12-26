@@ -67,8 +67,11 @@ def live_stores():
     stores = [LIVE]
     config = os.environ.get("YARD_CONFIG")
     if config:
-        import tomllib
-
+        try:
+            import tomllib
+        except ImportError:
+            # Python before 3.11 has no tomllib: refuse rather than guess the path.
+            stop("$YARD_CONFIG needs Python 3.11 or newer to read the store's path")
         try:
             with open(config, "rb") as file:
                 stores.append(tomllib.load(file)["database"])
