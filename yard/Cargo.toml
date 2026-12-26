@@ -74,6 +74,10 @@ debug = "line-tables-only"
 # optimized dependencies: topics 211.83 -> 236.24, receipts 68.56 -> 53.35,
 # stale parks 238.09 -> 204.19, compaction 57.93 -> 68.54; total 576.41 ->
 # 562.32. Cold test build 273.62 -> 237.13, one-line rebuild 23.46 -> 26.97.
+# Also optimizing workspace code at level 1: topics 200.80, receipts 19.43,
+# stale parks 229.18, compaction 48.88 (total 498.29); cold build 447.61,
+# rebuild 54.19. Its rebuild exceeds the baseline by more than 20%, so it
+# does not qualify despite the faster tests.
 # Single runs on a shared host; package-specific overrides below still apply.
 [profile.dev.package."*"]
 opt-level = 2
