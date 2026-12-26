@@ -97,7 +97,8 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 
 ## Looking things up
 
-- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
+- Tickets: `yard ticket show <ticket> --short` gives state, waits, last stop and recent changes without the body; omit `--short` for the full ticket.
+- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`. Query text is limited by default; use `--full` for the full returned result.
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 

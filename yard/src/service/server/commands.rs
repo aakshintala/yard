@@ -1126,7 +1126,7 @@ impl Server {
         request: &Request,
     ) -> Result<Output, CliError> {
         let Command::Ticket {
-            command: TicketCommand::Show(TicketShowArgs { ticket }),
+            command: TicketCommand::Show(TicketShowArgs { ticket, .. }),
         } = command
         else {
             return Err(crate::cli::not_this_command(command));
