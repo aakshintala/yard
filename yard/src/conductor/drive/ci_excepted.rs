@@ -94,8 +94,7 @@ impl Conductor<'_> {
                             .any(|(before, first)| before == run && first < attempt)
                     });
                 }
-                let mut failed = earlier.failures.tests.iter().chain(&earlier.failures.flaky);
-                merged_onto == Some(&earlier.head) && failed.any(|failed| failed == test)
+                merged_onto == Some(&earlier.head) && real_failure(&earlier, test)
             }))
     }
 
@@ -153,6 +152,17 @@ impl Conductor<'_> {
     }
 }
 
+/// A test failure attributable to the test rather than its build.
+fn real_failure(posted: &Posted, test: &TestId) -> bool {
+    !posted.failures.build_failed.contains(test)
+        && posted
+            .failures
+            .tests
+            .iter()
+            .chain(&posted.failures.flaky)
+            .any(|failed| failed == test)
+}
+
 /// The runs, each `(run, attempt)`, that failed `test` in `posted`.
 fn failing_runs<'a>(posted: &'a Posted, test: &'a TestId) -> impl Iterator<Item = (i64, u32)> + 'a {
     posted
@@ -160,4 +170,24 @@ fn failing_runs<'a>(posted: &'a Posted, test: &'a TestId) -> impl Iterator<Item 
         .iter()
         .filter(move |(_, _, tests)| tests.contains(test))
         .map(|(run, attempt, _)| (*run, *attempt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_failure_is_not_an_earlier_test_failure() {
+        let test = TestId {
+            workflow: "ci".into(),
+            job: "test".into(),
+            binary: "bin".into(),
+            test: "widget".into(),
+        };
+        let mut posted = Posted::default();
+        posted.failures.tests.push(test.clone());
+        assert!(real_failure(&posted, &test));
+        posted.failures.build_failed.push(test.clone());
+        assert!(!real_failure(&posted, &test));
+    }
 }

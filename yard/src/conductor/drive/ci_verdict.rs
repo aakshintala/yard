@@ -149,6 +149,7 @@ impl Conductor<'_> {
             .failures
             .flaky
             .iter()
+            .filter(|test| !posted.failures.build_failed.contains(test))
             .map(ToString::to_string)
             .filter(|test| {
                 !recorded.iter().any(|event| {
@@ -280,7 +281,12 @@ impl Decider<'_> {
                     for (read, run) in reads.iter().zip(&runs) {
                         let one = std::slice::from_ref(read);
                         let own = ci::read_failures(one, &gate.test_jobs)?;
-                        let tests: Vec<TestId> = own.tests.into_iter().chain(own.flaky).collect();
+                        let tests: Vec<TestId> = own
+                            .tests
+                            .into_iter()
+                            .chain(own.flaky)
+                            .filter(|test| !own.build_failed.contains(test))
+                            .collect();
                         if !tests.is_empty() {
                             posted.failed_in.push((run.run.run, run.run.attempt, tests));
                         }

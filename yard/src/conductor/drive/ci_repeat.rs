@@ -12,6 +12,9 @@
 use super::*;
 use crate::ports::github::{FailedTestPattern, log_failed_tests};
 
+/// Failed names, fix-first names, and names caused by a failed build.
+type CiFailures = (Vec<String>, Vec<String>, Vec<String>);
+
 impl Conductor<'_> {
     /// What failed in CI on the pushed head: each test a failed check's log
     /// names, and `job:<check>` for a failed check whose log names none or
@@ -27,7 +30,7 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
         only: Option<&[String]>,
-    ) -> Result<(Vec<String>, Vec<String>), Halt> {
+    ) -> Result<CiFailures, Halt> {
         let failed: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) => snapshot
                 .checks
@@ -95,7 +98,15 @@ impl Conductor<'_> {
             fix_first.as_ref(),
             verdict.as_ref(),
         );
-        Ok((failures, named))
+        let mut build_failed = build_failed_names(&failed, &logs, pattern.as_ref());
+        if let Some(verdict) = &verdict {
+            for test in &verdict.failures.build_failed {
+                if !build_failed.contains(&test.test) {
+                    build_failed.push(test.test.clone());
+                }
+            }
+        }
+        Ok((failures, named, build_failed))
     }
 
     /// The names of the failed checks on the pushed head whose log
@@ -144,6 +155,28 @@ fn holds_the_wait(fix_first: &FailedTestPattern, failed: &[&Check], log: &Failed
             .iter()
             .any(|check| check.run.is_some() && is_log_of(log, check))
         && (log.log.trim().is_empty() || !fix_first_names(Some(fix_first), [log]).is_empty())
+}
+
+/// Test names from failed checks whose logs explicitly report a build failure.
+fn build_failed_names(
+    failed: &[&Check],
+    logs: &[FailedLog],
+    pattern: Option<&FailedTestPattern>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for log in logs
+        .iter()
+        .filter(|log| failed.iter().any(|check| is_log_of(log, check)))
+    {
+        if crate::ports::job_runner::test_report::build_failed_output(&log.log) {
+            for name in log_failed_tests(pattern, &log.log) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
 }
 
 /// Each name `fix_first` gives in `logs`, once, in the order met. Empty with
@@ -385,6 +418,29 @@ mod tests {
             job: job.to_string(),
             log: log.to_string(),
         }
+    }
+
+    #[test]
+    fn build_failure_excludes_only_names_from_its_failed_check() {
+        let build = failed_check("build", 1);
+        let test = failed_check("test", 2);
+        let logs = [
+            log(
+                1,
+                "ci",
+                "build",
+                "error: could not compile widget\ntest widgets::build ... FAILED",
+            ),
+            log(2, "ci", "test", "test widgets::other ... FAILED"),
+        ];
+        assert_eq!(
+            build_failed_names(&[&build, &test], &logs, None),
+            ["widgets::build"]
+        );
+        assert_eq!(
+            failure_ids(&[&build, &test], &logs, None, None, None),
+            ["widgets::build", "widgets::other"]
+        );
     }
 
     /// A failure naming no test is the same failure on the same

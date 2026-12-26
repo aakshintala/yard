@@ -119,6 +119,29 @@ fn rerun_failed_reruns_each_failed_first_attempt_once_and_names_the_failed_tests
 }
 
 #[test]
+fn a_failed_build_is_not_reported_as_a_rerun_flake() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 1, "completed", FAILURE)]),
+        first_attempt_jobs(1, 1, &[(11, "completed", FAILURE)]),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/11/logs",
+            200,
+            "error: could not compile widget\ntest widgets::build ... FAILED\n",
+        ),
+        rerun_post(1, 201, "{}"),
+    ]);
+    assert_eq!(
+        rerun_c1(&stub, "build-failed"),
+        Rerun::Requested {
+            runs: vec![RunAttempt { run: 1, attempt: 2 }],
+            tests: vec![],
+        }
+    );
+}
+
+#[test]
 fn a_failed_job_whose_log_names_no_test_is_named_by_its_workflow_and_job() {
     let stub = Stub::start(vec![
         installation(),
