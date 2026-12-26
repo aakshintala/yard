@@ -5,6 +5,85 @@
 
 use super::*;
 
+/// A deploy unlinks the executable of a caller already waiting for a slot.
+#[test]
+fn a_slot_run_survives_executable_replacement_while_queued() {
+    let world = World::with("slot-deploy", |text| {
+        text.replacen(
+            "base_branch = \"main\"\n",
+            "base_branch = \"main\"\njob_build_dir = \"worktree\"\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    let job = world.running_build(a);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let token = claimed_lane_token(&world, a, holder, "yard_lane_slot_deploy");
+    let host = world.config().service.host.clone();
+    let slots = world.shared.slots(&host);
+    slots.free_key(&job);
+    slots.set_cap(1);
+    slots
+        .take("other.slot.1-1", Duration::ZERO, &Default::default())
+        .unwrap();
+    let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let console = yard::service::console::Console {
+        config: world.config().clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(120),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let lane = world
+        .config()
+        .worktrees
+        .join("example/widgets")
+        .join(a.to_string());
+    std::fs::create_dir_all(&lane).unwrap();
+    assert!(
+        hermetic::command("git")
+            .args(["init", "-q"])
+            .current_dir(&lane)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let executable = world.dir.join("yard-before-deploy");
+    std::fs::copy(env!("CARGO_BIN_EXE_yard"), &executable).unwrap();
+    let ran = world.dir.join("ran");
+    let child = hermetic::command(&executable)
+        .current_dir(&lane)
+        .env("YARD_URL", &url)
+        .env("YARD_TOKEN", &token)
+        .env("YARD_JOB", &job)
+        .args(["slot", "run", "--max-wait", "30", "--", "touch"])
+        .arg(&ran)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the caller queues before deploy", || slots.queued() > 0);
+    let replacement = world.dir.join("yard-after-deploy");
+    std::fs::copy(env!("CARGO_BIN_EXE_yard"), &replacement).unwrap();
+    std::fs::rename(&replacement, &executable).unwrap();
+    slots.free_key("other.slot.1-1");
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "slot run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(ran.exists(), "the command did not run");
+    wait_until("the slot is freed", || slots.numbers().is_empty());
+}
+
 #[test]
 fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     let world = World::with("slot-max-wait", |text| {
