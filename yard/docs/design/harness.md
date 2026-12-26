@@ -64,6 +64,7 @@ A `[harness.<name>]` names one of these; any other name fails config load (`harn
 | `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
 | `muse` | Muse Code, `muse exec` | None: held | `harness/tests/muse.rs` |
 | `grok` | Grok Build's `grok -p` | None: held | `harness/tests/contract.rs`, the shared suite, `grok.rs` and `send.rs` |
+| `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs` and `antigravity.rs` |
 
 The shared suite in `contract.rs` replays each listed driver's recorded streams (a clean end, a resumed session, a harness error, a limit, a stream cut short) and holds each to the same result. A driver joins it when its streams are recorded.
 
@@ -265,10 +266,12 @@ One row per run of a session, and its events in order.
 |---|---|---|
 | `told` | What the session was given, whole: the brief or prompt, each message delivered mid-run | |
 | `said` | The model's text, whole | The model's private reasoning |
-| `tool` | The tool's name; its input, cut at `tool_input_max_bytes` (default 2,000); the first `tool_result_max_lines` lines of its result (default 20, cut at 2,000 bytes); whether it failed; how many bytes were left out | The rest of the result. A file read is its path and first lines, never the file |
+| `tool` | The tool's name; its input, cut at `tool_input_max_bytes` (default 2,000); the first `tool_result_max_lines` lines of its result (default 20, cut at 2,000 bytes); whether it failed; how many bytes were left out; on Fiber, `action`, Fiber's id of the call | The rest of the result. A file read is its path and first lines, never the file |
 | `compacted` | Context size before and after, when the harness gives them | The summary's text |
 | `usage` | Token counts of a turn: input, output, cache read, cache write | |
 | `call1_usage` | First response's input, cache read and cache write when reported, each nullable | Later responses |
+| `permission` | Fiber only. How a call was allowed or denied, one per call, from its first decision: `action`, `decision`, `decided_by`, the reason as its text (empty when none), and `reviewer_model` and `stage` when the reviewer decided | Later decisions on the same call |
+| `reviewer_usage` | Fiber only. One model call of the reviewer: `generation`, `purpose` (`stage_1`, `stage_2` or `compaction`), `action` (none on `compaction`), `model`, the four token counts, `cost` (null when unknown) and `subscription`. A cost settled late is a second event with the same `generation`: a reader counts the last. `usage` already holds these tokens, so the two are never added | An identical repeat |
 | `end` | The outcome and the harness's own error or limit message | |
 
 By the one measurement in Evidence this is under a tenth of what the harness logs.
@@ -311,7 +314,7 @@ Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `sid
 Commands, for a role or the owner, and for a job within the rule above:
 
 - `yard session list [--ticket <id>] [--role <r>] [--since <n>h|d]`: one line per run.
-- `yard session show <run> [--from <n>] [--kind told|said|tool]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique).
+- `yard session show <run> [--from <n>] [--kind told|said|tool|permission|reviewer_usage]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique).
 - `yard session search <words> [--ticket <id>] [--role <r>] [--since <n>h|d]`: full-text search, newest first, 50 rows unless `--limit`, each with the run, the event's number and a snippet.
 
 `yard query` gives the two tables for a role's or the owner's token, through a view that applies the exception above.
@@ -488,7 +491,7 @@ Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help*
 - **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
 - **Pi**: it exits `0` on errors, so success is read from `stopReason`.
 - **Codex and Pi** have working drivers in [delegate], read at commit `06aa6f2`. They are a start for yard's, not proof for a role: delegate runs no activations.
-- **Antigravity**: `agy -p` 1.6.4 works with piped output and no terminal. A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn. `denied_actions` or an empty response fails the run even on `SUCCESS`. The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'` bypass it. Its own hooks let a call through when they fail, so a hook there is no boundary.
+- **Antigravity**: `agy -p` 1.6.4 works with piped output and no terminal. A real run through the lane driver on `gemini-4-neon-high` and its resume returned success: the first used 11,573 input and 28 output tokens; the resume used 2,430 input, 28 output and 9,379 cache-read tokens. The tool reported no cost and this model has no known price, so cost is unknown. Gemini entries use provider `antigravity` and the same family label as other Gemini entries (for example `google`); Claude entries use provider `antigravity-claude-gpt` and the same family label as other Claude entries (for example `anthropic`), including for different-family reviews. Prices are estimates from published model rates where known, otherwise cost is unknown. A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn. `denied_actions` or an empty response fails the run even on `SUCCESS`. The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'` bypass it. Its own hooks let a call through when they fail, so a hook there is no boundary.
 
 [muse-config]: https://dev.meta.ai/docs/muse-code/configuration.md
 [muse-perm]: https://dev.meta.ai/docs/muse-code/permissions.md
@@ -535,7 +538,7 @@ Config load checks every role that can activate, against **every** model its `mo
 
 | Case | What it says |
 |---|---|
-| yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, muse, grok)` |
+| yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, muse, grok, antigravity)` |
 | The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "composer-2.5" runs on grok, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
 | No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
@@ -594,7 +597,7 @@ Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
-| Antigravity | Lane driver in `harness/src/antigravity.rs`, not yet exposed in config; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Antigravity | Lane driver in `harness/src/antigravity.rs`, exposed as `antigravity`; role launch remains to be built. | `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 
 The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
 

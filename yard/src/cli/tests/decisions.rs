@@ -1248,6 +1248,90 @@ fn session_list_show_and_search_print_the_log_by_reader() {
     }
 }
 
+/// `yard session show` prints the reviewer's decisions, its calls and a
+/// tool's action, and filters on either kind; an author-side job reads none
+/// of them.
+#[test]
+fn session_show_prints_the_reviewers_events_and_hides_them_from_a_job() {
+    let world = World::new("session-show-reviewer");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let key = format!("t-{}-build-100-1", t.id.0);
+    let batch = [
+        json!({"kind": "tool", "at": 1_000, "name": "Bash", "text": "ls", "action": "a_call"}),
+        json!({"kind": "permission", "at": 1_001, "text": "deletes data", "action": "a_call",
+            "decision": "deny", "decided_by": "reviewer", "reviewer_model": "p/judge",
+            "stage": 2}),
+        json!({"kind": "reviewer_usage", "at": 1_002, "generation": "g1", "purpose": "stage_2",
+            "action": "a_call", "model": "p/judge", "input": 10, "cost": 0.5}),
+    ];
+    world.store.log_append(&key, 0, &batch).unwrap();
+    let show = |args: &[&str]| {
+        let args = [&["session", "show", key.as_str()], args].concat();
+        world.yard(&args).unwrap().text
+    };
+
+    let all = show(&[]);
+    assert!(all.contains("\ttool\tBash\tls\taction: a_call"), "{all}");
+    for (kind, fields) in [
+        (
+            "permission",
+            [
+                "deletes data",
+                r#""decision":"deny""#,
+                r#""decided_by":"reviewer""#,
+                r#""stage":2"#,
+                r#""reviewer_model":"p/judge""#,
+            ],
+        ),
+        (
+            "reviewer_usage",
+            [
+                r#""generation":"g1""#,
+                r#""purpose":"stage_2""#,
+                r#""action":"a_call""#,
+                r#""input":10"#,
+                r#""cost":0.5"#,
+            ],
+        ),
+    ] {
+        let only = show(&["--kind", kind]);
+        for field in fields {
+            assert!(all.contains(field), "{field}: {all}");
+            assert!(only.contains(field), "{field}: {only}");
+        }
+        assert!(only.contains(&format!("\t{kind}\t")), "{only}");
+        assert!(!only.contains("\ttool\t"), "{only}");
+    }
+
+    let me = format!("t-{}-fix-200-2", t.id.0);
+    let store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_caller(&format!("lane:{}", t.id))
+        .with_caller_job(&me);
+    let env = Env {
+        store: &store,
+        config: &world.config,
+        code_host: &world.code_host,
+        jobs: &world.jobs,
+        git: &world.git,
+    };
+    for kind in [None, Some("permission"), Some("reviewer_usage")] {
+        let mut args = vec!["yard", "--config", "unused.toml", "session", "show", &key];
+        args.extend(kind.iter().flat_map(|kind| ["--kind", *kind]));
+        let cli = Cli::try_parse_from(args).unwrap();
+        let text = execute(&cli.command, &env, &mut "".as_bytes())
+            .unwrap()
+            .text;
+        assert_eq!(text.contains("\ttool\tBash\tls"), kind.is_none(), "{text}");
+        for hidden in ["a_call", "permission\t", "reviewer_usage", "deletes data"] {
+            assert!(!text.contains(hidden), "{hidden}: {text}");
+        }
+    }
+}
+
 /// t-1453: a role knows a job by its key, so `yard session show` takes one
 /// and prints that job's run.
 #[test]
