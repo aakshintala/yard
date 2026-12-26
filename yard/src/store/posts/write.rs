@@ -286,10 +286,7 @@ impl Store {
                 if !(new.sender == super::super::commitments::YARDD && new.addressee.is_some()) =>
             {
                 match self.topic_root(id) {
-                    Ok(root) => {
-                        self.standing_role(root.id)?.is_some()
-                            || self.split_direct_role(root.id)?.is_some()
-                    }
+                    Ok(root) => self.split_direct_role(root.id)?.is_some(),
                     Err(StoreError::NotInTopic(_)) => false,
                     Err(error) => return Err(error),
                 }
@@ -306,7 +303,7 @@ impl Store {
                 "{addressee} was removed as a role: it is not a configured role"
             )));
         }
-        let direct_role = self.standing_owed(new, tags)?;
+        let direct_role = self.direct_owed(new, tags)?;
         // A decision's `Read at` line, whether it is major and who ratifies
         // it (roles.md section 2b).
         let (decided, major) = match new.kind {
@@ -406,21 +403,14 @@ impl Store {
             _ => None,
         };
         let standup_word = counted.and_then(|_| super::super::standup::standup_line(&new.body));
-        // A post in a role's old standing topic (kind `dm`) is stored as
-        // addressed to that role, whatever the client sent, so no other
-        // role's `post:<kind>` wake matches it; the role's own post there
-        // is to the owner (t-1147). In any other Direct thread the owner's
-        // and the role's posts are stored the same way, and another role's
-        // is to all, as in a channel. A `to` the client sent is dropped.
+        // In a Direct thread the owner's post is stored as addressed to the
+        // role, and the role's to the owner, whatever the client sent
+        // (t-1147); another role's is to all, as in a channel.
         let dm = match &thread {
-            Some(root) => match self.standing_role(root.id)? {
+            Some(root) => match self.split_direct_role(root.id)? {
+                Some(role) if new.sender == OWNER => Some(role),
                 Some(role) if new.sender == role => Some(OWNER.to_string()),
-                Some(role) => Some(role),
-                None => match self.split_direct_role(root.id)? {
-                    Some(role) if new.sender == OWNER => Some(role),
-                    Some(role) if new.sender == role => Some(OWNER.to_string()),
-                    _ => None,
-                },
+                _ => None,
             },
             None => None,
         };
@@ -495,7 +485,7 @@ impl Store {
                 }
                 // Before the reopening event: a refusal rolls it back, and
                 // its id must not be offered as the retry's `--seen`.
-                self.check_seen(&new.sender, Some(root.id), seen, None)?;
+                self.check_seen(&new.sender, Some(root.id), seen)?;
                 self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 (
@@ -511,10 +501,7 @@ impl Store {
                 // `yardd` reads nothing: the owner's post in its thread is
                 // sent to a role as a tag (console-api.md Amendment 14, "A
                 // reply to yardd").
-                if root.sender == super::super::commitments::YARDD
-                    && new.sender == OWNER
-                    && !self.is_standing_topic(root.id)?
-                {
+                if root.sender == super::super::commitments::YARDD && new.sender == OWNER {
                     let reader = self.yardd_reader(root)?;
                     if !tagged.contains(&reader) {
                         tagged.push(reader);
@@ -566,7 +553,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
-        self.check_seen(&new.sender, topic, seen, new.reply_to)?;
+        self.check_seen(&new.sender, topic, seen)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,

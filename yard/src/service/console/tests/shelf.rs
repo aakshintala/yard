@@ -656,7 +656,8 @@ fn a_retired_roles_direct_shelf_is_read_only_and_an_unknown_names_is_404() {
     let (world, phone) = enrolled_with("shelf-direct-retired", false);
     let filed = ticket(&world, "example/yard", "Fire it", "", None).to_string();
     // Retired with a standing conversation, and retired with a row only.
-    world.store.open_standing_topic("glazer").unwrap();
+    crate::store::legacy_standing_topic(&world.store, "glazer");
+    world.store.move_direct_threads().unwrap();
     let row = (ShelfKind::Link, "https://example.com/old", "Old");
     let old = world
         .store

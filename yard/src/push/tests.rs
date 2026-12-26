@@ -500,84 +500,30 @@ fn the_switches_hold_back_their_kind() {
     assert_eq!(bench.tick().len(), 1, "every reply, when on");
 }
 
-/// A post in a role's standing topic is titled by the role, never by
-/// yardd's root note; a post in a thread inside it by that thread's
-/// headline, and it opens that thread (t-1257).
-#[test]
-fn a_standing_topic_is_sent_by_its_role_and_a_thread_inside_it_by_its_headline() {
-    let mut bench = bench("standing");
-    let phone = bench.device(1);
-    bench.switches(|s| s.replies = true);
-    let roles: Vec<String> = bench
-        .config
-        .role_names()
-        .iter()
-        .map(|r| r.to_string())
-        .collect();
-    let names: Vec<&str> = roles.iter().map(String::as_str).collect();
-    bench.store.open_standing_topics(&names).unwrap();
-    // yardd's opening notes, if sent, are titled by their topics' roles too.
-    for notice in bench.tick() {
-        let opened = phone.open(&notice);
-        let title = opened["title"].as_str().unwrap_or_default();
-        assert!(roles.iter().any(|role| role == title), "{opened}");
-    }
-    // A minute on, so the one-per-thread rule holds nothing back.
-    bench.pass(Duration::from_secs(60));
-    let standing = bench.store.standing_topic("flywheel").unwrap().unwrap();
-    bench.post(
-        "flywheel",
-        "all",
-        PostKind::Post,
-        Some(standing),
-        "Filed t-9.",
-    );
-    let got = bench.tick();
-    assert_eq!(
-        phone.open(&got[0]),
-        json!({ "role": "flywheel", "title": "flywheel", "thread": standing })
-    );
-    let message = bench.post(
-        OWNER,
-        "all",
-        PostKind::Post,
-        Some(standing),
-        "The Inbox row",
-    );
-    bench.pass(Duration::from_secs(60));
-    bench.post("flywheel", "all", PostKind::Post, Some(message), "On it.");
-    let got = bench.tick();
-    assert_eq!(
-        phone.open(&got[0]),
-        json!({ "role": "flywheel", "title": "The Inbox row", "thread": message })
-    );
-}
-
 /// A notification is titled by the role's display name where it has one.
 #[test]
 fn a_notification_calls_a_role_by_its_display_name() {
     let mut bench = bench("standing-named");
     let phone = bench.device(1);
     bench.switches(|s| s.replies = true);
-    bench.store.open_standing_topics(&["flywheel"]).unwrap();
+    let thread = bench.post(OWNER, "flywheel", PostKind::Post, None, "The Inbox row");
     bench.tick();
     bench.pass(Duration::from_secs(60));
     bench
         .store
         .set_role_name("flywheel", "Lantern", &["flywheel"])
         .unwrap();
-    let standing = bench.store.standing_topic("flywheel").unwrap().unwrap();
     bench.post(
         "flywheel",
         "all",
         PostKind::Post,
-        Some(standing),
+        Some(thread),
         "Filed t-9.",
     );
     let got = bench.tick();
     assert_eq!(
         phone.open(&got[0]),
-        json!({ "role": "Lantern", "title": "Lantern", "thread": standing })
+        json!({ "role": "Lantern", "title": "The Inbox row", "thread": thread })
     );
     // So is a record to confirm there.
     bench.switches(|s| s.replies = false);
@@ -587,7 +533,7 @@ fn a_notification_calls_a_role_by_its_display_name() {
         .record_owner_said_with(
             &crate::store::OwnerSaid {
                 ticket: None,
-                topic: Some(standing),
+                topic: Some(thread),
                 text: "Spend up to the plan.",
                 recorded_by: "flywheel",
                 said_at: bench.clock.now(),
@@ -603,7 +549,7 @@ fn a_notification_calls_a_role_by_its_display_name() {
     assert_eq!(got.len(), 1);
     assert_eq!(
         phone.open(&got[0]),
-        json!({ "role": "Lantern", "title": "Needs you to confirm an answer", "thread": standing })
+        json!({ "role": "Lantern", "title": "Needs you to confirm an answer", "thread": thread })
     );
 }
 

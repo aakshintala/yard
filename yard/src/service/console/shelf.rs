@@ -120,7 +120,7 @@ pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, Store
 }
 
 /// `GET /api/direct/{role}/shelf`, `roles` being the configured ones: read
-/// for one of them, and for any other name that has a standing conversation
+/// for one of them, and for any other name that had a Direct conversation
 /// or a shelf row (a retired role, D-1508-1 point 4); else `None`.
 pub fn direct(store: &Store, roles: &[&str], role: &str) -> Result<Option<Value>, StoreError> {
     let place = ShelfPlace::Direct(role);
