@@ -222,6 +222,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_versioned_clippy_link_is_a_lint_failure() {
+        let log = "= help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unwrap_used";
+        let failures = check_failures(&failed_check(&[], "exit 101"), log);
+        assert_eq!(failures, ["lint:clippy::unwrap_used"]);
+        assert!(no_merge_fixes(&failures));
+    }
+
     /// A clippy lint, or rustc's lint under `-D warnings`, is a lint
     /// failure, one per lint however many lines name it.
     #[test]
