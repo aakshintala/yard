@@ -309,7 +309,10 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         error.contains("[harness.example-agent]: yard has no driver for harness"),
         "{error}"
     );
-    assert!(error.contains("claude, fiber"), "{error}");
+    assert!(
+        error.contains("claude, fiber, muse, grok, antigravity"),
+        "{error}"
+    );
     let via = testing::full("yard.db").replacen(
         "program = \"claude\"",
         "program = \"claude\"\nvia = \"builtin\"",
@@ -323,6 +326,17 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("unknown field `delegate`"), "{error}");
+}
+
+#[test]
+fn antigravity_harness_loads() {
+    let config = testing::full("yard.db")
+        + "\n[harness.antigravity]\nprogram = \"agy\"\nmodels = [\"gemini-\"]\n";
+    Config::parse(&config, Path::new("")).unwrap();
+    assert_eq!(
+        harness::Driver::named("antigravity"),
+        Some(harness::Driver::Antigravity)
+    );
 }
 
 /// Grok Build's harness is `grok`; `cursor`, the name it had, is refused
