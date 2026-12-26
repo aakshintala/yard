@@ -39,6 +39,8 @@ class WebBuild(unittest.TestCase):
             git.chmod(0o755)
             for event, files, skip, release in [
                 ('pull_request', 'app/src/lib.rs', 'false', 'false'),
+                ('pull_request', 'app/src/lib.rs\napp/Cargo.toml', 'false', 'true'),
+                ('pull_request', 'app/build-web.sh.bak\napp/sub/Cargo.toml', 'false', 'false'),
                 ('pull_request', 'yard/src/lib.rs', 'false', 'false'),
                 ('pull_request', 'README.md', 'true', 'true'),
                 ('pull_request', 'FAIL', 'false', 'true'),
@@ -50,6 +52,40 @@ class WebBuild(unittest.TestCase):
                 env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', EVENT=event, FILES=files, GITHUB_OUTPUT=str(output))
                 subprocess.run(['bash', '-e', '-c', scope], env=env, check=True, capture_output=True)
                 self.assertEqual(output.read_text().splitlines(), [f'release={release}', f'skip={skip}'], files)
+
+
+    def test_web_step_and_cache_warming(self):
+        workflow = (ROOT / '.github/workflows/app.yml').read_text()
+        web = workflow.split('          start=$(date +%s)\n          if [ "${{ steps.scope.outputs.release }}"', 1)[1]
+        web = '          if [ "${{ steps.scope.outputs.release }}"' + web.split('          echo "web:', 1)[0]
+        web = '\n'.join(line[10:] for line in web.splitlines())
+        self.assertIn('workspaces: app', workflow)
+        self.assertIn("save-if: ${{ github.event_name == 'push' }}", workflow)
+        warm = workflow.split('# Keep the quick profile separate', 1)[1].split('# A skipped job', 1)[0]
+        self.assertIn("github.event_name == 'push'", warm)
+        self.assertIn('CARGO_TARGET_DIR=target/quick ./build-web.sh --quick', warm)
+        self.assertIn('du -sh target/quick', warm)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for name, body in {
+                'build-web.sh': 'printf "build:%s target:%s\\n" "$*" "${CARGO_TARGET_DIR:-default}" >> "$LOG"',
+                'node': 'printf "node:%s chrome:%s\\n" "$*" "$CHROME" >> "$LOG"',
+            }.items():
+                script = tmp / name
+                script.write_text('#!/bin/sh\n' + body + '\n')
+                script.chmod(0o755)
+            for value, expected in [
+                ('true', 'build:out/web target:default'),
+                ('false', 'build:--quick out/web target:target/quick'),
+                ('', 'build:out/web target:default'),
+            ]:
+                log = tmp / 'log'
+                log.write_text('')
+                env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', RUNNER_TEMP='out', LOG=str(log))
+                env.pop('CARGO_TARGET_DIR', None)
+                command = web.replace('${{ steps.scope.outputs.release }}', value)
+                subprocess.run(['bash', '-e', '-c', command], cwd=tmp, env=env, check=True)
+                self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome'])
 
 
 if __name__ == '__main__':

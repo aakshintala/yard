@@ -116,13 +116,19 @@ jobs:
       - if: steps.scope.outputs.skip != 'true'
         run: |
           start=$(date +%s)
-          if [ "${{ steps.scope.outputs.release }}" = true ]; then
+          if [ "${{ steps.scope.outputs.release }}" != false ]; then
             ./build-web.sh "$RUNNER_TEMP/web"
           else
-            ./build-web.sh --quick "$RUNNER_TEMP/web"
+            CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web"
           fi
           CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
           echo "web: $(( $(date +%s) - start )) s"
+      # Keep the quick profile separate from release so main can cache both sets of dependencies.
+      # Only main saves the cache, avoiding PR caches evicting it under the shared 10 GB limit.
+      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
+        run: |
+          CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web-quick"
+          echo "quick target: $(du -sh target/quick | cut -f1); total target: $(du -sh target | cut -f1) (uncompressed; shared cache limit 10 GB)"
       # A skipped job reports zero tests, as yard.yml does for a docs-only change.
       - if: ${{ !cancelled() && steps.scope.outputs.skip == 'true' }}
         run: |
