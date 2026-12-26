@@ -232,6 +232,13 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
+        // An imported ticket placed at a check may have no build or fix on
+        // record. Capture its actual branch head before dispatching the check.
+        if facts.head.is_none() {
+            let commit = self.git.current_head(worktree)?;
+            self.append(ticket.id, &Event::WorktreeMoved { commit })?;
+            return Ok(());
+        }
         let commit = need(&facts.head, "a commit")?;
         // The diagnosis named a host whose local check proves the fix: a
         // check anywhere else proves nothing, so a mark a role changed or
