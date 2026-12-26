@@ -58,10 +58,17 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<Cli, clap::Error> {
             break;
         }
     }
-    Err(clap::Error::raw(
-        ErrorKind::DisplayHelp,
-        render(command, &path, usage),
-    ))
+    // Let clap create a DisplayHelp error with its native, unprefixed help
+    // formatting and stdout/exit status, rather than formatting a raw error.
+    let mut text = clap::builder::StyledStr::new();
+    text.push_str(&render(command, &path, usage));
+    match clap::Command::new("yard")
+        .override_help(text)
+        .try_get_matches_from(["yard", "--help"])
+    {
+        Err(help) => Err(help),
+        Ok(_) => unreachable!("clap's help flag always returns DisplayHelp"),
+    }
 }
 
 /// The first sentence, on one line, capped at 100 characters at a word boundary.
@@ -83,6 +90,15 @@ fn summary(text: &str) -> String {
     format!("{}...", &prefix[..cut])
 }
 
+fn is_root_global(arg: &clap::Arg) -> bool {
+    let id = arg.get_id().as_str();
+    match id {
+        "config" => arg.get_long() == Some("config"),
+        "json" | "direct" | "backup" => arg.is_global_set() && arg.get_long() == Some(id),
+        _ => false,
+    }
+}
+
 fn render(command: &clap::Command, path: &[String], usage: &str) -> String {
     let mut out = String::new();
     if let Some(about) = command.get_about() {
@@ -98,8 +114,8 @@ fn render(command: &clap::Command, path: &[String], usage: &str) -> String {
     }
     let mut globals = Vec::new();
     for arg in command.get_arguments().filter(|a| !a.is_hide_set()) {
-        if let Some(name @ ("json" | "direct" | "backup" | "config")) = arg.get_long() {
-            globals.push(format!("--{name}"));
+        if is_root_global(arg) {
+            globals.push(format!("--{}", arg.get_id()));
             continue;
         }
         let mut name = String::new();
@@ -181,12 +197,31 @@ mod tests {
             let short = help(&["yard", name, "--help"]);
             assert_eq!(short, help(&["yard", name, "-h"]));
             assert!(short.len() < 2500, "{}: {}", name, short.len());
+            assert!(!short.starts_with("error:"), "{short}");
         }
+        let root = Cli::try_parse_from(["yard", "--help"]).unwrap_err();
+        assert_eq!(root.kind(), ErrorKind::DisplayHelp);
+        assert!(!root.use_stderr());
+        assert!(root.to_string().starts_with("Tickets and the conductor"));
+        let post = help(&["yard", "post", "--help"]);
+        assert!(post.starts_with("Write a post to a name, or to `all`."));
         let full = help(&["yard", "help", "read"]);
         let original = <Cli as Parser>::try_parse_from(["yard", "read", "--help"])
             .unwrap_err()
             .to_string();
         assert_eq!(full, original);
+    }
+
+    #[test]
+    fn shelf_direct_has_its_value_and_description() {
+        for command in ["ls", "put"] {
+            let output = help(&["yard", "shelf", command, "--help"]);
+            assert!(
+                output.lines().any(|line| line.trim()
+                    == "--direct <ROLE>  A role's Direct shelf, by the role's name"),
+                "{output}"
+            );
+        }
     }
 
     #[test]
@@ -218,24 +253,60 @@ mod tests {
                             .unwrap_or_else(|| arg.get_id().as_str());
                         format!("<{value}>")
                     });
-                assert!(
-                    output.contains(&name),
-                    "missing {name} in {path:?}: {output}"
-                );
+                if is_root_global(arg) {
+                    assert!(
+                        output
+                            .lines()
+                            .any(|line| line.starts_with("  Global flags:")
+                                && line
+                                    .split_whitespace()
+                                    .any(|word| word.trim_end_matches(',') == name)),
+                        "global {name} missing in {path:?}"
+                    );
+                    continue;
+                }
+                let line = output
+                    .lines()
+                    .find(|line| {
+                        line.starts_with("  ")
+                            && line
+                                .trim_start()
+                                .split("  ")
+                                .next()
+                                .unwrap_or_default()
+                                .split_whitespace()
+                                .any(|word| word.trim_end_matches(',') == name)
+                    })
+                    .unwrap_or_else(|| panic!("missing line for {name} in {path:?}: {output}"));
+                if arg.get_action().takes_values()
+                    || arg.get_long().is_none() && arg.get_short().is_none()
+                {
+                    let values = arg
+                        .get_value_names()
+                        .map(|values| values.iter().map(ToString::to_string).collect::<Vec<_>>())
+                        .unwrap_or_else(|| {
+                            let id = arg.get_id().to_string();
+                            vec![if arg.get_long().is_some() || arg.get_short().is_some() {
+                                id.to_uppercase()
+                            } else {
+                                id
+                            }]
+                        });
+                    for value in values {
+                        assert!(
+                            line.split_whitespace()
+                                .any(|word| word == format!("<{value}>")),
+                            "value {value} missing for {name} in {path:?}: {line}"
+                        );
+                    }
+                }
                 if let Some(text) = arg.get_help() {
                     let description = summary(&text.to_string());
                     assert!(description.chars().count() <= 100);
-                    if !matches!(
-                        arg.get_long(),
-                        Some("json" | "direct" | "backup" | "config")
-                    ) {
-                        assert!(
-                            output
-                                .lines()
-                                .any(|line| line.contains(&name) && line.contains(&description)),
-                            "description missing for {name} in {path:?}"
-                        );
-                    }
+                    assert!(
+                        line.ends_with(&description),
+                        "description missing for {name} in {path:?}: {line}"
+                    );
                 }
             }
             for child in command
