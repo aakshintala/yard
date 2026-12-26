@@ -191,33 +191,28 @@ mod tests {
         assert!(text.contains("write the form under $TMPDIR"), "{text}");
     }
 
-    /// The build and fix briefs, the generic ones and yard's own, tell the
-    /// job to keep its form and scratch under `$TMPDIR`, out of the tree.
+    /// The shipped build and fix briefs tell the job to keep its form and
+    /// scratch under `$TMPDIR`, out of the tree.
     #[test]
     fn the_build_and_fix_briefs_send_the_form_and_scratch_to_tmpdir() {
         let sentence = "Write the form, and every log, patch or other scratch file, under \
                         `$TMPDIR`, never in the worktree: yard commits every file left in the \
                         worktree, and `yard job end` refuses a form inside it.";
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for dir in ["briefs", "deploy/briefs/yard"] {
-            for name in ["build.md", "fix.md"] {
-                let brief = std::fs::read_to_string(root.join(dir).join(name)).unwrap();
-                assert!(brief.contains(sentence), "{dir}/{name}");
-            }
+        for name in ["build.md", "fix.md"] {
+            let brief = std::fs::read_to_string(root.join("briefs").join(name)).unwrap();
+            assert!(brief.contains(sentence), "briefs/{name}");
         }
     }
 
-    /// Yard's own build and fix briefs say what an app screenshot is, and
-    /// write the PNGs under `$TMPDIR`, out of the tree (t-911, D-911-1).
+    /// The app's own rules say how a screenshot is taken and that its PNGs
+    /// go under `$TMPDIR`, out of the tree (t-911, D-911-1). Yard's jobs read
+    /// them from `app/AGENTS.md`, not from a brief of yard's own.
     #[test]
-    fn yards_build_and_fix_briefs_write_app_screenshots_to_tmpdir() {
-        let line = "Screenshots of an app screen, on the phone or the Mac, mean the PNGs the \
-                    app's headless drawing tests write: `yard slot run -- env \
-                    SCREENSHOTS=\"$TMPDIR/shots\" cargo test` in `app/` writes `<drawing>.png` for each kept drawing.";
+    fn the_app_docs_write_app_screenshots_to_tmpdir() {
+        let line = "`yard slot run -- env SCREENSHOTS=\"$TMPDIR/shots\" cargo test`";
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for name in ["build.md", "fix.md"] {
-            let brief = std::fs::read_to_string(root.join("deploy/briefs/yard").join(name));
-            assert!(brief.unwrap().contains(line), "{name}");
-        }
+        let docs = std::fs::read_to_string(root.join("../app/AGENTS.md")).unwrap();
+        assert!(docs.contains(line), "app/AGENTS.md");
     }
 }

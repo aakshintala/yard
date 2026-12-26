@@ -107,7 +107,7 @@ A quarantine entry (a file in `yard/scripts/quarantine/`, its first line the tic
 
 `[repos."<owner>/<name>"] briefs` names a directory, resolved as `[jobs] briefs` is (relative to the config file). For a job of a ticket in that repo, each brief file is read from that directory when it has the file, and from `[jobs] briefs` when it does not, file by file, as `pr_template` wins over `[jobs] templates` (descriptions.md, section 5). A file in the repo's directory that exists but cannot be read fails the job, naming it; only an absent one falls through. Jobs with no ticket repo (activations, stand-up, triage, improve) read `[jobs] briefs` alone. Every file is read when its job's brief is built, so an edit reaches the next job without a restart. Unset, the repo reads `[jobs] briefs` alone. Three files are the exception and are read from `[jobs] briefs` alone, whatever the repo's directory holds: `host-cpu.md`, `code-review.md` and `fix-again.md` (in the table below), so a repo's brief cannot drop them.
 
-The shipped `briefs/build.md` and `briefs/fix.md` name no one repo's tools or paths. Yard's own repo keeps its advice (`cargo test <module>`, the one browser test in place of `console/check.sh`) in `deploy/briefs/yard/`, which its deployment names as that repo's `briefs`.
+The shipped `briefs/build.md` and `briefs/fix.md` name no one repo's tools or paths. Yard's own repo has no briefs folder of its own: its jobs read the shipped briefs, and take its test commands (`cargo test <module>`, the one browser test in place of `console/check.sh`) and its screenshot steps from `yard/AGENTS.md` and `app/AGENTS.md`.
 
 Every word a job is told lives in a brief file, with its variable parts as `{{placeholders}}`.
 
