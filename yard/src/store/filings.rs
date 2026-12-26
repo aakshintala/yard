@@ -1013,6 +1013,32 @@ mod tests {
         (filed[0], sight)
     }
 
+    #[test]
+    fn reclosed_flake_retains_the_previous_merge_except_for_quiet() {
+        let (store, _) = store();
+        let (fixed, _) = filed_flake(&store);
+        let repo = store.ticket(fixed).unwrap().repo;
+        store
+            .append_event(fixed, "merge.done", &json!({"pr": 42, "commit": "fix"}))
+            .unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        assert_eq!(store.merged_fix(&repo, "a").unwrap(), None);
+        store
+            .append_event(fixed, "close.requested", &json!({"reason": "fixed"}))
+            .unwrap();
+        let expected = Some((fixed, crate::types::CommitSha("fix".to_string())));
+        assert_eq!(store.merged_fix(&repo, "a").unwrap(), expected);
+        store.close_ticket(fixed).unwrap();
+        assert_eq!(store.merged_fix(&repo, "a").unwrap(), expected);
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        store
+            .append_event(fixed, "close.requested", &json!({"reason": "quiet"}))
+            .unwrap();
+        store.close_ticket(fixed).unwrap();
+        assert_eq!(store.merged_fix(&repo, "a").unwrap(), None);
+    }
+
     /// The `ticket.reopened` of `ticket` and the note yard posted on it.
     fn reopened(store: &Store, ticket: TicketId) -> (Value, String) {
         let events = store.events(ticket).unwrap();
