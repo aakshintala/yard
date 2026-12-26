@@ -836,3 +836,31 @@ fn a_wake_models_entry_is_refused_where_a_model_would_be() {
     let reason = with(&format!("park.nonsense = {served}")).unwrap_err();
     assert!(reason.to_string().contains("is no park reason"), "{reason}");
 }
+
+/// `account` and `runner` (roles.md section 7): the runner's socket is the
+/// account's unless named, and is no setting of its own.
+#[test]
+fn a_roles_account_names_its_runners_socket() {
+    let parse = |keys: &str| {
+        let text = testing::full("yard.db") + &format!("\n[roles.keeper]\n{keys}\n");
+        Config::parse(&text, Path::new("")).map(|config| config.role("keeper"))
+    };
+    assert_eq!(parse("").unwrap().runner_socket(), None);
+    assert_eq!(
+        parse("account = \"yard-keeper\"").unwrap().runner_socket(),
+        Some("/run/yard-keeper/runner.sock".into())
+    );
+    assert_eq!(
+        parse("account = \"yard-keeper\"\nrunner = \"/run/other.sock\"")
+            .unwrap()
+            .runner_socket(),
+        Some("/run/other.sock".into())
+    );
+    for bad in [
+        "runner = \"/run/other.sock\"",
+        "account = \"\"",
+        "account = \"a/b\"",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}

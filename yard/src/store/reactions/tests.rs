@@ -322,62 +322,48 @@ fn waking(store: Store, wake_on: &[&str]) -> Store {
 }
 
 #[test]
-fn the_item_wakes_an_activating_author() {
+fn reaction_items_do_not_wake_the_author() {
+    for reactor in ["owner", "flywheel"] {
+        let (store, clock) = store();
+        let store = waking(store, &[]);
+        let root = thread(&store);
+        let before = store.activations(Some("surveyor"), None).unwrap().len();
+        store.react(root.id, reactor, "+1").unwrap();
+        later(&clock, WINDOW_MS as u64);
+        let item = store.send_reactions().unwrap().remove(0);
+        assert_eq!(
+            store.activations(Some("surveyor"), None).unwrap().len(),
+            before
+        );
+        assert_eq!(item.addressee, "surveyor");
+    }
+}
+
+/// An item remains an inbox post for external readers despite not waking a role.
+#[test]
+fn a_reaction_item_remains_addressed_to_the_author() {
     let (store, clock) = store();
     let store = waking(store, &[]);
     let root = thread(&store);
-    let before = store.activations(Some("surveyor"), None).unwrap().len();
     store.react(root.id, "flywheel", "+1").unwrap();
     later(&clock, WINDOW_MS as u64);
     let item = store.send_reactions().unwrap().remove(0);
-    let woken = store.activations(Some("surveyor"), None).unwrap();
-    assert_eq!(woken.len(), before + 1);
-    assert_eq!(woken.last().unwrap().subject, format!("due:P-{}", item.id));
+    assert_eq!(store.post(item.id).unwrap().addressee, "surveyor");
+    assert_eq!(item.reply_to, Some(root.id));
 }
 
-/// F-3424: nothing replies to a reaction, so the wake settles on a clean
-/// exit, and a role that posts nothing is neither restarted nor alerted.
+/// A reaction item does not match the author's own post trigger.
 #[test]
-fn a_woken_author_that_exits_cleanly_without_a_reply_is_settled() {
-    let (store, clock) = store();
-    let store = waking(store, &[]);
-    let root = thread(&store);
-    store.react(root.id, "flywheel", "+1").unwrap();
-    later(&clock, WINDOW_MS as u64);
-    store.send_reactions().unwrap();
-    let woken = store.activations(Some("surveyor"), None).unwrap();
-    let id = woken.last().unwrap().id;
-    let ended = store
-        .end_activation(
-            id,
-            crate::store::Exit::Job { succeeded: true },
-            &crate::store::Ended::default(),
-        )
-        .unwrap();
-    assert_eq!(ended.end_reason, Some(crate::store::EndReason::Settled));
-    let live: Vec<_> = store
-        .activations(Some("surveyor"), None)
-        .unwrap()
-        .into_iter()
-        .filter(|row| row.state != crate::store::ActivationState::Ended)
-        .collect();
-    assert!(live.is_empty(), "{live:?}");
-}
-
-/// F-3426: a `wake_on` of `post:post` already wakes for the item; the
-/// reaction's own wake is that one, not a second.
-#[test]
-fn a_wake_on_report_and_the_reaction_wake_are_one_activation() {
+fn a_reaction_does_not_match_wake_on_post() {
     let (store, clock) = store();
     let store = waking(store, &["post:post"]);
     let root = thread(&store);
     let before = store.activations(Some("surveyor"), None).unwrap().len();
     store.react(root.id, "flywheel", "+1").unwrap();
     later(&clock, WINDOW_MS as u64);
-    let item = store.send_reactions().unwrap().remove(0);
+    store.send_reactions().unwrap();
     let woken = store.activations(Some("surveyor"), None).unwrap();
-    assert_eq!(woken.len(), before + 1, "{woken:?}");
-    assert_eq!(woken.last().unwrap().subject, format!("due:P-{}", item.id));
+    assert_eq!(woken.len(), before, "{woken:?}");
 }
 
 /// F-3425, F-3428: an author removed during the window gets nothing, and
