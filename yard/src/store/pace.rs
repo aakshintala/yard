@@ -17,15 +17,19 @@ pub const MAX_PERIOD_MINUTES: i64 = 366 * DAY_MINUTES;
 /// `now`. `None` when its percent left, its reset or its period's length is
 /// not known, or its reset is past.
 pub(super) fn pace(reading: &QuotaReading, now: Timestamp) -> Option<i64> {
-    let left = reading.left?;
+    let left = match reading.left_hundredths {
+        Some(left) => left,
+        None => reading.left?.checked_mul(100)?,
+    };
     let period = period_minutes(reading)?.checked_mul(MINUTE_MS)?;
     let to_run = reading.resets_at?.0.saturating_sub(now.0).min(period);
     if to_run <= 0 {
         return None;
     }
-    // (left / 100) / (to_run / period) * 100, rounded to the nearest.
+    // (left / 10000) / (to_run / period) * 100, rounded to the nearest.
     let twice = left.checked_mul(period)?.checked_mul(2)?;
-    Some((twice + to_run) / (2 * to_run))
+    let whole = to_run.checked_mul(100)?;
+    Some(twice.checked_add(whole)? / (2 * whole))
 }
 
 /// The length of the limit's period: the feed's, else the one a word of its
@@ -66,6 +70,7 @@ mod tests {
             service: None,
             label: None,
             period_minutes: None,
+            left_hundredths: None,
         }
     }
 

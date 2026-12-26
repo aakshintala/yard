@@ -12,6 +12,7 @@ fn reading(provider: &str, left: i64, at: i64, resets_at: Option<i64>) -> QuotaR
         service: None,
         label: None,
         period_minutes: None,
+        left_hundredths: None,
     }
 }
 

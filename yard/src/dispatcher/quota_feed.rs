@@ -160,9 +160,9 @@ pub struct Parsed {
 /// The readings a feed body gives (D-183-1): per provider one reading under
 /// its `id`, with its status, the lowest percent left and that limit's
 /// reset, and one under `<id>#<key>` for each of its quotas. The tightest
-/// limit is chosen on the percent as the feed gives it; a reading keeps
-/// its whole part, so a floor read against it is never passed by rounding
-/// up. A disabled provider gives none and is not read. A provider entry
+/// limit is chosen on the percent as the feed gives it; a reading's `left`
+/// keeps its whole part, so a floor read against it is never passed by
+/// rounding up, and `left_hundredths` keeps the fraction for the pace. A disabled provider gives none and is not read. A provider entry
 /// that cannot be read is reported in `unreadable` (t-1380), and the other
 /// providers are still read. A body not of the feed's shape is an error.
 pub fn parse(body: &str) -> Result<Parsed, String> {
@@ -289,6 +289,7 @@ fn reading(
         service: None,
         label: None,
         period_minutes: None,
+        left_hundredths: left.map(|left| (left * 100.0).round() as i64),
     }
 }
 

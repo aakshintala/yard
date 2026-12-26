@@ -613,6 +613,7 @@ fn a_first_job_that_waited_on_critical_quota_waits_again_on_the_next_pass() {
             service: None,
             label: None,
             period_minutes: None,
+            left_hundredths: None,
         })
         .unwrap();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -682,6 +683,7 @@ fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
             service: None,
             label: None,
             period_minutes: None,
+            left_hundredths: None,
         })
         .unwrap();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -722,6 +724,7 @@ fn a_limit_with_no_reset_in_its_message_takes_the_feeds_reset() {
         service: None,
         label: None,
         period_minutes: None,
+        left_hundredths: None,
     };
     let feed = [
         reading("p-h", 40, 9_000_000),
@@ -772,6 +775,7 @@ fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
         service: None,
         label: None,
         period_minutes: None,
+        left_hundredths: None,
     };
     world
         .store

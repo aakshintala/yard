@@ -27,6 +27,9 @@ pub struct QuotaReading {
     pub label: Option<String>,
     /// How long the quota's period is, when the feed gives it.
     pub period_minutes: Option<i64>,
+    /// The feed's percent left in hundredths, fraction kept, for the pace.
+    /// `None` where only `left` is known.
+    pub left_hundredths: Option<i64>,
 }
 
 impl QuotaReading {
@@ -69,8 +72,8 @@ impl Store {
         self.conn.execute(
             "INSERT OR REPLACE INTO quota_readings
                 (provider, status, left_pct, resets_at, at, source, service, label,
-                 period_minutes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 period_minutes, left_hundredths)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 reading.provider,
                 reading.status,
@@ -81,6 +84,7 @@ impl Store {
                 reading.service,
                 reading.label,
                 reading.period_minutes,
+                reading.left_hundredths,
             ],
         )?;
         Ok(())
@@ -90,7 +94,7 @@ impl Store {
     pub fn quota_readings(&self) -> Result<Vec<QuotaReading>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT provider, status, left_pct, resets_at, at, source, service, label,
-                    period_minutes
+                    period_minutes, left_hundredths
              FROM quota_readings ORDER BY provider",
         )?;
         let rows = statement
@@ -105,6 +109,7 @@ impl Store {
                     service: row.get(6)?,
                     label: row.get(7)?,
                     period_minutes: row.get(8)?,
+                    left_hundredths: row.get(9)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -159,8 +164,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO quota_readings
                     (provider, status, left_pct, resets_at, at, source, service, label,
-                     period_minutes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed', ?6, ?7, ?8)",
+                     period_minutes, left_hundredths)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed', ?6, ?7, ?8, ?9)",
                 params![
                     reading.provider,
                     reading.status,
@@ -170,6 +175,7 @@ impl Store {
                     reading.service,
                     reading.label,
                     reading.period_minutes,
+                    reading.left_hundredths,
                 ],
             )?;
         }

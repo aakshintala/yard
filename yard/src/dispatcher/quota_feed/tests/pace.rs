@@ -7,9 +7,11 @@ const WEEK: i64 = 7 * 24 * 60;
 const MONTH: i64 = 30 * 24 * 60;
 
 /// A limit with `left` percent and `to_run` percent of `period` minutes to go.
-fn running(key: &str, left: i64, to_run: i64, period: i64) -> Value {
+fn running(key: &str, left: impl Into<f64>, to_run: i64, period: i64) -> Value {
     let reset = Timestamp(now().0 + period * 60_000 * to_run / 100);
-    limit(key, left, &crate::store::format_stamp(reset), "healthy")
+    let mut limit = limit(key, 0, &crate::store::format_stamp(reset), "healthy");
+    limit["percentRemaining"] = json!(left.into());
+    limit
 }
 
 fn view(store: &Store) -> QuotaView {
@@ -84,4 +86,21 @@ fn the_feeds_period_wins_and_a_bad_one_is_ignored() {
         assert_eq!(weekly, Some(100), "{bad}");
         assert_eq!(pace(&format!("bad-{at}"), "session", bad), None);
     }
+}
+
+/// A pace keeps the percent's fraction: 11.9% left is 1.19, not the 1.10
+/// its whole part gives, so it passes the margin over 1.00.
+#[test]
+fn a_pace_reads_the_fraction_of_a_percent_left() {
+    let body = feed(json!([
+        provider("p1", "healthy", json!([running("weekly", 10.0, 10, WEEK)])),
+        provider("p2", "healthy", json!([running("weekly", 11.9, 10, WEEK)])),
+    ]));
+    let (store, _clock, _dir) = store_with("pace-fraction", &body);
+    let quota = view(&store);
+    assert_eq!(quota.pace("p1", None), Some(100));
+    assert_eq!(quota.pace("p2", None), Some(119));
+    let mut list = [entry("m1", "p1", None), entry("m2", "p2", None)];
+    list[1].equal = true;
+    assert_eq!(chosen(&list, quota).as_deref(), Some("m2"));
 }

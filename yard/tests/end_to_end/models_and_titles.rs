@@ -1616,6 +1616,7 @@ fn a_pick_among_equals_records_the_paces_it_compared() {
         service: None,
         label: None,
         period_minutes: None,
+        left_hundredths: None,
     };
     let feed = [
         reading("p-a", 50, 100),
