@@ -265,7 +265,7 @@ pub use files::{
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use fuel::{Fuel, reset_words};
-pub use github_calls::GithubCall;
+pub use github_calls::{GithubAllowance, GithubCall, GithubRouteCount};
 pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
     SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
