@@ -101,7 +101,7 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 
-- A command's output cut short ends with a note of how much was left out. Where it names a file, read the rest from that file; a failed command's cut output names none, so run it again with its output written to a file under `$TMPDIR`.
+- Cut output names its file: read the rest there. A failed command is cut to its start, with no note or file: if it may fail with long output or changes state, write its output to a file under `$TMPDIR` and read the end. Never rerun a command that changed state to see more.
 
 `yard query` tables (name columns, `substr` long text; topic: first post id):
 
