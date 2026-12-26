@@ -392,8 +392,11 @@ A new file `briefs/questions-task.md`, added by `prepare` to the question brief 
 > - The ticket contradicts itself or a design document, and following one side would break what the other promises. Quote both lines.
 > - The answer would weaken a permission, a security check or a review rule, or could lose data that can't be recovered.
 > - The answer changes what a user sees, two readings are equally likely, and no doc, decision or similar feature in the repo favours one.
+> - The ticket says its design must be agreed first. Quote that line.
 >
 > Leave out every other question, even if two builders could do it differently. The builder takes the reading that fits the docs and the existing code, or else the smaller change, and says so in the pull request, where the review checks it. In particular, never ask: which document owns the behaviour, whether a document must describe it first, or whether the design needs its own ticket; whether to split a fix from the test, fake, helper or check it changes; or how to test something, what an internal name, format or log looks like, or how wide a "Done when" item is meant when its words allow a sensible reading.
+>
+> When the ticket states a behaviour, name the behaviour and its owning document in the form's `state` for the build.
 
 The stop rules replace the earlier "two builders could meet the Done when list differently" test: a question stops the ticket only when a builder must not decide it. A stated behaviour is not a question: its owning document is named in the form's `state`, and the build updates that document in the same pull request, rather than waiting for a separate design. The one exception is a ticket whose own text says its design must be agreed first, which still stops. The build brief (`briefs/build.md`) tells the builder to take the reading that fits the docs and the code, or else the smaller change, and to name that choice in the pull request. A fresh author session receives that handoff (pipeline.md section 3), and a resumed session retains it.
 

@@ -362,6 +362,8 @@ fn task_question_brief_carries_design_to_build() {
         "the build writes it into the owning document in the same pull request",
         "unless the ticket itself says its design must be agreed first",
         "whether to split a fix from the test, fake, helper or check it changes",
+        "The ticket says its design must be agreed first. Quote that line.",
+        "name the behaviour and its owning document in the form's `state` for the build",
     ] {
         assert!(task.contains(text), "missing {text}: {task}");
     }
