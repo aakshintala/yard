@@ -77,7 +77,14 @@ impl Conductor<'_> {
             fix_first.as_ref(),
             verdict.as_ref(),
         );
-        let build_failed = build_failed_names(&failed, &logs, pattern.as_ref());
+        let mut build_failed = build_failed_names(&failed, &logs, pattern.as_ref());
+        if let Some(verdict) = &verdict {
+            for test in &verdict.failures.build_failed {
+                if !build_failed.contains(&test.test) {
+                    build_failed.push(test.test.clone());
+                }
+            }
+        }
         Ok((failures, named, build_failed))
     }
 

@@ -526,7 +526,7 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<String>,
         /// Test identities whose captured output reports a failed build;
-        /// retained in `new` for the fix, but never counted as flakes.
+        /// retained in `new` or `tests` for the fix, but never counted as flakes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         build_failed: Vec<String>,
         /// For a repo without `ci_verdict`: each test the logs of the failed

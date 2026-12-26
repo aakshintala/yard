@@ -997,6 +997,39 @@ fn a_repeat_of_the_last_heads_ci_failure_goes_to_the_fix_without_merging_main_ag
     assert!(world.code_host.reruns().is_empty(), "a repeat is no flake");
 }
 
+#[test]
+fn a_repeated_build_failure_after_main_merge_goes_to_the_fix() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    let log = "error: could not compile widget\ntest widgets::count ... FAILED";
+    world.code_host.add_failed_log(&sha("c1"), "test", log);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.run(ticket);
+    let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
+    assert_eq!(merges.len(), 1);
+    assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("m1", &["test"], 1))
+        .unwrap();
+    world.code_host.add_failed_log(&sha("m1"), "test", log);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.run(ticket);
+    assert_eq!(
+        payloads(&world, ticket, "wait_ci.merged_main_before_rerun").len(),
+        1
+    );
+    assert_eq!(payloads(&world, ticket, "fix.done")[0]["node"], "fix_ci");
+    assert!(!world.git.pushed().contains(&sha("m2")));
+    assert!(world.code_host.reruns().is_empty());
+}
+
 /// A failure on the merged head that names none of the tests the head before
 /// failed is a new failure: main is merged once more.
 #[test]

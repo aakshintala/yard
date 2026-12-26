@@ -263,8 +263,19 @@ fn verdict_build_failure_is_recorded_without_reopening_or_grouping() {
         })
         .unwrap()
         .id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({"pr": 42, "commit": "fix-commit"}),
+        )
+        .unwrap();
     world.store.close_ticket(flake).unwrap();
     let ticket = pr_failing(&world, &["widget::build"]);
+    let mut passed_check = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    passed_check.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(1), passed_check).unwrap();
     put_build_failure(
         &world.code_host,
         RunAttempt { run: 1, attempt: 1 },
@@ -273,6 +284,22 @@ fn verdict_build_failure_is_recorded_without_reopening_or_grouping() {
     );
     let conductor = verdict_conductor(&world);
     conductor.run(ticket).unwrap();
+    assert!(
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|event| { event.name == "verdict.posted" && event.payload["state"] == "failure" })
+    );
+    assert!(
+        !world
+            .store
+            .events(flake)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "flake.sighted")
+    );
     let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
     again.checks[0].name = JOB.to_string();
     world.code_host.set_pr(PrNumber(1), again).unwrap();

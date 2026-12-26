@@ -359,10 +359,7 @@ pub fn judge(
     for test in failed {
         if is_target(targets, &test.test) {
             new.push(format!("{test}{FIXES_MAIN_TARGET}"));
-        } else if mode == CiVerdict::KnownFailing
-            && main.contains(test)
-            && !failures.build_failed.contains(test)
-        {
+        } else if mode == CiVerdict::KnownFailing && main.contains(test) {
             forgiven.push(test.clone());
         } else {
             new.push(test.to_string());
@@ -407,11 +404,7 @@ pub fn is_target(targets: &[String], test: &str) -> bool {
 /// unknown and nothing is forgiven.
 pub fn main_failing(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<BTreeSet<TestId>, String> {
     let failures = read_failures(runs, test_jobs)?;
-    Ok(failures
-        .tests
-        .into_iter()
-        .filter(|test| !failures.build_failed.contains(test))
-        .collect())
+    Ok(failures.tests.into_iter().collect())
 }
 
 /// Read a test job's artifact: `junit.xml` and `binaries.json`. Either

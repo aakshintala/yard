@@ -510,8 +510,7 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let (mut failures, fix_first, build_failed) = self.ci_failures(ticket, facts, pr, None)?;
-        failures.retain(|failure| !build_failed.contains(failure));
+        let (failures, fix_first, build_failed) = self.ci_failures(ticket, facts, pr, None)?;
         // A stale quarantine entry is the branch's own to rename or delete:
         // no merge of main or rerun changes it, so it goes to the fix
         // (t-1252). The same for what `fix_first_pattern` names (t-1770).
@@ -542,7 +541,16 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        let lacks = self.lacks_fix(ticket, need(&facts.pushed, "a pushed commit")?, &failures)?;
+        let flake_failures: Vec<String> = failures
+            .iter()
+            .filter(|failure| !build_failed.contains(failure))
+            .cloned()
+            .collect();
+        let lacks = self.lacks_fix(
+            ticket,
+            need(&facts.pushed, "a pushed commit")?,
+            &flake_failures,
+        )?;
         if !lacks.is_empty() {
             self.store.reopen_failed_flakes_with_lacks(
                 ticket.id,
