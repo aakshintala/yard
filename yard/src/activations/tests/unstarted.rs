@@ -66,6 +66,37 @@ fn an_fyi_post_starts_nothing_and_the_next_run_lists_it_once() {
 }
 
 #[test]
+fn reactions_wait_for_the_next_brief_without_restarting_a_running_session() {
+    let h = harness("wake_on = [\"post:post\"]");
+    let root = h.post(ROLE, "owner", PostKind::Post, None);
+    h.jobs.hold(true);
+    let ticket = ticket(&h.store, "running", &[]).id;
+    h.park(ticket);
+    let [running] = h.tick().try_into().unwrap();
+    let before = h.rows().len();
+    h.store.react(root, "owner", "+1").unwrap();
+    h.clock.advance(Duration::from_secs(6));
+    let item = h.store.send_reactions().unwrap().remove(0);
+    assert_eq!(h.rows().len(), before);
+    assert!(!h.row(running).again);
+    h.end_all(&[ticket]);
+
+    let brief = next_brief(&h, "next");
+    let listed = section(&brief, UNSTARTED_PART);
+    assert_eq!(
+        listed.matches(&format!("P-{}", item.id)).count(),
+        2,
+        "{brief}"
+    );
+    assert!(listed.contains("reacted +1"), "{brief}");
+    let after = next_brief(&h, "after");
+    assert!(
+        !section(&after, UNSTARTED_PART).contains(&format!("P-{}", item.id)),
+        "{after}"
+    );
+}
+
+#[test]
 fn a_resumed_session_is_told_of_an_unstarted_post_once() {
     let h = harness("");
     h.jobs.resumable();
