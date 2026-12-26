@@ -194,6 +194,42 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
     assert_eq!(run.ticket, Some(ticket.id));
 }
 
+/// A foreign job's refused log must not be requested again.
+#[test]
+fn foreign_check_log_is_not_retried() {
+    let dir = temp_dir("foreign-check-log");
+    let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = store.new_ticket(&NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "t".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        tier: Tier::Normal,
+        blocked_by: Vec::new(),
+    }).unwrap();
+    let job = store.new_job(store.start_run(ticket.id, "other-host").unwrap(), ticket.id, JobKind::Check).unwrap();
+    let hop = Hop::new(&addr);
+    let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let path = dir.join("worker-jobs").join(&job.key);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("kind"), "check").unwrap();
+    fs::write(path.join("exit"), "0").unwrap();
+    let serving = worker.clone();
+    let thread = std::thread::spawn(move || { let _ = serving.connect_once(); });
+    wait::wait_until("the foreign log to be requested", || hop.asks() >= 1);
+    worker.lock_logs().get_mut(&job.key).unwrap().asked = Some(std::time::Instant::now() - super::super::LOG_ANSWER);
+    std::thread::sleep(Duration::from_millis(500));
+    let asks = hop.asks();
+    hop.cut();
+    thread.join().unwrap();
+    assert_eq!(asks, 1, "the foreign check log was requested again");
+}
+
 /// A running activation of `flywheel` in `config`'s store and a helper job
 /// of it: the helper's row has no run, so the store knows no host for it.
 fn a_helper(config: &Config) -> String {
