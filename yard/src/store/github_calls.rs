@@ -55,15 +55,27 @@ impl Store {
     /// Current installation core allowances; expired observations are not current.
     pub fn github_allowances(&self) -> Result<Vec<GithubAllowance>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT g.app, g.remaining, g.rate_limit, g.rate_reset,
+            "WITH RECURSIVE apps(app) AS (
+               SELECT MIN(app) FROM github_calls WHERE rate_resource = 'core'
+                AND installation_token = 1 AND remaining IS NOT NULL
+                AND rate_limit IS NOT NULL AND rate_reset IS NOT NULL
+               UNION ALL
+               SELECT (SELECT MIN(app) FROM github_calls WHERE app > apps.app
+                AND rate_resource = 'core' AND installation_token = 1
+                AND remaining IS NOT NULL AND rate_limit IS NOT NULL
+                AND rate_reset IS NOT NULL) FROM apps WHERE app IS NOT NULL
+             )
+             SELECT g.app, g.remaining, g.rate_limit, g.rate_reset,
              (SELECT h.rate_reset FROM github_calls h WHERE h.app = g.app
               AND h.rate_resource = 'core' AND h.installation_token = 1
-              AND ABS(h.rate_reset - g.rate_reset) <= 600 ORDER BY h.id LIMIT 1)
-             FROM github_calls g JOIN
-             (SELECT MAX(id) id FROM github_calls WHERE rate_resource = 'core'
-              AND installation_token = 1 AND remaining IS NOT NULL
-              AND rate_limit IS NOT NULL AND rate_reset IS NOT NULL GROUP BY app) l
-             ON g.id = l.id WHERE g.rate_reset > ?1 ORDER BY g.app",
+              AND h.rate_reset BETWEEN g.rate_reset - 600 AND g.rate_reset + 600
+              ORDER BY h.id LIMIT 1)
+             FROM apps JOIN github_calls g ON g.id =
+              (SELECT MAX(id) FROM github_calls WHERE app = apps.app
+               AND rate_resource = 'core' AND installation_token = 1
+               AND remaining IS NOT NULL AND rate_limit IS NOT NULL
+               AND rate_reset IS NOT NULL)
+             WHERE g.rate_reset > ?1 ORDER BY g.app",
         )?;
         let rows = statement.query_map([self.now().0 / 1000], |row| {
             Ok(GithubAllowance {
@@ -200,6 +212,37 @@ mod tests {
             actor: None,
             outcome: None,
         }
+    }
+
+    #[test]
+    fn usage_reads_cost_no_more_with_old_history() {
+        fn work(old: usize) -> (usize, usize) {
+            let (mut store, clock) = store();
+            let mut answer = call("/old", Some(200));
+            answer.rate_limit = Some(5000);
+            answer.rate_reset = Some(1000);
+            answer.rate_resource = Some("core".into());
+            answer.installation_token = Some(true);
+            for _ in 0..old {
+                store.record_github_call(&answer).unwrap();
+            }
+            clock.advance(Duration::from_secs(4000));
+            answer.rate_reset = Some(8000);
+            for _ in 0..100 {
+                store.record_github_call(&answer).unwrap();
+            }
+            let measured = crate::store::testing::count_work(&mut store);
+            assert_eq!(store.github_allowances().unwrap().len(), 1);
+            assert_eq!(store.github_route_counts().unwrap()[0].count, 100);
+            measured.taken()
+        }
+        let (small_queries, small_steps) = work(1000);
+        let (big_queries, big_steps) = work(10000);
+        assert_eq!(small_queries, big_queries);
+        assert!(
+            big_steps * 5 <= small_steps.max(1) * 6,
+            "SQL steps: {small_steps}k vs {big_steps}k"
+        );
     }
 
     #[test]

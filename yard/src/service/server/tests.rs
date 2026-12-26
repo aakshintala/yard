@@ -5,6 +5,46 @@ use serde_json::Value;
 use std::io::BufRead;
 
 #[test]
+fn status_includes_github_allowance_until_expiry() {
+    use crate::ports::clock::{Clock, fake::FakeClock};
+    use crate::store::GithubCall;
+    use crate::types::Timestamp;
+    let dir = crate::testing::TempDir::new("status", "github-usage");
+    let config = Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
+    let fake = Arc::new(FakeClock::new(Timestamp(1000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    store
+        .record_github_call(&GithubCall {
+            app: "agents".into(),
+            method: "GET".into(),
+            route: "/a".into(),
+            status: Some(200),
+            remaining: Some(900),
+            rate_limit: Some(5000),
+            rate_reset: Some(3600),
+            rate_resource: Some("core".into()),
+            installation_token: Some(true),
+            ticket: None,
+            actor: None,
+            outcome: None,
+        })
+        .unwrap();
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(
+        value["github"][0]["allowance"],
+        json!({"remaining":900,"limit":5000,"reset":3600})
+    );
+    assert!(text.contains("github agents: 900 of 5000 remaining; resets 3600"));
+    fake.advance(Duration::from_secs(3600));
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert!(value["github"][0]["allowance"].is_null());
+    assert!(text.contains("github agents: no current allowance"));
+    assert!(!text.contains("900 of 5000"));
+}
+
+#[test]
 fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
