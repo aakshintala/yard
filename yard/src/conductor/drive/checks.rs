@@ -944,7 +944,10 @@ impl Conductor<'_> {
                 // A `--recheck` run that fails goes to the repair, whatever
                 // the base says.
                 let rechecked = facts.recheck && facts.head_job.is_some();
-                ((ours && !main_hangs) || rechecked).then(|| failure_of(&result.output))
+                let fixes_main_scan =
+                    ticket.fixes_main && check_repeat::main_fails_the_scan(&result.output);
+                ((ours && !main_hangs) || rechecked || fixes_main_scan)
+                    .then(|| failure_of(&result.output))
             }
             _ => None,
         };

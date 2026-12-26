@@ -170,6 +170,7 @@ A merge made for a rerun is saved to the WIP ref before its head is recorded, so
 
 The local check before the push has the same rule (contracts.md has the whole path of a failed check). On a branch that lacks main's head, a failed check merges main once and runs again, and what fails again on that merge goes to the repair with no second merge. A failed scan is named like a test, `scan:<name>`, from the line `<script>: failed: scan:<a> scan:<b>` that `repo-checks.sh` and `console/contract.sh` end with (t-1531, P-11557):
 
+- When a scan and a test fail together, the same-head rerun runs the whole check, not just the named tests: a passing test-only rerun cannot clear the scan.
 - One scan of the same name failing again after the merge is a repeat, whatever the other scans do.
 - A branch that already holds main's head has nothing to merge: the failure goes straight to the repair.
 - A scan main fails too is not the branch's to repair: the scans run on the base, and a failure the base has all of is handled as any failure main has (a host ticket, `check.done`), on a `fixes_main` ticket excepted.
