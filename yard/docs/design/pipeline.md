@@ -546,6 +546,16 @@ Weeks and days here are in the owner's time zone (`[console] time_zone`): a week
 
 ## 7. Tick cadence
 
+### Whole-operation read work
+
+The cost contract is owned by console-api.md, "A read costs what it returns, not what the store holds" (t-2087, D-2100-1), and applies to a whole dispatcher tick as well as a console request. Hold open/running work and the returned page fixed; grow each history axis alone to 10x: closed tickets, one open ticket's events, one session run's events, ended jobs. The operation adds no prepared SELECTs and at most 20% SQL VM steps. A history-returning route keeps its page size or `after`. Count loaded event content rows too, so Rust filtering cannot conceal a full-history load. A dispatcher pass or console request reads one ticket's history at most once; `from`, `after`, filters and limits apply in SQL or by file position, never after loading (P-13832, ratified in post 13844). Console GETs make no writes except a named lookup record kept on purpose, with its reason. Search keeps D-1324-1 and D-1324-2 from console-api.md.
+
+`store::testing::count_operation` is test-only: its scope covers every Store connection to that test's database file, on any thread, including a connection opened before measurement. Different files isolate simultaneous operations; read the counter after participating threads end. Statements are each prepared SELECT, subqueries included, as with legacy `count_work`. SQL VM steps are summed across connections exactly, including many statements each below 1,000 steps. Writes count each insert, update or delete prepared against the store's own tables, including trigger writes and writes affecting no rows, but not temporary tables. Event rows count each `events` or `session_events` row exposing content (`payload`, or `text` or `meta`) to Rust, before filtering there; count, EXISTS and a single `json_extract` value are SQL work, not event rows. `yard query` (`store/search.rs::run_query`) keeps its own limiting hooks on a separate connection and is outside the count. Do not combine scoped and legacy counter hooks on one connection during measurement; existing `count_work` units and limits stay unchanged.
+
+Today console-api.md names the individual-read cost tests, and `store/work/tests.rs` holds the shared instrumentation contract. Planned, not yet held here: t-2101 adds full-tick tests in the dispatcher tests; t-2102 adds real console GET-handler tests with a router-complete inventory. Both use one shared exception list, each entry naming the failing operation, axis and open fix ticket. Entries must still fail, and leave the list when fixed; newly found failures need their own tickets. Neither that list, those whole-operation tests nor fixes to reads are part of t-2100.
+
+### Cadence
+
 The dispatcher ticks, then pauses. A tick runs every chore and starts each pass that is due; the pause sleeps out `[service] tick_secs` (default 30), which stays as the backstop for what nothing signals: CI state, PR changes and anything that fires by time.
 
 A wake signal ends the pause early (t-1101). It is raised by:
