@@ -1372,10 +1372,6 @@ mod tests {
             .query("SELECT body FROM decisions WHERE ticket IS NOT NULL")
             .unwrap();
         assert!(!format!("{:?}", aliased.rows).contains("zebra"));
-        let journal = store
-            .query("SELECT ticket_id, text FROM journal_own")
-            .unwrap();
-        assert!(!format!("{:?}", journal.rows).contains("surveyor secret plan"));
         let rows = store
             .query("SELECT id, ticket_id, recorded_by, text, asked, at FROM decisions ORDER BY id")
             .unwrap()
@@ -1413,6 +1409,16 @@ mod tests {
     fn a_join_or_subquery_cannot_reach_another_roles_journal_lines() {
         let (store, _files) = on_disk("journal");
         let store = two_journals(store, "flywheel");
+        let journal = store
+            .query("SELECT ticket_id, text FROM journal_own")
+            .unwrap();
+        assert_eq!(
+            journal.rows,
+            [[
+                serde_json::Value::Null,
+                serde_json::json!("flywheel held the rollout")
+            ]]
+        );
         for sql in [
             "SELECT * FROM journal",
             "SELECT * FROM journal_own JOIN journal ON journal.id != journal_own.id",
