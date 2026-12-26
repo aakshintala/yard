@@ -40,7 +40,9 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     // The second turn is a fresh job given the brief, what the first left
     // and the way to end.
     let second = &builds[1].brief;
-    assert!(second.starts_with(&builds[0].brief), "{second}");
+    let initial = builds[0].brief.split("\n\n## Earlier work").next().unwrap();
+    assert!(second.starts_with(initial), "{second}");
+    assert!(second.contains("### questions (job"), "{second}");
     assert!(
         second.contains("The last turn recorded no result"),
         "{second}"
@@ -147,9 +149,12 @@ fn a_build_cut_short_is_retried_once_then_a_second_cut_parks() {
         .filter(|spec| spec.kind == JobKind::Build)
         .collect();
     assert_eq!(builds.len(), 2);
-    // The retry is the same input, with what the first left uncommitted.
+    // The retry keeps the original input and question handoff, with what
+    // the first left uncommitted between them.
+    let initial = builds[0].brief.split("\n\n## Earlier work").next().unwrap();
+    assert!(builds[1].brief.starts_with(initial), "{}", builds[1].brief);
     assert!(
-        builds[1].brief.starts_with(&builds[0].brief),
+        builds[1].brief.contains("### questions (job"),
         "{}",
         builds[1].brief
     );
@@ -277,13 +282,18 @@ fn a_build_cut_short_on_a_runner_without_the_tool_gets_the_uncommitted_note() {
         .filter(|spec| spec.kind == JobKind::Build)
         .collect();
     assert_eq!(builds.len(), 2);
-    assert!(builds[1].brief.starts_with(&builds[0].brief));
+    let initial = builds[0].brief.split("\n\n## Earlier work").next().unwrap();
+    assert!(builds[1].brief.starts_with(initial));
+    assert!(builds[1].brief.contains("### questions (job"));
     assert!(
         builds[1].brief.contains(" M src/lib.rs"),
         "{}",
         builds[1].brief
     );
-    let note = &builds[1].brief[builds[0].brief.len()..];
+    let note = builds[1].brief[initial.len()..]
+        .split("\n\n## Earlier work")
+        .next()
+        .unwrap();
     assert!(!note.contains("yard job end"), "{note}");
 }
 
