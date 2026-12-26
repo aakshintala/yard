@@ -1036,7 +1036,7 @@ Each run chooses its cache key from its own wake, even on the normal model: a si
 
 Measured on 25 December UTC, with Claude Code 2.1.354, Sonnet 5.6 and subscription login, one run in each direction and a roughly 13,000-token system prompt: a 5-minute run read 13,662 tokens and wrote 585 after an hour-long run saved the prefix; an hour-long run read 658 and wrote 13,589 after only a 5-minute run saved it. Opus was not measured, nor whether a 5-minute read keeps the hour-long entry alive.
 
-The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1). Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Another harness's lifetime is unmeasured.
+The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1). Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Other tools' lifetimes are unmeasured; the defaults and override are in harness.md, "What a role needs from its tool". A tool that does not report compaction starts each activation fresh except for held messages and retries, as described there.
 
 Cheaper models by wake. A role may name a cheaper model for wakes that need less, such as a reminder that only checks whether something merged (`wake_models`, section 1; which model a run takes, section 10, "The model of a session"). A session that moves up to the role's `model` starts fresh, so it pays one full brief's cache write.
 

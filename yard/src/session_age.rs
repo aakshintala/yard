@@ -9,10 +9,6 @@ use std::time::Duration;
 
 use crate::types::Timestamp;
 
-/// The TTL a harness's cache is taken to have when its config sets none and
-/// its program is not one whose TTL is known: until it is measured.
-pub const UNMEASURED_TTL_MINUTES: u64 = 5;
-
 /// The transcript size over which a session past its harness's cache TTL
 /// starts fresh with a handoff, the default of `[jobs] resume_max_tokens`.
 pub const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
@@ -292,7 +288,7 @@ mod tests {
     #[test]
     fn the_ttl_is_the_harness_s_own() {
         let mut to = next("model-a", 10 * MIN);
-        to.ttl = Duration::from_secs(UNMEASURED_TTL_MINUTES * 60);
+        to.ttl = Duration::from_secs(harness::Driver::default_cache_ttl_secs(""));
         let verdict = decide(&last("model-a", 0, Some(200_000)), &to);
         assert_eq!(verdict, Verdict::Handoff);
     }

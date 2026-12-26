@@ -337,8 +337,8 @@ role_resume_max_tokens = 40000
 # prompt cache warm after its last turn: inside it a session is resumed,
 # past it only under [jobs] resume_max_tokens for a lane or
 # [jobs] role_resume_max_tokens for a role (docs/design/pipeline.md,
-# section 4, "The session-age rule"). Unset, claude is 60, codex 30, and any
-# other harness (pi among them) 5 until measured.
+# section 4, "The session-age rule"). Unset, claude is 60 minutes;
+# fiber, muse and grok are 30; antigravity is 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
 # serves here: name your own.
 [harness.claude]

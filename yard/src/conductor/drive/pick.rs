@@ -358,7 +358,7 @@ impl Conductor<'_> {
         let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
         let next = serving(model);
         let ttl = next.map_or(
-            Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+            Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
             |(name, harness)| harness.cache_ttl(name),
         );
         crate::session_age::decide(

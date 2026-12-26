@@ -4,6 +4,60 @@
 use super::*;
 
 #[test]
+fn compaction_kind_controls_returning_session() {
+    for (driver, resumes) in [("claude", true), ("fiber", true), ("grok", false)] {
+        let mut h = harness("");
+        let template = h.config.harness["claude"].clone();
+        h.config
+            .harness
+            .entry(driver.to_string())
+            .or_insert(template);
+        for (name, entry) in &mut h.config.harness {
+            entry.models.retain(|model| model != "model-a");
+            if name == driver {
+                entry.models.push("model-a".to_string());
+            }
+        }
+        h.jobs.resumable();
+        let ticket = ticket(&h.store, "one", &[]).id;
+        h.settled_park(ticket);
+        h.store
+            .yardd_notice(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some(ROLE.to_string()),
+                kind: PostKind::Post,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "A notice".to_string(),
+            })
+            .unwrap();
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).resumed, resumes, "{driver}");
+    }
+}
+
+#[test]
+fn unseen_compaction_still_resumes_a_failed_retry() {
+    let mut h = harness("");
+    let template = h.config.harness["claude"].clone();
+    h.config
+        .harness
+        .get_mut("claude")
+        .unwrap()
+        .models
+        .retain(|m| m != "model-a");
+    h.config.harness.insert("grok".to_string(), template);
+    h.jobs.resumable();
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    let [retry] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(retry).retry_of, Some(first));
+    assert!(h.row(retry).resumed);
+}
+
+#[test]
 fn a_ticket_notice_resumes_the_ticket_session_on_its_first_activation() {
     let h = harness("");
     h.jobs.resumable();
