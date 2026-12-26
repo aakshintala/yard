@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
 use crate::config::{Config, Live, live::changed_keys};
+use crate::ports::job_runner::role;
 use crate::store::Store;
 
 /// The keys that cannot change while `yardd` runs: what it opened or bound
@@ -94,6 +95,9 @@ fn reload_held_with_ignored(
             fixed.join(", ")
         ));
     }
+    // No session or plain helper starts between this look and the replace.
+    let _accounts = shared.change_accounts();
+    accounts_free(&old, &new, store).map_err(|why| format!("{} {why}", path.display()))?;
     let keys = checked(&new, store)?;
     // The stored `yard set` values are checked against the new file as a
     // start checks them: each one it no longer allows (a model it no longer
@@ -119,6 +123,43 @@ fn reload_held_with_ignored(
     // cadence").
     shared.wake.raise();
     Ok((changed, ignored))
+}
+
+/// Refuse a role's change of account, or of its runner, while one of its
+/// sessions or plain helpers runs: it runs in the account it started in. A
+/// `--slot` helper runs on its lane host whatever the account (roles.md
+/// section 7).
+fn accounts_free(old: &Config, new: &Config, store: &Store) -> Result<(), String> {
+    let (before, after) = (role::accounts(old), role::accounts(new));
+    let moved = |name: &str| before.get(name) != after.get(name);
+    if before == after {
+        return Ok(());
+    }
+    let mut running: Vec<(String, String)> = Vec::new();
+    for row in store
+        .running_activations()
+        .map_err(|error| error.to_string())?
+    {
+        running.push((row.role, format!("activation A-{}", row.id)));
+    }
+    for (id, role) in store
+        .running_plain_helpers()
+        .map_err(|error| error.to_string())?
+    {
+        running.push((role, format!("helper job {}", id.0)));
+    }
+    running.retain(|(role, _)| moved(role));
+    if running.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = running
+        .iter()
+        .map(|(role, what)| format!("{what} of {role}"))
+        .collect();
+    Err(format!(
+        "changes the account of a role that has work running: {}. Reload once it ended",
+        named.join(", ")
+    ))
 }
 
 /// What a start checks of the file alone, after its load: its time zone,
@@ -334,6 +375,144 @@ pub(crate) mod tests {
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
+    }
+
+    /// A role's account changes only while none of its sessions or plain
+    /// helpers runs; a `--slot` helper does not count (roles.md section 7).
+    #[test]
+    fn a_reload_that_moves_a_role_with_work_running_to_another_account_is_refused() {
+        use crate::ports::job_runner::{JobState, Usage};
+        use crate::store::{Ended, Exit};
+
+        let dir = TempDir::new("reload", "account");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let with_account = |text: String| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        };
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&live.get(), clock).unwrap();
+        let (store, session) = crate::store::testing::as_running_activation(store, "surveyor");
+        let (kept, _) = store.new_kept_helper("model-a", 3).unwrap();
+        let placed = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(placed.id, "example/widgets", "box")
+            .unwrap();
+        write(&dir, with_account);
+        let refused = || match reload(&server) {
+            Response::Error(error) => error.to_string(),
+            Response::Ok(output) => panic!("{}", output.text),
+        };
+        let kept_named = format!("helper job {} of surveyor", kept.id.0);
+        let error = refused();
+        assert!(
+            error.contains(&format!("activation A-{session} of surveyor")),
+            "{error}"
+        );
+        assert!(error.contains(&kept_named), "{error}");
+        assert_eq!(live.get().role("surveyor").account, None);
+
+        // The kept helper outlives its activation, and is enough.
+        store
+            .end_activation(session, Exit::Job { succeeded: true }, &Ended::default())
+            .unwrap();
+        let error = refused();
+        assert!(!error.contains("activation A-"), "{error}");
+        assert!(error.contains(&kept_named), "{error}");
+        assert!(
+            !error.contains(&format!("helper job {} ", placed.id.0)),
+            "{error}"
+        );
+
+        // Only the `--slot` helper still runs.
+        store
+            .finish_helper(
+                kept.id,
+                JobState::Succeeded,
+                "",
+                (None, &Usage::default()),
+                None,
+            )
+            .unwrap();
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert_eq!(
+            live.get().role("surveyor").account.as_deref(),
+            Some("yard-surveyor")
+        );
+    }
+
+    /// A reload waits for a start admitted before it, and then sees the work
+    /// that start recorded; a start read from the replaced config is not
+    /// admitted (roles.md section 7).
+    #[test]
+    fn a_reload_during_a_pending_start_waits_for_it_and_then_refuses() {
+        let dir = TempDir::new("reload", "pending-start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&live.get(), clock).unwrap();
+        let old = live.get();
+        let pending = server.shared.admit_accounts(&old, &live).unwrap();
+        write(&dir, |text| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        });
+        let (told, first) = std::sync::mpsc::channel();
+        server.shared.tell_when_accounts_wait(told.clone());
+        std::thread::scope(|scope| {
+            let reloading = scope.spawn(|| {
+                let response = reload(&server);
+                let _ = told.send("ended");
+                response
+            });
+            assert_eq!(first.recv().unwrap(), "waiting", "the reload did not wait");
+            crate::store::testing::as_running_activation(store, "surveyor");
+            drop(pending);
+            match reloading.join().unwrap() {
+                Response::Error(error) => {
+                    assert!(error.to_string().contains("of surveyor"), "{error}")
+                }
+                Response::Ok(output) => panic!("{}", output.text),
+            }
+        });
+        assert_eq!(live.get().role("surveyor").account, None);
+    }
+
+    /// The other order: a start holding the config from before an account
+    /// change is turned away.
+    #[test]
+    fn a_start_read_before_an_account_change_is_not_admitted() {
+        let dir = TempDir::new("reload", "stale-start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let old = live.get();
+        write(&dir, |text| {
+            text.replacen(
+                "\n[roles.surveyor]\n",
+                "\n[roles.surveyor]\naccount = \"yard-surveyor\"\n",
+                1,
+            )
+        });
+        assert!(server.shared.admit_accounts(&old, &live).is_some());
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(server.shared.admit_accounts(&old, &live).is_none());
+        assert!(server.shared.admit_accounts(&live.get(), &live).is_some());
     }
 
     /// Order O10: `red_main_holds_merges` changes on a reload, no restart.
