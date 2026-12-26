@@ -131,6 +131,13 @@ impl LiveJobRunner {
                     job.compact_window_tokens.to_string(),
                 ),
             ];
+            // The role's output cap, for Claude Code's own limit on the output
+            // one command reads back (roles.md section 1); none when unset.
+            if let Some(chars) = job.command_output_max_chars {
+                order
+                    .env
+                    .push(("BASH_MAX_OUTPUT_LENGTH".to_string(), chars.to_string()));
+            }
             // The five-minute cache is set for this run only; `1h` is Claude Code's
             // own default and sets nothing (roles.md section 1).
             if job.prompt_cache.as_deref() == Some("5m") {
