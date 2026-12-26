@@ -708,13 +708,13 @@ fn two_lines(t: El, k: &Kit) -> El {
 /// One unread thread's latest post, with its writer, place and time. The row keeps the
 /// existing thread or Direct conversation action and accessible name (app.md, Inbox rows).
 pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
-    latest_entry(u, nav, k, true, false, false)
+    latest_entry(u, Some(nav), k, true, false, false)
 }
 
 /// The same row on Recent, which also lists read threads and threads needing the owner.
 pub(super) fn latest_entry(
     u: &Unread,
-    nav: &Nav,
+    nav: Option<&Nav>,
     k: &Kit,
     unread: bool,
     needs_you: bool,
@@ -728,36 +728,7 @@ pub(super) fn latest_entry(
                 .direct_thread
                 .as_ref()
                 .map_or_else(|| home::name(&role), |t| t.title.clone());
-            let open: Box<Open> = if show_sign && u.direct_thread.is_none() {
-                let post = u.last_id.unwrap_or(id);
-                Box::new(move |st: &mut State| {
-                    if let Some(origin) = home::origin(st) {
-                        super::run(
-                            st,
-                            move |f| {
-                                if let Ok(thread) = crate::client::thread::get(f, &origin, id) {
-                                    let _ = crate::client::thread::seen(
-                                        f,
-                                        &origin,
-                                        id,
-                                        post,
-                                        thread.mark,
-                                    );
-                                }
-                            },
-                            |_, _, _| {},
-                        );
-                    }
-                    let place = super::channel::Place::Role(role.clone());
-                    if st.width.get() < super::WIDE {
-                        super::channel::open_at_over(st, place, post);
-                    } else {
-                        super::channel::open_at(st, place, post);
-                    }
-                })
-            } else {
-                home::open_direct(role, u.direct_thread.clone(), u.last_id)
-            };
+            let open = home::open_direct(role, u.direct_thread.clone(), u.last_id);
             ("Direct".to_owned(), title, open)
         }
         None => {
@@ -781,11 +752,7 @@ pub(super) fn latest_entry(
     let press = home::press_row(format!("unread-{id}"), label, open)
         .items_start()
         .py(12.0);
-    let menu = if show_sign && u.direct().is_some() && u.direct_thread.is_none() {
-        Some((id, u.title.clone(), false))
-    } else {
-        unread_menu(u)
-    };
+    let menu = unread_menu(u);
     let press = match menu {
         Some((tid, title, inside)) => {
             let of = RowThread {
@@ -863,8 +830,8 @@ pub(super) fn latest_entry(
         }))
         .child(
             super::mark::view(
-                nav.mark(&u.last.by),
-                nav.picture(&u.last.by),
+                nav.and_then(|n| n.mark(&u.last.by)),
+                nav.and_then(|n| n.picture(&u.last.by)),
                 &u.last.by,
                 36.0,
                 false,

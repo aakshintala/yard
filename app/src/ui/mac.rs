@@ -624,6 +624,32 @@ mod tests {
     }
 
     #[test]
+    fn recent_walks_in_activity_order_and_new_thread_opens_general() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        rt.update(|st, _| super::super::recent::open(st));
+        until(&mut rt, |st| list(st).is_some_and(|rows| rows.len() == 4));
+        assert!(read(&mut rt, |st| enabled(st).walk));
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(14));
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(13));
+        rt.update(|st, _| walk(st, -1));
+        assert_eq!(read(&mut rt, open_id), Some(14));
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            placeholder(&rt, "compose-text").as_deref(),
+            Some("New thread")
+        );
+        assert!(
+            matches!(rt.state.top(), Screen::Channel(c) if matches!(c.place, Place::Channel(Channel::General, _)))
+        );
+    }
+
+    #[test]
     fn with_nothing_owed_next_needs_you_stays_and_says_so() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/needs-you", r#"{"topics":[]}"#);

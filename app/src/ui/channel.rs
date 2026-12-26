@@ -406,14 +406,6 @@ pub fn open_at(st: &mut State, place: Place, post: u64) {
     }
 }
 
-/// Opens a conversation at a message without replacing the phone's current list.
-pub(super) fn open_at_over(st: &mut State, place: Place, post: u64) {
-    open_over(st, place);
-    if let Some(c) = find(st) {
-        c.goto = Some(post);
-    }
-}
-
 /// Opens `place` for a new thread asked from Home, Inbox or System: the box reads "New thread"
 /// and its message goes to the place without a name in it.
 pub fn open_bare(st: &mut State, place: Place) {
