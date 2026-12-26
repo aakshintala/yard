@@ -199,3 +199,25 @@ fn check_listed_reads_libtest_terse_list_and_fails_a_deleted_test() {
     );
     assert!(text.contains("rename it"), "{text}");
 }
+
+/// A list the CI step never wrote (its `cargo nextest list` failed to compile
+/// the tests) is empty, or missing: no test list at all. The check fails with
+/// one line saying the tests did not build, and names no entry stale, since
+/// no entry names no test a list that did not exist could show (t-2094).
+#[test]
+fn check_listed_on_an_empty_or_missing_list_says_the_tests_did_not_build() {
+    let root = setup("quarantine-skips-no-build", &ENTRIES);
+    let empty = root.join("empty.json");
+    std::fs::write(&empty, "").unwrap();
+    let missing = root.join("missing.json");
+    for path in [empty, missing] {
+        let out = output(&root, &["yard", "--check-listed", path.to_str().unwrap()]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{path:?}: {text} {err}");
+        assert!(!text.contains("names no test"), "{path:?}: {text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "{path:?}: {text}");
+        assert!(lines[0].contains("did not build"), "{path:?}: {text}");
+    }
+}
