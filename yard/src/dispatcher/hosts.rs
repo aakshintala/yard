@@ -372,7 +372,9 @@ pub(super) fn resume_with(
 }
 
 /// The tickets taking a lane now, each with its host: held ones that are
-/// not stopped or waiting on an unpark, and every running pass.
+/// not stopped or waiting on an unpark, and every running pass but one of a
+/// ticket waiting on GitHub's checks without a lane ([`released`]), which
+/// counts once its pass takes the lane back ([`take_lane_back`]).
 pub fn in_flight(
     store: &Store,
     config: &Config,
@@ -412,16 +414,43 @@ pub fn in_flight(
         // A ticket let go of a harness wait has not started: it takes no
         // lane until `admit` lets it in, so two such tickets do not each
         // count the other against a one-lane host.
-        let started = shared.lock().running.contains(&other);
-        if !started
-            && (shared.lock().harness_resumed.contains(&other)
-                || standing(store, other)? != Standing::Taking)
-        {
+        let (started, resumed) = {
+            let state = shared.lock();
+            (
+                state.running.contains(&other),
+                state.harness_resumed.contains(&other),
+            )
+        };
+        let takes = match standing(store, other)? {
+            Standing::Released => false,
+            Standing::Taking => started || !resumed,
+            Standing::Parked | Standing::Waiting => started,
+        };
+        if !takes {
             continue;
         }
         in_flight.push((host, store.ticket(other)?));
     }
     Ok(in_flight)
+}
+
+/// The tickets waiting on GitHub's checks without a lane, each with the host
+/// it is held on. [`in_flight`] leaves them out, and a sweep must still see
+/// them: each keeps its worktree and its repo's share (worker.md section 6a).
+pub(super) fn released(
+    store: &Store,
+    config: &Config,
+    except: Option<TicketId>,
+) -> Result<Vec<(String, Ticket)>, StoreError> {
+    let mut released = Vec::new();
+    for host in config.hosts.keys() {
+        for id in store.held_by(&holder(host))? {
+            if Some(id) != except && standing(store, id)? == Standing::Released {
+                released.push((host.clone(), store.ticket(id)?));
+            }
+        }
+    }
+    Ok(released)
 }
 
 /// The host a ready `ticket` goes to: of the connected hosts that serve its

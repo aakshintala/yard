@@ -67,7 +67,7 @@ impl Store {
     }
 
     /// Set `key` to `value`, or back to the file's with `None`, as `by`,
-    /// and append `setting.changed` {`key`, `from`, `to`, `by`, `why`}: `from`
+    /// and append `setting.changed` {`key`, `from`, `to`, `by`, `why`, `decision`}: `from`
     /// is the value stored before and `to` the new one, each null for the
     /// file's. A value admin or the owner set ([`holds`]) is changed only by
     /// admin or the owner. `check` is given
@@ -94,6 +94,19 @@ impl Store {
         chief: Option<&str>,
         check: impl FnOnce(&[SettingRow]) -> Result<(), String>,
     ) -> Result<SettingEvent, StoreError> {
+        self.set_setting_approved(key, value, (by, why, None), chief, check)
+    }
+
+    /// As `set_setting_with_chief`, recording the decision beside the value.
+    pub fn set_setting_approved(
+        &self,
+        key: &str,
+        value: Option<&str>,
+        attribution: (&str, &str, Option<i64>),
+        chief: Option<&str>,
+        check: impl FnOnce(&[SettingRow]) -> Result<(), String>,
+    ) -> Result<SettingEvent, StoreError> {
+        let (by, why, decision) = attribution;
         self.joined(|| {
             let (from, now) = self.try_setting(key, value, by, chief, check)?;
             match value {
@@ -108,9 +121,10 @@ impl Store {
                     .conn
                     .execute("DELETE FROM settings WHERE key = ?1", [key])?,
             };
-            // The event `setting.changed` {`key`, `from`, `to`, `by`, `why`}: `yard set` stored
+            // The event `setting.changed` {`key`, `from`, `to`, `by`, `why`, `decision`}: `yard set` stored
             // `to` for `key` (`docs/design/settings.md`), `from` being the value set before;
             // each is the value's TOML text, null for the file's (`to` is null on `--clear`).
+            // `decision` is the approving post id, null when none was needed.
             // Store-wide, in `setting_events` with no ticket, in the transaction that writes
             // the row.
             self.append_setting_event(
@@ -121,6 +135,7 @@ impl Store {
                     "to": value,
                     "by": by,
                     "why": why,
+                    "decision": decision,
                 }),
             )
         })
@@ -305,7 +320,7 @@ mod tests {
         assert_eq!(
             set.payload,
             json!({"key": "waits.ci_minutes", "from": null, "to": "90", "by": "flywheel",
-                   "why": "slow CI"})
+                   "why": "slow CI", "decision": null})
         );
         let changed = store
             .set_setting(

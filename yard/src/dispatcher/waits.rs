@@ -8,6 +8,7 @@ use std::fmt;
 use crate::conductor::Wait;
 use crate::gauges::Limit;
 use crate::ports::HeldBy;
+use crate::ports::github::PrWait;
 use crate::ports::job_runner::JobKind;
 use crate::store::{Reason, Waiting};
 use crate::types::{Priority, TicketId, Timestamp};
@@ -558,6 +559,14 @@ impl LaneKey {
 /// (conductor-holes.md section 4): it gives its lane up.
 pub const OVERLAP: &str = "overlap";
 
+/// Whether a row's `reason` is a wait on GitHub's checks, the one a ticket
+/// may give its lane up for (worker.md section 6a).
+pub(super) fn on_checks(reason: &str) -> bool {
+    [Reason::Ci, Reason::CiQueued]
+        .iter()
+        .any(|ci| ci.name() == reason)
+}
+
 /// The row a pass that ended in `wait` opens: `queued` when a required
 /// check of the pass's head and step was seen queued, `host` the host it
 /// ran on.
@@ -567,6 +576,8 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         None => waiting,
     };
     match wait {
+        // Checks not reported yet are waited for as pending ones are.
+        Wait::Pr(PrWait::NoChecks { .. }) => Waiting::new(Reason::Ci),
         Wait::Pr(_) | Wait::PrNotRead | Wait::RateLimited(_) | Wait::StaleConflict => {
             Waiting::new(Reason::Github)
         }

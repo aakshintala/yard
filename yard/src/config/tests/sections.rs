@@ -662,6 +662,23 @@ fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
     assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
 }
 
+/// A host's `ci_released` is half its lanes in effect, rounded down, unless
+/// it sets its own; 0 turns it off, and a host not listed has none.
+#[test]
+fn a_hosts_ci_released_is_half_its_lanes_unless_set() {
+    let text = testing::full("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let of = |config: &Config, lanes| Host::ci_released_of(config, "lane-host", lanes);
+    assert_eq!([0, 1, 2, 5, 12].map(|n| of(&config, n)), [0, 0, 1, 2, 6]);
+    assert_eq!(Host::ci_released_of(&config, "unlisted", 12), 0);
+    for set in [0, 7] {
+        let line = format!("[hosts.lane-host]\nci_released = {set}\n");
+        let text = text.replacen("[hosts.lane-host]\n", &line, 1);
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(of(&config, 5), set);
+    }
+}
+
 #[test]
 fn the_owners_time_zone_is_a_name_or_absent() {
     let text = testing::full("yard.db");
