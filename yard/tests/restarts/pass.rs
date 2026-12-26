@@ -61,7 +61,7 @@ pub struct Model {
 /// gate a held job waits at.
 pub struct Pass {
     pub rig: Rig,
-    pub github: GitHub,
+    pub code_host: GitHub,
     /// The gate: the held job goes on once this file exists.
     pub go: PathBuf,
 }
@@ -263,7 +263,11 @@ impl Pass {
                 )
         });
         rig.with_url();
-        Pass { rig, github, go }
+        Pass {
+            rig,
+            code_host: github,
+            go,
+        }
     }
 
     /// Start yardd, the runner and the worker, and wait for the worker.
@@ -445,7 +449,7 @@ impl Pass {
             self.rig.yard.log(),
             self.rig.log("worker"),
             self.rig.log("runner"),
-            self.github.refused(),
+            self.code_host.refused(),
             fs::read_to_string(marks.join("ends.log")).unwrap_or_default(),
             self.job_files()
         )

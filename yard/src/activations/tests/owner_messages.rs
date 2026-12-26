@@ -282,7 +282,7 @@ fn a_reply_to_a_question_quotes_what_it_asked() {
     assert_eq!(
         messages,
         [format!(
-            "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n\
+            "[yard] post P-{reply} by owner to flywheel, replying to P-{asked}:\n\
              > P-{asked}, question by {ROLE}: May I delete it?\n\nyes, but later"
         )]
     );
@@ -337,7 +337,7 @@ fn a_typed_yes_to_a_card_says_the_question_is_still_open() {
     assert_eq!(
         messages,
         [format!(
-            "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n{note}\n\
+            "[yard] post P-{reply} by owner to flywheel, replying to P-{asked}:\n{note}\n\
              > P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
         )]
     );
@@ -436,7 +436,7 @@ fn a_typed_yes_after_a_later_post_is_delivered_with_the_note_before_the_quote() 
     assert_eq!(
         messages,
         [format!(
-            "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n{note}\n\
+            "[yard] post P-{reply} by owner to flywheel, replying to P-{asked}:\n{note}\n\
              > P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
         )]
     );
@@ -461,7 +461,7 @@ fn a_typed_yes_keeps_its_note_when_the_question_is_answered_before_the_start() {
     let messages: Vec<String> = h.jobs.started().iter().flat_map(owner_messages).collect();
     let note = passed_over(asked, "was still open after it, and has been settled since");
     let framed = format!(
-        "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n{note}\n\
+        "[yard] post P-{reply} by owner to flywheel, replying to P-{asked}:\n{note}\n\
          > P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
     );
     assert!(messages.contains(&framed), "{messages:?}");

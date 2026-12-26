@@ -260,10 +260,10 @@ impl crate::service::Lanes for DroppingLanes {
             main: "main".to_string(),
             home: live.git,
         };
-        let github = crate::ports::github::fake::FakeGitHub::new();
+        let github = crate::ports::github::fake::FakeCodeHost::new();
         let ports = Ports {
             store: &store,
-            github: &github,
+            code_host: &github,
             jobs: &DropAtBuild(&remote),
             git: &git,
         };

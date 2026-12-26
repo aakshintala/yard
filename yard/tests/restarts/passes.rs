@@ -24,10 +24,10 @@ fn a_ticket_runs_from_pick_to_merge_against_the_fake_github() {
     pass.start();
     let ticket = pass.ticket();
     assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
-    let pulls = pass.github.pulls();
+    let pulls = pass.code_host.pulls();
     assert_eq!(pulls.len(), 1, "{pulls:?}");
     assert!(pulls[0].merged.is_some(), "{pulls:?}");
-    let remote = pass.github.state().remote().to_path_buf();
+    let remote = pass.code_host.state().remote().to_path_buf();
     let widget = super::github::git(&remote, &["show", "main:widget.txt"]);
     assert_eq!(
         widget.as_deref(),

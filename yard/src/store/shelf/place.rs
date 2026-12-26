@@ -43,8 +43,8 @@ impl Store {
             .map(|(name, _)| name)
             .collect();
         for name in subscribers.iter().filter(|name| *name != OWNER) {
-            // A retired role is known by its standing topic.
-            if (self.is_role(name) || self.standing_topic(name)?.is_some())
+            // A retired role is known by its old conversation.
+            if (self.is_role(name) || self.had_conversation(name)?)
                 && direct_by_subscribers(
                     true,
                     &subscribers,

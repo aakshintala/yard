@@ -124,10 +124,7 @@ pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, Store
 /// or a shelf row (a retired role, D-1508-1 point 4); else `None`.
 pub fn direct(store: &Store, roles: &[&str], role: &str) -> Result<Option<Value>, StoreError> {
     let place = ShelfPlace::Direct(role);
-    if !roles.contains(&role)
-        && store.standing_topic(role)?.is_none()
-        && store.shelf(place)?.is_empty()
-    {
+    if !roles.contains(&role) && !store.had_conversation(role)? && store.shelf(place)?.is_empty() {
         return Ok(None);
     }
     sections(store, place).map(Some)

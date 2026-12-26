@@ -40,16 +40,16 @@ fn parked_red_after(
             .set_host_mark(ticket, Some(host), "test")
             .unwrap();
     }
-    world.github.open_with(CheckState::Failed);
-    world.github.add_failed_log(&sha("c1"), "ci", log);
-    world.github.answer_next_rerun(Rerun::NotYet);
+    world.code_host.open_with(CheckState::Failed);
+    world.code_host.add_failed_log(&sha("c1"), "ci", log);
+    world.code_host.answer_next_rerun(Rerun::NotYet);
     world.conductor(lane).run(ticket).unwrap();
     before(&world, ticket);
-    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
     snapshot.checks[0].platform = platform.map(str::to_string);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world
-        .github
+        .code_host
         .answer_next_rerun(Rerun::Refused("no".to_string()));
     world.conductor(lane).run(ticket).unwrap();
     assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
@@ -133,17 +133,17 @@ fn the_test_that_failed_the_rerun_decides_not_the_first_attempts() {
 fn a_repo_with_reruns_off_still_counts_a_failed_test_after_a_local_pass() {
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "ci", "test cache::stale ... FAILED\n");
-    world.github.answer_next_rerun(Rerun::NotYet);
+    world.code_host.answer_next_rerun(Rerun::NotYet);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1),
         )
         .unwrap();
     let mut conductor = world.conductor("lane-a");

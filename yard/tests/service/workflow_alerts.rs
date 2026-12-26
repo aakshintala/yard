@@ -36,7 +36,7 @@ fn started_for_the_alert(world: &World) -> bool {
 /// Put attempt `attempt` of run `id` of `nightly.yml` on main, created `id`
 /// seconds in, completed with `conclusion`; its jobs are `jobs`.
 fn nightly(world: &World, id: i64, attempt: u32, conclusion: &str, jobs: &[(&str, &str)]) {
-    let github = world.lanes.github.lock().unwrap();
+    let github = world.lanes.code_host.lock().unwrap();
     github.put_workflow_run(
         "nightly.yml",
         WorkflowRun {

@@ -26,7 +26,7 @@ fn pushed(world: &World, ticket: TicketId) -> CommitSha {
 /// PR opens after it.
 fn ahead(world: &World, files: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world.git.set_pushed_paths_of(&pushed(world, ticket), files);
     ticket
@@ -41,7 +41,7 @@ fn append(world: &World, ticket: TicketId, event: &Event) {
 /// conflicts with main; merging main conflicts in `paths`.
 fn behind(world: &World, paths: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     conflicting(world, ticket, 2, paths);
     ticket
@@ -51,10 +51,10 @@ fn behind(world: &World, paths: &[&str]) -> TicketId {
 /// `paths`.
 fn conflicting(world: &World, ticket: TicketId, pr: i64, paths: &[&str]) {
     let head = pushed(world, ticket);
-    let mut snapshot = FakeGitHub::snapshot(&head, CheckState::Pending);
+    let mut snapshot = FakeCodeHost::snapshot(&head, CheckState::Pending);
     snapshot.checks.clear();
     snapshot.mergeable = Mergeable::Conflicting;
-    world.github.set_pr(PrNumber(pr), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(pr), snapshot).unwrap();
     world.git.set_merge_main(MergeMain::Conflict {
         main: sha("main1"),
         paths: paths.iter().map(|path| path.to_string()).collect(),
@@ -168,10 +168,10 @@ fn a_conflict_in_a_file_the_ticket_ahead_changes_waits_for_it_then_repairs_once(
 
     // A merges for real: green, main already in its branch.
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed(&world, a), CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed(&world, a), CheckState::Passed),
         )
         .unwrap();
     world.git.set_merge_main(MergeMain::UpToDate);
@@ -351,7 +351,7 @@ fn a_timed_out_wait_is_not_followed_by_a_wait_for_another_ticket() {
     ahead(&world, &["src/widget.rs"]);
     ahead(&world, &["src/widget.rs"]);
     let b = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(b);
     conflicting(&world, b, 3, &["src/widget.rs"]);
     assert!(overlap_detail(&world.run(b)).is_some());
@@ -430,10 +430,10 @@ fn a_fixed_set_of_three_overlapping_tickets_repairs_at_most_twice() {
 
     // t1 merges: green, main already in its branch.
     world
-        .github
+        .code_host
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed(&world, t1), CheckState::Passed),
+            FakeCodeHost::snapshot(&pushed(&world, t1), CheckState::Passed),
         )
         .unwrap();
     world.git.set_merge_main(MergeMain::UpToDate);
@@ -467,7 +467,7 @@ fn a_wait_that_ends_on_a_merge_is_followed_by_the_repair_not_another_wait() {
     let t1 = ahead(&world, &["src/widget.rs"]);
     ahead(&world, &["src/widget.rs"]);
     let b = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(b);
     conflicting(&world, b, 3, &["src/widget.rs"]);
     assert!(overlap_detail(&world.run(b)).is_some());
@@ -531,10 +531,10 @@ fn a_ticket_in_an_overlap_wait_does_not_park_ci_missing() {
     assert!(overlap_detail(&report).is_some(), "{report:?}");
 
     // GitHub shows the PR's mergeable state as unknown again, no checks.
-    let mut snapshot = FakeGitHub::snapshot(&pushed(&world, b), CheckState::Pending);
+    let mut snapshot = FakeCodeHost::snapshot(&pushed(&world, b), CheckState::Pending);
     snapshot.checks.clear();
     snapshot.mergeable = Mergeable::Unknown;
-    world.github.set_pr(PrNumber(2), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(2), snapshot).unwrap();
 
     world.clock.advance(Duration::from_secs(2 * 60 * 60));
     let report = world.run(b);

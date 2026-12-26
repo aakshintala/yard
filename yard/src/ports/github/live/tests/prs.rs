@@ -17,7 +17,10 @@ fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
     ]);
     let h = harness(&stub, "existing");
 
-    assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(7));
+    assert_eq!(
+        h.code_host.open_pr(&open_pr_request()).unwrap(),
+        PrNumber(7)
+    );
     // It opens nothing, and sets the request's body on the PR it found.
     assert_eq!(stub.sent().len(), 4);
     assert_eq!(stub.sent()[3].line, "PATCH /repos/example/widgets/pulls/7");
@@ -54,7 +57,7 @@ fn merged_pr_reads_the_title_and_body_of_the_pr_by_number_or_by_commit() {
     let commit = CommitSha(sha.to_string());
 
     let by_number = h
-        .github
+        .code_host
         .merged_pr(REPO, &commit, Some(PrNumber(7)))
         .unwrap();
     assert_eq!(
@@ -64,12 +67,12 @@ fn merged_pr_reads_the_title_and_body_of_the_pr_by_number_or_by_commit() {
             "Why.\n\n## For running work\nRestart.".to_string()
         ))
     );
-    let by_commit = h.github.merged_pr(REPO, &commit, None).unwrap().unwrap();
+    let by_commit = h.code_host.merged_pr(REPO, &commit, None).unwrap().unwrap();
     assert_eq!(
         (by_commit.title.as_str(), by_commit.body.as_str()),
         ("Merged", "")
     );
-    assert_eq!(h.github.merged_pr(REPO, &commit, None).unwrap(), None);
+    assert_eq!(h.code_host.merged_pr(REPO, &commit, None).unwrap(), None);
 }
 
 #[test]
@@ -81,7 +84,7 @@ fn set_pr_title_patches_the_pull_with_the_title() {
     ]);
     let h = harness(&stub, "set-title");
 
-    h.github
+    h.code_host
         .set_pr_title(REPO, PrNumber(7), "A new title")
         .unwrap();
     let sent = &stub.sent()[2];
@@ -108,7 +111,10 @@ fn open_pr_opens_a_pr_against_the_base_branch_when_there_is_none() {
     ]);
     let h = harness(&stub, "new-pr");
 
-    assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(8));
+    assert_eq!(
+        h.code_host.open_pr(&open_pr_request()).unwrap(),
+        PrNumber(8)
+    );
     let created: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
     assert_eq!(created["head"], "yard/t-1");
     assert_eq!(created["base"], "main");
@@ -145,7 +151,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch");
 
-    let open = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let open = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(
         open,
         PrSnapshot {
@@ -172,7 +178,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             draft: false,
         }
     );
-    let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let merged = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(merged.state, PrState::Merged);
     assert_eq!(
         merged.checks,
@@ -182,7 +188,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
         }]
     );
     assert_eq!(merged.merge_commit, Some(CommitSha("m1".to_string())));
-    let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let closed = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
     assert_eq!(closed.merge_commit, None);
 }
@@ -201,7 +207,7 @@ fn fetch_pr_counts_an_in_progress_check_with_a_conclusion_as_finished() {
     let stub = Stub::start(script);
     let h = harness(&stub, "fetch-in-progress-conclusion");
 
-    let pr = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let pr = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     let states: Vec<_> = pr
         .checks
         .iter()
@@ -235,7 +241,7 @@ fn fetch_pr_reads_the_mergeable_state_and_a_dirty_merge_state_as_a_conflict() {
 
     let seen: Vec<Mergeable> = cases
         .iter()
-        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().mergeable)
+        .map(|_| h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap().mergeable)
         .collect();
     let wanted: Vec<Mergeable> = cases.iter().map(|(_, state)| *state).collect();
     assert_eq!(seen, wanted);
@@ -272,12 +278,12 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     };
 
     let moved = h
-        .github
+        .code_host
         .merge(REPO, PrNumber(7), &head, &squash)
         .unwrap_err();
     assert!(matches!(moved, PortError::HeadMoved { .. }), "{moved}");
     let blocked = h
-        .github
+        .code_host
         .merge(REPO, PrNumber(7), &head, &squash)
         .unwrap_err();
     assert!(
@@ -285,7 +291,9 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
         "{blocked}"
     );
     assert_eq!(
-        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap(),
+        h.code_host
+            .merge(REPO, PrNumber(7), &head, &squash)
+            .unwrap(),
         CommitSha("m1".to_string())
     );
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
@@ -313,7 +321,7 @@ fn a_403_on_a_workflow_editing_merge_is_not_a_plain_failure() {
     let h = harness(&stub, "merge-403");
     let head = CommitSha("c1".to_string());
     let error = h
-        .github
+        .code_host
         .merge(REPO, PrNumber(7), &head, &Squash::default())
         .unwrap_err();
     assert!(
@@ -337,7 +345,7 @@ fn a_403_about_other_workflow_permissions_is_a_plain_failure() {
     let h = harness(&stub, "merge-403-other");
     let head = CommitSha("c1".to_string());
     let error = h
-        .github
+        .code_host
         .merge(REPO, PrNumber(7), &head, &Squash::default())
         .unwrap_err();
     assert!(matches!(error, PortError::Failed { .. }), "{error}");
@@ -361,7 +369,9 @@ fn merge_sends_the_repos_merge_method() {
             message: "Closes #3".to_string(),
             method,
         };
-        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap();
+        h.code_host
+            .merge(REPO, PrNumber(7), &head, &squash)
+            .unwrap();
     }
     let sent: Vec<String> = stub.sent()[2..]
         .iter()
@@ -391,7 +401,7 @@ fn a_resolution_is_posted_with_its_marker_when_no_comment_carries_it() {
         ),
     ]);
     let h = harness(&stub, "post-resolution");
-    h.github
+    h.code_host
         .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
         .unwrap();
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
@@ -421,7 +431,7 @@ fn a_resolution_already_posted_on_a_later_page_is_not_posted_again() {
         ),
     ]);
     let h = harness(&stub, "post-resolution-again");
-    h.github
+    h.code_host
         .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved.")
         .unwrap();
     assert_eq!(stub.lines().len(), 4, "{:?}", stub.lines());
@@ -452,7 +462,7 @@ fn a_forged_or_quoted_marker_does_not_suppress_the_note() {
         ),
     ]);
     let h = harness(&stub, "forged-marker");
-    h.github
+    h.code_host
         .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
         .unwrap();
     assert_eq!(stub.lines().len(), 4, "{:?}", stub.lines());
@@ -480,7 +490,7 @@ fn close_pr_comments_with_its_marker_then_closes_the_pr() {
         ),
     ]);
     let h = harness(&stub, "close-pr");
-    h.github
+    h.code_host
         .close_pr(
             REPO,
             PrNumber(7),
@@ -512,14 +522,14 @@ fn close_issue_patches_the_state_and_its_reason() {
         ),
     ]);
     let h = harness(&stub, "close-issue");
-    h.github
+    h.code_host
         .close_issue(REPO, IssueNumber(9), IssueClose::Completed)
         .unwrap();
-    h.github
+    h.code_host
         .close_issue(REPO, IssueNumber(9), IssueClose::NotPlanned)
         .unwrap();
     let error = h
-        .github
+        .code_host
         .close_issue(REPO, IssueNumber(9), IssueClose::Completed)
         .unwrap_err();
     assert!(error.to_string().contains("403"), "{error}");
@@ -570,7 +580,7 @@ fn open_prs_lists_every_page_and_marks_a_head_outside_the_repo_a_fork() {
     ]);
     let h = harness(&stub, "open-prs");
 
-    let pulls = h.github.open_prs(REPO, "main").unwrap();
+    let pulls = h.code_host.open_prs(REPO, "main").unwrap();
 
     assert_eq!(pulls.len(), 102);
     let by = |n: i64| {

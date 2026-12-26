@@ -20,7 +20,7 @@ fn checks_at(
     passed: &[&str],
     attempt: u32,
 ) -> yard::ports::github::PrSnapshot {
-    let mut snapshot = FakeGitHub::snapshot_at(&sha(head), CheckState::Failed, attempt);
+    let mut snapshot = FakeCodeHost::snapshot_at(&sha(head), CheckState::Failed, attempt);
     let check = snapshot.checks[0].clone();
     let failed = failed.iter().map(|name| yard::ports::github::Check {
         name: name.to_string(),
@@ -67,15 +67,15 @@ fn run_on(world: &World, ticket: TicketId, on: &str, hosts: &[(&str, Option<Host
 /// rerun by wait_ci, and failed the same way again.
 fn failed_after_rerun(world: &World, failed: &[&str], passed: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     for check in failed {
         world
-            .github
+            .code_host
             .add_failed_log(&sha("c1"), check, "test screens::sidebar ... FAILED");
     }
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), checks_at("c1", failed, passed, 1))
         .unwrap();
     let rerun = Outcome::Wait {
@@ -84,7 +84,7 @@ fn failed_after_rerun(world: &World, failed: &[&str], passed: &[&str]) -> Ticket
     };
     assert_eq!(world.run(ticket).outcome, rerun);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), checks_at("c1", failed, passed, 2))
         .unwrap();
     ticket
@@ -182,7 +182,7 @@ fn a_linux_check_that_main_also_fails_still_keeps_the_fix_on_linux() {
     let ticket = failed_after_rerun(&world, &[MAC_CHECK, "check"], &[]);
     // Main's own red names the Linux check, so the ticket's failure is
     // recorded as `check-macos` alone.
-    world.github.set_main_red("m-red", &["check"]);
+    world.code_host.set_main_red("m-red", &["check"]);
 
     run_on(&world, ticket, "test-host", HOSTS);
 
@@ -239,7 +239,7 @@ fn a_ruled_fix_for_a_mac_only_failure_with_no_ci_fix_round_goes_to_the_mac() {
     for check in &mut failed.checks {
         check.run = None;
     }
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(parked) = run_on(&world, ticket, "test-host", HOSTS).outcome else {
         panic!("expected a park");
     };

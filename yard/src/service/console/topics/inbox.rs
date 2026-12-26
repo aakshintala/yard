@@ -302,8 +302,8 @@ mod tests {
         let tick = || clock.advance(Duration::from_secs(60));
         let standing = store.open_standing_topic("flywheel").unwrap();
         tick();
-        // The owner's note lands in the standing topic as a top-level message.
-        let note = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        // The owner's note in the old standing topic, a top-level message.
+        let note = post(&store, OWNER, "", PostKind::Post, Some(standing));
         tick();
         let reply = post(&store, "flywheel", "", PostKind::Post, Some(standing));
         let found = inbox(&store, &ROLES).unwrap();
@@ -333,9 +333,9 @@ mod tests {
         let tick = || clock.advance(Duration::from_secs(60));
         let standing = store.open_standing_topic("flywheel").unwrap();
         tick();
-        let a = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        let a = post(&store, OWNER, "", PostKind::Post, Some(standing));
         tick();
-        let b = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        let b = post(&store, OWNER, "", PostKind::Post, Some(standing));
         tick();
         let unread_in_a = post(&store, "flywheel", "", PostKind::Post, Some(a));
         tick();

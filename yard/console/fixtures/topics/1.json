@@ -7,8 +7,8 @@
   "continued_in": [],
   "continues": null,
   "direct_in": null,
-  "direct_role": null,
-  "direct_split": false,
+  "direct_role": "surveyor",
+  "direct_split": true,
   "from": "surveyor",
   "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
   "id": 1,
@@ -125,7 +125,9 @@
       "repo": null,
       "revision": 1,
       "sender": "owner",
-      "tags": [],
+      "tags": [
+        "surveyor"
+      ],
       "text": "With A, does the tooltip still show the command while it runs, or only once it exits?",
       "thread": null,
       "ticket": null,

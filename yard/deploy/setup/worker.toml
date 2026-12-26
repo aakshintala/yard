@@ -1,0 +1,15 @@
+# The worker.toml of a new install: `yard-setup base` writes it to
+# /etc/yard/worker.toml when there is none, and never over one that is there
+# (docs/design/setup.md, section 1). worker.example.toml explains every key.
+yardd = "127.0.0.1:7879"
+host = "home"
+token_file = "/var/lib/yard-worker/worker.token"
+yard = "/usr/local/bin/yard"
+state = "/var/lib/yard-lane/jobs"
+check_tmp = "/var/lib/yard-lane/tmp"
+clones = "/var/lib/yard-lane/clones"
+worktrees = "/var/lib/yard-lane/worktrees"
+path = "/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+runner = "/run/yard-runner/runner.sock"
+lease = "/var/lib/yard-worker/lease"
+bare = "/var/lib/yard-worker/bare"

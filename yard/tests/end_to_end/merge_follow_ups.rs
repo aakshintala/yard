@@ -116,8 +116,8 @@ fn a_follow_up_over_the_line_limit_resets_the_reviews() {
     assert_eq!(resolved["full"], "added", "{resolved}");
     assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
 
-    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c3"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     let reviews = jobs_of(&world, JobKind::Review);
     assert!(reviews.len() > reviews_before, "{reviews:?}");
@@ -230,8 +230,8 @@ fn a_clean_merge_and_a_big_follow_up_reset_the_reviews() {
         "{resolved}"
     );
 
-    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c3"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     let reviews = jobs_of(&world, JobKind::Review);
     assert!(
@@ -265,8 +265,8 @@ fn a_clean_merge_and_a_small_follow_up_get_the_merge_review_of_the_follow_up() {
         serde_json::json!(["c3"]),
         "{resolved}"
     );
-    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c3"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     let reviews = jobs_of(&world, JobKind::Review);
     let section = reviews
@@ -287,8 +287,8 @@ fn the_merge_review_reads_the_follow_up_after_the_resolution_and_the_pr_note_nam
 
     let report = repair_then(&world, ticket, None, &|| commit_on_top(&world));
     assert!(waits_for_ci(&report), "{report:?}");
-    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c3"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 
     let reviews = jobs_of(&world, JobKind::Review);
@@ -302,7 +302,7 @@ fn the_merge_review_reads_the_follow_up_after_the_resolution_and_the_pr_note_nam
         .find("(the fake follow-up of c2..c3)")
         .expect("its diff");
     assert!(resolution < after && after < diff, "{section}");
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     let note = &bodies.last().expect("a body").1;
     assert!(note.contains("c2, with the commits after it: c3"), "{note}");
 }
@@ -321,7 +321,7 @@ fn the_pr_note_names_every_follow_up_commit_and_the_renumber() {
     });
 
     assert!(waits_for_ci(&report), "{report:?}");
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     let note = &bodies.last().expect("a body").1;
     assert!(
         note.contains("c2, with the commits after it: c3, c4, then yard's renumber c5"),
@@ -336,7 +336,7 @@ fn a_repair_pass_that_fails_after_the_renumber_commit_renumbers_again() {
     conflict_in_widget(&world);
     let (renumbers, migrations) = renumbering();
     world.git.set_renumber(renumbers.clone());
-    world.github.fail_next_set_pr_body();
+    world.code_host.fail_next_set_pr_body();
 
     let first = repair_try(&world, ticket, Some(migrations.clone()), &|| {
         commit_on_top(&world)
@@ -382,7 +382,7 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
     conflict_in_widget(&world);
     let (renumbers, migrations) = renumbering();
     world.git.set_renumber(renumbers.clone());
-    world.github.fail_next_set_pr_body();
+    world.code_host.fail_next_set_pr_body();
 
     let first = repair_try(&world, ticket, Some(migrations.clone()), &|| {
         commit_on_top(&world)
@@ -533,7 +533,7 @@ fn a_merge_of_main_git_refuses_for_local_changes_parks_once_naming_the_files() {
 /// run once: it parks at once, with no retry and no `merge.refused`.
 fn parked_on_a_workflow_merge(world: &World) -> TicketId {
     let ticket = world.published(false);
-    world.github.refuse_workflow_merges(true);
+    world.code_host.refuse_workflow_merges(true);
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -549,7 +549,7 @@ fn parked_on_a_workflow_merge(world: &World) -> TicketId {
     assert_eq!(record.last().map(String::as_str), Some("parked"));
     assert!(!record.iter().any(|name| name == "merge.refused"));
     assert!(!record.iter().any(|name| name == "merge.done"));
-    assert!(world.github.squashes().is_empty());
+    assert!(world.code_host.squashes().is_empty());
     ticket
 }
 
@@ -563,10 +563,10 @@ fn a_workflow_editing_merge_parks_for_a_hand_merge_after_one_pass() {
 fn an_unpark_after_a_hand_merge_of_a_workflow_change_closes_the_ticket() {
     let world = World::new();
     let ticket = parked_on_a_workflow_merge(&world);
-    let mut merged = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    let mut merged = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
     merged.state = PrState::Merged;
     merged.merge_commit = Some(sha("m1"));
-    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
     job_retries::unpark(&world, ticket);
 
     assert_eq!(world.run(ticket), done());
