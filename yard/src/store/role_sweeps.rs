@@ -303,27 +303,44 @@ impl Store {
         Ok(())
     }
 
-    /// `ticket` became urgent: its stop waits no longer. For the caller's
-    /// transaction.
+    /// `ticket` became urgent: its stop waits no longer, for a boundary or in
+    /// a part whose run has not started. For the caller's transaction.
     pub(in crate::store) fn start_waiting_stop(&self, ticket: TicketId) -> Result<(), StoreError> {
-        let waiting: Option<(String, i64)> = self
-            .conn
-            .query_row(
-                "SELECT role, stop FROM stop_waits WHERE ticket = ?1",
-                [ticket.0],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((role, seq)) = waiting else {
-            return Ok(());
-        };
-        if self.activating(&role).is_none() {
-            return Ok(());
+        let mut statement = self.conn.prepare(
+            "SELECT role, stop FROM stop_waits WHERE ticket = ?1
+             UNION
+             SELECT b.role, m.item FROM role_batch_members m
+             JOIN role_batches b ON b.id = m.batch
+             JOIN events e ON e.seq = m.item
+             WHERE m.kind = 'stop' AND e.ticket_id = ?1 AND m.launched = 0
+               AND m.handed = 0 AND b.ended_at IS NULL
+             ORDER BY 2 DESC",
+        )?;
+        let waiting = statement
+            .query_map([ticket.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(String, i64)>, _>>()?;
+        drop(statement);
+        let mut started = false;
+        for (role, seq) in waiting {
+            if self.activating(&role).is_none() {
+                continue;
+            }
+            let current = self.current_stop(seq, &role)?.is_some();
+            self.conn.execute(
+                "DELETE FROM role_batch_members
+                 WHERE kind = 'stop' AND item = ?1 AND launched = 0 AND handed = 0
+                   AND batch IN (SELECT id FROM role_batches
+                                 WHERE role = ?2 AND ended_at IS NULL)",
+                params![seq, role],
+            )?;
+            self.stop_waiting("stop", seq)?;
+            // The newest one that still stands is the ticket's run.
+            if current && !started {
+                self.start_stop(&role, ticket, seq)?;
+                started = true;
+            }
         }
-        match self.current_stop(seq, &role)? {
-            Some(_) => self.start_stop(&role, ticket, seq),
-            None => self.stop_waiting("stop", seq),
-        }
+        Ok(())
     }
 
     /// The sweep was turned off: each stop still waiting starts its own run.

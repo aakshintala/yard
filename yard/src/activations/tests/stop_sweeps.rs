@@ -89,6 +89,22 @@ fn an_urgent_or_denied_stop_starts_at_once() {
 }
 
 #[test]
+fn a_stop_made_urgent_after_the_freeze_leaves_its_part_and_starts_alone() {
+    let h = shared("", 10);
+    let (raised, seq) = stopped(&h, "raised", "job_failed");
+    let (kept, _) = stopped(&h, "kept", "job_failed");
+    h.clock.advance(15 * Duration::from_secs(60));
+    h.store.sweep_roles().unwrap();
+    let [part] = h.rows().try_into().unwrap();
+    urgent(&h, raised);
+    let held = h.store.current_sweep_items(batch(&h, part.id)).unwrap();
+    let names: Vec<String> = held.iter().map(|item| item.name()).collect();
+    assert_eq!(names, [kept.to_string()]);
+    let subjects: Vec<String> = h.rows().into_iter().map(|row| row.subject).collect();
+    assert_eq!(subjects, [part.subject, format!("park:{seq}")]);
+}
+
+#[test]
 fn with_the_sweep_off_a_stop_starts_at_once_and_a_waiting_one_starts_too() {
     let mut h = shared("", 10);
     let (_, waited) = stopped(&h, "one", "job_failed");

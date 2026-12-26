@@ -695,8 +695,9 @@ alert of a red main (`main:`), of a red release run (`release:<repo>`) and of a
 failed listed workflow (`workflow:`); and an alert for a merge waiting on the
 role's second review, with its reminder. Of stops: one of an urgent ticket, one
 with the reason `denied`, one that an owner's post brings, and one whose `--until`
-can no longer fire. A ticket made urgent while its stop waits starts that stop's
-own run then, and the stop leaves the sweep. Posts from roles, `wake_on` matches, status notes and `improve` start as they did.
+can no longer fire. A ticket made urgent while its stop waits, for a boundary or
+in a part not yet started, starts that stop's own run then, and the stop leaves
+the sweep. Posts from roles, `wake_on` matches, status notes and `improve` start as they did.
 
 **A boundary.** `yardd` freezes what began waiting at or before it, the longest
 waiting first, in parts of at most `sweep_max_members`, and queues one `due`
