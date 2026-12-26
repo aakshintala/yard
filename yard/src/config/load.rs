@@ -1000,6 +1000,9 @@ impl Config {
             if let Some(path) = &mut role.charter {
                 resolve(path);
             }
+            if let Some(path) = &mut role.runner {
+                resolve(path);
+            }
             role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
         }
@@ -1446,7 +1449,14 @@ impl Config {
                 ));
             }
         }
-        for (place, step) in steps.chain(roles) {
+        let owner_steps = self.roles.iter().flatten().flat_map(|(name, role)| {
+            role.owner_threads.iter().flat_map(move |owner| {
+                owner
+                    .entries()
+                    .map(move |(key, step)| (format!("[roles.{name}] owner_threads.{key}"), step))
+            })
+        });
+        for (place, step) in steps.chain(roles).chain(owner_steps) {
             for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
                 let model = entry.model.as_str();
                 let serving: Vec<&str> = self

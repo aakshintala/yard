@@ -617,9 +617,10 @@ fn the_preamble_carries_the_reaction_line() {
     assert_eq!(lines.len(), 1, "{lines:#?}");
     let line = lines[0];
     for said in [
-        "React +1 to agree instead of posting agreement",
-        "react as a person would, sparingly",
+        "React +1 to agree, sparingly",
         "`yard react <post> +1 --from <role>`",
+        "Thumbs up may wait until the next session",
+        "ask for a written go-ahead",
     ] {
         assert!(line.contains(said), "{said}\n{line}");
     }
@@ -632,6 +633,28 @@ fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
     for kind in ["`decision`", "`alert`", "`question`", "`answer`", "`post`"] {
         assert!(PREAMBLE.contains(&format!("| {kind} |")), "{kind}");
     }
+}
+
+/// t-2195: a cheaper run settles a ticket's own question when the ticket,
+/// docs, code or an earlier decision answers it, and hands up the rest.
+/// The old line, which handed up every ruling, must not come back.
+#[test]
+fn the_preamble_lets_a_cheaper_run_settle_its_own_ruling() {
+    let line = PREAMBLE
+        .lines()
+        .find(|line| line.contains("`yard activation hand-up --why <s>`"))
+        .expect("the hand-up line");
+    for said in [
+        "only when told you are on a cheaper model, for a major decision, owner question, rule beyond the ticket, or choice nothing settles.",
+        "If the ticket, docs, code or a past decision answer it, settle it.",
+    ] {
+        assert!(line.contains(said), "{said}\n{line}");
+    }
+    assert!(!line.contains("if the subject needs a ruling"), "{line}");
+    assert!(
+        !line.contains("Then settle a ticket's own question"),
+        "{line}"
+    );
 }
 
 /// t-1417: what the owner's words bind, and that only yard's own frame
@@ -843,7 +866,7 @@ fn the_built_preamble_says_when_to_quote_a_post() {
         .find(|line| line.contains("`--quote <id>`"))
         .unwrap();
     assert!(
-        quote.contains("only when the post you answer is not the latest in a long thread"),
+        quote.contains("only when answering an older post in a long thread"),
         "{quote}"
     );
 }

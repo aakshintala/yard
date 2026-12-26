@@ -52,6 +52,12 @@ case "${2:-}" in
     ;;
   --check-listed)
     list="${3:?--check-listed needs the nextest list file}"
+    # An empty or missing list is the CI step's `cargo nextest list` failing to
+    # compile the tests: no list at all, so no entry names no test (t-2094).
+    if [ ! -s "$list" ]; then
+      echo "quarantine-skips: error: no test list in $list: the tests did not build, so no entry can be checked"
+      exit 1
+    fi
     if [ "$(head -c 1 "$list")" = "{" ]; then
       listed="$(jq -r '."rust-suites"[].testcases | keys[]' "$list")"
     else

@@ -592,6 +592,88 @@ fn a_mac_out_of_the_fleet_parks_environment_and_the_unpark_reruns_the_check() {
     assert_eq!(mac.checks().len(), 1);
 }
 
+#[test]
+fn host_check_slot_timeouts_wait_on_the_check_host() {
+    struct SlotMac<'a> {
+        world: &'a World,
+        mac: &'a Mac,
+        ticket: TicketId,
+    }
+    impl OtherHosts for SlotMac<'_> {
+        fn on_host(
+            &self,
+            host: &str,
+            _check: &str,
+            run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            assert_eq!(host, "mac");
+            let started = |kind| {
+                if kind == JobKind::Check {
+                    let job = self.world.store.jobs(self.ticket).unwrap().pop().unwrap();
+                    self.world
+                        .store
+                        .record_slot_wait(self.ticket, &job.key, "full")
+                        .unwrap();
+                }
+                Ok(())
+            };
+            let jobs = Hooked {
+                inner: &self.mac.jobs,
+                started: &started,
+                wait: &|| Ok(()),
+            };
+            run(&self.mac.git, &jobs);
+            Ok(())
+        }
+        fn in_fleet(&self, _host: &str) -> bool {
+            true
+        }
+    }
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_caps(
+            "mac",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    let other = SlotMac {
+        world: &world,
+        mac: &mac,
+        ticket,
+    };
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().host_checks = vec![macos()];
+    conductor.others = Some(&other);
+    for count in 1..=3 {
+        mac.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            super::check_failures::check_ended("exit 75"),
+        );
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        assert!(
+            matches!(outcome, Outcome::Wait { on: Wait::BuildSlot(ref host), .. } if host == "mac"),
+            "{outcome:?}"
+        );
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
+        assert!(
+            !world
+                .record(ticket)
+                .iter()
+                .any(|name| name == "check.lost" || name == "parked")
+        );
+    }
+    let conductor = checked_on(&world, &mac, "test-host");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
 /// No free build slot on the mac is a wait on the host check, with no
 /// limit and no park; the merge goes on once the check has run.
 #[test]

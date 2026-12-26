@@ -890,7 +890,59 @@ pub fn fresh<'a>(
 /// that fails is not used: it is marked ignored with the reason and
 /// `setting.ignored` is appended once. A value that passes is used again.
 /// Returns the config in force. The file alone was checked by its load.
+/// A set value newly ignored while applying a file.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NewlyIgnored {
+    pub key: String,
+    pub reason: String,
+}
+
+/// Apply the file, returning newly ignored values and telling the chief once.
+pub fn at_start_with_ignored(
+    file: &Config,
+    store: &Store,
+) -> Result<(Config, Vec<NewlyIgnored>), StoreError> {
+    let before = store.settings()?;
+    let config = at_start_inner(file, store)?;
+    let ignored: Vec<NewlyIgnored> = store
+        .settings()?
+        .into_iter()
+        .filter_map(|row| {
+            let was_used = before
+                .iter()
+                .any(|old| old.key == row.key && old.ignored.is_none());
+            row.ignored.filter(|_| was_used).map(|reason| NewlyIgnored {
+                key: row.key,
+                reason,
+            })
+        })
+        .collect();
+    if !ignored.is_empty() {
+        use crate::store::{NewPost, OWNER, PostKind};
+        let lines = ignored
+            .iter()
+            .map(|item| format!("{}: {}", item.key, item.reason))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(error) = store.new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(file.chief().unwrap_or(OWNER).to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: format!("Set values are no longer in force\n\n{lines}"),
+        }) {
+            eprintln!("yardd: could not alert about ignored set values: {error}");
+        }
+    }
+    Ok((config, ignored))
+}
+
 pub fn at_start(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    at_start_with_ignored(file, store).map(|(config, _)| config)
+}
+
+fn at_start_inner(file: &Config, store: &Store) -> Result<Config, StoreError> {
     let rows = store.settings()?;
     let mut left: Vec<&SettingRow> = Vec::new();
     for row in &rows {

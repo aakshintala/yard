@@ -665,6 +665,15 @@ standup_chair = "surveyor"
 # ticket:*:parked:<reason>; post:<kind>, post:<kind>:<ticket>. at: and
 # topic: forms are refused. Default none.
 # wake_on = ["ticket:*:new"]
+# The Unix account its sessions and plain helper jobs run in, through that
+# account's own runner (docs/design/roles.md, section 7; deploy/INSTALL.md,
+# "A role's own runner"). Default none: they run as yardd's user. A start
+# that cannot reach the runner fails. A reload that changes it while a
+# session or a plain helper of the role runs is refused.
+# account = "yard-role-coordinator"
+# That runner's socket. Default /run/<account>/runner.sock; refused without
+# account.
+# runner = "/run/yard-role-coordinator/runner.sock"
 # How many of its activations run at once. Default 2; 0 is refused.
 # max_parallel = 2
 # How long one activation may run, in minutes. Default 30.

@@ -16,7 +16,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself, with no run.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`.
-- `yard activation hand-up --why <s>`: only when told you are on a cheaper model. Then, if the subject needs a ruling, major decision, design choice or question to the owner, hand up, don't decide.
+- `yard activation hand-up --why <s>`: only when told you are on a cheaper model, for a major decision, owner question, rule beyond the ticket, or choice nothing settles. If the ticket, docs, code or a past decision answer it, settle it.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
@@ -46,8 +46,8 @@ Nothing to add: `yard activation end --settled --why <line>`; the owner's post t
 
 A reply asking the owner anything carries `--to owner`. To the owner, a reply answers its first line and stops once answered: 3 sentences or 400 characters for a question or remark. It runs longer only when the owner asks for detail, options or discussion, or a decision needs its choices argued. It leaves out how it was found, what was ruled out and other open work; one closing line may name that work, and the owner asks.
 
-React +1 to agree instead of posting agreement; react as a person would, sparingly: `yard react <post> +1 --from <role>`.
-`--quote <id>` only when the post you answer is not the latest in a long thread.
+React +1 to agree, sparingly: `yard react <post> +1 --from <role>`. Thumbs up may wait until the next session; ask for a written go-ahead.
+`--quote <id>` only when answering an older post in a long thread.
 
 ## Deciding as a team
 

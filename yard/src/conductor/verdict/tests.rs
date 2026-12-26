@@ -243,6 +243,28 @@ fn a_stale_quarantine_entry_in_the_log_is_named_and_not_a_test() {
     );
 }
 
+/// The line `--check-listed` prints when the tests did not build names no
+/// entry, so the log yields no stale entry, and the job fails as any other
+/// job with no failed test, the usual merge of main first (t-2094).
+#[test]
+fn a_tests_did_not_build_line_names_no_stale_entry() {
+    let line = "quarantine-skips: error: no test list in target/nextest/ci/binaries.json: the tests did not build, so no entry can be checked";
+    assert!(stale_quarantine_entries(line).is_empty());
+    let report = junit(&[("yard", &[("store::tests::fast", Outcome::Passed)])]);
+    let mut head = run("failure", "failure", Some((report, binaries(&["yard"]))));
+    head.logs.insert(
+        JOB.to_string(),
+        format!("Run bash scripts/quarantine-skips.sh\n{line}\n"),
+    );
+    let Verdict::Failure { new, .. } = verdict(&[head], &[], &[]) else {
+        panic!("expected a failure");
+    };
+    assert_eq!(
+        new,
+        ["yard/test (linux) failed with no failed test in its report"]
+    );
+}
+
 /// A stale entry fails the verdict even when a failed test in the same job is
 /// known on main and forgiven: the entry is read apart from the report.
 #[test]

@@ -76,7 +76,15 @@ impl Store {
         self.wake_on_post(post, Some(&role))?;
         if self.activating(&role).is_some() && self.attached_live(root.id)?.is_none() {
             let subject = Subject::of(SubjectKind::Topic, Some(root.id));
-            self.queue_activation(&role, subject, root.ticket, false, YARDD)?;
+            self.caused_by(post, || {
+                self.queue_activation(
+                    &role,
+                    subject,
+                    root.ticket,
+                    self.owner_post_uncapped(Some(post), None)?,
+                    YARDD,
+                )
+            })?;
         }
         Ok(())
     }

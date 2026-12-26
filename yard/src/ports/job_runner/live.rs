@@ -445,6 +445,11 @@ fn helper_env_of(order: &Order) -> Vec<(String, String)> {
     env
 }
 
+/// The `YARD_URL` of a job in a role's own account: `yardd`'s local socket,
+/// even where the config it reads sets `[client] url`. Its token is refused
+/// over the network (`docs/design/identities.md`, section 3).
+pub const SOCKET_URL: &str = "socket";
+
 pub(crate) fn reach_at(command: &mut Command, url: &str) {
     command.env("YARD_URL", url).env_remove("YARD_CONFIG");
 }
@@ -678,6 +683,31 @@ pub struct Order {
     /// slot, so output in the worktree is left behind. Absent: no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub measure_build: bool,
+    /// The harness session `resume` continues, for a runner that never ran
+    /// that job: the first session on a subject after its role was given an
+    /// account, whose saved conversation was copied to the account's home
+    /// (roles.md section 7). The runner's own record of the job, where it
+    /// has one, goes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session: Option<String>,
+    /// The session's policy files, where `yardd` keeps them and the role
+    /// reads them. `None`: the supervisor writes its own from `system` and
+    /// `auto_mode_settings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyFiles>,
+}
+
+/// Files a session starts with that its role may read but not change, in a
+/// folder `yardd` owns (roles.md section 7).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyFiles {
+    /// Claude Code's `--settings` file: the role's hooks, permission mode
+    /// rules and retention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<PathBuf>,
+    /// The fixed part of the brief, the charter and authority file in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<PathBuf>,
 }
 
 impl Order {
