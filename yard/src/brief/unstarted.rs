@@ -43,10 +43,14 @@ pub(super) fn part(
         .map(|post| {
             let body = post.brief_body();
             let headline = body.trim().lines().next().unwrap_or("");
+            let thread = match (post.topic, post.reply_to) {
+                (Some(root), _) => format!(" in thread P-{root}"),
+                (None, None) => format!(" in thread P-{}", post.id),
+                (None, Some(_)) => String::new(),
+            };
             format!(
-                "- P-{} in thread P-{} from {}: {}\n",
+                "- P-{}{thread} from {}: {}\n",
                 post.id,
-                post.topic.unwrap_or(post.id),
                 post.sender,
                 crate::cli::escape(&first_bytes(headline, LINE_TEXT_MAX))
             )

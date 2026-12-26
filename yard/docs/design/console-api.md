@@ -1870,7 +1870,7 @@ The app has one picker for where a thing goes. It draws "Forward to" (A post's a
 
 ### Reactions
 
-Anyone in a thread may react to a post: the owner and every role. A reaction is delivered the way text is, so a role learns of it as it would of a reply, and yard gives no reaction a meaning of its own.
+Anyone in a thread may react to a post: the owner and every role. Reactions do not start a role's session, and yard gives no reaction a meaning of its own.
 
 | Item | Rule |
 |---|---|
@@ -1878,8 +1878,8 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 | Writes | `POST /api/posts/{id}/reactions` `{"emoji": "..."}` and `DELETE` with the same body, from the owner. `yard react <post> <emoji> --from <role>`, and `--remove`. A reactor is any configured role or the owner, as for a post |
 | Reads | Every post in a thread read, and each entry's root, carries `reactions`: a list of `{"emoji", "by": [...]}` in the order each emoji was first used |
 | Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Each chip is a pill, its corners half its height at every text size (24 points at the default, the kit's Regular button, growing with the text), with a hairline border; the tinted one keeps its fill, and its hover, pressed and focus shapes follow the same corners (UNVERIFIED for focus). Chips wrap onto a second line rather than run off the post. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
-| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a `wake_on` match of a post would: a `due` activation on the item, which a clean exit settles with no reply, and which is the same activation as the author's own `wake_on = ["post:post"]` match, not a second. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
-| What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs carry one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly |
+| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>". It starts no activation, matches no `wake_on` and does not mark a running session to go again; it goes into the next eligible brief's **For your information** list like an fyi post. A thumbs up may not be read until the next session, so a role needing a go-ahead asks for a written answer. `yard wait --for` for a role outside yard still receives the inbox item. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
+| What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs carry one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly; a thumbs up may wait until the next session, so ask for a written answer when a go-ahead is needed |
 
 Settled in D-448-1:
 
