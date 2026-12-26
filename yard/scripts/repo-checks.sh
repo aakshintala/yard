@@ -710,14 +710,13 @@ check_briefs() {
 = yard/briefs/merge.md
 # A merge repair is a rare job with one narrow instruction: its brief stays
 # short around the ticket and names every placeholder. The way to end, which
-# every author brief shares, is not counted. The cap includes the t-2014
-# script-test exception, which must be stated alongside the slot rule.
+# every author brief shares, is not counted.
 *;;has;;{{brief}}
 *;;has;;{{main}}
 *;;has;;{{files}}
 *;;has;;{{ticket}}
 *;;has;;Do not delegate further.
-upto:## How to end;;words<;;200
+upto:## How to end;;words<;;150
 *;;has;;`yard slot run --
 
 # Both question briefs carry the description check of

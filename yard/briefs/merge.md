@@ -2,7 +2,7 @@
 
 Merging main into this branch conflicts. The merge is in progress in this worktree; the commit of main and the conflicted files are under "The conflict" below. Do not delegate further.
 
-Resolve each conflict so both sides' behaviour stays: keep what this branch adds and what main adds. Remove every conflict marker. Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`, except for the script tests described below. A script test that compiles nothing, such as a Python test file that builds nothing and starts no build, runs directly in the worktree, never through `yard slot run`. If it may compile anything, or you are not sure, use a slot. A failure in code identical to main's is main's, not yours: name it in `traps` and finish. Then commit the merge with `git commit --no-edit`. Change nothing else. Never push, rebase, abort the merge or reset.
+Resolve each conflict so both sides' behaviour stays: keep what each adds. Remove every conflict marker. Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish. Then commit the merge with `git commit --no-edit`. Change nothing else. Never push, rebase, abort the merge or reset.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
