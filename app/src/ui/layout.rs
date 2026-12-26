@@ -331,13 +331,19 @@ fn wide(
         {
             // Fit chart labels to the actual card, including a resized sidebar and an open
             // report. `system_page::content` takes a window width with the default sidebar.
-            let window = drawn_width + split::LEFT;
+            // Hidden rail screens do not take space from System's card.
+            let card_width = if side_card > 0.0 && matches!(side, Some(Screen::Report(_))) {
+                drawn_width
+            } else {
+                width - left - CARD_GAP
+            };
+            let window = card_width + split::LEFT;
             let own = Device {
                 pane: [
                     if window >= super::WIDE {
                         window
                     } else {
-                        drawn_width
+                        card_width
                     },
                     device.pane[1],
                 ],

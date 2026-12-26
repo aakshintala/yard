@@ -3,6 +3,23 @@
 use super::*;
 
 #[test]
+fn thirty_day_values_align_when_a_thread_is_hidden_over_reports() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, (1200.0, 800.0));
+    rt.update(|st, _| super::super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+    range(&mut rt, "range-30d");
+    show(&mut rt, "chart-flow-box");
+    assert!(!has(&rt, "rail"), "System hides the thread rail");
+    let day = rect(&rt, "flow-day-12");
+    let value = rect(&rt, "flow-value-12-1");
+    let (offset, bar) = week::bar_at(day[2], 1, 0, 1, 2);
+    let center = day[0] + offset + bar / 2.0;
+    assert!((value[0] + value[2] / 2.0 - center).abs() <= 2.0,
+        "value {value:?} is not over its filed bar in {day:?}");
+}
+
+#[test]
 fn thirty_day_values_align_with_their_bars_with_a_narrow_sidebar() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, (1000.0, 900.0));
