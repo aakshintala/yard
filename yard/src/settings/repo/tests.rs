@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::conductor::{ConductorError, Outcome, Report};
+use crate::dispatcher::Dispatcher;
+use crate::ports::github::BaseCi;
+use crate::service::Shared;
 use crate::service::actor;
 use crate::service::reload::tests::{live, server, write};
 use crate::service::server::{Request, Response, Server};
@@ -179,16 +183,23 @@ impl World {
             let text = text
                 .replacen("enforce = \"off\"", &format!("enforce = {enforce:?}"), 1)
                 .replacen("[roles.surveyor]\n", "[roles.surveyor]\nchief = true\n", 1);
-            let text = text.replacen(
-                "[service]\n",
-                "[service]\nworker_listen = \"127.0.0.1:0\"\n",
-                1,
-            );
-            let text = text.replacen(
-                "[hosts.lane-host]\n",
-                "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
-                1,
-            );
+            // `enforce = "on"` takes no host without a worker token. A
+            // host with one takes no work until its worker connects, so
+            // the other modes leave it without.
+            let text = match enforce {
+                "on" => text
+                    .replacen(
+                        "[service]\n",
+                        "[service]\nworker_listen = \"127.0.0.1:0\"\n",
+                        1,
+                    )
+                    .replacen(
+                        "[hosts.lane-host]\n",
+                        "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+                        1,
+                    ),
+                _ => text,
+            };
             format!(
                 "{text}\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\n\
                  role = \"switchyard\"\ncheck = \"cargo test\"\n"
@@ -428,4 +439,86 @@ fn a_reload_reports_a_file_change_a_set_value_shadows_and_who_set_it() {
         ),
         "{text}"
     );
+}
+
+/// Passes that change nothing: what a tick launched is all a test reads.
+struct IdleLanes;
+
+impl crate::service::Lanes for IdleLanes {
+    fn pass(&self, _: crate::types::TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        Ok(Report {
+            outcome: Outcome::Done,
+            alerts: Vec::new(),
+        })
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: crate::types::TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption")
+    }
+}
+
+#[test]
+fn the_next_tick_places_by_the_share_a_role_set_or_cleared() {
+    let world = World::new("tick", "off");
+    let file = std::fs::read(&world.path).unwrap();
+    let mut dispatcher = Dispatcher::new(
+        world.server.config.clone(),
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+        std::sync::Arc::new(IdleLanes),
+        std::sync::Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    // One tick over three new tickets for two lanes, the last in the
+    // share's milestone:
+    // where each of them stands in the order the tick started them.
+    let mut placed = || -> Vec<usize> {
+        let ids: Vec<_> = ["one", "one", "beta"]
+            .iter()
+            .map(|milestone| {
+                let id = crate::store::testing::ticket(&world.store, milestone, &[]).id;
+                world.store.set_milestone(id, Some(milestone)).unwrap();
+                id
+            })
+            .collect();
+        let started = dispatcher.tick().unwrap();
+        dispatcher.settle();
+        for id in &ids {
+            world.store.close_ticket(*id).unwrap();
+        }
+        started
+            .iter()
+            .map(|started| ids.iter().position(|id| id == started).unwrap())
+            .collect()
+    };
+    let milestones = format!("{WIDGETS}.share_milestones");
+    let percent = format!("{WIDGETS}.share_percent");
+    let set = |key: &str, value: &str| {
+        world.set("flywheel", key, value).unwrap();
+    };
+    let clear = |key: &str| {
+        world.clear("flywheel", key).unwrap();
+    };
+
+    assert_eq!(placed(), [0, 1]);
+    set(&milestones, "[\"beta\"]");
+    set(&percent, "40");
+    // The share's ticket has the second ticket's lane.
+    assert_eq!(placed(), [0, 2]);
+    clear(&milestones);
+    assert_eq!(placed(), [0, 1]);
+    set(&milestones, "[\"beta\"]");
+    assert_eq!(placed(), [0, 2]);
+    clear(&percent);
+    assert_eq!(placed(), [0, 1]);
+    assert_eq!(std::fs::read(&world.path).unwrap(), file);
 }
