@@ -293,7 +293,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief, as `prepare` assembles it, stays short around the ticket: under 360
+/// brief, as `prepare` assembles it, stays short around the ticket: under 450
 /// words for a `task`, which gets the two more checks and the description
 /// check again, and under 220 for a `bug` or `sweep`. The description check
 /// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
@@ -302,7 +302,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
-        (TicketKind::Task, 360),
+        (TicketKind::Task, 450),
         (TicketKind::Bug, 220),
         (TicketKind::Sweep, 220),
     ] {
@@ -342,6 +342,33 @@ fn only_a_task_question_brief_holds_the_two_more_checks() {
             "{kind:?}"
         );
     }
+}
+
+/// The task check keeps real choices and design-first tickets stopped, while
+/// handing a stated behaviour's document to the build.
+#[test]
+fn task_question_brief_carries_design_to_build() {
+    let task = question_prompt(TicketKind::Task);
+    for text in [
+        "The ticket leaves the behaviour itself open, or contradicts a design document.",
+        "never ask which document owns it",
+        "form's `state` for the build",
+        "its design must be agreed first: it still stops",
+        "Ask whether to split them.",
+    ] {
+        assert!(task.contains(text), "missing {text}: {task}");
+    }
+    let build =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md")).unwrap();
+    assert!(build.contains("question pass names an owning document in its `state`"));
+    assert!(build.contains("update that document with the ticket's behaviour"));
+    let design = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/review-rounds.md"),
+    )
+    .unwrap();
+    assert!(design.contains(
+        "> - The ticket leaves the behaviour itself open, or contradicts a design document. Name the choice left open, or quote the line it contradicts."
+    ));
 }
 
 /// The question brief `prepare` builds for a ticket of `kind`.

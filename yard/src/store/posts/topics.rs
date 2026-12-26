@@ -365,7 +365,7 @@ impl Store {
                 None => self.check_may_resolve(&root, by)?,
             }
             // An activation resolves only what it has read, as it replies.
-            self.check_seen(by, Some(root.id), seen, None)?;
+            self.check_seen(by, Some(root.id), seen)?;
         }
         let text = text.map(str::trim).filter(|text| !text.is_empty());
         if !yardd && by != OWNER && text.is_none() {
@@ -513,10 +513,6 @@ impl Store {
     }
 
     /// The topic of root `root`: its replies, subscribers and stored title.
-    /// A standing topic not renamed is titled by its role (t-1257): its root
-    /// is `yardd`'s quiet note, never a title, and this is the one place a
-    /// standing topic is named, so every reader of [`Topic::title`] (the
-    /// console's reads, the push title, `yard read`) gives the role.
     pub(super) fn read_topic(&self, root: Post) -> Result<Topic, StoreError> {
         let replies = self.topic_replies(root.id)?;
         self.topic_with(root, replies)
@@ -531,8 +527,7 @@ impl Store {
     fn topic_with(&self, root: Post, replies: Vec<Post>) -> Result<Topic, StoreError> {
         let subscriptions = self.subscriptions(root.id)?;
         let (title, ticket_title) = self.conn.query_row(
-            "SELECT COALESCE(p.title, s.role), t.title FROM posts p
-             LEFT JOIN standing_topics s ON s.topic = p.id
+            "SELECT p.title, t.title FROM posts p
              LEFT JOIN tickets t ON t.id = p.ticket WHERE p.id = ?1",
             [root.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -607,7 +602,7 @@ impl Store {
     }
 
     /// The topics the owner's badge reads can show (nav, needs-you, inbox):
-    /// every open topic, whoever its subscribers are; every standing topic;
+    /// every open topic, whoever its subscribers are;
     /// a closed one the owner is subscribed to that holds a post not the
     /// owner's, or a reaction to the owner's post, after its settling and
     /// after the owner's mark; and every thread marked unread. A superset of what those reads
@@ -638,7 +633,6 @@ impl Store {
         // 202612210501), so no closed root is looked at.
         let listable = format!(
             "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                     OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
                      OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
                           WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
                      OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
@@ -729,9 +723,7 @@ impl Store {
             if !roles.contains(&name.as_str()) {
                 let last: Option<i64> = self.conn.query_row(
                     "SELECT MAX(l.last_at) FROM topic_last l
-                     WHERE l.direct_role = ?1 AND NOT EXISTS
-                       (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
-                       AND NOT EXISTS (SELECT 1 FROM direct_splits s WHERE s.root = l.root)",
+                     WHERE l.direct_role = ?1 AND NOT EXISTS (SELECT 1 FROM direct_splits s WHERE s.root = l.root)",
                     [&name],
                     |row| row.get(0),
                 )?;
@@ -750,22 +742,6 @@ impl Store {
             None if self.is_root(&post)? => Ok(post),
             None => Err(StoreError::NotInTopic(id)),
         }
-    }
-
-    /// The replies of the thread under top-level message `top` of standing
-    /// topic `standing`, oldest first.
-    pub(super) fn thread_replies(&self, standing: i64, top: i64) -> Result<Vec<Post>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "WITH RECURSIVE down(under) AS (
-                 SELECT id FROM posts WHERE id = ?2 AND kind <> 'closed'
-                 UNION ALL
-                 SELECT c.id FROM down CROSS JOIN posts c ON c.reply_to = down.under
-                 WHERE +c.topic = ?1 AND c.kind <> 'closed')
-             SELECT {COLUMNS} FROM down CROSS JOIN posts ON posts.id = down.under
-             WHERE down.under <> ?2 ORDER BY posts.id"
-        ))?;
-        let rows = statement.query_map([standing, top], row_post)?;
-        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub(in crate::store) fn topic_replies(&self, root: i64) -> Result<Vec<Post>, StoreError> {
@@ -803,15 +779,11 @@ impl Store {
     /// `sender`'s own. With no `seen`, an activation's post is checked
     /// against [`Store::activation_seen`], and any other is not checked. A
     /// `seen` on a root post, or naming no post of the topic, is refused.
-    /// In a standing topic, a post that answers `reply_to` is checked only
-    /// against the posts where it lands: that thread, or the top-level
-    /// messages (D-998-1).
     pub(super) fn check_seen(
         &self,
         sender: &str,
         topic: Option<i64>,
         seen: Option<i64>,
-        reply_to: Option<i64>,
     ) -> Result<(), StoreError> {
         let Some(root) = topic else {
             return match seen {
@@ -833,9 +805,6 @@ impl Store {
         // The root counts when the session was not shown it.
         let mut newer = self.topic_replies(root)?;
         newer.insert(0, self.post(root)?);
-        if let Some(to) = reply_to {
-            self.dm_scope(root, to, &mut newer)?;
-        }
         newer.retain(|post| post.id > seen);
         if newer
             .iter()

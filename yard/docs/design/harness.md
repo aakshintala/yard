@@ -293,6 +293,8 @@ The harness's own log files stay where the harness writes them. Yard does not co
 
 ### How it reaches the store
 
+When yardd refuses a log because its job did not run on that worker's host, the worker has its runner persist the refusal in the job directory and sends no more, even after restart; that refusal never causes directory removal. Store errors are not refusals and are retried. For a check, the recorded job host takes precedence over its run's host (t-1988).
+
 The worker reads new lines of a job's `events.jsonl` and sends them to `yardd` in batches (`log.append` {`job`, `from`, `events`}), while the job runs and once more at its end. `yardd` stores a batch only when `from` is the next number it expects, and the worker sends again from the number `yardd` names, so a restart on either side loses and repeats nothing. A helper job's row has no run, so `yardd` accepts a helper's batch from any worker host when the helper's row exists, and refuses an unknown key; an activation's batch is accepted from the service host (t-1220, t-1224). The file is removed with the job directory. For a job `yardd`'s own host ran, the tick removes the directory of a closed ticket, merged or not, once the job has ended and its log is stored whole; a directory not yet whole goes on a later tick, and a parked ticket is open, so its directories stay (D-350-2, D21). A worker host removes a job's directories (with a check's base run and rerun) once the job has ended, `yardd` holds every event of its log (a check has none), and `yardd`'s `log.next` says the job's ticket is closed, merged or not (D-350-1, D21; t-620). A job whose log is not stored whole stays and is tried again on a later read; a parked ticket is open, so its directories stay while it is parked, and the worker asks `yardd` again about once a minute. The worker asks its runner, which owns the job dirs, and the runner removes nothing while any of them has not ended. The copy of a job's files that `yardd` made for its result carries an `exit` file, written last, and goes with the rest. A last line with no newline is left for the next read while the job runs; once the job has ended nothing completes it, so it is read as the last line, an `unreadable` event when it is not JSON, and is stored before the directory goes.
 
 Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `side`: `author` or `review`, `outside`, `harness`, `model`, `started_at`, `ended_at`, `removed`: the count) and `session_events` (`run`, `n`, `at`, `kind`, `text`, `meta`), with SQLite's full-text index over `text`. contracts.md owns both.
@@ -395,7 +397,7 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 A role may run on any of seven tools: Claude Code, Fiber, Muse, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
-Decided, not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
+The driver declarations and activation start checks are built (t-1817); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
 
 ### What an activation uses today
 
@@ -463,7 +465,7 @@ For these the authority file is only text in the prompt. Setup tells the person 
 | Grok Build | None known. | Unknown. yard's driver passes `--always-approve`, which sets no limit; `--help` lists a `--sandbox` option, not tried. UNVERIFIED |
 | Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
 | Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
-| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked for a role. | For a role, sandbox and reviewer remain UNVERIFIED. On a lane, the sandbox and reviewer cannot start on these hosts; the uid is containment. The driver allows all six action types and denies `command(git push)` as a reminder only. A call left at Ask ends the run with an empty response and `denied_actions` even when status is `SUCCESS`; a deny-rule refusal instead lets it continue. |
+| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked for a role. | For a role, sandbox and reviewer remain UNVERIFIED. On a lane, the Linux servers cannot start the sandbox, macOS can, and the driver turns off Auto mode and the sandbox on every host (`agentMode` "" and `enableTerminalSandbox` false), so neither runs on a lane; the uid is containment. The driver allows all six action types and denies `command(git push)` as a reminder only. A call left at Ask ends the run with an empty response and `denied_actions` even when status is `SUCCESS`; a deny-rule refusal instead lets it continue. |
 
 Two limits of these reviewers:
 
@@ -579,6 +581,8 @@ A failure alerts the operator and names the tool, the old and new versions, and 
 A held role shows its reason like any other hold. The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
 
 ### The tickets
+
+**Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged and other role launches remain closed. Config and doctor checks, the unseen-compaction rule and other tools' role launches remain to be built.
 
 Shared work first:
 

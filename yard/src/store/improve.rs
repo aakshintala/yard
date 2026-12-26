@@ -219,23 +219,18 @@ impl Store {
     }
 
     /// Whether `role` started the thread post `id` is in, or the thread was
-    /// opened to it: its root's addressee and tags. In a Direct conversation
-    /// the root is the thread's top-level message, not the standing root,
-    /// and a thread the owner started there is opened to the Direct's role.
+    /// opened to it: its root's addressee and tags. A Direct thread the
+    /// owner started is opened to the Direct's role.
     fn owner_thread_is_to(&self, id: i64, role: &str) -> Result<bool, StoreError> {
         let topic = self.post(id)?.topic.unwrap_or(id);
-        let top = self.dm_top(id)?.map_or(topic, |(_, top)| top);
-        let root = self.post(top)?;
+        let root = self.post(topic)?;
         if root.sender == role || root.addressee == role || root.tags.iter().any(|t| t == role) {
             return Ok(true);
         }
         if root.sender != super::OWNER {
             return Ok(false);
         }
-        let direct = match self.standing_role(topic)? {
-            Some(direct) => Some(direct),
-            None => self.split_direct_role(topic)?,
-        };
+        let direct = self.split_direct_role(topic)?;
         Ok(direct.as_deref() == Some(role))
     }
 
@@ -1193,25 +1188,25 @@ mod tests {
     #[test]
     fn an_owner_reply_in_a_direct_thread_is_addressed_to_the_direct_role() {
         let (store, _) = store(24);
-        let standing = store.open_standing_topic(ROLE).unwrap();
-        let say = |sender: &str, to: i64, body: &str| {
+        let say = |sender: &str, to: Option<i64>, body: &str| {
             let new = crate::store::NewPost {
                 sender: sender.to_string(),
-                addressee: None,
+                addressee: to.is_none().then(|| ROLE.to_string()),
                 kind: crate::store::PostKind::Post,
                 ticket: None,
-                reply_to: Some(to),
+                reply_to: to,
                 body: body.to_string(),
             };
             store.new_post_tagged(&new, &[]).unwrap()
         };
-        let top = say("surveyor", standing, "Theirs.");
-        let reply = say("owner", top.id, "Say why.");
+        let top = say("owner", None, "Ours.");
+        say("surveyor", Some(top.id), "Theirs.");
+        let reply = say("owner", Some(top.id), "Say why.");
         assert_eq!(
             (reply.topic, reply.addressee.as_str()),
-            (Some(standing), ROLE)
+            (Some(top.id), ROLE)
         );
-        assert_eq!(owner_bodies(&store, ROLE), ["Say why."]);
+        assert_eq!(owner_bodies(&store, ROLE), ["Say why.", "Ours."]);
         assert_eq!(owner_bodies(&store, "surveyor"), [""; 0]);
     }
 
@@ -1219,7 +1214,7 @@ mod tests {
     #[test]
     fn an_old_direct_post_to_all_goes_by_its_thread_not_the_conversation() {
         let (store, _) = store(24);
-        let standing = store.open_standing_topic(ROLE).unwrap();
+        let standing = crate::store::legacy_standing_topic(&store, ROLE);
         let at = 10 * DAY_MS - DAY_MS;
         let say = |sender: &str, to: i64, body: &str| {
             let id = post(&store, (sender, "all", "post"), at, body);
@@ -1241,6 +1236,8 @@ mod tests {
         say("owner", step, "in chief's, coordinator tagged");
         let mine = say("owner", standing, "top-level");
         say("owner", mine, "under the owner's");
+
+        store.move_direct_threads().unwrap();
 
         assert_eq!(
             owner_bodies(&store, ROLE),

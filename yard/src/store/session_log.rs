@@ -324,7 +324,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT COALESCE(jobs.slot_host, runs.host) FROM jobs
+                "SELECT COALESCE(jobs.slot_host, jobs.host, runs.host) FROM jobs
                  LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = ?1",
                 [job],
                 |row| row.get::<_, Option<String>>(0),

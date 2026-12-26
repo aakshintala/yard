@@ -25,18 +25,24 @@ pub(super) struct LogCursor {
     /// The last `log.next` said the job's ticket is closed in `yardd`'s
     /// store. A parked ticket is open.
     pub(super) closed: bool,
+    /// yardd refused ownership; keep the directory and persist the refusal.
+    pub(super) refused: bool,
+    /// The runner has checked the persistent refusal mark.
+    pub(super) refusal_checked: bool,
+    pub(super) refusal_saved: bool,
     /// When a whole log last asked `yardd` whether its ticket is closed.
     pub(super) checked: Option<Instant>,
 }
 
 impl Worker {
     /// Take `yardd`'s `log.next` for `job`.
-    pub(super) fn log_next(&self, job: String, next: u64, closed: bool) {
+    pub(super) fn log_next(&self, job: String, next: u64, closed: bool, refused: bool) {
         let mut logs = self.lock_logs();
         let cursor = logs.entry(job).or_default();
         cursor.next = Some(next);
         cursor.asked = None;
         cursor.closed = closed;
+        cursor.refused = refused;
     }
 
     /// One look at the session logs (`docs/design/harness.md`, section 3):
@@ -73,6 +79,38 @@ impl Worker {
                     continue;
                 }
                 let cursor = logs.entry(job.key.clone()).or_default();
+                if !cursor.refusal_checked {
+                    match link.value(Message::LogRefused {
+                        id: 0,
+                        key: job.key.clone(),
+                        mark: false,
+                    }) {
+                        Ok(value) => {
+                            cursor.refused = value.as_bool().unwrap_or(false);
+                            cursor.refusal_saved = cursor.refused;
+                            cursor.refusal_checked = true;
+                        }
+                        Err(error) => {
+                            eprintln!("yard worker: reading refused log {}: {error}", job.key);
+                            continue;
+                        }
+                    }
+                }
+                if cursor.refused {
+                    if !cursor.refusal_saved {
+                        match link.value(Message::LogRefused {
+                            id: 0,
+                            key: job.key.clone(),
+                            mark: true,
+                        }) {
+                            Ok(_) => cursor.refusal_saved = true,
+                            Err(error) => {
+                                eprintln!("yard worker: marking refused log {}: {error}", job.key)
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if check && ended && cursor.next.is_some() {
                     cursor.done = true;
                 }

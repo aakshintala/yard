@@ -125,9 +125,6 @@ pub fn direct(
     if !roles.contains(&role) {
         return Ok(None);
     }
-    // The standing topic is Direct with its role by what it is, so it stays
-    // in this stream whoever is tagged into it (roles.md section 10; t-1257).
-    let standing = store.standing_topic(role)?;
     let mut unread = channel::Unread::new(store, roles, Some(channel::Channel::Role(role.into())))?;
     let mut listed: Vec<Thread> = Vec::new();
     // The activity over all its Direct threads, one entry per role as in a
@@ -137,7 +134,7 @@ pub fn direct(
     let mut more = false;
     visit_threads(store, |thread| {
         unread.add(&thread);
-        if !thread.direct_with(role) && Some(thread.topic.root.id) != standing {
+        if !thread.direct_with(role) {
             return Ok(());
         }
         for entry in activity_entries(store, &thread.topic)? {
@@ -172,11 +169,9 @@ pub fn direct(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({
         "role": role,
-        // The role's standing topic with the owner (roles.md section 10).
-        "standing": standing,
-        // Each of its top-level messages that has a thread (D-998-1).
-        "threads": dm::standing_threads(store, standing)?,
-        "marked": dm::marked_messages(store, standing)?,
+        "standing": null,
+        "threads": [],
+        "marked": [],
         "topics": topics,
         "next_before": next_before,
         "activity": activity,

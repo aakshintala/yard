@@ -49,8 +49,7 @@ impl Store {
 
     /// Load a keyed Direct page in five indexed statements, rather than a
     /// separate set of lookups for every row. A page whose roots name a
-    /// ticket takes one more, for the titles. Standing topics use their
-    /// richer thread marks and are handled separately by the caller.
+    /// ticket takes one more, for the titles.
     pub(crate) fn direct_topics(&self, roots: &[i64]) -> Result<Vec<DirectTopic>, StoreError> {
         let ids = serde_json::to_string(roots)?;
         let select = "SELECT value FROM json_each(?1)";
@@ -276,7 +275,7 @@ impl Store {
             }
         }
         if page.general {
-            sql.push_str(" AND l.work IS NULL AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)");
+            sql.push_str(" AND l.work IS NULL");
             if !page.roles.is_empty() {
                 sql.push_str(" AND (l.direct_role IS NULL OR l.direct_role NOT IN (");
                 sql.push_str(&vec!["?"; page.roles.len()].join(","));

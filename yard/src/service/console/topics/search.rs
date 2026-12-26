@@ -247,7 +247,7 @@ pub fn answer(
         .into_iter()
         .map(|hit| match hit {
             BoardHit::Topic(hit) => {
-                let thread = Thread::read(store, super::dm::thread_of(store, hit.root)?)?;
+                let thread = Thread::read(store, store.topic(hit.root)?)?;
                 topic_json(store, roles, &thread, &hit, &search.words)
             }
             BoardHit::Ticket(hit) => Ok(ticket_json(&hit)),
@@ -266,20 +266,12 @@ fn topic_json(
     words: &[String],
 ) -> Result<Value, StoreError> {
     let topic = &thread.topic;
-    // A role's Direct conversation itself is titled with the role's id, which
-    // the app shows by its display name; `line` holds a title a rename
-    // stored (t-1947).
-    let conversation = thread.standing.as_ref().filter(|_| !thread.inside);
-    let title = conversation.cloned().unwrap_or_else(|| topic.shown_title());
-    // A standing topic is Direct with its role whatever else it is (t-1257).
-    let place = match (thread.standing.as_ref(), &thread.work) {
-        _ if conversation.is_some() => {
-            json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false})
-        }
-        (None, Some(work)) => json!({
+    let title = topic.shown_title();
+    let place = match &thread.work {
+        Some(work) => json!({
             "kind": "work", "name": work.name, "slug": work.slug, "hidden": work.hidden,
         }),
-        _ => match thread.direct_role(roles) {
+        None => match thread.direct_role(roles) {
             Some(role) => json!({"kind": "role", "name": role, "slug": null, "hidden": false}),
             None => json!({"kind": "general", "name": "General", "slug": null, "hidden": false}),
         },
@@ -289,8 +281,7 @@ fn topic_json(
         .best
         .and_then(|id| topic.replies.iter().find(|post| post.id == id))
         .unwrap_or(topic.shown_root());
-    // A standing topic's root is `yardd`'s note: it reads as the title,
-    // matched or not (t-1257).
+    // A turn message is never shown: it reads as the title, matched or not.
     let text = match hit.best {
         _ if thread.hides(best) => topic.shown_title(),
         Some(id) if id == best.id => store

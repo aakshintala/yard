@@ -86,7 +86,12 @@ fn a_worker_removes_a_closed_tickets_job_dirs_once_their_logs_are_stored() {
                 false => store.log_append(&job, from, &events).unwrap(),
             };
             let closed = store.job_ticket_closed(&job).unwrap();
-            yardd.send(&Message::LogNext { job, next, closed });
+            yardd.send(&Message::LogNext {
+                job,
+                next,
+                closed,
+                refused: false,
+            });
         }
     }
     for key in [&build, &fix] {
@@ -109,7 +114,12 @@ fn a_worker_removes_a_closed_tickets_job_dirs_once_their_logs_are_stored() {
             }
             let next = store.log_next(&job).unwrap();
             let closed = store.job_ticket_closed(&job).unwrap();
-            yardd.send(&Message::LogNext { job, next, closed });
+            yardd.send(&Message::LogNext {
+                job,
+                next,
+                closed,
+                refused: false,
+            });
         }
     }
     assert!(parked_dir.exists());
@@ -163,7 +173,12 @@ fn the_review_worker_removes_a_closed_tickets_review_and_verify_job_dirs() {
             if next == 2 && closed {
                 answered.insert(job.clone());
             }
-            yardd.send(&Message::LogNext { job, next, closed });
+            yardd.send(&Message::LogNext {
+                job,
+                next,
+                closed,
+                refused: false,
+            });
         }
     }
     wait::wait_until("the review worker's job dirs to go", || {
