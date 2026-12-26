@@ -192,6 +192,8 @@ impl Facts {
         // `after_merge`) or the owner's Stop: its unpark ends the request.
         // Any other park leaves the request standing (t-895).
         let mut close_parked = false;
+        // Inputs are an in-memory annotation, not part of the event record.
+        let mut verify_inputs = None;
         for event in events {
             // The look at the worktree after an unpark is owed until a pass
             // acts: an event a role or the CLI records between (a tier, a
@@ -199,6 +201,7 @@ impl Facts {
             facts.unparked = match event {
                 Event::Unparked { .. } => true,
                 Event::Other { .. }
+                | Event::VerifyInputs { .. }
                 | Event::Unknown
                 | Event::QuestionsAnswered { .. }
                 | Event::QuestionAnswered { .. }
@@ -244,7 +247,7 @@ impl Facts {
                         || name == crate::store::BUILD_CLEARED
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
-                Event::JobEnded { .. } => {}
+                Event::JobEnded { .. } | Event::VerifyInputs { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
@@ -284,6 +287,7 @@ impl Facts {
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
+                | Event::VerifyInputs { .. }
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
@@ -1196,6 +1200,9 @@ impl Facts {
                 Event::FixEvidence { job, text } => {
                     facts.free_evidence = Some((*job, text.clone()));
                 }
+                Event::VerifyInputs { job, sent } => {
+                    verify_inputs = Some((*job, sent.as_slice()));
+                }
                 Event::Verified {
                     job,
                     open,
@@ -1255,11 +1262,16 @@ impl Facts {
                         .into_iter()
                         .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
                         .collect();
+                    let sent = verify_inputs.take().and_then(|(id, sent)| (id == *job).then_some(sent));
                     let counted: Vec<FindingId> = facts
                         .open_findings
                         .iter()
                         .copied()
                         .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        // A newly filed regression or branch finding counts
+                        // from this verify; another review's unsent finding
+                        // stays open without counting as a failed verify.
+                        .filter(|id| sent.is_none_or(|sent| sent.contains(id) || causes.contains_key(id)))
                         .collect();
                     facts.left_open = facts
                         .open_findings

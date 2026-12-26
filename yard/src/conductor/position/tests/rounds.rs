@@ -74,6 +74,128 @@ fn an_older_verify_preserves_a_new_reviews_unsent_finding() {
 }
 
 #[test]
+fn an_unsent_review_finding_is_not_counted_by_an_older_verify() {
+    let mut events = up_to_review(&[1]);
+    let mut fixing = round_open(1, &[], &[]);
+    fixing.pop();
+    events.extend(fixing);
+    let mut later_review = reviewed(&[2]);
+    if let Event::Reviewed { job, commit, .. } = &mut later_review {
+        *job = JobId(6);
+        *commit = sha("f1");
+    }
+    events.push(later_review);
+    events.push(Event::VerifyInputs {
+        job: JobId(5),
+        sent: vec![FindingId(1)],
+    });
+    events.push(verified_unquoted(1, &[2], &[]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.open_findings, [FindingId(2)]);
+    assert_eq!(facts.left_open, [(FindingId(2), 0)]);
+    assert!(!facts.verify_counted.contains(&FindingId(2)));
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+
+    let mut next = round_open(2, &[2], &[]);
+    if let Some(Event::Verified { job, .. }) = next.last_mut() {
+        *job = JobId(8);
+    }
+    let verify = next.pop().unwrap();
+    events.extend(next);
+    events.push(Event::VerifyInputs {
+        job: JobId(8),
+        sent: vec![FindingId(2)],
+    });
+    events.push(verify);
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(2), 1)]);
+    assert!(facts.stuck().is_empty());
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+}
+
+#[test]
+fn an_unsent_finding_is_not_counted_during_an_unquoted_verify_retry() {
+    let mut events = up_to_review(&[1]);
+    let mut fixing = round_open(1, &[], &[]);
+    fixing.pop();
+    events.extend(fixing);
+    let mut later_review = reviewed(&[2]);
+    if let Event::Reviewed { commit, .. } = &mut later_review {
+        *commit = sha("f1");
+    }
+    events.push(later_review);
+    events.push(Event::VerifyInputs {
+        job: JobId(5),
+        sent: vec![FindingId(1)],
+    });
+    events.push(verified_unquoted(1, &[1, 2], &[1]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(1), 0), (FindingId(2), 0)]);
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    events.push(Event::VerifyInputs {
+        job: JobId(5),
+        sent: vec![FindingId(1)],
+    });
+    events.push(verified_unquoted(1, &[2], &[]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(2), 0)]);
+    assert!(facts.stuck().is_empty());
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+}
+
+#[test]
+fn verify_inputs_are_read_from_jobs_without_changing_the_event_record() {
+    let (store, _) = crate::store::testing::store();
+    let ticket = crate::store::testing::ticket(&store, "work", &[]).id;
+    let run = store.start_run(ticket, "test-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Verify).unwrap();
+    store.set_job_sent(job.id, &[FindingId(1)]).unwrap();
+    let mut verify = verified_unquoted(1, &[2], &[]);
+    if let Event::Verified { job: id, .. } = &mut verify {
+        *id = job.id;
+    }
+    let record = verify.to_record().unwrap();
+    let annotated = super::super::with_verify_inputs(&store, vec![verify.clone()]).unwrap();
+    assert_eq!(
+        annotated,
+        [
+            Event::VerifyInputs {
+                job: job.id,
+                sent: vec![FindingId(1)]
+            },
+            verify
+        ]
+    );
+    assert_eq!(annotated[1].to_record().unwrap(), record);
+    assert!(annotated[0].to_record().is_err());
+    let mut missing = verified_unquoted(1, &[2], &[]);
+    if let Event::Verified { job: id, .. } = &mut missing {
+        *id = JobId(999999);
+    }
+    assert_eq!(
+        super::super::with_verify_inputs(&store, vec![missing.clone()]).unwrap(),
+        [missing]
+    );
+}
+
+#[test]
+fn a_scoped_verify_counts_its_own_new_finding() {
+    let mut events = up_to_review(&[1]);
+    let mut round = round_open(1, &[2], &[]);
+    let mut verify = round.pop().unwrap();
+    if let Event::Verified { causes, .. } = &mut verify {
+        causes.insert(FindingId(2), Cause::Regression);
+    }
+    events.extend(round);
+    events.push(Event::VerifyInputs {
+        job: JobId(5),
+        sent: vec![FindingId(1)],
+    });
+    events.push(verify);
+    assert_eq!(Facts::fold(&events).left_open, [(FindingId(2), 1)]);
+}
+
+#[test]
 fn a_finding_is_fixed_shipped_again_and_verified_before_merge() {
     let mut events = up_to_review(&[1]);
     assert_eq!(at(&events, None), Position::Run(Step::Fix));

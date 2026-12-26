@@ -44,6 +44,7 @@ pub use event::{
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
+pub(crate) use position::with_verify_inputs;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};

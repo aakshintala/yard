@@ -1500,6 +1500,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pushed: Option<String>,
     },
+    /// The input IDs read from a verify's job, provided only to the in-memory
+    /// fold immediately before that verify. Never written as an event.
+    #[serde(skip)]
+    VerifyInputs { job: JobId, sent: Vec<FindingId> },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
     Other { name: String, payload: Value },

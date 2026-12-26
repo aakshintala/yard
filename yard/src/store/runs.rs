@@ -540,6 +540,21 @@ impl Store {
         Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
+    /// The recorded inputs for a job named by an event, including old records
+    /// whose job row is no longer available.
+    pub fn job_sent_if_present(&self, job: JobId) -> Result<Option<Vec<FindingId>>, StoreError> {
+        let sent: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT sent_findings FROM jobs WHERE id = ?1",
+                params![job.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
+    }
+
     /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
     /// refuses one, across a restart too. One it already recorded stands
     /// (t-1537).
