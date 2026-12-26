@@ -146,6 +146,9 @@ pub struct Quota {
     /// The percent the console projects is left at the reset, which orders Needs attention.
     #[serde(default)]
     pub at_reset: Option<i64>,
+    /// The service's projected exhaustion time, when before reset.
+    #[serde(default)]
+    pub runs_out_at: Option<i64>,
 }
 
 impl Quota {
