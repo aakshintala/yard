@@ -3,6 +3,26 @@
 use super::*;
 
 #[test]
+fn an_older_verify_preserves_a_new_reviews_unsent_finding() {
+    let mut events = up_to_review(&[1]);
+    let mut fixing = round_open(1, &[], &[]);
+    let original_verify = fixing.pop().expect("the round ends with verify");
+    events.extend(fixing);
+    // The resumed verify was sent F1 before a new review on the same head
+    // raised F2. Its empty verdict answers F1, not the unsent F2.
+    let mut new_review = reviewed(&[2]);
+    if let Event::Reviewed { commit, .. } = &mut new_review {
+        *commit = sha("f1");
+    }
+    events.push(new_review);
+    assert_eq!(Facts::fold(&events).open_findings, [FindingId(1), FindingId(2)]);
+    events.push(original_verify);
+    assert_eq!(Facts::fold(&events).open_findings, [FindingId(2)]);
+    let green = pr_read("f1", PrState::Open, &[CheckState::Passed]);
+    assert_ne!(at(&events, Some(&green)), Position::Run(Step::Merge));
+}
+
+#[test]
 fn a_finding_is_fixed_shipped_again_and_verified_before_merge() {
     let mut events = up_to_review(&[1]);
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
