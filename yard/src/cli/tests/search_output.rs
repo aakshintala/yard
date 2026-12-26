@@ -69,4 +69,15 @@ fn query_bounds_text_but_not_json_and_full_restores_it() {
         output.text
     );
     assert!(output.text.len() < 4200);
+    let full = world.yard(&["query", long, "--full"]).unwrap();
+    assert_eq!(output.value, full.value);
+    for n in 1..=200 {
+        let row = format!("{n:050}");
+        assert!(full.text.lines().any(|line| line == row), "missing row {n}");
+    }
+    assert!(
+        !full.text.contains("returned rows left out"),
+        "{}",
+        full.text
+    );
 }
