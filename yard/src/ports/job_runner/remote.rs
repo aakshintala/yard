@@ -1269,7 +1269,7 @@ impl RemoteJobRunner {
             let log = match order.check_log {
                 Some(_) => None,
                 None => job_log(self.policy.state(), path)
-                    .and_then(|log| tail(&log, SENT_LOG))
+                    .and_then(|log| whole(&log, SENT_LOG))
                     .ok(),
             };
             let named = match log {
@@ -1323,24 +1323,22 @@ impl RemoteJobRunner {
     }
 }
 
-/// The most of a check's log sent to another host: its end, small enough
-/// that the `launch` line fits the link however it is escaped.
-const SENT_LOG: u64 = 2 << 20;
+/// The largest check log sent to another host. A larger one is not cut: the
+/// brief says it is not available. A worker reads `yardd`'s lines whole, so
+/// this bounds what one `launch` holds the link for.
+const SENT_LOG: u64 = 16 << 20;
 
-/// The end of the file at `path`, at most `keep` bytes of it, saying so when
-/// it was cut.
-fn tail(path: &Path, keep: u64) -> std::io::Result<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path)?;
-    let start = file.metadata()?.len().saturating_sub(keep);
-    file.seek(SeekFrom::Start(start))?;
+/// The whole file at `path`, or an error when it is over `most` bytes.
+fn whole(path: &Path, most: u64) -> std::io::Result<String> {
+    use std::io::Read;
     let mut bytes = Vec::new();
-    file.take(keep).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(match start {
-        0 => text.into_owned(),
-        _ => format!("(yard: the first {start} bytes of this log are left out)\n{text}"),
-    })
+    fs::File::open(path)?
+        .take(most + 1)
+        .read_to_end(&mut bytes)?;
+    match bytes.len() as u64 > most {
+        true => Err(std::io::Error::other("it is too large to send")),
+        false => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+    }
 }
 
 /// The harnesses `connection`'s host refuses.

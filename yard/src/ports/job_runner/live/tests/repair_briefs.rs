@@ -309,3 +309,25 @@ fn a_repair_on_yardds_host_is_given_the_checks_own_log() {
     assert!(prompt.contains(&check_log_line(&path)), "{prompt}");
     assert_eq!(order.check_log, None);
 }
+
+#[test]
+fn a_repair_is_not_named_a_log_that_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new("repair-closed-log");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "why it failed\n").unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    let path = log.display().to_string();
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["x".to_string()],
+            log: path.clone(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let prompt = setup.runner().prepare(&spec).unwrap().prompt.unwrap();
+    assert!(prompt.contains(NO_CHECK_LOG), "{prompt}");
+    assert!(!prompt.contains(&check_log_line(&path)), "{prompt}");
+}

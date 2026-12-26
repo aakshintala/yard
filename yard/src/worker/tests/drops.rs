@@ -12,6 +12,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     use crate::ports::job_runner::remote::Connection;
     use crate::ports::job_runner::{
         CheckFailure, JobKind, JobOutput, JobSpec, JobState, NO_CHECK_LOG, UNSENT_CHECK_LOG,
+        check_log_line,
     };
     use protocol::Ended;
     use std::sync::mpsc;
@@ -199,6 +200,33 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(text.contains(UNSENT_CHECK_LOG), "{text}");
     assert!(!text.contains(&path), "{text}");
     assert_eq!(sent.as_deref(), Some("why it failed\n"));
+
+    // A group's fix has no `repair`: its brief names the log itself. All of
+    // it goes, the start of a long one included.
+    let long = format!("why it failed\n{}", "ok\n".repeat(1 << 20));
+    fs::write(&log, &long).unwrap();
+    spec.repair = None;
+    spec.check_log = Some(path.clone());
+    spec.brief = check_log_line(&path);
+    runner.start("t-1-build-1001-4", &spec).unwrap();
+    let (text, sent) = prompt.recv_timeout(wait::bound()).unwrap();
+    assert!(text.contains(UNSENT_CHECK_LOG), "{text}");
+    assert!(!text.contains(&path), "{text}");
+    assert!(sent == Some(long), "the whole log is sent");
+
+    // One too large to send, then one that is gone: no path and no part.
+    let file = fs::File::create(&log).unwrap();
+    file.set_len((16 << 20) + 1).unwrap();
+    for (key, gone) in [("t-1-build-1001-5", false), ("t-1-build-1001-6", true)] {
+        if gone {
+            fs::remove_file(&log).unwrap();
+        }
+        runner.start(key, &spec).unwrap();
+        let (text, sent) = prompt.recv_timeout(wait::bound()).unwrap();
+        assert!(text.contains(NO_CHECK_LOG), "{text}");
+        assert!(!text.contains(&path), "{text}");
+        assert_eq!(sent, None);
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

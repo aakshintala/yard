@@ -185,17 +185,19 @@ pub(super) fn generated_section(template: &str, generated: &[Regenerate]) -> Str
     )
 }
 
-/// `log` with symlinks followed, when it is a file inside `state`.
+/// `log` with symlinks followed, when it is a file inside `state` that can be
+/// opened to read.
 pub(crate) fn job_log(state: &Path, log: &str) -> io::Result<PathBuf> {
     let state = fs::canonicalize(state)?;
     let log = fs::canonicalize(log)?;
     if !log.starts_with(&state) {
         return Err(io::Error::other("it is outside yard's job dirs"));
     }
-    match log.is_file() {
-        true => Ok(log),
-        false => Err(io::Error::other("it is not a file")),
+    if !log.is_file() {
+        return Err(io::Error::other("it is not a file"));
     }
+    fs::File::open(&log)?;
+    Ok(log)
 }
 
 /// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only

@@ -5,6 +5,7 @@
 use super::group::{GROUPED, at, fails_the_check, finds, grouped_world, world_of};
 use super::*;
 use yard::conductor::ParkReport;
+use yard::ports::job_runner::{JobSpec, check_log_line};
 
 const TEST: &str = "widgets::holds_three";
 const FINDING: &str = "The widget drops its fourth item.";
@@ -22,6 +23,16 @@ fn check_fails_with_a_log(world: &World) {
     let output = local_failure(&[TEST], &[]);
     let log = format!("{DIAGNOSTIC}\n");
     (world.jobs).script_text(JobKind::Check, JobState::Failed, output, &log);
+}
+
+/// The fix is handed the log its brief names, for a runner on another host
+/// to send (t-2292).
+fn assert_names_its_log(fix: &JobSpec) {
+    let log = fix.check_log.as_deref().expect("a check log");
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(text.contains(DIAGNOSTIC), "{text}");
+    let line = check_log_line(log);
+    assert!(fix.brief.contains(&line), "{}", fix.brief);
 }
 
 /// The next check passes.
@@ -100,6 +111,7 @@ fn a_failed_check_and_the_findings_go_to_one_fix_counted_as_one_round() {
         "{brief}"
     );
     assert!(brief.contains(DIAGNOSTIC), "{brief}");
+    assert_names_its_log(&fixes[0]);
     assert!(!brief.contains("There are no findings"), "{brief}");
     // It is round 1, and the only one.
     assert_eq!(times(&world, ticket, "fix.done"), 1);
@@ -134,6 +146,7 @@ fn a_failed_check_alone_gets_a_fix_that_is_no_round() {
         "{brief}"
     );
     assert!(brief.contains(DIAGNOSTIC), "{brief}");
+    assert_names_its_log(&fixes[0]);
     assert!(brief.contains("There are no findings"), "{brief}");
     assert_eq!(times(&world, ticket, "fix.done"), 0);
     let record = world.record(ticket);
