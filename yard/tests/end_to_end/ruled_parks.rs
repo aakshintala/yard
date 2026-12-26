@@ -307,6 +307,41 @@ fn a_placement_at_check_after_a_stopped_repair_checks_first() {
     assert_eq!(started[0].0, JobKind::Check, "{:?}", world.record(ticket));
 }
 
+/// t-2207: a placed check must include the edits a blocked repair left.
+#[test]
+fn a_placed_check_tests_the_edits_left_by_a_blocked_repair() {
+    let world = World::new();
+    let ticket = parked_on_a_repair(&world, Repair::Blocked);
+    world.git.track_changes();
+    let failed_head = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "check.failed")
+        .unwrap()
+        .payload["commit"]
+        .clone();
+    // Model the uncommitted edits left in the lane by the repair.
+    world.git.touch();
+    unpark(&world, ticket);
+    place_at_check(&world, ticket);
+    let before = world.store.events(ticket).unwrap().len();
+
+    let started = run_from_here(&world, ticket);
+
+    assert_eq!(started[0].0, JobKind::Check, "{:?}", world.record(ticket));
+    let events = world.store.events(ticket).unwrap();
+    let checked = events[before..]
+        .iter()
+        .find(|event| event.name == "check.done")
+        .expect("the placed check must finish");
+    assert_ne!(
+        checked.payload["commit"], failed_head,
+        "the placed check tested the failed head without the repair's edits"
+    );
+}
+
 /// The same after a plain unpark, and after a repair that failed or ended
 /// blocked, ruled or not.
 #[test]
