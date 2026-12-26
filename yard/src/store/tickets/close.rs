@@ -18,6 +18,11 @@ impl Store {
     /// after it (a ticket reopened after a `quiet` close has one before),
     /// blocked, parked or not. The close's own park (`after_merge`) or the
     /// owner's Stop after it ends the request; another park does not (t-895).
+    /// The exception is a `workflow_edit` park at `after_merge` (the close's
+    /// save holds a workflow change): it keeps the ticket out only while it
+    /// is open, and its unpark leaves the close standing (parks.md 3b). Any
+    /// other `after_merge` park, or a Stop, ends the request even once
+    /// unparked, and so does a later one.
     pub fn close_requested(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id FROM tickets
@@ -32,9 +37,21 @@ impl Store {
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
                AND NOT EXISTS (SELECT 1 FROM events p
                    WHERE p.ticket_id = tickets.id AND p.name = 'parked'
-                     AND (json_extract(p.payload, '$.step') = 'after_merge' OR json_extract(p.payload, '$.reason') = 'stopped')
+                     AND (
+                       (json_extract(p.payload, '$.step') = 'after_merge'
+                           AND json_extract(p.payload, '$.reason') IS NOT 'workflow_edit')
+                       OR json_extract(p.payload, '$.reason') = 'stopped')
                      AND p.seq > (SELECT MAX(seq) FROM events
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
+               AND NOT EXISTS (SELECT 1 FROM events p
+                   WHERE p.ticket_id = tickets.id AND p.name = 'parked'
+                     AND json_extract(p.payload, '$.step') = 'after_merge'
+                     AND json_extract(p.payload, '$.reason') = 'workflow_edit'
+                     AND p.seq > (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'close.requested')
+                     AND NOT EXISTS (SELECT 1 FROM events u
+                         WHERE u.ticket_id = tickets.id AND u.name = 'unparked'
+                           AND u.seq > p.seq))
              ORDER BY id",
         )?;
         let ids = statement

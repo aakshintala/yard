@@ -50,6 +50,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
         merge_review: None,
         docs: String::new(),
         activation: Some(ActivationJob {
+            command_output_max_chars: None,
             id: 9,
             model: "model-a".into(),
             timeout_ms: 60_000,

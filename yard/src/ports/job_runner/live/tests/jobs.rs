@@ -40,6 +40,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            command_output_max_chars: Some(8_000),
             outputs: None,
             id: 9,
             model: "example/role:high".to_string(),
@@ -76,6 +77,10 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     // The harness compacts at the role's window (roles.md section 10).
     let window = fs::read_to_string(setup.bin("run-1.window")).unwrap();
     assert_eq!(window, "120000");
+    // The role's output cap reaches Claude Code as its own limit on the
+    // output a command reads back (roles.md section 1); unset, it is none.
+    let output = fs::read_to_string(setup.bin("run-1.output")).unwrap();
+    assert_eq!(output, "8000");
 }
 
 /// A job the chief or an `owner` token ran outside any activation
@@ -113,6 +118,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
         kind: JobKind::Helper,
         brief: "Read the diff and say what it renames.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/reader".to_string(),
@@ -284,6 +290,7 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
     );
     fs::write(setup.bin("claude.pre"), pre).unwrap();
     let activation = super::super::super::ActivationJob {
+        command_output_max_chars: None,
         outputs: None,
         id: 9,
         model: "example/reader".to_string(),
@@ -712,6 +719,7 @@ fn a_helper_job_past_the_limit_of_its_spec_is_cancelled_and_fails() {
     let spec = JobSpec {
         brief: "Test it.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/reader".to_string(),

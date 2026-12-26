@@ -495,7 +495,7 @@ fn the_windows_and_the_deadline_close_the_session() {
 
     let hub_ = hub(vec![Turn::Hold(stream("fiber-clean-end"))]);
     let mut s = spec(&hub_);
-    s.deadline = Some(clock.now());
+    s.deadline = Some(clock.now().into());
     let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 }
