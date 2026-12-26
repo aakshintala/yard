@@ -412,6 +412,25 @@ fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
     );
 }
 
+/// t-2014: short script tests that cannot compile bypass build slots.
+#[test]
+fn test_briefs_exempt_noncompiling_script_tests_from_slots() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rule = "A script test that compiles nothing, such as a Python test file that builds nothing and starts no build, runs directly in the worktree, never through `yard slot run`. If it may compile anything, or you are not sure, use a slot.";
+    let silent: Vec<_> = [
+        "briefs/build.md",
+        "briefs/fix.md",
+        "briefs/fix-ci.md",
+        "briefs/merge.md",
+        "deploy/briefs/yard/build.md",
+        "deploy/briefs/yard/fix.md",
+    ]
+    .into_iter()
+    .filter(|name| !fs::read_to_string(root.join(name)).unwrap().contains(rule))
+    .collect();
+    assert!(silent.is_empty(), "missing script test slot rule: {silent:?}");
+}
+
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
 /// `ci_job` names the CI job it fails in; t-823: a `host` is preferred.
 #[test]
