@@ -1061,7 +1061,15 @@ pub fn shadowed(
             let mut path: Vec<String> = key
                 .path
                 .iter()
-                .map(|part| crate::config::live::key_name(part))
+                .enumerate()
+                .flat_map(|(index, part)| {
+                    if key.path[0] == "repos" && index == 2 {
+                        part.split('.').collect::<Vec<_>>()
+                    } else {
+                        vec![part.as_str()]
+                    }
+                })
+                .map(crate::config::live::key_name)
                 .collect();
             path.extend(key.tier.map(|tier| tier.to_string()));
             let path = path.join(".");

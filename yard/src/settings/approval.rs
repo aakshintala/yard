@@ -29,6 +29,9 @@ pub fn set_decided(
     }
     let (key, value) = asked(file, name, text, by).map_err(refused)?;
     store.joined(|| {
+        store.try_setting(name, value.as_deref(), by, file.chief(), |rows| {
+            loads(file, name, rows)
+        })?;
         let needed = decision_needed(file, store, name, text, by)?;
         if !needed && decision.is_some() {
             return Err(refused(format!("{name}: this change needs no decision")));

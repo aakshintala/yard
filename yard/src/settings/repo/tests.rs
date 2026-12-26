@@ -445,6 +445,65 @@ fn a_reload_reports_a_file_change_a_set_value_shadows_and_who_set_it() {
     );
 }
 
+#[test]
+fn protected_approval_keys_refuse_changes_before_requesting_a_decision() {
+    let world = World::new("locked-approval", "on");
+    let file_paths = world.widgets().deep_paths;
+    let mut added_paths = file_paths.clone();
+    added_paths.push("added/**".into());
+    let stored_paths = format!("{added_paths:?}");
+    let replacement_paths = format!("{file_paths:?}");
+    for (field, value, setter, replacement) in [
+        (
+            "pull_requests.draft_checks",
+            "['build']",
+            "admin",
+            "['test']",
+        ),
+        ("deep_paths", &stored_paths, "surveyor", &replacement_paths),
+    ] {
+        let key = format!("{WIDGETS}.{field}");
+        world
+            .store
+            .set_setting(&key, Some(value), setter, "protected", |_| Ok(()))
+            .unwrap();
+        for result in [
+            world.set("flywheel", &key, replacement),
+            world.clear("flywheel", &key),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains(&format!("was set by {setter} at")),
+                "{error}"
+            );
+            assert!(error.contains("only the owner or admin"), "{error}");
+        }
+    }
+    assert_eq!(world.rows(), 2);
+}
+
+#[test]
+fn a_reload_reports_nested_repo_values_that_shadow_file_changes() {
+    let world = World::new("shadowed-nested", "off");
+    let key = format!("{WIDGETS}.pull_requests.labels");
+    world.set("flywheel", &key, "['role-label']").unwrap();
+    let text = std::fs::read_to_string(&world.path).unwrap();
+    let text = text.replacen(
+        "[repos.\"example/widgets\"]",
+        "[repos.\"example/widgets\"]\npull_requests.labels = ['file-label']",
+        1,
+    );
+    std::fs::write(&world.path, text).unwrap();
+    let text = world.run(None, &["config", "reload"]).unwrap();
+    assert!(
+        text.contains(&format!(
+            "{key}: the file changed, but the value set by flywheel is still in force"
+        )),
+        "{text}"
+    );
+    assert_eq!(world.widgets().pull_requests.labels, ["role-label"]);
+}
+
 /// Passes that change nothing: what a tick launched is all a test reads.
 struct IdleLanes;
 
