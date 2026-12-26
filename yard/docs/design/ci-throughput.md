@@ -150,7 +150,7 @@ The PR opens later, at `publish`, after review. Review notes from passes before 
 The fix-CI brief differs from the review-findings fix brief in what it is given and in its steps:
 
 - Given: the failed jobs, each failing test by full identity, the failing lines of each log, and the verdict's list of new failures. main's failures are not its business: the verdict already left them out.
-- Steps, in order: reproduce each failing test locally, through `yard slot run`; name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
+- Steps, in order: reproduce each failing test locally, through `yard slot run`, except that a script test that compiles nothing and starts no build runs directly in the worktree; if it may compile anything or the job is not sure, it uses a slot (t-2014). Name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
 - A test it cannot make fail locally, and whose log shows no cause in the change, it may report as a suspected flake: the job ends `blocked` with kind `flake`. yard then reruns that test's job once more, outside `wait_ci`'s one rerun. A pass records `flake.seen` and the ticket goes on; a second failure counts the round and starts the next `fix_ci`, told the rerun failed. A claim is never a flake record on its own.
 
 From the second round on the same failing test, the brief adds the earlier rounds' handoffs: what was tried, the `rejected` and `traps` fields. From the third, the job must show the cause before any change: a local run that fails the same way, and the line that makes it fail. It is the same job and the same node, so the graph has no hidden step.
