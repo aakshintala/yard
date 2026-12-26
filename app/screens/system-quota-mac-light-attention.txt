@@ -64,9 +64,9 @@ system-tab-reports "" 615 152 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 625 162 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
 system-panel "" 300 192 892 398 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Muse Monthly runs out Sun evening, 8 days before it resets" 368 220 780 20 bg=#e0e0e0 ink=#202020
+- "Muse Monthly runs out Sun evening, 7 days before it resets" 368 220 780 20 bg=#e0e0e0 ink=#202020
 - "Work goes to the other subscriptions first." 368 242 780 12 bg=#e0e0e0 ink=#606060
-- "Codex Weekly runs out Thu afternoon, 1 days before it resets" 368 270 780 20 bg=#e0e0e0 ink=#202020
+- "Codex Weekly runs out Thu evening, less than a day before it resets" 368 270 780 20 bg=#e0e0e0 ink=#202020
 - "Work goes to the other subscriptions first." 368 292 780 12 bg=#e0e0e0 ink=#606060
 system-glance "" 332 328 828 181 bg=#e0e0e0 ink=#202020
 - "At a glance" 332 328 75 21 bg=#e0e0e0 ink=#202020

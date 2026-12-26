@@ -31,22 +31,22 @@ system-panel "" 0 177 390 521 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Weekly" 16 250 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 72 254 92 12 bg=#e0e0e0 ink=#606060
 - "58% left" 16 286 44 12 bg=#e0e0e0 ink=#202020
-- "lasts, 17% to spare" 70 286 97 12 bg=#e0e0e0 ink=#606060
+- "lasts, 18% to spare" 70 286 98 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 310 358 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 16 334 46 20 bg=#e0e0e0 ink=#202020
 - "resets Fri 00:00" 72 338 82 12 bg=#e0e0e0 ink=#606060
 - "12% left" 16 371 41 12 bg=#e0e0e0 ink=#806000
-- "runs out Thu afternoon, 1 days early" 86 371 187 12 bg=#e0e0e0 ink=#202020
+- "runs out Thu evening, less than a day early" 86 371 223 12 bg=#e0e0e0 ink=#202020
 - "Muse" 16 396 358 12 bg=#e0e0e0 ink=#606060
 - "Monthly" 16 420 51 20 bg=#e0e0e0 ink=#202020
 - "resets Dec 14" 77 424 70 12 bg=#e0e0e0 ink=#606060
 - "17% left" 16 457 41 12 bg=#e0e0e0 ink=#806000
-- "runs out Sun evening, 8 days early" 86 457 180 12 bg=#e0e0e0 ink=#202020
+- "runs out Sun evening, 7 days early" 86 457 179 12 bg=#e0e0e0 ink=#202020
 - "OpenCode Go" 16 482 358 12 bg=#e0e0e0 ink=#606060
 - "Session" 16 506 49 20 bg=#e0e0e0 ink=#202020
 - "resets in 3 h" 75 510 64 12 bg=#e0e0e0 ink=#606060
 - "74% left" 16 542 43 12 bg=#e0e0e0 ink=#202020
-- "lasts, 70% to spare" 69 542 99 12 bg=#e0e0e0 ink=#606060
+- "lasts, 72% to spare" 69 542 99 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 16 566 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 72 570 92 12 bg=#e0e0e0 ink=#606060
 - "61% left" 16 602 42 12 bg=#e0e0e0 ink=#202020
