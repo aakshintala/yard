@@ -249,6 +249,7 @@ fn the_runners_events_flag_a_trailing_partial_event() {
     let dir = temp_dir("job-dirs-partial");
     let runner = super::runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
     let job = ended_job(&dir.join("worker-jobs"), "t-1-build-1000-1", "build", true);
+    fs::remove_file(job.join("exit")).unwrap();
     let ask = || {
         let Ok(super::runner::Answer::Value(value)) = runner.events("t-1-build-1000-1", 2, 1000)
         else {

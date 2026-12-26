@@ -104,5 +104,14 @@ fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
     assert!(log.contains("tested in "), "{log}");
     assert!(log.contains("/test-1"), "the test slot's checkout: {log}");
     assert!(!log.contains("building"), "{log}");
+    let test_dir = lane.state.join(format!("{KEY}-test"));
+    assert!(
+        !test_dir.join("base-wait").exists(),
+        "test wait marker remains"
+    );
+    let runner = runner::Runner::new(worker_config(&lane.dir, "127.0.0.1:1", RIGHT));
+    runner.remove(KEY).unwrap();
+    assert!(!lane.state.join(KEY).exists());
+    assert!(!test_dir.exists());
     let _ = fs::remove_file(&go);
 }

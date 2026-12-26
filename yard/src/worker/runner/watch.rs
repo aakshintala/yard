@@ -80,7 +80,7 @@ impl Runner {
             }
             // A split check's test job is waited on under its check's key,
             // whose own job dir ended with the build.
-            if unfinished
+            if (unfinished || self.config.state.join(&job.key).join(BASE_WAIT).is_file())
                 && let Some(check) = job.key.strip_suffix(split::TEST_SUFFIX)
                 && key_kind(check) == Some(JobKind::Check)
             {
@@ -294,14 +294,16 @@ impl Runner {
 
     /// The whole lines of the job's `events.jsonl` from line `from` on: at
     /// least one, and no more once `max` bytes are read. A line still being
-    /// written, with no newline yet, is left for the next call.
+    /// written, with no newline yet, is left for the next call until exit.
     pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
-        let (lines, eof) = crate::ports::job_runner::builtin::read_whole_events(&dir, from, max)
+        let ended = dir.join("exit").is_file();
+        let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
-        let partial =
-            fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        let partial = !ended
+            && fs::read(dir.join("events.jsonl"))
+                .is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
         serde_json::to_value(EventLines {
             lines,
             eof,
