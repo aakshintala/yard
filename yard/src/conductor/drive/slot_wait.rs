@@ -5,9 +5,9 @@ use super::*;
 
 impl Conductor<'_> {
     /// Recheck the recorded host on each pass. The ticket goes on when a
-    /// slot is free or has changed hands since the wait began, for it has no
-    /// place in the slot queue until its job runs. Neither resets the
-    /// consecutive count: a command must claim a slot.
+    /// slot is free or has changed hands since the wait began, for it asks
+    /// for none until its job runs; its place in the slot order is kept for
+    /// then. Neither resets the consecutive count: a command must claim a slot.
     pub(super) fn continue_slot_wait(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
         let Some(wait) = self.store.slot_wait(spec.ticket)? else {
             return Ok(());

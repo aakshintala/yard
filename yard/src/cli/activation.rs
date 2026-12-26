@@ -389,7 +389,11 @@ pub(super) fn activation_command(
             text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
             return Output::new(row, text);
         }
-        ActivationCommand::HandUp { why, only } => {
+        ActivationCommand::HandUp {
+            why,
+            only,
+            corrected,
+        } => {
             let id = store.caller_activation().ok_or_else(|| {
                 CliError::Usage(
                     "yard activation hand-up runs from an activation's token".to_string(),
@@ -404,7 +408,10 @@ pub(super) fn activation_command(
                 );
                 return Output::new(store.activation(id)?, text);
             }
-            store.hand_up_activation(id, why)?;
+            match corrected {
+                true => store.hand_up_corrected(id, why)?,
+                false => store.hand_up_activation(id, why)?,
+            }
             let text = format!(
                 "A-{id} hands up: {}; a normal-model run follows a clean exit",
                 why.trim()

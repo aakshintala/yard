@@ -1585,8 +1585,11 @@ pub enum ActivationCommand {
         /// In a run of the shared sweep: only this listed reminder (`C-<n>`)
         /// or alert (`P-<n>`) goes to the normal model, and the run goes on
         /// with the others. Repeat it for more.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "corrected")]
         only: Vec<String>,
+        /// The owner said an earlier answer in this thread was wrong.
+        #[arg(long)]
+        corrected: bool,
     },
     /// Declare how the caller's activation ends (roles.md section 3): run
     /// from the activation's token. The last declaration stands; with none,
