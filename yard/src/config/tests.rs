@@ -5,6 +5,7 @@ use super::*;
 mod ci_verdict;
 mod generated;
 mod models_and_roles;
+mod owner_threads;
 mod sections;
 mod split_check;
 mod subjects;
