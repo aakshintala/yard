@@ -152,6 +152,7 @@ mod tests {
     #[test]
     fn slot_lifecycle_logs_only_transitions() {
         const CHILD: &str = "YARD_TEST_SLOT_LIFECYCLE_LOG";
+        // hermetic: the test sets this marker only for its child below.
         if std::env::var_os(CHILD).is_some() {
             let slots = super::super::gate::BuildSlots::new(1);
             slots.set_host("box");
@@ -194,6 +195,7 @@ mod tests {
     /// The worker's guard listing leaves an explanation in yardd's log.
     #[test]
     fn an_unlisted_guard_free_is_logged() {
+        // hermetic: the test sets this marker only for its child below.
         if std::env::var_os("YARD_TEST_UNLISTED_LOG").is_some() {
             a_later_register_frees_a_dead_hold_and_keeps_one_whose_guard_runs();
             return;
