@@ -852,6 +852,16 @@ impl Console {
                     topics::inbox::inbox(store, &roles).map(Some)
                 })
             }
+            "/api/recent" => match topics::Query::parse(query_of(target)) {
+                Some(query) => {
+                    let config = self.config.get();
+                    let roles = config.role_names();
+                    self.read("/api/recent", |store| {
+                        topics::recent::recent(store, &roles, query.before).map(Some)
+                    })
+                }
+                None => Answer::error(400, true),
+            },
             "/api/topics" => match topics::Query::parse(query_of(target)) {
                 Some(query) => {
                     let config = self.config.get();
@@ -1646,7 +1656,7 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
 /// every read under `/api/` wants a reader first (t-1187).
-const READS: [&str; 14] = [
+const READS: [&str; 15] = [
     "/api/system",
     "/api/settings",
     "/api/status",
@@ -1658,6 +1668,7 @@ const READS: [&str; 14] = [
     "/api/reports/standing",
     "/api/needs-you",
     "/api/inbox",
+    "/api/recent",
     "/api/topics",
     "/api/nav",
     "/api/search",
