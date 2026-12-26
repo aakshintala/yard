@@ -106,6 +106,7 @@ impl LiveGitHub {
                 repo,
                 head.as_ref().ok().and_then(|base| {
                     base.as_ref()
+                        .filter(|(_, runs, _)| !unfinished(runs))
                         .map(|(sha, _, checks)| (sha, checks.as_slice()))
                 }),
             )

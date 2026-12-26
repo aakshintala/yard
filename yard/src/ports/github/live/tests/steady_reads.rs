@@ -4,6 +4,64 @@ use super::*;
 use std::sync::Mutex;
 
 #[test]
+fn finished_run_rereads_checks_when_head_was_unfinished() {
+    let reads = Arc::new(Mutex::new(0));
+    let seen = reads.clone();
+    let stub = Stub::serve(move |line| {
+        if line.ends_with("/installation") {
+            return installation();
+        }
+        if line.starts_with("POST /app/installations/") {
+            return token(1);
+        }
+        if line.contains("/commits/main/status?per_page=1") {
+            return reply("", 200, r#"{"sha":"head","statuses":[]}"#);
+        }
+        if line.contains("/actions/runs?") {
+            let run = if line.contains("head_sha=") {
+                json!({"head_sha":"head","status":"in_progress","conclusion":null})
+            } else {
+                json!({"id":200,"workflow_id":2,"head_sha":"head","status":"completed","conclusion":"failure","run_attempt":1})
+            };
+            return reply("", 200, &json!({"workflow_runs":[run]}).to_string());
+        }
+        if line.contains("/check-runs?") {
+            let mut n = seen.lock().unwrap();
+            *n += 1;
+            return if *n == 1 {
+                reply("", 200, r#"{"check_runs":[]}"#)
+            } else {
+                reply(
+                    "",
+                    200,
+                    r#"{"check_runs":[{"id":51,"name":"test","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}]}"#,
+                )
+            };
+        }
+        if line.contains("/status?") {
+            return reply("", 200, r#"{"statuses":[]}"#);
+        }
+        if line.contains("/actions/jobs/") {
+            return reply(
+                "",
+                200,
+                r#"{"run_id":200,"run_attempt":1,"labels":["linux"]}"#,
+            );
+        }
+        reply("", 599, line)
+    });
+    let h = harness(&stub, "finished-after-head-read");
+    let first = h.code_host.main_reading(REPO).finished.unwrap();
+    assert_eq!(first[0].failed.len(), 1);
+    let second = h.code_host.main_reading(REPO).finished.unwrap();
+    assert_eq!(
+        second[0].failed.len(),
+        1,
+        "the cached attempt retains its failure"
+    );
+}
+
+#[test]
 fn main_history_is_hourly_and_selected_attempt_failures_are_cached() {
     let phase = Arc::new(Mutex::new(0));
     let read = phase.clone();

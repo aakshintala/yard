@@ -1246,6 +1246,43 @@ fn a_github_condition_held_by_a_ticket_no_longer_waiting_on_github_closes() {
     assert_eq!(github_alerts(&store), Vec::<String>::new());
 }
 
+#[test]
+fn cached_main_answer_does_not_close_a_new_github_outage() {
+    let (config, _dir) = config("github-cached-main-answer");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (dispatcher, _) = on_main(&config, &clock, &main);
+    dispatcher.read_main();
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_open(&name, None).unwrap();
+    }
+    dispatcher.read_main();
+    assert_eq!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .filter(|c| c.name.starts_with("github"))
+            .count(),
+        2
+    );
+    fake.advance(Duration::from_secs(60));
+    dispatcher.read_main();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| !c.name.starts_with("github"))
+    );
+}
+
 /// t-904: a holderless `github` condition of a repo with no `release_hold`
 /// closes when an ordinary read of main answers; no alert follows.
 #[test]

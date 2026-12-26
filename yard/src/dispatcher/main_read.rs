@@ -28,7 +28,7 @@ impl Dispatcher {
             };
             self.alert_finished_main(repo, &reading.finished);
             let ci = reading.ci.clone();
-            if ci.is_ok() {
+            if fresh && ci.is_ok() {
                 self.main_answered(repo);
             }
             let finished = matches!(ci, Ok(BaseCi::Red));
