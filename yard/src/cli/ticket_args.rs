@@ -684,6 +684,10 @@ pub struct SetArgs {
     #[arg(long)]
     #[serde(default)]
     pub dry_run: bool,
+    /// The caller's ratified major decision, for a change that needs one.
+    #[arg(long, value_parser = lessons::parse_post)]
+    #[serde(default)]
+    pub decision: Option<i64>,
     /// Why, at most 200 bytes. Required without `--dry-run`.
     #[arg(long, required_unless_present = "dry_run")]
     pub why: Option<String>,

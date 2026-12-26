@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+mod approval;
+
 use super::*;
 use crate::conductor::{ConductorError, Outcome, Report};
 use crate::dispatcher::Dispatcher;
@@ -12,7 +14,7 @@ use crate::store::{NewToken, Store};
 use crate::testing::TempDir;
 
 /// The keys a role sets alone.
-const ALONE: [&str; 8] = [
+const ALONE: [&str; 14] = [
     "pr_title",
     "commit_message",
     "overlap_wait_minutes",
@@ -21,23 +23,16 @@ const ALONE: [&str; 8] = [
     "fix_cancel_after_secs",
     "share_milestones",
     "share_percent",
-];
-
-/// The keys a role will set with a ratified decision: refused until built.
-const DECISION: [&str; 12] = [
-    "pull_requests.draft",
     "pull_requests.labels",
-    "pull_requests.draft_checks",
     "split_lines",
     "merge_method",
     "close_issue",
     "file_flake_tickets",
     "alert_workflows",
-    "alert_workflows.workflow",
-    "alert_workflows.events",
-    "alert_workflows.jobs",
-    "deep_paths",
 ];
+
+/// The keys requiring a ratified decision.
+const DECISION: [&str; 2] = ["pull_requests.draft", "pull_requests.draft_checks"];
 
 /// Every other key: the chief's to change in the file. The repo's rules are
 /// [`RULES`].
@@ -70,7 +65,8 @@ const REFUSED: &str = "
     lanes host_for_label mac_checks builds build_mem_gb build_free_gb
     test_mem_gb test_free_gb receipt_days pipeline ticket_template pr_template
     briefs job_build_dir cache_max_gb park_clean park_clean_after
-    fix_cancel_max_fraction
+    fix_cancel_max_fraction alert_workflows.workflow alert_workflows.events
+    alert_workflows.jobs
 ";
 
 /// The keys the table at `path` takes, as its refusal of an unknown one
@@ -127,6 +123,7 @@ fn every_repo_config_key_is_in_exactly_one_group() {
             let groups = [
                 ALONE.contains(&key.as_str()),
                 DECISION.contains(&key.as_str()),
+                key.as_str() == "deep_paths",
                 RULES.contains(&top),
                 refused.contains(&key.as_str()),
             ];
@@ -142,7 +139,14 @@ fn every_repo_config_key_is_in_exactly_one_group() {
         .iter()
         .map(|(key, _)| *key)
         .collect();
-    assert_eq!(listed, ALONE.into_iter().collect());
+    assert_eq!(
+        listed,
+        ALONE
+            .into_iter()
+            .chain(DECISION)
+            .chain(["deep_paths"])
+            .collect()
+    );
 }
 
 #[test]
@@ -339,7 +343,7 @@ fn rules_other_keys_and_skip_markers_are_refused_to_a_role() {
         ("review", "repo-policy.md section 3"),
         ("check", "one of the repo's rules"),
         ("milestones", "the chief's to change in the file"),
-        ("pull_requests.draft", "the chief's to change in the file"),
+        ("pull_requests.draft", "--decision is required"),
     ] {
         let error = world
             .set("flywheel", &format!("{WIDGETS}.{field}"), "false")
