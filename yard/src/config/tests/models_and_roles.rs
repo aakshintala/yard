@@ -295,6 +295,47 @@ fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
     Config::parse(&with("model-a"), Path::new("")).unwrap();
 }
 
+/// `equal` is of an entry's place on a list: it loads on any entry but a
+/// list's first, and a pool row, which has no place, is refused.
+#[test]
+fn an_equal_mark_loads_after_the_first_entry_and_nowhere_else() {
+    let questions = |first: &str, second: &str| {
+        with_models(&format!(
+            "[models]\n{REVIEWS}\
+             diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             build = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             questions = [{{ model = \"q1\", family = \"family-a\"{first} }}, \
+                          {{ model = \"q2\", family = \"family-c\"{second} }}]\n"
+        ))
+    };
+    let config = Config::parse(&questions("", ", equal = true"), Path::new("")).unwrap();
+    let marks: Vec<bool> = config
+        .models
+        .questions
+        .get(Tier::Normal)
+        .iter()
+        .map(|entry| entry.equal)
+        .collect();
+    assert_eq!(marks, [false, true]);
+
+    let error = Config::parse(&questions(", equal = true", ""), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("the first entry of a model list, \"q1\", is marked equal"),
+        "{error}"
+    );
+    let pool = "\n[[models.pool]]\nmodel = \"q1\"\nfamily = \"family-a\"\nequal = true\n";
+    let error = Config::parse(&(questions("", "") + pool), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[[models.pool]] marks model \"q1\" equal"),
+        "{error}"
+    );
+}
+
 /// A harness is one yard drives: any other name fails the load, and
 /// a `via` key is no longer read.
 #[test]
@@ -864,4 +905,32 @@ fn a_wake_models_entry_is_refused_where_a_model_would_be() {
     assert!(unknown.to_string().contains("unknown field"), "{unknown}");
     let reason = with(&format!("park.nonsense = {served}")).unwrap_err();
     assert!(reason.to_string().contains("is no park reason"), "{reason}");
+}
+
+/// `account` and `runner` (roles.md section 7): the runner's socket is the
+/// account's unless named, and is no setting of its own.
+#[test]
+fn a_roles_account_names_its_runners_socket() {
+    let parse = |keys: &str| {
+        let text = testing::full("yard.db") + &format!("\n[roles.keeper]\n{keys}\n");
+        Config::parse(&text, Path::new("")).map(|config| config.role("keeper"))
+    };
+    assert_eq!(parse("").unwrap().runner_socket(), None);
+    assert_eq!(
+        parse("account = \"yard-keeper\"").unwrap().runner_socket(),
+        Some("/run/yard-keeper/runner.sock".into())
+    );
+    assert_eq!(
+        parse("account = \"yard-keeper\"\nrunner = \"/run/other.sock\"")
+            .unwrap()
+            .runner_socket(),
+        Some("/run/other.sock".into())
+    );
+    for bad in [
+        "runner = \"/run/other.sock\"",
+        "account = \"\"",
+        "account = \"a/b\"",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
 }

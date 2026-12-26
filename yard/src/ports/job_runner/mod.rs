@@ -13,6 +13,7 @@ pub mod pin;
 pub mod placed;
 pub mod reading;
 pub mod remote;
+pub mod role;
 pub mod scans;
 pub mod slots;
 pub mod split;
@@ -320,6 +321,11 @@ pub struct QuotaView {
     /// The readings known to have room (`healthy`, `warning` or
     /// `critical`): their entries are tried before those with no reading.
     pub known: std::collections::BTreeSet<String>,
+    /// The pace of each reading that has one, in hundredths (110 is 1.1): a
+    /// limit's percent left over the percent of its period still to run,
+    /// and for a provider the lowest of its limits'. Read among a list's
+    /// equal entries only (models.md, section 3).
+    pub paces: std::collections::BTreeMap<String, i64>,
     /// The entries (`<model>[:<effort>]`) this logical job has already
     /// started on in the pass, each of which failed on a limit: a quota
     /// retry never takes one again, so the retries are bounded by the
@@ -370,6 +376,11 @@ impl QuotaView {
     /// Whether the entry's reading is known to have room.
     pub fn is_known(&self, provider: &str, quota_key: Option<&str>) -> bool {
         self.known.contains(&Self::key(provider, quota_key))
+    }
+
+    /// The pace of the entry's reading, in hundredths, when it has one.
+    pub fn pace(&self, provider: &str, quota_key: Option<&str>) -> Option<i64> {
+        self.paces.get(&Self::key(provider, quota_key)).copied()
     }
 
     /// The view for launching a ticket, or for its first job: a `critical`
@@ -487,6 +498,9 @@ impl JobModel {
 pub struct Pick {
     pub chosen: Option<JobModel>,
     pub skipped: Vec<(String, String)>,
+    /// The usable equal entries whose paces the pick compared, each with
+    /// its pace in hundredths, in list order. Empty when it compared none.
+    pub paces: Vec<(String, i64)>,
     /// The `(model, provider)` of every entry of the list the pick walked,
     /// effort left out, so a later reader knows which list the job used.
     /// Empty from a runner that keeps no list.
@@ -1051,6 +1065,10 @@ impl JobRunner for FreshJobs<'_> {
         self.launching(|runner| runner.pick(spec))
     }
 
+    fn ready(&self, key: &str) -> Result<(), PortError> {
+        self.launching(|runner| runner.ready(key))
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.launching(|runner| runner.start(key, spec))
     }
@@ -1192,6 +1210,14 @@ pub trait JobRunner {
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         let _ = spec;
         None
+    }
+
+    /// Whether a job keyed `key` can be started now: an error when the
+    /// runner it would go to cannot be reached, naming it. Asked before an
+    /// activation is recorded as started. Default: yes.
+    fn ready(&self, key: &str) -> Result<(), PortError> {
+        let _ = key;
+        Ok(())
     }
 
     /// Start a job under `key`, the caller's own name for this attempt. The

@@ -658,6 +658,9 @@ impl Server {
         request: &Request,
         caller: &Caller,
     ) -> Result<Output, CliError> {
+        // A plain helper runs in its role's account, so no reload changes that
+        // from here until it is recorded running.
+        let _accounts = (slot.is_none() && edit.is_none()).then(|| self.shared.hold_accounts());
         let config = self.config.get();
         let output = matches!(
             &request.command,

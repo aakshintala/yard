@@ -45,11 +45,13 @@ inbox-counts "" 369 52 108 21 bg=#e0e0e0 ink=#808080
 - "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
 - "Nothing needs you" 300 117 891 36 bg=#e0e0e0 ink=#606060
 inbox-unread "Unread" 300 153 891 28 bg=#e0e0e0 ink=#808080
-- "#console" 316 189 859 12 bg=#e0e0e0 ink=#808080
-- "A root." 316 203 859 20 bg=#e0e0e0 ink=#202020
-- "Surveyor: A line." 316 225 859 12 bg=#e0e0e0 ink=#202020
-- "Mark unread" 760 221 78 16 bg=#e0e0e0 ink=#202020
-- "Rename" 760 249 50 16 bg=#e0e0e0 ink=#202020
-- "Move" 760 277 34 16 bg=#e0e0e0 ink=#202020
-- "Summarise" 760 305 69 16 bg=#e0e0e0 ink=#202020
-- "Unsubscribe" 760 333 78 16 bg=#e0e0e0 ink=#202020
+- "Surveyor" 362 193 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 193 687 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 193 62 20 bg=#e0e0e0 ink=#808080
+- "A line." 362 215 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Row 40" 362 237 813 12 bg=#e0e0e0 ink=#202020
+- "Mark unread" 760 229 78 16 bg=#e0e0e0 ink=#202020
+- "Rename" 760 257 50 16 bg=#e0e0e0 ink=#202020
+- "Move" 760 285 34 16 bg=#e0e0e0 ink=#202020
+- "Summarise" 760 313 69 16 bg=#e0e0e0 ink=#202020
+- "Unsubscribe" 760 341 78 16 bg=#e0e0e0 ink=#202020

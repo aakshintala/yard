@@ -328,6 +328,8 @@ fn check_order(lane: &Path) -> Order {
         owner_messages: Vec::new(),
         token_limit: None,
         measure_build: false,
+        resume_session: None,
+        policy: None,
         head: None,
     }
 }
@@ -1260,6 +1262,7 @@ mod restarts;
 mod results;
 mod review;
 mod role;
+mod role_jobs;
 mod rotation;
 mod seed;
 mod serving;
