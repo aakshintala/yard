@@ -60,6 +60,7 @@ use super::builtin;
 use super::compactions;
 use super::reading::host_reading;
 use super::scans::{failed_scans, scan_output};
+use super::slot_waits;
 use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
@@ -90,8 +91,13 @@ pub(crate) const CHECK_ENV: [&str; 6] =
 
 /// The environment names a command under `yard slot run` does not inherit
 /// from its caller: a lane's Fiber session, which makes Fiber's own hub tests
-/// fail with `from_session` when they run inside one.
-pub(crate) const SLOT_RUN_DROPPED_ENV: [&str; 2] = ["FIBER_SESSION_ID", "FIBER_HUB_SESSION"];
+/// fail with `from_session` when they run inside one, and where the caller's
+/// job records its slot waits, which the command's own are no part of.
+pub(crate) const SLOT_RUN_DROPPED_ENV: [&str; 3] = [
+    "FIBER_SESSION_ID",
+    "FIBER_HUB_SESSION",
+    super::slot_waits::ENV,
+];
 
 /// The rustc wrapper cargo uses in `cwd`, from the environment `env` gives
 /// and then the cargo config files, nearest first: those in `cwd` and its

@@ -314,7 +314,8 @@ pub(crate) fn watch(
                 let why = if handle.stopping() {
                     Some(Ended::Stopped)
                 } else {
-                    expired(now, last, spec.deadline, window)
+                    let deadline = spec.deadline.as_ref().map(|d| d.instant(now));
+                    expired(now, last, deadline, window)
                 };
                 if let Some(why) = why {
                     ended = why;
