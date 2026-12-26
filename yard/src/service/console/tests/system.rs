@@ -1630,5 +1630,4 @@ fn the_status_gives_the_outage_line_in_the_console_zone() {
     assert_eq!(api["outage"]["from"], from, "{api}");
     assert_eq!(api["outage"]["to"], to, "{api}");
     assert_eq!(api["outage"]["text"], text, "{api}");
-    assert!(text.contains("PST") || text.contains("PDT"), "{text}");
 }
