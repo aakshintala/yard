@@ -1180,31 +1180,28 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
             None => settle(st),
             Some(Ok(())) => {
                 settle(st);
-                match &carded {
-                    Some((post, option)) => {
-                        let sent = sent_note.as_deref().unwrap_or_default();
-                        if find(st, id).is_some() {
-                            cards::closed(st, id, *post, sent);
-                        } else {
-                            let key = notes_key(&kept, id);
-                            if let Some(mut notes) =
-                                crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &key)
-                            {
-                                notes.retain(|(p, note)| *p != *post || note != sent);
-                                if notes.is_empty() {
-                                    st.unset(&key);
-                                } else {
-                                    st.put(&key, &notes);
-                                }
+                if let Some((post, option)) = &carded {
+                    let sent = sent_note.as_deref().unwrap_or_default();
+                    if find(st, id).is_some() {
+                        cards::closed(st, id, *post, sent);
+                    } else {
+                        let key = notes_key(&kept, id);
+                        if let Some(mut notes) =
+                            crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &key)
+                        {
+                            notes.retain(|(p, note)| *p != *post || note != sent);
+                            if notes.is_empty() {
+                                st.unset(&key);
+                            } else {
+                                st.put(&key, &notes);
                             }
                         }
-                        if option.is_some()
-                            && let Some(t) = find(st, id)
-                        {
-                            t.cards.pick = None;
-                        }
                     }
-                    None => {}
+                    if option.is_some()
+                        && let Some(t) = find(st, id)
+                    {
+                        t.cards.pick = None;
+                    }
                 }
                 taken(st, id, &draft, &ids, tx)
             }
