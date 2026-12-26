@@ -184,6 +184,9 @@ pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// A full host's slot numbers, holder keys and recorded start times.
+type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
+
 pub struct Dispatcher {
     /// The config file in force, which a reload replaces.
     live: crate::config::Live,
@@ -229,6 +232,8 @@ pub struct Dispatcher {
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
     lanes_free_since: HashMap<String, Timestamp>,
+    /// Full build-slot snapshots and when that unchanged set was first seen.
+    build_blockages: HashMap<String, (BuildSlotSnapshot, Timestamp)>,
     /// Idle conditions present after the last claim attempt and after two
     /// consecutive claim attempts, respectively. Watch reads alone never
     /// advance this guard.
@@ -311,6 +316,7 @@ impl Dispatcher {
             last_pr_refresh: None,
             last_main_read: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
+            build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),
