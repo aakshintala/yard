@@ -10,6 +10,34 @@ use crate::ui_tests::{
 };
 
 #[test]
+fn failed_unread_seek_waits_before_retrying() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, tx| {
+        let c = find(st).expect("open channel");
+        c.seek = Some(1);
+        c.next_before = Some(6);
+        c.older = true;
+        let (place, round) = (c.place.clone(), c.round);
+        landed(
+            st,
+            &place,
+            Some(6),
+            round,
+            Err(ReadError::NoAnswer),
+            Proof::default(),
+        );
+        assert_eq!(find(st).unwrap().seek, Some(1));
+        assert!(!find(st).unwrap().older);
+        unread::seek(st, tx);
+        assert!(
+            !find(st).unwrap().older,
+            "the next seek frame immediately retried the failed older-page read"
+        );
+    });
+}
+
+#[test]
 fn pulling_a_channel_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
     let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(
