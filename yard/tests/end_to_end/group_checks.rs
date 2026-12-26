@@ -143,6 +143,28 @@ fn a_failed_check_alone_gets_a_fix_that_is_no_round() {
 }
 
 #[test]
+fn a_check_only_fix_keeps_its_custom_node_name() {
+    let pipeline = GROUPED
+        .replace("rounds_node = \"fix\"", "rounds_node = \"mend\"")
+        .replace("fail = \"fix\"", "fail = \"mend\"")
+        .replace("[pipeline.grouped.fix]", "[pipeline.grouped.mend]");
+    let world = world_of(&pipeline);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    check_fails_with_a_log(&world);
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(times(&world, ticket, "check.fixed"), 1);
+    assert_eq!(times(&world, ticket, "parked"), 0);
+    let events = world.store.events(ticket).unwrap();
+    let fixed = events
+        .iter()
+        .find(|event| event.name == "check.fixed")
+        .unwrap();
+    assert_eq!(fixed.payload["node"], "mend");
+}
+
+#[test]
 fn a_failed_check_alone_gets_its_fix_after_max_round() {
     let last = "limit = { park = 1, per_unpark = 1, max_round = 1, reason = \"round_limit\" }";
     let limit = "limit = { alert = 4, park = 6, reason = \"round_limit\" }";

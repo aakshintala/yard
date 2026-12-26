@@ -1708,6 +1708,7 @@ impl Event {
                         | "diagnose.done"
                         | "build.done"
                         | "check.repaired"
+                        | "check.fixed"
                         | "fix.done"
                         | "plan.done"
                         | "plan_verify.done"
