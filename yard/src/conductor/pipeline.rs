@@ -913,7 +913,9 @@ impl Pipeline {
                 }
             }
             NodeType::Check if again => State::Run(Step::Check),
-            NodeType::Check if facts.checked.as_ref() == head => State::Done("pass"),
+            NodeType::Check if head.is_some() && facts.checked.as_ref() == head => {
+                State::Done("pass")
+            }
             NodeType::Check if facts.failed_here(None) => State::Done("fail"),
             NodeType::Check => State::Run(Step::Check),
             // Done only on the head, as the check is: a later commit runs
@@ -1252,14 +1254,48 @@ impl Pipeline {
         false
     }
 
-    /// Why a placement at `node` cannot run its review on the head, when it
-    /// is a second review the head is not due (D-1773-1): the placement is
-    /// refused with this. `None` for every other node, and where the review
-    /// runs.
+    /// Why a placement cannot run on the record's head, including a second
+    /// review that is not due and a node that requires a missing commit.
     pub fn placement_refused(&self, ticket: TicketId, node: &str, facts: &Facts) -> Option<String> {
         let second = self
             .node(node)
             .is_some_and(|node| node.when == Some(When::SecondReview));
+        if facts.head.is_none() {
+            let start = self.group_of(node).or_else(|| self.node(node));
+            let first = start.and_then(|start| match start.kind {
+                NodeType::Group => self.members(start).next(),
+                _ => Some(start),
+            });
+            let needs_commit = first.is_some_and(|node| {
+                matches!(
+                    node.kind,
+                    NodeType::Review(_)
+                        | NodeType::Command
+                        | NodeType::Publish
+                        | NodeType::WaitCi
+                        | NodeType::Merge
+                        | NodeType::Job(Brief::Repair | Brief::FixCi)
+                )
+            });
+            if needs_commit {
+                let use_node = self
+                    .nodes
+                    .iter()
+                    .find(|candidate| candidate.kind == NodeType::Job(Brief::Build))
+                    .or_else(|| {
+                        self.nodes
+                            .iter()
+                            .find(|candidate| candidate.kind == NodeType::Job(Brief::Fix))
+                    });
+                let remedy = match use_node {
+                    Some(node) => format!("place it at {} instead", node.name),
+                    None => "place it at a build node instead".to_string(),
+                };
+                return Some(format!(
+                    "{ticket} has no recorded commit; {node} cannot run without one: {remedy}"
+                ));
+            }
+        }
         if !second || facts.second_review_runs() {
             return None;
         }

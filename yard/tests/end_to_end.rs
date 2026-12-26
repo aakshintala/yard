@@ -84,6 +84,8 @@ mod models_and_titles;
 mod no_verdict_retries;
 #[path = "end_to_end/nodes_and_second_review.rs"]
 mod nodes_and_second_review;
+#[path = "end_to_end/placed_check.rs"]
+mod placed_check;
 #[path = "end_to_end/placed_reviews.rs"]
 mod placed_reviews;
 #[path = "end_to_end/prefer_different.rs"]
