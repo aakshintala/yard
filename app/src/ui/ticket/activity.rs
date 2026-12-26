@@ -314,7 +314,7 @@ fn step(
                 }
                 body = body.child(head);
             }
-            let resolved = card.resolution.as_deref().filter(|r| !r.is_empty());
+            let resolved = card.resolution.as_deref().filter(|r| !r.is_empty() && *r != "Open");
             body.child(text(card.text).font(k.ty.ui).color(k.c.text_base).wrap())
                 .child(
                     text(resolved.map_or("Open".to_owned(), |r| format!("Resolved: {r}")))

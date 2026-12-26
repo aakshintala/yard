@@ -27,8 +27,8 @@ pub mod status;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) use inbox::Inbox;
@@ -334,16 +334,14 @@ impl Driver {
     }
 
     /// How long the model's prompt cache keeps a session's context after
-    /// its last turn, in seconds: Claude Code's `-p` writes an hour's
-    /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's. Antigravity's
-    /// unmeasured cache uses the five-minute default
-    /// (`docs/design/roles.md`, section 4).
-    pub fn cache_ttl_secs(self) -> u64 {
-        match self {
-            Driver::Claude => 60 * 60,
-            Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
-            Driver::Antigravity => 5 * 60,
+    /// its last turn, in seconds. Claude Code writes an hour's cache;
+    /// Fiber, Muse and Grok use the existing half-hour estimate, and
+    /// Antigravity and unknown tools use five minutes until measured.
+    pub fn default_cache_ttl_secs(name: &str) -> u64 {
+        match Self::named(name) {
+            Some(Driver::Claude) => 60 * 60,
+            Some(Driver::Fiber | Driver::Muse | Driver::Grok) => 30 * 60,
+            Some(Driver::Antigravity) | None => 5 * 60,
         }
     }
 
@@ -389,6 +387,47 @@ impl Driver {
     }
 }
 
+/// When the job is stopped whatever it is doing: at `at`, or later by what
+/// `extra` answers once `at` has come. `extra` is read again at each look,
+/// since what it counts may grow while the job runs.
+#[derive(Clone)]
+pub struct Deadline {
+    at: Instant,
+    extra: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
+}
+
+impl Deadline {
+    pub fn extended(at: Instant, extra: impl Fn() -> Duration + Send + Sync + 'static) -> Deadline {
+        Deadline {
+            at,
+            extra: Some(Arc::new(extra)),
+        }
+    }
+
+    /// The instant the job is stopped at, as it stands at `now`.
+    pub fn instant(&self, now: Instant) -> Instant {
+        match &self.extra {
+            Some(extra) if now >= self.at => self.at + extra(),
+            _ => self.at,
+        }
+    }
+}
+
+impl From<Instant> for Deadline {
+    fn from(at: Instant) -> Deadline {
+        Deadline { at, extra: None }
+    }
+}
+
+impl std::fmt::Debug for Deadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Deadline")
+            .field("at", &self.at)
+            .field("extended", &self.extra.is_some())
+            .finish()
+    }
+}
+
 /// What to run.
 #[derive(Debug, Clone)]
 pub struct Spec {
@@ -424,7 +463,7 @@ pub struct Spec {
     pub resume: Option<String>,
     pub idle: Duration,
     pub tool_idle: Duration,
-    pub deadline: Option<Instant>,
+    pub deadline: Option<Deadline>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
     /// Days the harness keeps this session's file, where it has a setting
@@ -599,7 +638,7 @@ pub struct Handle {
     pub(crate) inbox: Arc<Inbox>,
     held: Arc<AtomicUsize>,
     /// The pid of the harness that runs under this process, 0 for none.
-    pub(crate) harness: Arc<AtomicU32>,
+    pub(crate) harness: Arc<Mutex<u32>>,
 }
 
 /// While it lives, the run waits on someone outside it, and the idle and
@@ -632,14 +671,23 @@ impl Handle {
         self.stop.load(Ordering::SeqCst)
     }
 
-    /// The pid of the harness process now running or not yet waited for:
-    /// whoever reaps this process's children must leave it. `None` between
-    /// attempts, and always for Fiber, whose sessions run below its hub.
-    pub fn harness_pid(&self) -> Option<u32> {
-        match self.harness.load(Ordering::SeqCst) {
-            0 => None,
-            pid => Some(pid),
-        }
+    /// Spawn and publish an attempt under the same lock used by the reaper.
+    pub(crate) fn spawn(
+        &self,
+        command: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        let mut pid = self.harness.lock().unwrap_or_else(|e| e.into_inner());
+        let child = command.spawn()?;
+        *pid = child.id();
+        Ok(child)
+    }
+
+    /// Run a reaper pass while preventing another attempt from spawning.
+    /// The current harness, if any, must be left for its driver to wait for.
+    /// `None` between attempts and for Fiber, whose sessions run below its hub.
+    pub fn with_harness_pid<T>(&self, f: impl FnOnce(Option<u32>) -> T) -> T {
+        let pid = self.harness.lock().unwrap_or_else(|e| e.into_inner());
+        f(if *pid == 0 { None } else { Some(*pid) })
     }
 
     /// Hold the idle windows while a tool call waits on the owner: the wait
@@ -855,6 +903,47 @@ pub fn version(driver: Driver, program: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::muse::hermetic;
+
+    #[test]
+    fn a_reaper_pass_excludes_spawning_the_next_attempt() {
+        let handle = Handle::default();
+        let dir = hermetic::temp_path("harness-spawn");
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.join("started");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = handle.with_harness_pid(|pid| {
+            assert_eq!(pid, None);
+            let next = handle.clone();
+            let child_marker = marker.clone();
+            let worker = std::thread::spawn(move || {
+                // Confirm contention while the pass is held, without relying
+                // on how long this thread or the child takes to run.
+                tx.send(matches!(
+                    next.harness.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ))
+                .unwrap();
+                let mut child = next
+                    .spawn(
+                        hermetic::command("sh")
+                            .args(["-c", "touch \"$1\"", "sh"])
+                            .arg(child_marker),
+                    )
+                    .unwrap();
+                let pid = child.id();
+                assert!(child.wait().unwrap().success());
+                pid
+            });
+            assert!(rx.recv().unwrap());
+            assert!(!marker.exists(), "child started during the reaper pass");
+            worker
+        });
+        let pid = worker.join().unwrap();
+        assert!(marker.exists());
+        handle.with_harness_pid(|current| assert_eq!(current, Some(pid)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_5xx_or_one_401_is_a_passing_failure() {

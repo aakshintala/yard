@@ -67,6 +67,27 @@ impl Lanes for LiveLanes {
             return self.stop_where_placed(&store, &repo, ticket, keys, shared);
         }
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
+        // A retry can name a job that ended since the failed stop. Its
+        // execution host still owns any slot left to release.
+        for key in keys.unwrap_or_default() {
+            if store
+                .job_host(key)?
+                .as_deref()
+                .is_some_and(|job_host| job_host != host)
+            {
+                return self.stop_where_placed(&store, &repo, ticket, keys, shared);
+            }
+        }
+        for job in store.unfinished_jobs(ticket)? {
+            if keys.is_none_or(|keys| keys.contains(&job.key))
+                && store
+                    .job_host(&job.key)?
+                    .as_deref()
+                    .is_some_and(|job_host| job_host != host)
+            {
+                return self.stop_where_placed(&store, &repo, ticket, keys, shared);
+            }
+        }
         let jobs = self.jobs(
             host,
             live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?.jobs,
@@ -88,13 +109,27 @@ impl Lanes for LiveLanes {
         Ok(self.git_on(&self.config.get().service.host, repo)?)
     }
 
+    fn ticket_open_prs(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::types::PrNumber>>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(Some(
+            live.code_host
+                .open_prs(repo, "")?
+                .into_iter()
+                .map(|pr| pr.number)
+                .collect(),
+        ))
+    }
+
     fn ticket_pr_state(
         &self,
         repo: &str,
         pr: crate::types::PrNumber,
     ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(Some(live.code_host.fetch_pr(repo, pr)?.state))
+        Ok(Some(live.code_host.pr_state(repo, pr)?))
     }
 
     fn ticket_pr_snapshot(
@@ -121,6 +156,24 @@ impl Lanes for LiveLanes {
         )?)
     }
 
+    fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
+        match live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens) {
+            Ok(live) => live.code_host.main_reading(repo),
+            Err(error) => {
+                let error = PortError::Failed {
+                    port: "github",
+                    message: error.to_string(),
+                };
+                crate::ports::github::MainReading {
+                    head: Err(error.clone()),
+                    ci: Err(error.clone()),
+                    failed: Err(error.clone()),
+                    finished: Err(error),
+                }
+            }
+        }
+    }
+
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.code_host.base_ci(repo)?)
@@ -137,6 +190,28 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.code_host.base_failed(repo)?)
+    }
+
+    fn main_run_from(
+        &self,
+        repo: &str,
+        counted: &[String],
+        filed: &dispatcher::Filed<'_>,
+        reading: &crate::ports::github::MainReading,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        let Some(head) = reading.head.clone()? else {
+            return Ok(None);
+        };
+        let failed = reading.failed.clone()?;
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(dispatcher::read_main_run_at(
+            &live.code_host,
+            repo,
+            counted,
+            filed,
+            head,
+            failed,
+        )?)
     }
 
     fn main_run(
@@ -520,8 +595,15 @@ impl Lanes for LiveLanes {
             .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
-        let host = &ticket_host(&store, &self.config.get(), ticket)?;
-        let jobs = self.jobs(host, live.jobs)?;
+        let host = store
+            .job_host(key)?
+            .unwrap_or(ticket_host(&store, &self.config.get(), ticket)?);
+        let lane_jobs = self.jobs(&host, live.jobs)?;
+        let jobs = ReviewRouter {
+            lanes: &*lane_jobs,
+            review: self.review_jobs(&self.config.get(), &repo)?,
+            store: &store,
+        };
         // Asked before the stop, which leaves a worker a tombstone under the
         // key. A job launched on this host that it does not have is gone
         // (t-857); one not launched yet may be launching, and one sent to the

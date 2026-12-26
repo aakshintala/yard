@@ -34,7 +34,12 @@ impl LiveLanes {
             if keys.is_some_and(|keys| !keys.contains(&job.key)) {
                 continue;
             }
-            if let Some((_, _, host)) = store.job_placed(job.id)? {
+            let host = if store.job_to_review_worker(job.id)? {
+                Some(REVIEW_WORKER.to_string())
+            } else {
+                store.job_host(&job.key)?
+            };
+            if let Some(host) = host {
                 by_host.entry(host).or_default().push(job.key);
             }
         }
@@ -52,6 +57,11 @@ impl LiveLanes {
         let mut failed = None;
         for (host, keys) in by_host {
             let stopped = (|| -> Result<(), ServiceError> {
+                if host == REVIEW_WORKER {
+                    let jobs = self.review_jobs(&config, repo)?;
+                    let listed = store.unfinished_review_jobs()?;
+                    return stop_listed(store, &host, shared, &jobs, ticket, listed, Some(&keys));
+                }
                 let live = live_ports(&config, &self.yard, Some(repo), &self.tokens)?;
                 let jobs = self.jobs(&host, live.jobs)?;
                 let routed = ReviewRouter {

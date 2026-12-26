@@ -131,6 +131,13 @@ impl LiveJobRunner {
                     job.compact_window_tokens.to_string(),
                 ),
             ];
+            // The role's output cap, for Claude Code's own limit on the output
+            // one command reads back (roles.md section 1); none when unset.
+            if let Some(chars) = job.command_output_max_chars {
+                order
+                    .env
+                    .push(("BASH_MAX_OUTPUT_LENGTH".to_string(), chars.to_string()));
+            }
             // The five-minute cache is set for this run only; `1h` is Claude Code's
             // own default and sets nothing (roles.md section 1).
             if job.prompt_cache.as_deref() == Some("5m") {
@@ -529,7 +536,8 @@ impl LiveJobRunner {
     }
 
     /// How long the model job `key` has left before its order's timeout,
-    /// counted from when its supervisor took the job dir: `None` when the
+    /// counted from when its supervisor took the job dir, its waits for build
+    /// slots left out as [`slot_waits::allowed`] counts them: `None` when the
     /// order sets none, or the job dir holds no order or no lock.
     pub(super) fn time_left(&self, key: &str) -> Result<Option<Duration>, PortError> {
         let Some(limit) = self.job_timeout_ms(key)? else {
@@ -541,7 +549,9 @@ impl LiveJobRunner {
             started => started.map_err(io_failed(&lock))?,
         };
         let ran = started.elapsed().unwrap_or_default();
-        Ok(Some(Duration::from_millis(limit).saturating_sub(ran)))
+        let waited = slot_waits::total(&self.dir(key).join(slot_waits::DIR));
+        let allowed = slot_waits::allowed(Duration::from_millis(limit), waited);
+        Ok(Some(allowed.saturating_sub(ran)))
     }
 
     /// The timeout the order in the job dir `key` sets, in milliseconds.
@@ -559,7 +569,8 @@ impl LiveJobRunner {
         let marker = dir.join(TIMED_OUT);
         if !marker.exists() {
             let limit = self.job_timeout_ms(key)?.unwrap_or(0);
-            let note = supervise::timeout_note(Duration::from_millis(limit));
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            let note = supervise::timeout_note(Duration::from_millis(limit), waited);
             let _ = supervise::append(&dir.join("stderr"), &format!("\n{note}"));
             supervise::write_atomic(&marker, &note).map_err(io_failed(&marker))?;
         }

@@ -9,6 +9,7 @@
 //! Edit it for: what wakes a role, a new `wake_on` form, or what a subject's
 //! record and ticket are.
 
+use crate::store::SweepItem;
 use rusqlite::{OptionalExtension, params};
 
 use crate::store::commitments::{Trigger, YARDD};
@@ -261,6 +262,17 @@ impl Store {
                 && post.topic.is_none()
         {
             return Ok(());
+        }
+        // A sustained build blockage is informational: it must not start or
+        // queue a role session, including from its later clearing reply.
+        if post.sender == YARDD {
+            let root = match post.topic {
+                Some(id) => self.post(id)?,
+                None => post.clone(),
+            };
+            if root.body.contains("Wait build-blockage:") {
+                return Ok(());
+            }
         }
         if let Some(root) = post.topic
             && self.standup_of_topic(root)?.is_some()
@@ -666,6 +678,16 @@ impl Store {
             Some(Wake::Fire) => {
                 let post = self.post(id)?;
                 Ok((post.ticket, post.body))
+            }
+            Some(Wake::Sweep) => {
+                let mut said = Vec::new();
+                for item in self.current_sweep_items(id)? {
+                    said.push(match item {
+                        SweepItem::Reminder(one) => format!("{}\n{}", one.trigger, one.text),
+                        SweepItem::Fire(post, _) | SweepItem::Alert(post) => self.post(post)?.body,
+                    });
+                }
+                Ok((None, said.join("\n")))
             }
             // A sweep's batch is about no one ticket.
             Some(Wake::Reminders) => Ok((

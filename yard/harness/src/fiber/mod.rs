@@ -370,7 +370,9 @@ pub(crate) fn attempt(
             let why = if handle.stopping() {
                 Some(Ended::Stopped)
             } else {
-                crate::process::expired(clock.now(), last, spec.deadline, window)
+                let now = clock.now();
+                let deadline = spec.deadline.as_ref().map(|d| d.instant(now));
+                crate::process::expired(now, last, deadline, window)
             };
             if let Some(why) = why {
                 ended = why;
@@ -882,7 +884,12 @@ fn record_completion(ev: &serde_json::Value, state: &mut FiberState) -> Option<E
         name: rec.tool_name.clone().unwrap_or_default(),
         input: rec.input.clone().unwrap_or_default(),
         result: crate::claude::result_text(payload.and_then(|p| p.get("content"))),
-        failed: status != "completed",
+        // A command that ran and exited non-zero failed too.
+        failed: status != "completed"
+            || payload
+                .and_then(|p| p.pointer("/process/exit_code"))
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|code| code != 0),
         action: rec.action_id.clone(),
     });
     rec.completion = Some(ActionCompletion {
@@ -1357,6 +1364,15 @@ mod tests {
             handle_line(line.to_string().as_bytes(), &mut state);
         }
         state
+    }
+
+    #[test]
+    fn a_completed_command_that_exited_non_zero_is_failed() {
+        let state = fold(&[
+            json!({"kind":"tool_call_requested","action_id":"a1","payload":{"name":"shell","arguments":{"command":"make"}}}),
+            json!({"kind":"tool_call_completed","action_id":"a1","payload":{"status":"completed","process":{"exit_code":2}}}),
+        ]);
+        assert!(matches!(state.log[..], [Event::Tool { failed: true, .. }]));
     }
 
     /// The model's text and each tool call with its result become log

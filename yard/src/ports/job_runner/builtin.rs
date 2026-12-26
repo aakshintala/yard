@@ -63,8 +63,10 @@
 //!
 //! Edit it for: What a builtin job writes (`docs/design/harness.md`).
 
+mod repeated_error;
+
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -80,6 +82,7 @@ use super::live::{
     CHECK_ID, FIBER_MARK, ORDER, Order, Reaper, adopt_orphans, end_fiber, end_started,
     leads_session, mark_started, record_fiber_mark,
 };
+use super::slot_waits;
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -266,7 +269,7 @@ pub fn run(
         resume,
         idle: Duration::from_secs(picked.idle_secs),
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
-        deadline: job_timeout.map(|limit| Instant::now() + limit),
+        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
         grace: GRACE,
         owner_messages: order.owner_messages.clone(),
         keep_days: order.session_keep_days,
@@ -424,6 +427,7 @@ pub fn run(
     // from the finished run; one a compaction followed is the context
     // after it.
     let mut compactions = 0u32;
+    let mut repeated = repeated_error::RepeatedError::default();
     let mut after_compaction: Option<u64> = None;
     // A session that does not get the job's environment is told in its
     // prompt how to end the job; the token stays in a file it is pointed at.
@@ -464,7 +468,7 @@ pub fn run(
     let began = Instant::now();
     let reaper = ends_all.then(|| {
         let handle = handle.clone();
-        Reaper::start(dir.to_path_buf(), move || handle.harness_pid())
+        Reaper::start(dir.to_path_buf(), handle)
     });
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not
@@ -473,6 +477,7 @@ pub fn run(
         if let (Event::Compacted { .. }, Some(restore)) = (event, &restore) {
             drop(handle.post(restore));
         }
+        repeated.watch(event, now_ms());
         match event {
             Event::Session(id) => {
                 if let Err(error) = supervise::write_atomic(&session, id) {
@@ -548,7 +553,10 @@ pub fn run(
             "\nyard: a tool gave no output for {} s and the harness was stopped\n",
             picked.tool_idle_secs
         )),
-        Ended::TimedOut => Some(format!("\n{}", supervise::timeout_note(limit))),
+        Ended::TimedOut => {
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            Some(format!("\n{}", supervise::timeout_note(limit, waited)))
+        }
     };
     if let Some(note) = &note {
         errors.push_str(note);
@@ -595,6 +603,7 @@ pub fn run(
             refused.load(Ordering::SeqCst),
             compactions,
             last_context,
+            repeated.seen_at,
         )
         .to_string(),
     )?;
@@ -608,7 +617,8 @@ pub fn run(
         Ended::Stopped if lost => LOST.to_string(),
         Ended::Stopped => STOPPED.to_string(),
         Ended::TimedOut => {
-            let note = supervise::timeout_note(limit);
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            let note = supervise::timeout_note(limit, waited);
             supervise::write_atomic(&dir.join(TIMED_OUT), &note)?;
             TIMED_OUT.to_string()
         }
@@ -724,6 +734,10 @@ fn ending(
     // session with no environment of its own runs it from this command.
     if let Some(worktree) = var("YARD_WORKTREE") {
         set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
+    }
+    // Where `slot run` records its waits, which the job's timeout leaves out.
+    if let Some(waits) = var(slot_waits::ENV) {
+        set.push(format!("{}={}", slot_waits::ENV, quote(&waits)));
     }
     let yard_with = format!(
         "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
@@ -890,6 +904,7 @@ fn record(
     sends_refused: u32,
     compactions: u32,
     last_context: Option<u64>,
+    repeated_error_at: Option<i64>,
 ) -> Value {
     let usage = &finished.usage;
     json!({
@@ -915,6 +930,7 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
+            "repeatedErrorAt": repeated_error_at,
             // Only Claude Code says which messages it took.
             "ownerUnread": (harness == "claude").then_some(finished.last.owner_unread),
             "cut": cut(finished),
@@ -1197,16 +1213,40 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// the line. One that is not JSON keeps its number as an `unreadable`
 /// event. No file is no lines.
 pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
-    let ended = dir.join("exit").is_file();
-    read_lines(dir, from, max, ended)
+    let (lines, eof, _) = read_events_at(dir, 0, from, max)?;
+    Ok((lines, eof))
 }
 
-fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<Value>, bool)> {
-    let text = match fs::read(dir.join(EVENTS)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+/// [`read_events`] from the line that starts at byte `at`, or after `skip`
+/// lines from there, reading nothing before `at`. Also returns the byte where
+/// the first line not returned starts. A file now shorter than `at` has no
+/// lines.
+pub fn read_events_at(
+    dir: &Path,
+    at: u64,
+    skip: u64,
+    max: u64,
+) -> io::Result<(Vec<Value>, bool, u64)> {
+    let ended = dir.join("exit").is_file();
+    read_lines(dir, at, skip, max, ended)
+}
+
+fn read_lines(
+    dir: &Path,
+    at: u64,
+    skip: u64,
+    max: u64,
+    ended: bool,
+) -> io::Result<(Vec<Value>, bool, u64)> {
+    let mut text = Vec::new();
+    match fs::File::open(dir.join(EVENTS)) {
+        Ok(mut file) => {
+            file.seek(io::SeekFrom::Start(at))?;
+            file.read_to_end(&mut text)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
-    };
+    }
     let whole = match ended {
         true => text.len(),
         false => text
@@ -1216,11 +1256,18 @@ fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<V
     };
     let mut lines = Vec::new();
     let mut bytes = 0u64;
-    let complete = text[..whole].split_inclusive(|b| *b == b'\n');
-    for line in complete.skip(usize::try_from(from).unwrap_or(usize::MAX)) {
-        if !lines.is_empty() && bytes >= max {
-            return Ok((lines, false));
+    let mut next = at;
+    let mut skipped = 0;
+    for line in text[..whole].split_inclusive(|b| *b == b'\n') {
+        if skipped < skip {
+            skipped += 1;
+            next += line.len() as u64;
+            continue;
         }
+        if !lines.is_empty() && bytes >= max {
+            return Ok((lines, false, next));
+        }
+        next += line.len() as u64;
         bytes += line.len() as u64;
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         lines.push(
@@ -1228,7 +1275,7 @@ fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<V
                 .unwrap_or_else(|_| json!({"kind": "unreadable", "text": ""})),
         );
     }
-    Ok((lines, true))
+    Ok((lines, true, next))
 }
 
 /// The result `run` kept, when it has written one.
@@ -1242,6 +1289,15 @@ pub fn session(dir: &Path) -> Option<String> {
     let id = fs::read_to_string(dir.join(SESSION)).ok()?;
     let id = id.trim();
     (!id.is_empty()).then(|| id.to_string())
+}
+
+/// When the job in `dir` that started at `start` is stopped: a wait for a
+/// build slot is not the job's time (D-2137-1).
+fn job_deadline(start: Instant, limit: Duration, dir: &Path) -> harness::Deadline {
+    let waits = dir.join(slot_waits::DIR);
+    harness::Deadline::extended(start + limit, move || {
+        slot_waits::allowed(limit, slot_waits::total(&waits)) - limit
+    })
 }
 
 #[cfg(test)]
@@ -1307,6 +1363,23 @@ mod tests {
         let unpinned =
             pinned_tools_env(|name| (name == "PATH").then(|| "/usr/bin".into()), None).unwrap();
         assert!(unpinned.is_empty());
+    }
+
+    /// The supervisor's clock, read with no job and no time passing: a wait
+    /// recorded after the launch moves it, by at most the limit.
+    #[test]
+    fn the_supervisors_deadline_leaves_out_slot_waits_up_to_the_limit() {
+        let dir = crate::testing::TempDir::new("builtin", "deadline");
+        let (start, limit) = (Instant::now(), Duration::from_secs(3600));
+        let deadline = job_deadline(start, limit, &dir);
+        let plain = start + limit;
+        assert_eq!(deadline.instant(plain), plain);
+        let waits = dir.join(slot_waits::DIR);
+        std::fs::create_dir(&waits).unwrap();
+        std::fs::write(waits.join("one"), "1000\n601000\n").unwrap();
+        assert_eq!(deadline.instant(plain), plain + Duration::from_secs(600));
+        std::fs::write(waits.join("two"), "1000000\n9000000\n").unwrap();
+        assert_eq!(deadline.instant(plain), plain + limit);
     }
 
     /// Three users: the supervisor's own, the one a role runner named and

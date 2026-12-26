@@ -87,6 +87,40 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
     assert!(error.contains("standup_wait_minutes"), "{error}");
 }
 
+/// `[roles] sweep_minutes` and `sweep_max_members` sit beside the roles'
+/// tables, reach the store, and are off with no key; the example config
+/// ships 15 minutes (roles.md section 2a, t-2202).
+#[test]
+fn the_sweep_keys_load_and_the_example_ships_fifteen_minutes() {
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
+    let load = |roles: &str| {
+        let roles = format!("[roles]\n{roles}\n[roles.surveyor]\nmax_parallel = 3\n");
+        Config::parse(
+            &format!("{}\n{roles}", testing::only("yard.db", "surveyor")),
+            dir,
+        )
+    };
+    let unset = load("").unwrap();
+    assert_eq!((unset.sweep.minutes, unset.sweep.max_members), (0, 10));
+    let set = load("sweep_minutes = 15\nsweep_max_members = 4").unwrap();
+    assert_eq!((set.sweep.minutes, set.sweep.max_members), (15, 4));
+    assert_eq!(set.park_routing().sweep, set.sweep);
+    assert_eq!(set.role_order, ["surveyor"]);
+    assert_eq!(load("sweep_minutes = 0").unwrap().sweep.minutes, 0);
+    for bad in [
+        "sweep_minutes = -1",
+        "sweep_minutes = 1441",
+        "sweep_minutes = \"15\"",
+        "sweep_max_members = 0",
+    ] {
+        let error = load(bad).unwrap_err().to_string();
+        assert!(error.contains(bad.split(' ').next().unwrap()), "{error}");
+    }
+    let example = Config::load(Path::new("yard.example.toml")).unwrap();
+    assert_eq!(example.sweep.minutes, 15);
+}
+
 /// The feed's keys load with their defaults, and a provider's floor
 /// loads; a refresh of 0 seconds fails config load.
 #[test]
@@ -1238,6 +1272,27 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
         let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
         assert!(error.to_string().contains("fix_first_pattern"), "{error}");
     }
+    // Local-only patterns have the same validation and accept a list.
+    for bad in [
+        "local_fix_first_pattern = '('",
+        "local_fix_first_pattern = 'drawing .*'",
+        "local_fix_first_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("local_fix_first_pattern"),
+            "{error}"
+        );
+    }
+    let set = with("local_fix_first_pattern = ['(differs from)', '(phone layout changed)']");
+    let parsed = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        parsed.repos["example/widgets"]
+            .local_fix_first_pattern
+            .as_ref()
+            .map(|p| p.list().len()),
+        Some(2)
+    );
     for bad in [
         "running_test_pattern = '('",
         "running_test_pattern = 'running .*'",
@@ -1287,6 +1342,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         failed_test_pattern: None,
         passed_test_pattern: None,
         fix_first_pattern: None,
+        local_fix_first_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
