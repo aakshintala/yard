@@ -125,6 +125,7 @@ A job kind's brief puts its static text first and its variable parts last, so tw
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `cards.md` | Nothing: three worked cards a role reads by path. `activation.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
 | `cheaper-run.md` | The end of the brief of a role's run on another model than the role's `model` (roles.md section 10, "The model of a session"). Read from `[jobs] briefs` alone, as the next two rows are | none |
+| `owner-thread-run.md`, `thread-moved.md` | The first ends the brief of a cheaper run in an owner's thread, after `cheaper-run.md`; the second gives the run on `model` what cheaper runs posted there (roles.md section 10, "Owner threads"). | none |
 | `hand-over-message.md` | After a message sent into such a run that needs `model` (roles.md section 10, "Boundaries"). | none |
 | `handed-up.md`, `handed-up-why.md`, `handed-up-messages.md`, `handed-up-owner.md` | The run on `model` that such a run left its subject to: after the earlier final text, the heading, the hand-up's line, and the messages sent into it | `{{why}}` (`handed-up-why.md`), `{{posts}}` (`handed-up-owner.md`) |
 | `role_names.md` | The sentence before the list of roles that have a display name, filled at `{{role_names}}` in `activation.md` with each as `- <id>: <name>` (roles.md section 6, part 1a). Nothing is added when no role has a name | `{{roles}}` |

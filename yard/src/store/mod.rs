@@ -188,6 +188,8 @@ pub use standup::{
     ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
 };
 mod hand_verdicts;
+mod thread_moves;
+pub use thread_moves::ThreadMove;
 mod tickets;
 mod tokens;
 mod tools;

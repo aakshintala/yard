@@ -1,0 +1,205 @@
+//! The owner's threads that start on a cheaper model (`docs/design/roles.md`
+//! section 10, "Owner threads"): which post roots one, which runs are in
+//! one, and the record of each move to the role's `model`.
+//!
+//! Holds: The store's side of the owner-thread models.
+//!
+//! Edit it for: What is kept of an owner thread or of its move. Which model
+//! a run takes is in `activations/wake_model.rs`.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{OWNER, PostKind, Store, StoreError};
+
+/// One move of a thread to the role's `model`: the `thread_moved` record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadMove {
+    pub role: String,
+    /// The thread's root post.
+    pub root: i64,
+    /// The run that moved it: the one that handed up or was sent what needs
+    /// the normal model, else the first run that needed it.
+    pub activation: i64,
+    /// `asked`, `corrected`, or `required` for work that needs the normal
+    /// model whatever a run says.
+    pub reason: String,
+    pub from_model: String,
+    pub to_model: String,
+    pub at: i64,
+}
+
+impl Store {
+    /// The root of the owner's thread that post `id` is in: none when the
+    /// owner did not post the root, it is a ticket's or a stand-up's, or the
+    /// post is in no thread.
+    pub fn owner_thread_root(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        let post = self.post(id)?;
+        // A decision is its own topic: the thread is the one it replies in.
+        let of = match (post.topic, post.reply_to) {
+            (None, Some(replied)) => replied,
+            _ => post.id,
+        };
+        let root = match self.topic_root(of) {
+            Ok(root) => root,
+            Err(StoreError::NotInTopic(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let covered = root.ticket.is_none()
+            && self.owners_own(&root)?
+            && self.standup_of_topic(root.id)?.is_none();
+        Ok(covered.then_some(root.id))
+    }
+
+    /// Whether post `id` is the owner's answer or decision.
+    pub fn is_owner_ruling(&self, id: i64) -> Result<bool, StoreError> {
+        let post = self.post(id)?;
+        Ok(post.sender == OWNER && matches!(post.kind, PostKind::Answer | PostKind::Decision))
+    }
+
+    /// Record that run `id` is in the owner's thread of root `root`, with
+    /// the role's `model` then, `normal`.
+    pub fn set_owner_thread(&self, id: i64, root: i64, normal: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET owner_thread = ?2, owner_normal = ?3 WHERE id = ?1",
+            params![id, root, normal],
+        )?;
+        Ok(())
+    }
+
+    /// The thread run `id` is in, under the owner-thread rules.
+    pub fn owner_thread_of(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT owner_thread FROM activations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether session `session` had a run, other than `id`, that was not
+    /// under the owner-thread rules: it is from before the setting.
+    pub fn session_predates_owner_threads(
+        &self,
+        session: i64,
+        id: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM activations WHERE session_id = ?1 AND id <> ?2
+                              AND started_at IS NOT NULL AND owner_thread IS NULL)",
+            [session, id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn thread_moved(&self, role: &str, root: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM thread_moves WHERE role = ?1 AND root = ?2)",
+            params![role, root],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Record the move that run `id` made, for `reason`, when it was on a
+    /// cheaper model in an owner's thread that had not moved.
+    pub(in crate::store) fn record_run_move(
+        &self,
+        id: i64,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO thread_moves
+                 (role, root, activation, reason, from_model, to_model, at)
+             SELECT role, owner_thread, id, ?2, model, owner_normal, ?3 FROM activations
+             WHERE id = ?1 AND owner_thread IS NOT NULL AND wake_model = 1",
+            params![id, reason, self.now().0],
+        )?;
+        Ok(())
+    }
+
+    /// Record the move that run `id` of `role` makes by starting on `normal`
+    /// for work that needs it, when a run of the thread was on a cheaper
+    /// model and it had not moved.
+    pub fn record_required_move(
+        &self,
+        role: &str,
+        root: i64,
+        id: i64,
+        normal: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO thread_moves
+                 (role, root, activation, reason, from_model, to_model, at)
+             SELECT role, owner_thread, ?3, 'required', model, ?4, ?5 FROM activations
+             WHERE role = ?1 AND owner_thread = ?2 AND wake_model = 1 AND id <> ?3
+             ORDER BY id DESC LIMIT 1",
+            params![role, root, id, normal, self.now().0],
+        )?;
+        Ok(())
+    }
+
+    /// What `role`'s runs on a cheaper model posted in the thread of `root`,
+    /// each with its body, oldest first: none once a run on the normal model
+    /// has started there, unless `taking_over`.
+    pub fn earlier_thread_answers(
+        &self,
+        role: &str,
+        root: i64,
+        taking_over: bool,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        let told: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM activations WHERE role = ?1 AND owner_thread = ?2
+                              AND wake_model = 0 AND started_at IS NOT NULL)",
+            params![role, root],
+            |row| row.get(0),
+        )?;
+        if told && !taking_over {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT p.id, p.body FROM posts p JOIN activations a ON a.id = p.activation
+             WHERE a.role = ?1 AND a.owner_thread = ?2 AND a.wake_model = 1
+               AND p.sender = ?1 AND p.kind NOT IN ('event', 'closed')
+             ORDER BY p.id",
+        )?;
+        Ok(statement
+            .query_map(params![role, root], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Every move of a thread, oldest first.
+    pub fn thread_moves(&self) -> Result<Vec<ThreadMove>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT role, root, activation, reason, from_model, to_model, at
+             FROM thread_moves ORDER BY seq",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(ThreadMove {
+                    role: row.get(0)?,
+                    root: row.get(1)?,
+                    activation: row.get(2)?,
+                    reason: row.get(3)?,
+                    from_model: row.get(4)?,
+                    to_model: row.get(5)?,
+                    at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// The reason run `id`'s move is for: its hand-up's, else `required`.
+    pub(in crate::store) fn move_reason(&self, id: i64) -> Result<&'static str, StoreError> {
+        let hand_up: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT corrected FROM activations WHERE id = ?1 AND hand_up IS NOT NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(match hand_up {
+            Some(true) => "corrected",
+            Some(false) => "asked",
+            None => "required",
+        })
+    }
+}

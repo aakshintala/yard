@@ -131,6 +131,16 @@ impl Store {
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
     pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, false)
+    }
+
+    /// [`Store::hand_up_activation`] for an earlier answer the owner said
+    /// was wrong (`--corrected`).
+    pub fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, true)
+    }
+
+    fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         let why = why.trim();
         if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
@@ -148,8 +158,11 @@ impl Store {
             ));
         }
         self.conn.execute(
-            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
-            params![id, why],
+            // The first hand-up's sign is the one stored.
+            "UPDATE activations SET hand_up = ?2,
+                 corrected = CASE WHEN hand_up IS NULL THEN ?3 ELSE corrected END
+             WHERE id = ?1",
+            params![id, why, corrected],
         )?;
         tx.commit()?;
         Ok(())
@@ -478,6 +491,7 @@ impl Store {
         let hand = self.hand_over(id)?;
         if hand.moves() {
             self.move_session_to_normal(id)?;
+            self.record_run_move(id, self.move_reason(id)?)?;
         }
         // Alert and reminder runs are never restarted: what they leave
         // returns to a later sweep. Nor is a preparation run: its status note
