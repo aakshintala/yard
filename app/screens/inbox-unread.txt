@@ -46,19 +46,28 @@ owed-about-215 "About t-38: Split the panes" 50 560 253 12 bg=#e0e0e0 ink=#60606
 inbox-unread "Unread" 0 724 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 277 708 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 289 720 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 0 752 390 84 under the bar label="Socket test fails on the box only"
-- "#console" 16 760 358 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 774 358 40 under the bar
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 816 358 12 under the bar
-- "General" 16 844 358 12 empty
-- "Moving the merge queue to the box." 16 858 358 20 empty
-- "Switchyard: The queue runs on the box from tonight." 16 880 358 12 empty
-- "Flywheel" 16 908 358 12 empty
-- "Should every answer ask for Touch ID?" 16 922 358 20 empty
-- "You: Only for the signed writes." 16 944 358 12 empty
-- "Direct" 16 972 358 12 empty
-- "Design" 16 986 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 1008 358 12 empty
+unread-50 "" 0 752 390 80 under the bar label="Socket test fails on the box only"
+- "Surveyor" 62 764 56 20 under the bar
+- "in #console" 122 764 186 20 under the bar
+- "2 Dec 13:43" 312 764 62 20 under the bar
+- "Found it: the runner keeps /run between jobs." 62 786 312 20 under the bar
+- "Replying to: Socket test fails on the box only" 62 808 312 12 under the bar
+- "Switchyard" 62 845 69 20 empty
+- "in General" 135 845 173 20 empty
+- "2 Dec 13:26" 313 845 62 20 empty
+- "The queue runs on the box from tonight." 62 867 312 20 empty
+- "Replying to: Moving the merge queue to the box" 62 889 312 12 empty
+mark-owner "" 16 926 36 36 empty
+- "Y" 30 938 8 12 empty
+- "You" 62 926 24 20 empty
+- "Direct" 90 926 221 20 empty
+- "2 Dec 13:10" 315 926 59 20 empty
+- "Only for the signed writes." 62 948 312 20 empty
+- "Replying to: Touch ID on every answer" 62 970 312 12 empty
+- "Design" 62 1007 43 20 empty
+- "Direct" 109 1007 200 20 empty
+- "2 Dec 12:53" 313 1007 61 20 empty
+- "Filed t-1166: the Inbox row." 62 1029 312 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

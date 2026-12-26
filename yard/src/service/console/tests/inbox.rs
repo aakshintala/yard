@@ -38,6 +38,21 @@ fn the_inbox_route_answers_needs_and_unread() {
 }
 
 #[test]
+fn recent_requires_a_reader_and_rejects_bad_cursors() {
+    let world = world("recent-route", Duration::from_secs(2));
+    let note = post(&world, "flywheel", "owner", PostKind::Post);
+    let answer = get(world.addr, "/api/recent");
+    assert_eq!(status(&answer), "401", "{answer}");
+    let answer = owner_get(&world, "/api/recent?before=not-a-number");
+    assert_eq!(status(&answer), "400", "{answer}");
+    let page = json_of(&world, "/api/recent");
+    let inbox = json_of(&world, "/api/inbox");
+    assert_eq!(page["topics"][0]["id"], note);
+    assert_eq!(page["topics"][0], inbox["unread"][0]);
+    assert_eq!(page["next_before"], Value::Null);
+}
+
+#[test]
 fn an_inbox_read_with_no_credential_is_401_sign_in() {
     let world = world("inbox-no-reader", Duration::from_secs(2));
     post(&world, "flywheel", "owner", PostKind::Question);

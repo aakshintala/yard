@@ -21,7 +21,13 @@ pub(super) const AT_ONCE: usize = 4;
 /// no place from the rest of the console.
 pub(super) const MAX_OPEN: usize = 16;
 
-const HEAVY: [&str; 4] = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
+const HEAVY: [&str; 5] = [
+    "/api/tickets",
+    "/api/system",
+    "/api/inbox",
+    "/api/topics",
+    "/api/recent",
+];
 
 /// Whether a `GET` of `path` is a heavy read.
 pub(super) fn is(path: &str) -> bool {
@@ -127,6 +133,7 @@ mod tests {
     #[test]
     fn only_the_large_reads_are_heavy() {
         assert!(is("/api/inbox"));
+        assert!(is("/api/recent"));
         assert!(!is("/api/nav"));
     }
 

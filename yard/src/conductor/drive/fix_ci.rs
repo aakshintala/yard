@@ -148,7 +148,7 @@ impl Conductor<'_> {
             what,
         };
         if facts.flake_rerun.as_ref() == Some(commit) {
-            let (checks, new, jobs) = facts
+            let (checks, new, jobs, build_failed) = facts
                 .ci_failure
                 .as_ref()
                 .map(|failure| {
@@ -156,6 +156,7 @@ impl Conductor<'_> {
                         failure.checks.clone(),
                         failure.new.clone(),
                         failure.jobs.clone(),
+                        failure.build_failed.clone(),
                     )
                 })
                 .unwrap_or_default();
@@ -165,6 +166,7 @@ impl Conductor<'_> {
                 rerun_failed: true,
                 new,
                 jobs,
+                build_failed,
                 // The first failure on this head recorded its tests.
                 tests: Vec::new(),
             };
@@ -357,7 +359,7 @@ impl Conductor<'_> {
     ) -> Result<String, Halt> {
         let github = self.code_host.for_ticket(ticket.id);
         let logs = fix_ci_logs(
-            github.failed_logs(&ticket.repo, &failure.commit)?,
+            github.ended_failed_logs(&ticket.repo, &failure.commit)?,
             &failure.checks,
         );
         let rerun = match failure.rerun_failed {
@@ -521,6 +523,7 @@ mod tests {
 
     fn log(job: &str) -> FailedLog {
         FailedLog {
+            run_unfinished: false,
             run: 0,
             workflow: String::new(),
             job: job.to_string(),

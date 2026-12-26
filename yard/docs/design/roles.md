@@ -123,7 +123,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
-| `owner_threads` | absent | A reserved table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`. This slice validates the setting only: it does not yet change thread runs |
+| `owner_threads` | absent | A table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`, which does not apply to the threads this covers (section 10, "Owner threads") |
 | `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
@@ -584,7 +584,7 @@ Sweeps run at fixed 10-minute clock boundaries (:00, :10, :20, :30, :40, :50),
 not ten minutes after an alert. At a sweep, recheck pending alerts, resolve those
 whose causes cleared (including an undelivered alert whose ticket closed), and
 queue one `alerts` activation per role with any left. Its frozen membership
-lists each alert's ticket, kind and post id. Alerts arriving while a batch is
+lists each alert's ticket, kind and post id. A shared CI failure-group alert also lists every grouped test in its entry, including names moved to the post's detail by the board's display budget (pipeline.md, "One failure on many tickets"). Alerts arriving while a batch is
 queued or running never join it; they wait for the next sweep.
 
 Immediately before launch recheck only those members: omit cleared or answered
@@ -852,7 +852,7 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
   - When the subject can take no activation by then (the park is unparked, the ticket or thread closed, or the subject was a sweep that ended with its activation), an ordinary `due` activation starts instead, and its post names the job and the old subject.
   - Nothing starts while the activation that started the job runs, or while another of the role runs on that subject: the end waits for that activation to end.
   - Once an activation of the role has read the ended job with `yard job wait`, or run `yard job kill` on it, the commitment is `done` and starts nothing, also when the job had ended by itself before the kill. An activation its end had already queued, on the subject or a `due` one, is withdrawn, unless another event on the subject or another unread helper needs it, or it is a restart. A wait is a read only once its answer has been written to its client: when the job's text cannot be read, or the client left first, the commitment stays as it was, so the result is not lost. While one waits or kills, it holds the commitment for some seconds at a time (`held_until`), so a tick cannot start a second activation between the job's end and the read. A kill by admin is an end like any other.
-  - Its limit is `[jobs] job_timeout_secs`, whether or not its activation has ended. `yard activation stop` stops it too and drops the commitment; no other end does.
+  - Its limit is `[jobs] job_timeout_secs`, longer by its waits for build slots as any job's is (worker.md section 2), whether or not its activation has ended. `yard activation stop` stops it too and drops the commitment; no other end does.
   - A role has at most `max_parallel` kept helpers running. One more is refused, naming them.
   - Rejected: a higher `activation_max_minutes` for one role, which loosens the limit on all its activations and still holds the place.
 - Their tokens count against the role's `max_tokens_per_day`. An activation's `delegated_jobs` (a count) and `delegated_tokens` are sums over its helper rows: jobs of kind `helper` whose `parent` is the activation. A helper with no reported usage adds 0 to the day cap and leaves `delegated_tokens` marked unknown: the known rows add up, and the total says how many were not, never a silent 0. With no helpers both are 0. A harness subagent's tokens are already in the activation's own usage.
@@ -1244,7 +1244,7 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 ### The model of a session
 
-A role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
+The owner's own threads have their own setting ("Owner threads", below). Elsewhere, a role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
 
 | Wake | Key |
 |---|---|
@@ -1264,6 +1264,22 @@ Three rules say when a session moves up and which owner posts count (D-1795-1):
 3. A commitment or `wake_on` match fired by the owner's own answer or decision takes `model`, and one such member puts its whole batch there. The same trigger fired by a role's answer or decision keeps its `reminder` or `wake_on` key.
 
 A run already going keeps its model. A cheaper one hands its subject to `model`, by itself or because of what arrives while it runs (Boundaries, below).
+
+#### Owner threads
+
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+
+- A thread new to the role takes the entry `start` names, and its session holds the key `owner.<entry>`. `start = "opus"` is `model`.
+- A thread that already had a session of the role before the setting was turned on keeps that session and `model`. A Direct message from before threads had sessions of their own has none, so it is new when the owner next replies.
+- The owner's posts do not move a thread up by themselves, whether they wake it or arrive mid-run: rules 2 and 3 above do not apply. A mid-run one is sent as any other post, without the hand-over line, and starts no further run.
+- Other wakes of the thread keep its model. `wake_models` does not apply to it.
+- The owner's answer or decision, a decision to ratify and a second review still take `model`, idle or mid-run.
+- The thread moves up once and never back. The new run starts fresh, as any hand-up's does.
+- A run on a cheaper model is told to run `yard activation hand-up --corrected --why <line>` before answering when the owner's new post says an earlier answer was wrong (`briefs/owner-thread-run.md`). `yardd` does not judge the owner's words. Any other hand-up is for what `briefs/activation.md` names.
+- The first run on `model` after cheaper ones is given what they posted in the thread and told to say plainly what it corrects (`briefs/thread-moved.md`).
+- A session whose entry is gone from the settings, or whose role has the setting turned off, runs on `model`.
+
+Each move is one record, `thread_moved` (contracts.md): the role, the thread's root post, the activation, the reason, the two models and the time. The reason is `asked` for a hand-up, `corrected` for one with `--corrected`, and `required` for an answer, decision, ratification or second review that needs `model`. Two signs make one move, and the first stored stands: it is recorded when the run hands up or is sent what needs `model`, not when the run ends.
 
 ### Two kinds of state
 
@@ -1292,9 +1308,9 @@ State reaches a live session at a boundary, with one exception: the posts of an 
 | A later activation | The boundary prompt: the pieces of the fixed part that changed; what is new on its subject (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
 | After a compaction | The brief again with a short subject header in place of part 6 (After a compaction, below) |
 
-**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with no `wake_models`. On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once. The queued run starts even when its batch, or its one timed reminder, has nothing left open: the line is still owed an answer. When it ends `timeout` or `failed`, its restart resumes it as any run's does. A resumed cheaper run, and one restored after a compaction, is told again that it is on a cheaper model.
+**A cheaper run hands up** (D-1777-1 point 3, D-1777-2). `yard activation hand-up --why <line>`, run with the activation's token, leaves the run's subject to `model`; `<line>` says what is left open. It is refused on a run on `model`, so on every run of a role with neither `wake_models` nor `owner_threads`. `--corrected` says it is for an earlier answer the owner said was wrong ("Owner threads", above). On a clean exit the activation ends `settled` and one run of the same subject is queued on `model`: the full brief, the earlier final text and the line. It is not an `unsettled` end, a resume or a failure. From a reminder or alert batch, the new run is a new batch of only the members still open, and starts at once. The queued run starts even when its batch, or its one timed reminder, has nothing left open: the line is still owed an answer. When it ends `timeout` or `failed`, its restart resumes it as any run's does. A resumed cheaper run, and one restored after a compaction, is told again that it is on a cheaper model.
 
-**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above):
+**What needs `model` and arrives mid-run.** A post sent to a cheaper run that is the owner's, or is one of the wakes always on `model` (The model of a session, above; in an owner thread, of the owner's posts only an answer or a decision):
 
 1. It is sent as any other post (harness.md section 2).
 2. With it goes one line from yard, outside the sender's text (`briefs/hand-over-message.md`): `model` takes this from here; do not answer or act on it and start nothing new; finish or leave the step in hand, and end with `yard activation hand-up`, saying what is done and what is half done.

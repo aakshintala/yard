@@ -96,8 +96,9 @@ impl Conductor<'_> {
         let github = self.code_host.for_ticket(ticket.id);
         let mut tests = Vec::new();
         // A measure never holds a park: logs that cannot be read name no test.
-        for FailedLog { job, log, .. } in
-            github.failed_logs(&ticket.repo, commit).unwrap_or_default()
+        for FailedLog { job, log, .. } in github
+            .ended_failed_logs(&ticket.repo, commit)
+            .unwrap_or_default()
         {
             if failed.iter().any(|check| check.name == job) {
                 tests.extend(crate::ports::github::log_failed_tests(
@@ -269,21 +270,42 @@ impl Conductor<'_> {
         } else {
             None
         };
+        let build_failed: Vec<String> = if verdict.is_some() {
+            self.store
+                .events(ticket.id)?
+                .iter()
+                .filter(|event| event.name == crate::store::VERDICT_POSTED)
+                .filter_map(|event| {
+                    serde_json::from_value::<super::ci_verdict::Posted>(event.payload.clone()).ok()
+                })
+                .filter(|posted| posted.head == commit.0)
+                .flat_map(|posted| {
+                    posted
+                        .failures
+                        .build_failed
+                        .into_iter()
+                        .map(|test| test.test)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(tests
             .iter()
             .filter(|test| {
                 let name = crate::conductor::test_identity(test);
-                !verdict.as_ref().is_some_and(|verdict| {
-                    verdict
-                        .failures
-                        .tests
-                        .iter()
-                        .any(|failed| failed.test == name)
-                        || verdict
-                            .forgiven
+                !build_failed.iter().any(|failed| failed == name)
+                    && !verdict.as_ref().is_some_and(|verdict| {
+                        verdict
+                            .failures
+                            .tests
                             .iter()
-                            .any(|failed| crate::conductor::test_identity(failed) == name)
-                })
+                            .any(|failed| failed.test == name)
+                            || verdict
+                                .forgiven
+                                .iter()
+                                .any(|failed| crate::conductor::test_identity(failed) == name)
+                    })
             })
             .cloned()
             .collect())

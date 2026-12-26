@@ -392,6 +392,11 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        // An activation's limit counts all of its time (D-2137-1).
+        match kind {
+            JobKind::Activation => command.env_remove(slot_waits::ENV),
+            _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
+        };
         if self.config.sender_uid.is_some() {
             command.env("YARD_URL", super::SOCKET_URL);
         }
@@ -1039,7 +1044,29 @@ impl LiveJobRunner {
         if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok(own_log(first, Vec::new()));
         }
-        let (flaky, still) = self.passed_in(&rerun, passed, first)?;
+        let (flaky, mut still) = self.passed_in(&rerun, passed, first)?;
+        // A test whose first attempt could not build its program has not
+        // demonstrated a flaky test. Keep that failure for repair instead.
+        let build_failed = match self.report(key) {
+            Some(report) => report.build_failed(),
+            None => {
+                let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+                if crate::ports::job_runner::test_report::build_failed_output(&log) {
+                    self.check_failed(key)?
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        let mut actual_flaky = Vec::new();
+        for test in flaky {
+            if build_failed.contains(&test) {
+                still.push(test);
+            } else {
+                actual_flaky.push(test);
+            }
+        }
+        let flaky = actual_flaky;
         if passed || !still.is_empty() {
             return Ok(own_log(still, flaky));
         }

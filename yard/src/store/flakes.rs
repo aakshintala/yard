@@ -52,7 +52,7 @@ pub struct SightingHeld {
 }
 
 impl Store {
-    /// The merged fix of this test's current flake-ticket run, if any.
+    /// The merged fix of this test's flake ticket, if applicable to its current run.
     pub fn merged_fix(
         &self,
         repo: &str,
@@ -73,10 +73,21 @@ impl Store {
         if last_close_reason(run).as_deref() == Some(QUIET) {
             return Ok(None);
         }
-        Ok(run
-            .iter()
-            .rev()
-            .find(|event| event.name == "merge.done")
+        let current = run.iter().rev().find(|event| event.name == "merge.done");
+        let closing = self.ticket(ticket)?.state == TicketState::Closed
+            || (run.iter().any(|event| event.name == "close.requested")
+                && self.close_requested()?.contains(&ticket));
+        let merged = current.or_else(|| {
+            closing
+                .then(|| {
+                    events[..start]
+                        .iter()
+                        .rev()
+                        .find(|event| event.name == "merge.done")
+                })
+                .flatten()
+        });
+        Ok(merged
             .and_then(|event| event.payload.get("commit").and_then(Value::as_str))
             .map(|commit| (ticket, CommitSha(commit.to_string()))))
     }

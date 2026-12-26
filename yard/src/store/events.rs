@@ -344,6 +344,17 @@ impl Store {
         Ok((events, bytes))
     }
 
+    /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
+    /// for none: its place in the build-slot order ends when this changes.
+    pub fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
+             AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened')",
+            rusqlite::params![ticket.0, crate::dispatcher::UNPARKED],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The tickets whose last worktree has not been removed, by id: one was
     /// made (`placed`, `claim.done` or `worktree.rerooted`) and no
     /// `after_merge.worktree_removed` has come since. Read from the partial
@@ -505,6 +516,32 @@ mod tests {
             store.events(TicketId(9)),
             Err(StoreError::NoTicket(_))
         ));
+    }
+
+    #[test]
+    fn the_last_stop_change_moves_only_when_a_ticket_stops_or_starts_again() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let other = ticket(&store, "two", &[]).id;
+        store.append_event(id, "build.done", &json!({})).unwrap();
+        store.append_event(other, "parked", &json!({})).unwrap();
+        assert_eq!(store.last_stop_change(id).unwrap(), 0);
+
+        let mut last = 0;
+        for name in [
+            "parked",
+            "unparked",
+            "close.requested",
+            "ticket.closed",
+            "ticket.reopened",
+        ] {
+            store.append_event(id, name, &json!({})).unwrap();
+            let changed = store.last_stop_change(id).unwrap();
+            assert!(changed > last, "{name}");
+            store.append_event(id, "build.done", &json!({})).unwrap();
+            assert_eq!(store.last_stop_change(id).unwrap(), changed, "{name}");
+            last = changed;
+        }
     }
 
     #[test]

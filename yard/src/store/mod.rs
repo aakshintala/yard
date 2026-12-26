@@ -96,6 +96,7 @@ pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
 pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
+pub(crate) mod pace;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
@@ -188,6 +189,8 @@ pub use standup::{
     ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
 };
 mod hand_verdicts;
+mod thread_moves;
+pub use thread_moves::ThreadMove;
 mod tickets;
 mod tokens;
 mod tools;
@@ -265,7 +268,7 @@ pub use files::{
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use fuel::{Fuel, reset_words};
-pub use github_calls::GithubCall;
+pub use github_calls::{GithubAllowance, GithubCall, GithubRouteCount};
 pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
     SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,

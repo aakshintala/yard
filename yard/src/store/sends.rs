@@ -539,6 +539,14 @@ impl Store {
         Ok(())
     }
 
+    /// Whether `post`, sent to running activation `id`, moves it to the
+    /// normal model for being the owner's. In an owner's thread only an
+    /// answer or a decision does.
+    fn moves_on_owner_post(&self, id: i64, post: &Post) -> Result<bool, StoreError> {
+        Ok(self.owners_own(post)?
+            && (self.owner_thread_of(id)?.is_none() || self.is_owner_ruling(post.id)?))
+    }
+
     /// Queue `post` for each running activation whose subject it is in, or
     /// whose session recorded the decision it replaces, then queue the
     /// activations it starts. A post sent to a running activation does not
@@ -592,7 +600,7 @@ impl Store {
                     // is not its to take: one normal-model run follows,
                     // however the send and the run end.
                     if self.hand_over(activation.id)?.wake_model
-                        && (self.owners_own(post)?
+                        && (self.moves_on_owner_post(activation.id, post)?
                             || self.post_needs_normal_model(post.id, &activation.role)?)
                     {
                         self.conn
@@ -602,6 +610,8 @@ impl Store {
                             [activation.id],
                         )?;
                         self.move_session_to_normal(activation.id)?;
+                        // In an owner's thread this is the move.
+                        self.record_run_move(activation.id, "required")?;
                     } else {
                         sent.push((send, activation.id, activation.again));
                     }

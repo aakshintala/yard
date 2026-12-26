@@ -49,6 +49,63 @@ use error_counts::reasons;
 use host_fit::{Gap, two_hosts};
 use main_red::MainFailing;
 
+#[test]
+fn github_low_allowance_tick_routes_to_configured_roles() {
+    let dir = TempDir::new("disp", "github-routed");
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n\n[alerts]\ngithub = [\"ops\", \"design\"]\n",
+        crate::config::testing::full("yard.db")
+    );
+    let config = crate::config::testing::parse(&text, dir.path()).unwrap();
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1000)));
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let store = Store::open(&config.database, clock).unwrap();
+    store
+        .record_github_call(&crate::store::GithubCall {
+            app: "agents".into(),
+            method: "GET".into(),
+            route: "/a".into(),
+            status: Some(200),
+            remaining: Some(999),
+            rate_limit: Some(5000),
+            rate_reset: Some(3600),
+            rate_resource: Some("core".into()),
+            installation_token: Some(true),
+            ticket: None,
+            actor: None,
+            outcome: None,
+        })
+        .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    for role in ["ops", "design"] {
+        let posts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: role,
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap();
+        let alerts: Vec<_> = posts
+            .iter()
+            .filter(|p| {
+                p.addressee == role
+                    && format!("{} {}", p.body, p.detail.as_deref().unwrap_or_default())
+                        .contains("999 of 5000")
+            })
+            .collect();
+        assert_eq!(alerts.len(), 1, "{role}: {posts:?}");
+    }
+}
+
 /// A copy that is not there and uses no files.
 fn no_copy() -> backup::Written {
     backup::Written {
@@ -433,6 +490,10 @@ fn the_daily_delete_removes_github_calls_past_their_days() {
         route: route.to_string(),
         status: Some(200),
         remaining: None,
+        rate_limit: None,
+        rate_reset: None,
+        rate_resource: None,
+        installation_token: None,
         ticket: None,
         actor: None,
         outcome: None,
@@ -968,6 +1029,7 @@ fn one_build_entry(mut config: Config, lanes: u32) -> Config {
         quota_key: None,
         display: None,
         harness: None,
+        equal: false,
     };
     config.models.build = crate::config::Step(crate::config::Tiers {
         small: vec![entry.clone()],

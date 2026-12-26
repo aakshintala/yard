@@ -80,6 +80,7 @@ use super::live::{
     CHECK_ID, FIBER_MARK, ORDER, Order, Reaper, adopt_orphans, end_fiber, end_started,
     leads_session, mark_started, record_fiber_mark,
 };
+use super::slot_waits;
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -212,7 +213,7 @@ pub fn run(
         resume,
         idle: Duration::from_secs(picked.idle_secs),
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
-        deadline: job_timeout.map(|limit| Instant::now() + limit),
+        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
         grace: GRACE,
         owner_messages: order.owner_messages.clone(),
         keep_days: order.session_keep_days,
@@ -497,7 +498,10 @@ pub fn run(
             "\nyard: a tool gave no output for {} s and the harness was stopped\n",
             picked.tool_idle_secs
         )),
-        Ended::TimedOut => Some(format!("\n{}", supervise::timeout_note(limit))),
+        Ended::TimedOut => {
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            Some(format!("\n{}", supervise::timeout_note(limit, waited)))
+        }
     };
     if let Some(note) = &note {
         errors.push_str(note);
@@ -557,7 +561,8 @@ pub fn run(
         Ended::Stopped if lost => LOST.to_string(),
         Ended::Stopped => STOPPED.to_string(),
         Ended::TimedOut => {
-            let note = supervise::timeout_note(limit);
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            let note = supervise::timeout_note(limit, waited);
             supervise::write_atomic(&dir.join(TIMED_OUT), &note)?;
             TIMED_OUT.to_string()
         }
@@ -673,6 +678,10 @@ fn ending(
     // session with no environment of its own runs it from this command.
     if let Some(worktree) = var("YARD_WORKTREE") {
         set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
+    }
+    // Where `slot run` records its waits, which the job's timeout leaves out.
+    if let Some(waits) = var(slot_waits::ENV) {
+        set.push(format!("{}={}", slot_waits::ENV, quote(&waits)));
     }
     let yard_with = format!(
         "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
@@ -1164,14 +1173,6 @@ pub fn read_events_at(
     read_lines(dir, at, skip, max, ended)
 }
 
-/// `read_events` that always leaves a line with no newline for the next
-/// read, ended job or not. A worker host's runner uses it: its caller
-/// learns of the line from the `partial` flag and decides (t-620).
-pub fn read_whole_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
-    let (lines, eof, _) = read_lines(dir, 0, from, max, false)?;
-    Ok((lines, eof))
-}
-
 fn read_lines(
     dir: &Path,
     at: u64,
@@ -1232,9 +1233,35 @@ pub fn session(dir: &Path) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
+/// When the job in `dir` that started at `start` is stopped: a wait for a
+/// build slot is not the job's time (D-2137-1).
+fn job_deadline(start: Instant, limit: Duration, dir: &Path) -> harness::Deadline {
+    let waits = dir.join(slot_waits::DIR);
+    harness::Deadline::extended(start + limit, move || {
+        slot_waits::allowed(limit, slot_waits::total(&waits)) - limit
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The supervisor's clock, read with no job and no time passing: a wait
+    /// recorded after the launch moves it, by at most the limit.
+    #[test]
+    fn the_supervisors_deadline_leaves_out_slot_waits_up_to_the_limit() {
+        let dir = crate::testing::TempDir::new("builtin", "deadline");
+        let (start, limit) = (Instant::now(), Duration::from_secs(3600));
+        let deadline = job_deadline(start, limit, &dir);
+        let plain = start + limit;
+        assert_eq!(deadline.instant(plain), plain);
+        let waits = dir.join(slot_waits::DIR);
+        std::fs::create_dir(&waits).unwrap();
+        std::fs::write(waits.join("one"), "1000\n601000\n").unwrap();
+        assert_eq!(deadline.instant(plain), plain + Duration::from_secs(600));
+        std::fs::write(waits.join("two"), "1000000\n9000000\n").unwrap();
+        assert_eq!(deadline.instant(plain), plain + limit);
+    }
 
     /// Three users: the supervisor's own, the one a role runner named and
     /// another role's. `ctl` and the send socket both ask this.
