@@ -193,6 +193,7 @@ fn a_five_minute_cache_sets_the_variable_on_a_fresh_and_a_resumed_activation() {
             token: format!("role-token-for-{id}"),
             compact_window_tokens: 120_000,
             prompt_cache: prompt_cache.map(str::to_string),
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),

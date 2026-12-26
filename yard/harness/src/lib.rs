@@ -14,6 +14,7 @@
 //!
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod fiber;
@@ -186,6 +187,8 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
+    /// Antigravity lane driver; not yet available by configured name.
+    Antigravity,
 }
 
 impl Driver {
@@ -209,19 +212,21 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Grok => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds: Claude Code's `-p` writes an hour's
     /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's
+    /// Grok Build one are taken at half an hour, codex's. Antigravity's
+    /// unmeasured cache uses the five-minute default
     /// (`docs/design/roles.md`, section 4).
     pub fn cache_ttl_secs(self) -> u64 {
         match self {
             Driver::Claude => 60 * 60,
             Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
+            Driver::Antigravity => 5 * 60,
         }
     }
 
@@ -237,7 +242,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Grok => None,
+            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
@@ -351,6 +356,8 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
+    /// Tool names to pass to Claude Code, or its defaults when unset.
+    pub tools: Option<Vec<String>>,
     /// The settings file passed with `--settings`: the owner's auto-mode
     /// rules with the authority file, and any other setting of this run
     /// (`cleanupPeriodDays`) merged in, since Claude Code takes only the

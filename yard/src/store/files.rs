@@ -376,7 +376,12 @@ fn stored(dir: &Path) -> Result<BTreeMap<String, u64>, StoreError> {
         let entry = entry.map_err(|error| io(dir, error))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_hash(&name) {
-            let size = entry.metadata().map_err(|error| io(dir, error))?.len();
+            let size = match entry.metadata() {
+                Ok(metadata) => metadata.len(),
+                // Purged since the listing.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(io(dir, error)),
+            };
             hashes.insert(name, size);
         }
     }
@@ -389,7 +394,7 @@ fn io(path: &Path, error: std::io::Error) -> StoreError {
 
 /// Make `to` hold what `from` holds: copy each hash `to` lacks and remove
 /// each hash `from` no longer has (Amendment D-318-1, part 2). A `from` not
-/// made yet holds nothing.
+/// made yet holds nothing. A hash purged before it is copied is skipped.
 pub fn sync_files(from: &Path, to: &Path) -> Result<(), StoreError> {
     let live = stored(from)?;
     if live.is_empty() && !to.exists() {
@@ -399,7 +404,14 @@ pub fn sync_files(from: &Path, to: &Path) -> Result<(), StoreError> {
     let copied = stored(to)?;
     for hash in live.keys().filter(|hash| !copied.contains_key(*hash)) {
         let partial = to.join(format!(".{hash}"));
-        std::fs::copy(from.join(hash), &partial).map_err(|error| io(&partial, error))?;
+        let source = from.join(hash);
+        match std::fs::copy(&source, &partial) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !source.exists() => {
+                continue;
+            }
+            Err(error) => return Err(io(&partial, error)),
+        }
         std::fs::rename(&partial, to.join(hash)).map_err(|error| io(to, error))?;
     }
     for hash in copied.keys().filter(|hash| !live.contains_key(*hash)) {
@@ -415,6 +427,19 @@ pub fn sync_files(from: &Path, to: &Path) -> Result<(), StoreError> {
 pub fn files_report(database: &Path) -> Result<(Vec<String>, BTreeMap<String, u64>), StoreError> {
     let dir = database.parent().unwrap_or(Path::new(".")).join("files");
     let mut stored = stored(&dir)?;
+    let used = used_hashes(database)?;
+    let missing = used
+        .iter()
+        .filter(|hash| !stored.contains_key(*hash))
+        .cloned()
+        .collect();
+    stored.retain(|hash, _| !used.contains(hash));
+    Ok((missing, stored))
+}
+
+/// The hashes a row of `database` that is not removed uses, read without
+/// writing. A database not migrated to files uses none.
+pub fn used_hashes(database: &Path) -> Result<BTreeSet<String>, StoreError> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let conn = rusqlite::Connection::open_with_flags(database, flags)?;
     let has_files: bool = conn.query_row(
@@ -431,13 +456,7 @@ pub fn files_report(database: &Path) -> Result<(Vec<String>, BTreeMap<String, u6
         }
         false => BTreeSet::new(),
     };
-    let missing = used
-        .iter()
-        .filter(|hash| !stored.contains_key(*hash))
-        .cloned()
-        .collect();
-    stored.retain(|hash, _| !used.contains(hash));
-    Ok((missing, stored))
+    Ok(used)
 }
 
 const COLUMNS: &str = "id, post, name, kind, size, hash, width, height, by, at, removed, unnamed";
@@ -725,10 +744,10 @@ impl Store {
             return Ok(());
         }
         let dir = self.files_dir()?;
-        // Rows go in the transaction; bytes are unlinked only after it
-        // commits, so a rollback or a failed commit never loses bytes a
-        // surviving row needs. Bytes a failed unlink leaves are unused
-        // ones, which `purge_files` removes.
+        // Rows go in one transaction; bytes are unlinked in a second, only
+        // after the first commits, so a rollback or a failed commit never
+        // loses bytes a surviving row needs. Bytes a failed unlink leaves
+        // are unused ones, which `purge_files` removes.
         let owns_commit = self.conn.is_autocommit();
         let gone = self.joined(|| {
             let mut gone: Vec<String> = Vec::new();
@@ -755,13 +774,30 @@ impl Store {
         if !owns_commit {
             return Ok(());
         }
-        for hash in gone {
-            let path = dir.join(&hash);
-            if path.is_file() {
-                std::fs::remove_file(&path).map_err(|error| io(&path, error))?;
+        #[cfg(test)]
+        tests::between_discards();
+        // Counted again in the transaction that unlinks: an identical upload
+        // since the commit keeps the bytes, and one that comes now waits and
+        // then stores them again.
+        self.joined(|| {
+            for hash in gone {
+                let used: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM files WHERE hash = ?1 AND removed = 0",
+                    [&hash],
+                    |found| found.get(0),
+                )?;
+                if used > 0 {
+                    continue;
+                }
+                #[cfg(test)]
+                tests::after_scan();
+                let path = dir.join(&hash);
+                if path.is_file() {
+                    std::fs::remove_file(&path).map_err(|error| io(&path, error))?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn audit_file(

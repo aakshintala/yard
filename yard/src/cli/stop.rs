@@ -417,9 +417,16 @@ pub fn settings_command(
             key,
             value,
             clear,
+            dry_run,
             why,
         }) => {
             let value = (!clear).then_some(value.as_deref()).flatten();
+            if *dry_run {
+                let (old, new) = crate::settings::dry_run(config, store, key, value, by)?;
+                let text = format!("{old}\n{new}");
+                return Output::new(serde_json::json!({"old": old, "new": new}), text);
+            }
+            let why = why.as_deref().unwrap_or_default();
             let event = crate::settings::set(config, store, key, value, by, why)?;
             let text = match value {
                 Some(_) => format!(

@@ -711,6 +711,46 @@ fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
 }
 
 #[test]
+fn show_prints_a_build_that_quit_and_where_it_moved() {
+    let world = World::new("gave-up-shown");
+    world.new_ticket("Typo", &["--by", "surveyor"]);
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(!shown.text.contains("job.retried"), "{}", shown.text);
+    assert_eq!(shown.value.get("gave_up"), None);
+
+    let run = world.store.start_run(TicketId(1), "test-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, TicketId(1), JobKind::Build)
+        .unwrap();
+    let event = Event::JobRetried {
+        job: job.id,
+        kind: JobKind::Build,
+        rule: "gave_up".to_string(),
+        commit: None,
+        may_still_run: None,
+        model: Some("a-1".to_string()),
+        text: Some("not in this run".to_string()),
+        next: Some("b-1".to_string()),
+    };
+    let (name, payload) = event.to_row().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    let line = format!(
+        "\njob.retried gave_up: build job {} on a-1 gave up, next b-1: not in this run",
+        job.key
+    );
+    assert!(shown.text.contains(&line), "{}", shown.text);
+    assert_eq!(
+        shown.value["gave_up"],
+        json!([{"job": job.key, "model": "a-1", "text": "not in this run", "next": "b-1"}])
+    );
+}
+
+#[test]
 fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
     let world = World::new("park-detail");
     world.new_ticket("Typo", &["--by", "surveyor"]);
@@ -2025,6 +2065,12 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     let elsewhere = on(2);
     append_to_t1(
         &world,
+        &Event::WorktreeMoved {
+            commit: crate::types::CommitSha("c1".to_string()),
+        },
+    );
+    append_to_t1(
+        &world,
         &Event::Parked(crate::conductor::ParkReport {
             step: crate::conductor::Step::Review,
             reason: ParkReason::PipelineChanged,
@@ -2067,6 +2113,71 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     place("merge", &decision).unwrap();
     let rows = world.store.events(TicketId(1)).unwrap();
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
+}
+
+/// A node that needs a commit cannot be placed on an empty record.
+#[test]
+fn ticket_place_refuses_commit_dependent_nodes_without_a_commit() {
+    let world = World::new("ticket-place-no-head");
+    world.new_ticket("Work", &[]);
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            crate::store::DecisionKind::Role,
+            "Check the existing work.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    for node in [
+        "code_review",
+        "behaviour_review",
+        "second_review",
+        "repair",
+        "publish",
+        "wait_ci",
+        "merge",
+    ] {
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let result = world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                node,
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("no recorded commit"), "{node}: {error}");
+        assert!(
+            error.contains("place it at build instead"),
+            "{node}: {error}"
+        );
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    }
+    world
+        .yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "check",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+        .unwrap();
 }
 
 /// t-1773, D-1773-1: a placement at `second_review` on a head that review
@@ -2221,6 +2332,12 @@ fn a_decision_post_on_a_ticket_can_be_placed() {
     let placed = place("fix", "D-1-1").unwrap();
     assert_eq!(placed.value["node"], "fix");
     assert_eq!(placed.value["decision"], "D-1-1");
+    append_to_t1(
+        &world,
+        &Event::WorktreeMoved {
+            commit: crate::types::CommitSha("c1".to_string()),
+        },
+    );
     let placed = place("merge", "D-1-1").unwrap();
     assert_eq!(placed.value["decision"], "D-1-1");
 }

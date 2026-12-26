@@ -124,6 +124,7 @@ pub(super) fn activation(setup: &Setup, id: i64, token: &str) -> JobSpec {
             token: token.to_string(),
             compact_window_tokens: 120_000,
             prompt_cache: None,
+            role_tools: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
         }),
