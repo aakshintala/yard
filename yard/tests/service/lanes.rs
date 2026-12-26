@@ -56,6 +56,37 @@ fn a_cap_over_an_in_process_hosts_config_takes_effect_at_the_config() {
     assert_eq!(world.tick(), [a, b]);
 }
 
+/// worker.md section 6a: a ticket waiting on GitHub's checks without a lane
+/// takes none of its repo's `lanes` either, so another starts, up to
+/// `ci_released`; `yard status` shows both counts.
+#[test]
+fn a_ticket_on_checks_lets_another_start_and_status_shows_both_counts() {
+    let mut world = World::with("ci-released", |text| {
+        repo_lanes_of_eight(text, 2).replacen("ci_released = 0\n", "ci_released = 1\n", 1)
+    });
+    world.pending_ci();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
+    let mut started = world.tick();
+    started.extend(world.tick());
+    assert_eq!(started, [a, b, c]);
+    // One waits without a lane and two hold both of the repo's lanes: d waits.
+    assert!(!world.tick().contains(&d));
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b, c]);
+
+    let status = world.ask(&["status"]);
+    let lanes = json!({"in_use": 2, "cap": 8, "waiting": 2, "released": 1});
+    assert_eq!(status.value["lanes"], lanes);
+    assert_eq!(status.value["hosts"][0]["lanes"], lanes);
+    for line in [
+        "\nlanes: 2 of 8\n",
+        "\non checks without a lane: 1\n",
+        "; lanes 2 of 8; ",
+        "; on checks without a lane 1",
+    ] {
+        assert!(status.text.contains(line), "{line}: {}", status.text);
+    }
+}
+
 /// A held ticket whose last record is a park takes no lane; unparked, it
 /// waits for a free lane like a new ticket.
 #[test]

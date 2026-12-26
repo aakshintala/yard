@@ -104,6 +104,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             repo.receipt_days = 0;
             config
         }),
+        retake: None,
     };
     let outcome = conductor.run(ticket).unwrap().outcome;
     let _ = std::fs::remove_dir_all(&passes);

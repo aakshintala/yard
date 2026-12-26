@@ -13,6 +13,9 @@ pub(super) struct Plan {
     /// The tickets taking a lane now, each with its host, and the ones this
     /// pass has moved onto a host.
     pub(super) in_flight: Vec<(String, Ticket)>,
+    /// The tickets waiting on GitHub's checks without a lane: a sweep of
+    /// their repo cannot start beside them.
+    released: Vec<(String, Ticket)>,
     /// Per host, the tickets placed there that wait for a lane and can start
     /// this tick, in lane order.
     reserved: BTreeMap<String, Vec<Ticket>>,
@@ -169,8 +172,10 @@ impl Dispatcher {
         let mut waiting: Vec<(TicketId, Option<String>)> = Vec::new();
         for host in config.hosts.keys() {
             for id in store.held_by(&holder(host))? {
-                if standing(store, id)? != Standing::Taking || resumed.contains(&id) {
-                    waiting.push((id, Some(host.clone())));
+                match standing(store, id)? {
+                    Standing::Released => {}
+                    Standing::Taking if !resumed.contains(&id) => {}
+                    _ => waiting.push((id, Some(host.clone()))),
                 }
             }
         }
@@ -190,6 +195,7 @@ impl Dispatcher {
         }
         Ok(Plan {
             in_flight,
+            released: hosts::released(store, config, None)?,
             reserved,
             gate,
             jobs_taken: HashMap::new(),
@@ -267,11 +273,11 @@ impl Dispatcher {
             let lanes = lanes as usize;
             let mut taking = plan.in_flight.clone();
             for own in plan.reserved.get(host).into_iter().flatten() {
-                if self.takes_lane(&taking, own, host, lanes) {
+                if self.takes_lane(&taking, &plan.released, own, host, lanes) {
                     taking.push((host.clone(), own.clone()));
                 }
             }
-            if !self.takes_lane(&taking, ticket, host, lanes) {
+            if !self.takes_lane(&taking, &plan.released, ticket, host, lanes) {
                 continue;
             }
             let used = taking.iter().filter(|(on, _)| on == host).count();
@@ -289,10 +295,11 @@ impl Dispatcher {
 
     /// Whether admission would let `ticket` take a lane on `host` beside
     /// `taking`: a lane free, the repo under its ceiling, and no sweep of
-    /// its repo in flight or in the way.
+    /// its repo in flight or in the way, the `released` tickets among them.
     fn takes_lane(
         &self,
         taking: &[(String, Ticket)],
+        released: &[(String, Ticket)],
         ticket: &Ticket,
         host: &str,
         lanes: usize,
@@ -305,7 +312,10 @@ impl Dispatcher {
             .and_then(|repo| repo.lanes);
         used < lanes
             && ceiling.is_none_or(|most| repo_lanes(taking, host, &ticket.repo) < most as usize)
-            && !sweep_conflict(ticket, taking.iter().map(|(_, other)| other))
+            && !sweep_conflict(
+                ticket,
+                taking.iter().chain(released).map(|(_, other)| other),
+            )
     }
 
     /// Whether `host`'s worker refuses jobs for want of the pinned tools

@@ -102,6 +102,36 @@ pub enum Event {
         input: String,
         result: String,
         failed: bool,
+        /// The harness's id of the call, which ties it to its `Permission`
+        /// and `ReviewerUsage`; only Fiber gives one.
+        action: Option<String>,
+    },
+    /// How the call `action` was allowed or denied; `reviewer_model` and
+    /// `stage` are set when the harness's reviewer decided.
+    Permission {
+        action: Option<String>,
+        decision: String,
+        decided_by: String,
+        /// Empty when none was given.
+        reason: String,
+        reviewer_model: Option<String>,
+        stage: Option<u64>,
+    },
+    /// One model call of the reviewer. Its tokens are also in `Usage`, so
+    /// the two are never added. A `generation` seen again replaces itself.
+    ReviewerUsage {
+        generation: String,
+        purpose: String,
+        /// The call under review; none on a compaction.
+        action: Option<String>,
+        model: String,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        /// In US dollars; `None` when unknown.
+        cost: Option<f64>,
+        subscription: bool,
     },
 }
 
@@ -187,7 +217,7 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
-    /// Antigravity lane driver; not yet available by configured name.
+    /// Antigravity lane driver; role launch is not yet supported.
     Antigravity,
 }
 
@@ -199,11 +229,12 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
             "grok" => Some(Driver::Grok),
+            "antigravity" => Some(Driver::Antigravity),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "grok"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "grok", "antigravity"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a

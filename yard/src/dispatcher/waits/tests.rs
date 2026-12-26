@@ -247,7 +247,7 @@ fn every_wait_maps_to_its_reason() {
                 mergeable: Mergeable::Unknown,
             }),
             false,
-            Reason::Github,
+            Reason::Ci,
             None,
         ),
         (Wait::PrNotRead, false, Reason::Github, None),

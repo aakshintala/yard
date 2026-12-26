@@ -182,9 +182,21 @@ pub struct Conductor<'a> {
     /// no host but its own, and a ticket a host check is due on waits there
     /// for `yardd`.
     pub others: Option<&'a dyn OtherHosts>,
+    /// Counts the ticket against its host's lanes again, when it waited on
+    /// GitHub's checks without one (worker.md section 6a). Called before the
+    /// pass goes past reading, with no store transaction open; it never
+    /// refuses, and a second call does nothing. `None` where no lanes are
+    /// counted (a direct run, most tests).
+    pub retake: Option<&'a dyn Fn() -> Result<(), StoreError>>,
 }
 
 impl Conductor<'_> {
+    /// Take the ticket's lane back, before work that reading GitHub, the
+    /// store and local git is not: a step, a fresh worktree or a host check.
+    fn takes_lane_back(&self) -> Result<(), ConductorError> {
+        self.retake.map_or(Ok(()), |retake| Ok(retake()?))
+    }
+
     /// The hosts the ticket may be marked for, as they stand now.
     pub fn host_facts(&self) -> HostFacts {
         self.hosts.map(|read| read()).unwrap_or_default()
@@ -907,6 +919,7 @@ impl Conductor<'_> {
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
                     .needs_yardd(step, ticket)
+                    .and_then(|()| self.takes_lane_back())
                     .map_err(Halt::Error)
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
