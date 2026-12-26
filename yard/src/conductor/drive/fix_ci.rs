@@ -359,9 +359,15 @@ impl Conductor<'_> {
     ) -> Result<String, Halt> {
         let github = self.code_host.for_ticket(ticket.id);
         let logs = fix_ci_logs(
-            github.ended_failed_logs(&ticket.repo, &failure.commit)?,
+            github.failed_logs(&ticket.repo, &failure.commit)?,
             &failure.checks,
         );
+        if logs
+            .iter()
+            .any(|log| log.run_unfinished && log.log.is_empty())
+        {
+            return Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone));
+        }
         let rerun = match failure.rerun_failed {
             true => {
                 "\nAn earlier round suspected a flake and CI was rerun on this commit: the \

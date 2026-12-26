@@ -67,13 +67,9 @@ fn named_times(record: &[String], name: &str) -> usize {
 fn a_fix_ci_job_receives_the_failed_job_log_before_its_run_ends() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
-    world.code_host.add_unfinished_log(
-        &sha("c1"),
-        "CI",
-        1,
-        "ci",
-        "test widgets::count ... FAILED",
-    );
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "test widgets::count ... FAILED");
 
     world.run(ticket);
 
@@ -81,6 +77,47 @@ fn a_fix_ci_job_receives_the_failed_job_log_before_its_run_ends() {
     assert_eq!(fixes.len(), 1);
     let brief = &fixes[0].brief;
     assert!(brief.contains("test widgets::count ... FAILED"), "{brief}");
+}
+
+#[test]
+fn an_unreadable_log_waits_until_it_is_readable() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "");
+
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world
+        .code_host
+        .set_failed_log(&sha("c1"), "ci", "failure details");
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("failure details"));
+}
+
+#[test]
+fn an_unreadable_log_on_a_finished_run_is_named_missing() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "");
+    world.run(ticket);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world.code_host.end_run(&sha("c1"), 1);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("GitHub no longer has this log"));
 }
 
 #[test]
