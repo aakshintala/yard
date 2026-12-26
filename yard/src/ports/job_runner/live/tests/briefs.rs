@@ -293,18 +293,19 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief, as `prepare` assembles it, stays short around the ticket: under 450
-/// words for a `task`, which gets the two more checks and the description
-/// check again, and under 220 for a `bug` or `sweep`. The description check
-/// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
-/// `## How to end` section, the form every author brief ends with, is counted
-/// on its own: under 325 words, about 45 of them the `estimate` and `split` fields.
+/// brief, as `prepare` assembles it, stays short around the ticket: under 600
+/// words for a `task`, which gets the stop rules of `questions-task.md` and the
+/// description check again, and under 250 for a `bug` or `sweep`. The
+/// description check (`docs/design/descriptions.md`, section 3) is about 90 of
+/// them. The `## How to end` section, the form every author brief ends with, is
+/// counted on its own: under 325 words, about 45 of them the `estimate` and
+/// `split` fields.
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
-        (TicketKind::Task, 450),
-        (TicketKind::Bug, 220),
-        (TicketKind::Sweep, 220),
+        (TicketKind::Task, 600),
+        (TicketKind::Bug, 250),
+        (TicketKind::Sweep, 250),
     ] {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
@@ -325,9 +326,10 @@ fn the_question_brief_is_short() {
     }
 }
 
-/// Only a `task` ticket's question brief asks for the two more checks.
+/// Only a `task` ticket's question brief adds the stop rules of
+/// `questions-task.md`, just before its ending.
 #[test]
-fn only_a_task_question_brief_holds_the_two_more_checks() {
+fn only_a_task_question_brief_holds_the_stop_rules() {
     let section =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions-task.md"))
             .unwrap();
@@ -338,23 +340,30 @@ fn only_a_task_question_brief_holds_the_two_more_checks() {
     );
     for kind in [TicketKind::Bug, TicketKind::Sweep] {
         assert!(
-            !question_prompt(kind).contains("Two more checks"),
+            !question_prompt(kind).contains("When a question may stop this ticket"),
             "{kind:?}"
         );
     }
 }
 
-/// The task check keeps real choices and design-first tickets stopped, while
-/// handing a stated behaviour's document to the build.
+/// The task rules stop only what a builder must not decide, send a stated
+/// behaviour's document to the build, and tell the builder which reading to
+/// take and where to name it.
 #[test]
 fn task_question_brief_carries_design_to_build() {
     let task = question_prompt(TicketKind::Task);
     for text in [
-        "The ticket leaves the behaviour itself open, or contradicts a design document.",
-        "never ask which document owns it",
-        "form's `state` for the build",
-        "its design must be agreed first: it still stops",
-        "Ask whether to split them.",
+        "### When a question may stop this ticket",
+        "The ticket contradicts itself or a design document",
+        "Leave out every other question",
+        "The builder takes the reading that fits the docs and the existing code",
+        "never ask:",
+        "which document owns the behaviour",
+        "the build writes it into the owning document in the same pull request",
+        "unless the ticket itself says its design must be agreed first",
+        "whether to split a fix from the test, fake, helper or check it changes",
+        "The ticket says its design must be agreed first. Quote that line.",
+        "name the behaviour and its owning document in the form's `state` for the build",
     ] {
         assert!(task.contains(text), "missing {text}: {task}");
     }
@@ -362,13 +371,13 @@ fn task_question_brief_carries_design_to_build() {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md")).unwrap();
     assert!(build.contains("question pass names an owning document in its `state`"));
     assert!(build.contains("update that document with the ticket's behaviour"));
+    assert!(build.contains("take the reading that fits the docs and the existing code"));
+    assert!(build.contains("name that choice in the pull request"));
     let design = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/review-rounds.md"),
     )
     .unwrap();
-    assert!(design.contains(
-        "> - The ticket leaves the behaviour itself open, or contradicts a design document. Name the choice left open, or quote the line it contradicts."
-    ));
+    assert!(design.contains("### When a question may stop this ticket"));
 }
 
 /// The question brief `prepare` builds for a ticket of `kind`.

@@ -355,6 +355,13 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
+    fn stops(&self, ticket: crate::types::TicketId) -> Option<i64> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.last_stop_change(ticket))
+            .map_err(|error| eprintln!("yardd: reading the parks of {ticket}: {error}"))
+            .ok()
+    }
+
     fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
         super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
     }
