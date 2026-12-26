@@ -1,4 +1,4 @@
-//! Recovery of jobs blocked only by full build slots: a bounded wait, not
+//! Recovery of jobs blocked by transient build-slot holds: a bounded wait, not
 //! an environment park. The per-ticket row survives steps, heads and restarts.
 
 use super::*;
@@ -27,6 +27,19 @@ impl Conductor<'_> {
             return Ok(());
         };
         let host = self.slot_wait_host(&row, placed)?;
+        // Until registration restores the worker's holds, an apparently empty
+        // host is not evidence that a slot is free.
+        if wait.cause == "restoring" && !self.store.host_connected(&host)? {
+            if self.store.now().0.saturating_sub(since) >= 2 * 60 * 60 * 1_000 {
+                return Err(self.slot_wait_park(
+                    step,
+                    &host,
+                    "worker has not registered for two hours",
+                    row.log,
+                )?);
+            }
+            return Err(Halt::Wait(step, Wait::BuildSlot(host)));
+        }
         if wait.count >= 3 {
             return Err(self.slot_wait_park(
                 step,
@@ -136,11 +149,16 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let host = self.slot_wait_host(&row, placed)?;
-        if wait.job != row.key || wait.cause != "full" {
+        if wait.job != row.key
+            || !matches!(
+                wait.cause.as_str(),
+                "full" | "spacing" | "queued" | "repo_full" | "main_fix" | "marked" | "restoring"
+            )
+        {
             return Ok(None);
         }
         self.store.begin_slot_wait(self.held(ticket))?;
-        if wait.count >= 2 {
+        if wait.cause != "restoring" && wait.count >= 2 {
             return Ok(Some(self.slot_wait_park(
                 step,
                 &host,
