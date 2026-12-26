@@ -199,13 +199,16 @@ fn a_channel_entry_draws_a_small_square_and_the_open_thread_the_picture() {
         let [_, _, w, h] = rect(&rt, "file-5");
         assert_eq!([w, h], [SIDE, SIDE], "{size:?}");
         assert_eq!(label(&rt, "file-5"), "Image, a.png");
-        // A press beside the thumbnail opens the thread.
+        // The space beside the thumbnail is inert; the bubble opens the thread.
         let [_, y, _, h] = rect(&rt, "file-5");
         let [ex, _, ew, _] = rect(&rt, "entry-500");
         let (px, py) = (ex + ew - 20.0, y + h / 2.0);
         rt.pointer_move(px, py);
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert!(!crate::ui_tests::read(&mut rt, thread_open));
+        crate::ui_tests::tap(&mut rt, "replies-500");
         until(&mut rt, thread_open);
         rt.settle_all();
         rt.frame(1.0 / 60.0);

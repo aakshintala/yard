@@ -658,6 +658,9 @@ impl Server {
         request: &Request,
         caller: &Caller,
     ) -> Result<Output, CliError> {
+        // A plain helper runs in its role's account, so no reload changes that
+        // from here until it is recorded running.
+        let _accounts = (slot.is_none() && edit.is_none()).then(|| self.shared.hold_accounts());
         let config = self.config.get();
         let output = matches!(
             &request.command,
@@ -1046,9 +1049,13 @@ impl Server {
 
     pub(super) fn config_reload(&self, caller: &Caller) -> Result<Output, CliError> {
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-        let changed =
-            super::super::reload::reload(&self.config, &store, &self.shared, &caller.actor.name())
-                .map_err(|why| CliError::Service(format!("config reload: {why}")))?;
+        let (changed, ignored) = super::super::reload::reload_with_ignored(
+            &self.config,
+            &store,
+            &self.shared,
+            &caller.actor.name(),
+        )
+        .map_err(|why| CliError::Service(format!("config reload: {why}")))?;
         // The reload has applied: a store that cannot be read here is said,
         // not turned into a refusal.
         let mut notes = Vec::new();
@@ -1057,15 +1064,22 @@ impl Server {
                 notes.push(format!("could not read the set values: {error}"));
                 Vec::new()
             });
-        let mut value = json!({ "changed": changed });
+        let mut value = json!({ "changed": changed, "ignored": ignored });
         if !shadowed.is_empty() {
             value["shadowed"] = shadowed
                 .iter()
                 .map(|(key, by)| json!({"key": key, "by": by}))
                 .collect();
         }
+        let mut text = super::super::reload::reloaded_text(&changed, &shadowed);
+        for item in &ignored {
+            text.push_str(&format!(
+                "\n{}: set value ignored: {}",
+                item.key, item.reason
+            ));
+        }
         Ok(Output {
-            text: super::super::reload::reloaded_text(&changed, &shadowed),
+            text,
             value,
             code: 0,
             raw: false,

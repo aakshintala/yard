@@ -334,6 +334,11 @@ pub enum Message {
     /// yardd: the token total the job under `key` has reported so far.
     /// The reply is a number, or null when it has reported none.
     Tokens { id: u64, key: String },
+    /// yardd, to a role's own runner: what the model job under `key`
+    /// left on record, a [`SessionFacts`], which a resume is judged by.
+    /// `ended` says whether yardd takes the job as ended. yardd reads none
+    /// of it itself: the job's directory is in the role's home.
+    Session { id: u64, key: String, ended: bool },
     /// yardd: does Fiber's hub that the job under `key` connected to answer
     /// within `within_ms`? The reply is `true` or `false`
     /// (`docs/design/parks.md`, section 1).
@@ -561,6 +566,25 @@ pub enum Message {
     Restart,
 }
 
+/// What a model job left on record, as [`Message::Session`] asks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionFacts {
+    /// Whether its session can be resumed.
+    pub can_resume: bool,
+    /// The harness it ran on, where its order is on record.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// When it ended, in milliseconds since the epoch.
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+    /// The compactions its session confirmed.
+    #[serde(default)]
+    pub compactions: Option<u32>,
+    /// Whether its supervisor is gone with no end recorded.
+    #[serde(default)]
+    pub supervisor_gone: bool,
+}
+
 impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
@@ -571,6 +595,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Session { id, .. }
             | Message::HubAnswers { id, .. }
             | Message::StopSession { id, .. }
             | Message::Send { id, .. }
@@ -605,6 +630,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Session { id, .. }
             | Message::HubAnswers { id, .. }
             | Message::StopSession { id, .. }
             | Message::Send { id, .. }

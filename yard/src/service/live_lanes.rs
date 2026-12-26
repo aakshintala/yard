@@ -345,21 +345,27 @@ impl Lanes for LiveLanes {
         // host's lanes use a confined worker. Never select the lane runner.
         let config = self.config.get();
         let live = live_ports(&config, &self.yard, None, &self.tokens).map_err(failed)?;
-        let home: Box<dyn JobRunner> = Box::new(
-            live.jobs
-                .with_send_mid_run(crate::config::Host::sends_mid_run(
-                    &config,
-                    &config.service.host,
-                ))
-                .with_test_threads(crate::config::Host::test_threads_of(
-                    &config,
-                    &config.service.host,
-                ))
-                .with_build_threads(crate::config::Host::build_threads_of(
-                    &config,
-                    &config.service.host,
-                )),
-        );
+        let send_mid_run = crate::config::Host::sends_mid_run(&config, &config.service.host);
+        let own = live
+            .jobs
+            .with_send_mid_run(send_mid_run)
+            .with_test_threads(crate::config::Host::test_threads_of(
+                &config,
+                &config.service.host,
+            ))
+            .with_build_threads(crate::config::Host::build_threads_of(
+                &config,
+                &config.service.host,
+            ));
+        // The jobs of a role with an account of its own go to that account's
+        // runner (roles.md section 7).
+        let roles = Store::open_configured(&config, Arc::new(SystemClock)).map_err(failed)?;
+        let home: Box<dyn JobRunner> = Box::new(crate::ports::job_runner::role::RoleRouter {
+            home: own,
+            send_mid_run,
+            accounts: crate::ports::job_runner::role::accounts(&config),
+            role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
+        });
         // A `--slot` helper runs on the host it was placed on, so every call
         // about it goes there (harness.md, section 1).
         let store =

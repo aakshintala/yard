@@ -774,7 +774,9 @@ impl Store {
     }
 
     /// The ended activation of `row`'s session that `row` follows (section
-    /// 10, "Sessions"): the newest ended one of the same session. None for
+    /// 10, "Sessions"): the newest ended one of the same session, but for one
+    /// whose start failed before it had a job, which left the session's
+    /// conversation as it was (section 7). None for
     /// the first of a session, which an `improve` run and a firing of a
     /// commitment or `wake_on` match with no ticket always are.
     pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
@@ -787,6 +789,7 @@ impl Store {
                 &format!(
                     "SELECT {COLUMNS} FROM activations
                      WHERE session_id = ?1 AND state = 'ended' AND id != ?2
+                         AND NOT (end_reason = 'failed' AND started_at IS NULL)
                      ORDER BY ended_at DESC, id DESC LIMIT 1"
                 ),
                 params![session, row.id],

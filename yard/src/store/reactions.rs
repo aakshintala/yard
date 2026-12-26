@@ -6,9 +6,9 @@
 //! reaction to a configured role's post by anyone else opens a window of
 //! [`WINDOW_MS`] on that post; yardd's tick ([`Store::send_reactions`])
 //! sends the author one item for it once the window has passed, if any of
-//! the reactions made in it is still there. The item is a `report` from
+//! the reactions made in it is still there. The item is a `post` from
 //! `yardd` to the author that replies to the post, outside every topic, and
-//! wakes the author as a post addressed to it would. A reaction to the
+//! is listed in the author's next brief without starting it. A reaction to the
 //! owner's post sends nothing: it marks the thread unread instead (see the
 //! console's thread reads).
 //!
@@ -25,7 +25,7 @@ use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::commitments::YARDD;
-use super::{OWNER, Post, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
+use super::{OWNER, Post, PostKind, Store, StoreError};
 
 /// How long after the first reaction to a post its author's item is sent.
 pub const WINDOW_MS: i64 = 5_000;
@@ -284,24 +284,9 @@ impl Store {
                     revision: 1,
                     edited: false,
                 })?;
-                self.fire_on_post(&sent)?;
-                // A role with no daily budget is started only by the owner
-                // (roles.md section 3): here, by the owner's reaction.
-                let owner_reacted = reactors.iter().any(|(name, _)| name == OWNER);
-                let startable = self.routing.activating.contains_key(&post.sender)
-                    && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
-                if startable {
-                    // The wake a `wake_on` match of this report queues, so
-                    // a role with `post:post` has one activation, not two;
-                    // it settles on a clean exit with no reply, as nothing
-                    // replies to a reaction.
-                    let wake = Subject {
-                        kind: SubjectKind::Due,
-                        id: Some(sent.id),
-                        wake: Some(Wake::Post),
-                    };
-                    self.queue_activation(&post.sender, wake, sent.ticket, false, YARDD)?;
-                }
+                // Keep the inbox item available to external waiters, but do
+                // not fire post triggers or queue another run for it.
+                self.record_fyi_unstarted(sent.id, &post.sender)?;
                 item = Some(sent);
             }
         }

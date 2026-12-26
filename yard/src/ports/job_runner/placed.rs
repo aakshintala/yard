@@ -34,6 +34,10 @@ impl JobRunner for PlacedRouter {
         self.home.pick(spec)
     }
 
+    fn ready(&self, key: &str) -> Result<(), PortError> {
+        self.by_key(key).ready(key)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.by_key(key).start(key, spec)
     }

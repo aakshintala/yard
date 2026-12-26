@@ -86,6 +86,7 @@ impl Setup {
             family: name.to_string(),
             provider: format!("model:{name}"),
             quota_key: None,
+            equal: false,
         };
         let models = HashMap::from([
             (
@@ -549,6 +550,7 @@ pub(super) fn entry(model: &str, family: &str) -> Model {
         family: family.to_string(),
         provider: format!("p-{family}"),
         quota_key: None,
+        equal: false,
     }
 }
 
