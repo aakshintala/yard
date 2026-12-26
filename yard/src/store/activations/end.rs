@@ -131,6 +131,16 @@ impl Store {
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
     pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, false)
+    }
+
+    /// [`Store::hand_up_activation`] for an earlier answer the owner said
+    /// was wrong (`--corrected`).
+    pub fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, true)
+    }
+
+    fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         let why = why.trim();
         if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
@@ -151,6 +161,13 @@ impl Store {
             "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
             params![id, why],
         )?;
+        // In an owner's thread this is the move, unless one is recorded
+        // already: the first sign stored stands.
+        let sign = match corrected {
+            true => "corrected",
+            false => "asked",
+        };
+        self.record_run_move(id, sign)?;
         tx.commit()?;
         Ok(())
     }

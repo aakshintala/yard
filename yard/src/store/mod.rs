@@ -96,6 +96,7 @@ pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
 pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
+pub(crate) mod pace;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
@@ -188,6 +189,8 @@ pub use standup::{
     ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
 };
 mod hand_verdicts;
+mod thread_moves;
+pub use thread_moves::ThreadMove;
 mod tickets;
 mod tokens;
 mod tools;

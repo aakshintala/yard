@@ -1271,6 +1271,12 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The usable entries marked equal whose paces the pick compared,
+        /// the one taken included, in list order (models.md, section 3).
+        /// Absent when it compared none. An entry both here and in `skipped`
+        /// was passed over on its pace alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paces: Vec<Paced>,
         /// The session the job runs in (`docs/design/pipeline.md`, section
         /// 4): `resumed`, the lane's author session; `new`, a new author
         /// session; `fresh`, one that ends with the job. Absent from a
@@ -1508,6 +1514,14 @@ pub enum Event {
 pub struct Listed {
     pub model: String,
     pub provider: String,
+}
+
+/// An entry a pick compared with its equals: the entry as `<model>[:<effort>]`
+/// and its subscription's pace in hundredths, so 110 is 1.1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paced {
+    pub model: String,
+    pub pace_pct: i64,
 }
 
 /// Why an overlap wait ended (`merge.overlap_done`).

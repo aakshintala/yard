@@ -501,8 +501,9 @@ fn read_runs(
                 if !failed_test_job {
                     continue;
                 }
-                let failed =
-                    logs.get_or_insert_with(|| github.failed_logs(repo, head).unwrap_or_default());
+                let failed = logs.get_or_insert_with(|| {
+                    github.ended_failed_logs(repo, head).unwrap_or_default()
+                });
                 let log = failed.iter().find(|log| {
                     log.job == job.name
                         && (log.run == 0 || log.run == run.run.run)

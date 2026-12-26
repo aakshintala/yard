@@ -1150,13 +1150,6 @@ pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, b
     read_lines(dir, from, max, ended)
 }
 
-/// `read_events` that always leaves a line with no newline for the next
-/// read, ended job or not. A worker host's runner uses it: its caller
-/// learns of the line from the `partial` flag and decides (t-620).
-pub fn read_whole_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
-    read_lines(dir, from, max, false)
-}
-
 fn read_lines(dir: &Path, from: u64, max: u64, ended: bool) -> io::Result<(Vec<Value>, bool)> {
     let text = match fs::read(dir.join(EVENTS)) {
         Ok(bytes) => bytes,
