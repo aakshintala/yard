@@ -1,7 +1,7 @@
 //! Inbox (console-api.md, Screens, Inbox): its head "Inbox" with "<n> need you, <m> unread", then
 //! Needs you, every thread the owner owes, one row each as on Home's card (Amendment D-297-1,
-//! option A), and Unread, every other unread thread from `GET /api/inbox`: its place, its root
-//! cut at two lines and "<Name>: <first line>" of its latest post; a press opens the thread
+//! option A), and Unread, every other unread thread from `GET /api/inbox`: its latest writer,
+//! post, place and time, separated by dividers; a press opens the thread
 //! (D-1019-1). "<n> more" opens it on iPhone, and on the Mac it is the main column until a place
 //! is picked. Above its rows, each answer a role recorded in the owner's name that waits to be
 //! confirmed is its confirm card (`answers.rs`; t-1450).
@@ -705,74 +705,135 @@ fn two_lines(t: El, k: &Kit) -> El {
     }
 }
 
-/// One unread thread: its place, its root cut at two lines, and one quiet line of its latest
-/// post, "<Name>: <its first line>". A press opens the thread. A role's standing topic is its
-/// Direct conversation: "Direct", then the role's name, or the headline of the thread inside it
-/// that holds the latest post, and a press opens that conversation or thread. Its root, `yardd`'s
-/// note, is never shown (app.md, Inbox rows; t-1169).
-fn unread_entry(u: &Unread, k: &Kit) -> El {
+/// One unread thread's latest post, with its writer, place and time. The row keeps the
+/// existing thread or Direct conversation action and accessible name (app.md, Inbox rows).
+pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
     type Open = dyn Fn(&mut State);
     let id = u.id;
-    let first = u.last.line.lines().next().unwrap_or_default();
-    let latest = format!("{}: {first}", home::name(&u.last.by));
-    let (place, root, open): (String, String, Box<Open>) = match u.direct() {
+    let (place, label, open): (String, String, Box<Open>) = match u.direct() {
         Some(role) => {
-            let title = match &u.direct_thread {
-                Some(t) => t.title.clone(),
-                None => home::name(&role),
-            };
+            let title = u
+                .direct_thread
+                .as_ref()
+                .map_or_else(|| home::name(&role), |t| t.title.clone());
             let open = home::open_direct(role, u.direct_thread.clone(), u.last_id);
             ("Direct".to_owned(), title, open)
         }
         None => {
             let title = u.title.clone();
+            let label = title.clone();
             let open = move |st: &mut State| {
                 let Some(origin) = home::origin(st) else {
                     return;
                 };
                 super::thread::open(st, origin, id, title.clone())
             };
-            let root = match u.root_text.trim() {
-                "" => u.title.clone(),
-                r => r.to_owned(),
+            let place = if !u.place.is_empty() && u.place != "General" && !u.place.starts_with('#')
+            {
+                "Direct".to_owned()
+            } else {
+                display_names::place(&u.place)
             };
-            (display_names::place(&u.place), root, Box::new(open))
+            (place, label, Box::new(open))
         }
     };
-    // A thread's row is named by its title; a Direct row by what it shows.
-    let label = if u.direct().is_some() {
-        root.clone()
-    } else {
-        u.title.clone()
-    };
-    // A channel thread's ⋯ on a long press or a right click (app.md, A row in a list). A Direct
-    // conversation's own row has none; a thread inside one offers less (D-1517-1).
-    let row = home::press_row(format!("unread-{id}"), label, open);
-    let row = match unread_menu(u) {
+    let press = home::press_row(format!("unread-{id}"), label, open)
+        .items_start()
+        .py(12.0);
+    let press = match unread_menu(u) {
         Some((tid, title, inside)) => {
-            let of = RowThread { inside, unread: u.last_id };
-            home::with_thread_menu(row, tid, title, of)
+            let of = RowThread {
+                inside,
+                unread: u.last_id,
+            };
+            home::with_thread_menu(press, tid, title, of)
         }
-        None => row,
+        None => press,
     };
-    row.child(
-        col()
-            .grow(1.0)
+    let is_root = u.last_id == Some(id);
+    let latest = if is_root && !u.root_text.trim().is_empty() && u.direct().is_none() {
+        &u.root_text
+    } else {
+        &u.last.line
+    };
+    let reply = if let Some(thread) = &u.direct_thread {
+        (u.last_id != Some(thread.id)).then_some(thread.title.as_str())
+    } else if u.direct().is_none() && !is_root {
+        Some(u.title.as_str())
+    } else {
+        None
+    };
+    let writer = if u.last.by == "owner" {
+        "You".to_owned()
+    } else {
+        home::name(&u.last.by)
+    };
+    let place = if place == "Direct" {
+        place
+    } else {
+        format!("in {place}")
+    };
+    let name_text = text(writer).font(k.ty.ui_medium).color(k.c.text_base);
+    let place_text = text(place).font(k.ty.small).color(k.c.text_muted);
+    let time = text(super::when(u.last_at))
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .shrink_by(0.0);
+    // At the plain size, allocate the writer's natural width first and give the place only
+    // what remains. At larger sizes the parts reflow by fit and long words can break.
+    let header = if super::text_size::larger_than_plain(k) {
+        row()
+            .w_full()
             .min_w(0.0)
-            .gap(2.0)
-            .children((!place.is_empty()).then(|| {
-                text(place)
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_faint)
-                    .fit(k)
-            }))
-            .children(
-                super::about::words(u.ticket.as_deref(), u.ticket_title.as_deref())
-                    .map(|words| super::about::quiet(format!("unread-about-{id}"), words, k)),
+            .gap(4.0)
+            .flex_wrap()
+            .items_start()
+            .child(name_text.max_w_full().shrink_by(0.0).wrap_anywhere())
+            .child(place_text.max_w_full().shrink_by(0.0).wrap_anywhere())
+            .child(time)
+    } else {
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(name_text.min_w(0.0).shrink_by(1.0).truncate())
+            .child(place_text.grow(1.0).flex_basis(0.0).min_w(0.0).truncate())
+            .child(time)
+    };
+    press
+        .child(
+            super::mark::view(
+                nav.mark(&u.last.by),
+                nav.picture(&u.last.by),
+                &u.last.by,
+                36.0,
+                false,
+                k,
             )
-            .child(two_lines(text(root).font(k.ty.ui).color(k.c.text_base), k))
-            .child(text(latest).font(k.ty.small).color(k.c.text_muted).fit(k)),
-    )
+            .shrink_by(0.0)
+            .a11y_hidden(),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(header)
+                .child(two_lines(
+                    text(latest.clone()).font(k.ty.ui).color(k.c.text_base),
+                    k,
+                ))
+                .children(reply.map(|title| {
+                    text(format!("Replying to: {title}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .fit(k)
+                }))
+                .children(
+                    super::about::words(u.ticket.as_deref(), u.ticket_title.as_deref())
+                        .map(|words| super::about::quiet(format!("unread-about-{id}"), words, k)),
+                ),
+        )
 }
 
 /// The thread an Unread row's ⋯ acts on, its title and whether it is inside a Direct conversation.
@@ -850,8 +911,21 @@ fn list(
     if unread.is_empty() {
         rows = rows.child(quiet("All read.", k).key("all-read"));
     }
+    let count = unread.len();
     finish(
-        rows.children(unread.into_iter().map(|u| unread_entry(u, k))),
+        rows.children(unread.into_iter().enumerate().map(|(i, u)| {
+            col()
+                .child(unread_entry(u, nav, k))
+                .children((i + 1 < count).then(|| {
+                    el().pl(62.0).pr(16.0).child(
+                        el().w_full()
+                            .h(1.0)
+                            .fill(k.c.border_muted)
+                            .a11y_hidden()
+                            .key(format!("unread-divider-{}", u.id)),
+                    )
+                }))
+        })),
         pull,
     )
 }

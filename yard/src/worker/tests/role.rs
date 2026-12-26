@@ -13,13 +13,13 @@ use crate::ports::job_runner::live::{HarnessOrder, Order};
 use crate::worker::read;
 use crate::worker::runner::RoleRunner;
 
-fn own_uid() -> u32 {
+pub(super) fn own_uid() -> u32 {
     // SAFETY: geteuid cannot fail.
     unsafe { libc::geteuid() }
 }
 
 /// A role runner's config in `dir` that serves the user `uid`.
-fn role_config(dir: &Path, uid: u32) -> WorkerConfig {
+pub(super) fn role_config(dir: &Path, uid: u32) -> WorkerConfig {
     let mut config = worker_config(dir, "127.0.0.1:1", RIGHT);
     config.role = Some(RoleRunner {
         uid,
@@ -32,7 +32,7 @@ fn role_config(dir: &Path, uid: u32) -> WorkerConfig {
 
 /// A harness at `program` that replays each message it is given, appending it
 /// to `read_log`, and never ends.
-fn replaying_harness(program: &Path, read_log: &Path) {
+pub(super) fn replaying_harness(program: &Path, read_log: &Path) {
     fs::write(
         program,
         format!(
@@ -70,13 +70,13 @@ fn activation_order(home: &Path, program: &Path) -> Order {
 }
 
 /// A role runner serving on its socket, confined as its unit starts it.
-struct Serving {
+pub(super) struct Serving {
     runner: Arc<runner::Runner>,
     thread: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
 impl Serving {
-    fn start(config: &WorkerConfig) -> Serving {
+    pub(super) fn start(config: &WorkerConfig) -> Serving {
         let runner = Arc::new(runner::Runner::new(config.clone()).confined(true));
         let listener = runner.bind().unwrap();
         let serving = runner.clone();
@@ -84,7 +84,7 @@ impl Serving {
         Serving { runner, thread }
     }
 
-    fn stop(self) {
+    pub(super) fn stop(self) {
         self.runner.stop();
         self.thread.join().unwrap().unwrap();
     }

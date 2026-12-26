@@ -792,6 +792,7 @@ pub(super) fn entry(model: &str, family: &str) -> yard::ports::job_runner::live:
         family: family.to_string(),
         provider: format!("p-{family}"),
         quota_key: None,
+        equal: false,
     }
 }
 
@@ -1595,4 +1596,58 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
     let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
     world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
+}
+
+/// models.md section 3, "Equal entries": the start takes the equal with the
+/// higher pace, and `job.model_picked` records the paces it compared. A pick
+/// between unmarked entries records none.
+#[test]
+fn a_pick_among_equals_records_the_paces_it_compared() {
+    const WEEK: i64 = 7 * 24 * 60;
+    let world = World::new();
+    let now = 1_000;
+    let reading = |provider: &str, left, to_run: i64| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(left),
+        resets_at: Some(Timestamp(now + WEEK * 60_000 * to_run / 100)),
+        at: Timestamp(now),
+        source: "feed".to_string(),
+        service: None,
+        label: None,
+        period_minutes: None,
+        left_hundredths: None,
+    };
+    let feed = [
+        reading("p-a", 50, 100),
+        reading("p-a#weekly", 50, 100),
+        reading("p-b", 90, 60),
+        reading("p-b#weekly", 90, 60),
+    ];
+    world.store.set_feed_readings(&feed).unwrap();
+    let equal = yard::ports::job_runner::live::Model {
+        equal: true,
+        ..entry("b-1", "b")
+    };
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a"), equal]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+
+    let picked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "job.model_picked" && event.payload["model"] == "b-1")
+        .expect("the build ran on the equal with more to spare");
+    assert_eq!(
+        picked.payload["paces"],
+        serde_json::json!([
+            {"model": "a-1", "pace_pct": 50},
+            {"model": "b-1", "pace_pct": 150},
+        ])
+    );
+    assert_eq!(picked.payload["skipped"][0]["model"], "a-1");
 }

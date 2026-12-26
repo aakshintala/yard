@@ -12,8 +12,6 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
-        // A restoring worker cannot admit a pass to check its own deadline.
-        self.park_expired_restoring()?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;

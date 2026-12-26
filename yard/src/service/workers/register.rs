@@ -12,8 +12,8 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::tokens::{expected_token, same, token_live};
@@ -304,27 +304,17 @@ impl Listener {
             return None;
         };
         let (config, hash, identity) = (self.config.clone(), hash.clone(), identity.clone());
+        let store = Mutex::new(None);
         Some(Arc::new(move || {
-            Store::open_configured(&config.get(), Arc::new(SystemClock))
-                .and_then(|store| token_live(&store, &hash, &identity))
-                .is_ok_and(|row| row.is_some())
+            let mut store = store.lock().unwrap_or_else(|error| error.into_inner());
+            if store.is_none() {
+                *store = Store::open_configured(&config.get(), Arc::new(SystemClock)).ok();
+            }
+            store
+                .as_ref()
+                .and_then(|store| token_live(store, &hash, &identity).ok().flatten())
+                .is_some()
         }))
-    }
-
-    /// Whether `message` is a heartbeat of a worker that registered with the
-    /// file once the store holds a `worker:<host>` row: it is closed there.
-    pub(super) fn superseded(&self, proof: &Proof, host: &str, message: &Message) -> bool {
-        *proof == Proof::File
-            && matches!(message, Message::Heartbeat { .. })
-            && self.issued_since(host)
-    }
-
-    /// Whether the store now holds a `worker:<host>` row, so a worker that
-    /// registered with the file is closed at its next heartbeat.
-    fn issued_since(&self, host: &str) -> bool {
-        Store::open_configured(&self.config.get(), Arc::new(SystemClock))
-            .and_then(|store| store.tokens_of(&format!("worker:{host}")))
-            .is_ok_and(|rows| !rows.is_empty())
     }
 }
 

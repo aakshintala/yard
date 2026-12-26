@@ -119,6 +119,29 @@ fn rerun_failed_reruns_each_failed_first_attempt_once_and_names_the_failed_tests
 }
 
 #[test]
+fn a_failed_build_is_not_reported_as_a_rerun_flake() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 1, "completed", FAILURE)]),
+        first_attempt_jobs(1, 1, &[(11, "completed", FAILURE)]),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/11/logs",
+            200,
+            "error: could not compile widget\ntest widgets::build ... FAILED\n",
+        ),
+        rerun_post(1, 201, "{}"),
+    ]);
+    assert_eq!(
+        rerun_c1(&stub, "build-failed"),
+        Rerun::Requested {
+            runs: vec![RunAttempt { run: 1, attempt: 2 }],
+            tests: vec![],
+        }
+    );
+}
+
+#[test]
 fn a_failed_job_whose_log_names_no_test_is_named_by_its_workflow_and_job() {
     let stub = Stub::start(vec![
         installation(),
@@ -519,6 +542,71 @@ fn rerun_failed_counts_a_conclusion_or_a_finished_run_as_finished() {
     let rerun = rerun_c1(&stub, "rerun-in-progress-conclusion");
     assert!(matches!(rerun, Rerun::Requested { .. }));
     assert_eq!(posts(&stub).len(), 1);
+}
+
+#[test]
+fn failed_logs_reads_finished_failed_job_of_unfinished_run() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 1, "in_progress", "null")]),
+        first_attempt_jobs(1, 1, &[(11, "completed", FAILURE)]),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/11/logs",
+            200,
+            "MISSED   src/a.rs:12:5: replace f with ()",
+        ),
+    ]);
+    let h = harness(&stub, "failed-logs-unfinished-run");
+    let logs = h
+        .code_host
+        .failed_logs(REPO, &CommitSha("c1".to_string()))
+        .unwrap();
+    assert_eq!(logs.len(), 1, "finished failed job's log must be available");
+}
+
+#[test]
+fn ended_runs_leaves_out_a_run_going_unlisted_or_on_an_earlier_attempt() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(
+            1,
+            &[(1, 1, "in_progress", "null"), (2, 1, "completed", FAILURE)],
+        ),
+    ]);
+    let h = harness(&stub, "ended-runs");
+    let run = |run, attempt| RunAttempt { run, attempt };
+    let asked = [run(1, 1), run(2, 1), run(2, 2), run(3, 1)];
+    let ended = h
+        .code_host
+        .ended_runs(REPO, &CommitSha("c1".to_string()), &asked)
+        .unwrap();
+    assert_eq!(ended, [run(2, 1)]);
+}
+
+#[test]
+fn an_unfinished_run_s_log_is_marked_so_and_left_out_of_the_ended_logs() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 1, "in_progress", "null")]),
+        first_attempt_jobs(
+            1,
+            1,
+            &[(11, "completed", FAILURE), (12, "in_progress", "null")],
+        ),
+        reply("GET /repos/example/widgets/actions/jobs/11/logs", 404, "{}"),
+        runs_on_c1(1, &[(1, 1, "in_progress", "null")]),
+    ]);
+    let h = harness(&stub, "failed-logs-unfinished-marked");
+    let commit = CommitSha("c1".to_string());
+    let logs = h.code_host.failed_logs(REPO, &commit).unwrap();
+    assert_eq!(logs.len(), 1, "a job still running has no log yet");
+    assert!(logs[0].run_unfinished);
+    assert_eq!(logs[0].log, "");
+    let ended = h.code_host.ended_failed_logs(REPO, &commit).unwrap();
+    assert!(ended.is_empty());
 }
 
 #[test]

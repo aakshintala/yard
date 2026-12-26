@@ -174,6 +174,7 @@ fn a_direct_entry_names_its_ticket_and_the_line_opens_it() {
         .unwrap();
         let topics = page["topics"].as_array_mut().unwrap();
         let mut split = ticketed(topics[0].clone(), TITLE);
+        split["root_files"] = json!([]);
         split["id"] = 95.into();
         // Later than the standing topic's posts, so the page opens with it on screen.
         split["at"] = (NOW + 30 * 60_000).into();

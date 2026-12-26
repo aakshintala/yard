@@ -57,7 +57,7 @@ impl Conductor<'_> {
         // (D-847-1), whatever the check's run says.
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let logs = if failed.iter().any(|check| check.run.is_some()) {
-            match github.failed_logs(&ticket.repo, &commit) {
+            match github.ended_failed_logs(&ticket.repo, &commit) {
                 Ok(logs) => logs,
                 // A park holds on no log; a round needs the logs.
                 Err(_) if facts.ci_fix_sent => Vec::new(),

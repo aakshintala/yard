@@ -456,50 +456,15 @@ impl Git for LiveGit {
             let _clone = self.lock_clone_of(worktree)?;
             self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
         }
-        let before = self.head(path)?;
-        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
-        // The style is pinned: a `diff3` base section would write `|||||||`
-        // lines the repair's measure does not know.
-        let args = [
-            "-c",
-            "merge.conflictStyle=merge",
-            "merge",
-            "--no-edit",
-            main.as_str(),
-        ];
-        let merge = self.run(path, &args)?;
-        if !merge.success {
-            // `-z`: paths as stored, with no quoting of non-ASCII names, and
-            // not trimmed.
-            let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
-            let conflicted = self.run(path, &args)?;
-            if !conflicted.success {
-                return Err(conflicted.failure(&args));
-            }
-            let paths: Vec<String> = conflicted
-                .stdout
-                .split('\0')
-                .filter(|path| !path.is_empty())
-                .map(str::to_string)
-                .collect();
-            // No conflict: git refused before merging, as for local
-            // changes or untracked files the merge would overwrite. Its
-            // message names them.
-            if paths.is_empty() {
-                return Err(PortError::MergeBlocked {
-                    port: "git",
-                    message: format!("git refused to merge main: {}", merge.stderr.trim()),
-                });
-            }
-            let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
-            return Ok(MergeMain::Conflict { main, paths });
+        if let Some((work, before)) = self.unfinished_over_work(path)? {
+            return self.finish_over_work(worktree, &work, &before);
         }
-        let after = self.head(path)?;
-        Ok(if after == before {
-            MergeMain::UpToDate
-        } else {
-            MergeMain::Merged(after)
-        })
+        match self.merge_fetched(path) {
+            Err(blocked @ PortError::MergeBlocked { .. }) => {
+                self.merge_over_work(worktree, blocked)
+            }
+            merged => merged,
+        }
     }
 
     fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {

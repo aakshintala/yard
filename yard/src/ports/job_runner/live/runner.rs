@@ -181,6 +181,11 @@ impl LiveJobRunner {
         &self.config.state
     }
 
+    /// The config file this runner's own process was started with.
+    pub(crate) fn config_file(&self) -> Option<&Path> {
+        self.config.credential_config.as_deref()
+    }
+
     /// The `PATH` model jobs and the check run with.
     pub fn path(&self) -> &std::ffi::OsStr {
         &self.config.path
@@ -334,7 +339,7 @@ impl LiveJobRunner {
         // The supervisor reads the order and the resumed job's session from
         // the job dirs itself.
         if let Some(from) = &order.resume {
-            self.resumable_id(from)?;
+            self.resumable(from, order)?;
         }
         command.arg("--builtin");
         if self.config.own_uid_sends {
@@ -349,8 +354,14 @@ impl LiveJobRunner {
         command.env("PATH", &self.config.path);
         if kind == JobKind::Activation {
             let mut git = self.git.clone();
-            git.credential_config = None;
-            git.credential_socket = false;
+            if self.config.sender_uid.is_some() {
+                // A role's own account: its token is taken over the local
+                // socket alone (identities.md section 3).
+                git.credential_socket = true;
+            } else {
+                git.credential_config = None;
+                git.credential_socket = false;
+            }
             for (name, value) in git.env_at(&dir.join("gitconfig"))? {
                 match value {
                     Some(value) => command.env(name, value),
@@ -380,6 +391,9 @@ impl LiveJobRunner {
         }
         for (name, value) in &order.env {
             command.env(name, value);
+        }
+        if self.config.sender_uid.is_some() {
+            command.env("YARD_URL", super::SOCKET_URL);
         }
         // Activations all run as one user, so each gets a temp dir of its
         // own, which the supervisor makes and removes (t-1691).
@@ -837,6 +851,34 @@ impl LiveJobRunner {
         Ok(write_exit(&dir, &exit, ended)?)
     }
 
+    /// The harness the job under `key` was ordered on, where its order is on
+    /// record.
+    pub fn harness_name(&self, key: &str) -> Option<String> {
+        ordered_harness(&self.dir(key)).map(|picked| picked.name)
+    }
+
+    /// The harness that serves `model` now.
+    pub fn serving_harness(&self, model: &str) -> Option<String> {
+        let now = self.config.harness.serving(model)?;
+        Some(now.name.clone())
+    }
+
+    /// Whether `order` can resume the job `from`: by this runner's record of
+    /// it, or by the session the order names when it has none.
+    pub(super) fn resumable(&self, from: &str, order: &Order) -> Result<(), PortError> {
+        check_key(from)?;
+        if order.resume_session.is_some() && !self.dir(from).join("order.json").exists() {
+            // The temp dir such a session keeps is the earlier account's.
+            if harness_of(order).is_ok_and(|picked| !picked.carries_env) {
+                return Err(failed(format!(
+                    "job {from} ran in another account, whose temp dir its session keeps"
+                )));
+            }
+            return Ok(());
+        }
+        self.resumable_id(from).map(drop)
+    }
+
     /// The harness session id a job resuming the ended model job `key`
     /// continues, when its stream showed one.
     pub(super) fn resumable_id(&self, key: &str) -> Result<String, PortError> {
@@ -997,7 +1039,29 @@ impl LiveJobRunner {
         if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok(own_log(first, Vec::new()));
         }
-        let (flaky, still) = self.passed_in(&rerun, passed, first)?;
+        let (flaky, mut still) = self.passed_in(&rerun, passed, first)?;
+        // A test whose first attempt could not build its program has not
+        // demonstrated a flaky test. Keep that failure for repair instead.
+        let build_failed = match self.report(key) {
+            Some(report) => report.build_failed(),
+            None => {
+                let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+                if crate::ports::job_runner::test_report::build_failed_output(&log) {
+                    self.check_failed(key)?
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        let mut actual_flaky = Vec::new();
+        for test in flaky {
+            if build_failed.contains(&test) {
+                still.push(test);
+            } else {
+                actual_flaky.push(test);
+            }
+        }
+        let flaky = actual_flaky;
         if passed || !still.is_empty() {
             return Ok(own_log(still, flaky));
         }
