@@ -474,7 +474,7 @@ impl Conductor<'_> {
             .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
         let github = self.code_host.for_ticket(ticket.id);
-        for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
+        for FailedLog { log, .. } in github.ended_failed_logs(&ticket.repo, &commit)? {
             for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
                 if !known.iter().any(|(listed, _)| *listed == test) {
                     known.push((test, fix));

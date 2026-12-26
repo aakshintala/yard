@@ -91,6 +91,34 @@ fn stream(name: &str) -> String {
 }
 
 #[test]
+fn an_exited_harness_finishes_despite_a_noisy_descendant() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    // Finite noise keeps failure bounded and leaves no persistent process.
+    std::fs::write(
+        dir.join("1.sh"),
+        "(i=0; while [ $i -lt 80 ]; do echo noise >&2; sleep 0.05; i=$((i+1)); done) &\nexit 0\n",
+    )
+    .unwrap();
+    let mut s = spec(&dir);
+    s.deadline = Some((Instant::now() + Duration::from_millis(500)).into());
+    s.grace = Duration::from_millis(100);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let done = harness::run(&s, &Handle::default(), &mut |_| {});
+        tx.send(done).unwrap();
+    });
+    let completed = rx.recv_timeout(Duration::from_secs(2));
+    worker.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        completed.is_ok(),
+        "exited harness still waiting after deadline: {completed:?}"
+    );
+}
+
+#[test]
 fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     let _serial = serial();
     let dir = fake();
@@ -131,6 +159,22 @@ fn a_run_with_no_status_line_gets_no_instruction_and_its_line_is_ignored() {
     std::fs::write(dir.join("1.stdout"), &blocked).unwrap();
     let done = harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "BLOCKED");
+}
+
+/// The deadline is read again as the run goes: one whose plain time has
+/// passed, with extra time still to come, does not stop it.
+#[test]
+fn a_run_reads_its_deadlines_extra_time() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    let mut s = spec(&dir);
+    s.deadline = Some(harness::Deadline::extended(
+        std::time::Instant::now(),
+        || Duration::from_secs(3600),
+    ));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
 }
 
 /// A run that reported no usage has no cost: its zero counts are not priced
@@ -335,7 +379,7 @@ fn a_stop_and_a_deadline_end_the_run() {
     let clock = Fake::new();
     let mut s = spec(&dir);
     // Already due on a clock that stands still.
-    s.deadline = Some(clock.now());
+    s.deadline = Some(clock.now().into());
     let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 }
@@ -355,7 +399,7 @@ fn a_harness_with_closed_pipes_is_still_watched() {
     let dir = silent();
     let clock = Fake::new();
     let mut s = spec(&dir);
-    s.deadline = Some(clock.now());
+    s.deadline = Some(clock.now().into());
     let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 

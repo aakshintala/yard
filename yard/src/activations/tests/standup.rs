@@ -1478,14 +1478,14 @@ fn a_standup_turn_40_minutes_after_resumes_on_claude_and_starts_fresh_elsewhere(
 
 /// A model no harness serves is taken at the shorter TTL.
 #[test]
-fn the_cache_ttl_of_a_model_no_harness_serves_is_half_an_hour() {
+fn the_cache_ttl_of_a_model_no_harness_serves_is_five_minutes() {
     let mut h = two("");
     let hour = Duration::from_secs(60 * 60);
     assert_eq!(cache_ttl(&h.config, "model-a"), hour);
     for entry in h.config.harness.values_mut() {
         entry.models.retain(|model| model != "model-a");
     }
-    assert_eq!(cache_ttl(&h.config, "model-a"), hour / 2);
+    assert_eq!(cache_ttl(&h.config, "model-a"), Duration::from_secs(5 * 60));
     let (_, root) = opened_after(&mut h, Duration::from_secs(40 * 60));
     assert!(!turn(&h, OTHER, root.id).resumed);
 }

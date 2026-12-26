@@ -15,6 +15,7 @@ pub mod reading;
 pub mod remote;
 pub mod role;
 pub mod scans;
+pub mod slot_waits;
 pub mod slots;
 pub mod split;
 pub mod supervise;
@@ -100,6 +101,10 @@ pub struct ActivationJob {
     /// The role's `compact_window_tokens`, set in the job's environment as
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
     pub compact_window_tokens: u64,
+    /// The role's `command_output_max_chars`, set in the job's environment
+    /// as `BASH_MAX_OUTPUT_LENGTH` (roles.md section 1). None leaves
+    /// Claude Code's own limit.
+    pub command_output_max_chars: Option<u64>,
     /// The role's prompt cache lifetime on Claude Code, `5m` or `1h`: `5m`
     /// sets `FORCE_PROMPT_CACHING_5M` in the job's environment (roles.md
     /// section 1). `None` on another harness.

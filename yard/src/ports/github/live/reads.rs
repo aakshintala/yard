@@ -234,6 +234,10 @@ impl LiveGitHub {
             #[serde(default)]
             labels: Vec<String>,
         }
+        let key = (repo.to_string(), id);
+        if let Some((run, platform)) = self.caches().jobs.get(&key).cloned() {
+            return Ok((Some(run), platform));
+        }
         let what = format!("read Actions job {id}");
         let answer = self.call(
             App::Agents,
@@ -248,13 +252,20 @@ impl LiveGitHub {
         }
         let job: JobRun = answer.expect_ok(&what)?.json(&what)?;
         let platform = (!job.labels.is_empty()).then(|| job.labels.join("/"));
-        Ok((
-            Some(RunAttempt {
-                run: job.run_id,
-                attempt: job.run_attempt,
-            }),
-            platform,
-        ))
+        let run = RunAttempt {
+            run: job.run_id,
+            attempt: job.run_attempt,
+        };
+        let mut caches = self.caches();
+        // Bound memory even on long-running installations. Eviction only
+        // causes another read; it cannot change the answer.
+        if caches.jobs.len() >= 10_000
+            && let Some(oldest) = caches.jobs.keys().next().cloned()
+        {
+            caches.jobs.remove(&oldest);
+        }
+        caches.jobs.insert(key, (run, platform.clone()));
+        Ok((Some(run), platform))
     }
 
     /// Every page of the repo's issues in `state` (`open` or `closed`),
@@ -552,6 +563,53 @@ impl LiveGitHub {
     /// before each line; a pattern is matched against the line without it.
     pub(super) fn log_tests(&self, repo: &str, log: &str) -> Vec<String> {
         super::super::log_failed_tests(self.patterns.get(repo), log)
+    }
+
+    /// Lists the Actions runs on `commit`, every page, and reads the log of
+    /// each failed job of each failed run's latest attempt and, with
+    /// `unfinished`, of each run still going.
+    pub(super) fn job_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        unfinished: bool,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = Vec::new();
+        for run in self.ci_runs(repo, commit)? {
+            let done = finished(&run.status, run.conclusion.as_deref());
+            let wanted = match done {
+                true => failed_conclusion(&run.status, run.conclusion.as_deref()),
+                false => unfinished,
+            };
+            if !wanted {
+                continue;
+            }
+            for job in self.jobs(repo, run.id, run.run_attempt)? {
+                if !job.failed(done) {
+                    continue;
+                }
+                let answer = self.call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                    None,
+                )?;
+                let log = match answer.ok() {
+                    true => answer.body,
+                    false => String::new(),
+                };
+                logs.push(FailedLog {
+                    run: run.id,
+                    workflow: run.name.clone(),
+                    job: job.name,
+                    log,
+                    run_unfinished: !done,
+                });
+            }
+        }
+        Ok(logs)
     }
 
     /// The jobs of one attempt of an Actions run.

@@ -442,7 +442,14 @@ impl Store {
     /// each job was started on, else its run's (a host check keeps its
     /// lane's run).
     pub fn unfinished_jobs_placed_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
-        self.unfinished_where("COALESCE(jobs.host, runs.host) = ?1", [host])
+        self.unfinished_where("1 = 1", [])?
+            .into_iter()
+            .try_fold(Vec::new(), |mut jobs, job| {
+                if self.job_host(&job.key)?.as_deref() == Some(host) {
+                    jobs.push(job);
+                }
+                Ok(jobs)
+            })
     }
 
     /// The jobs sent to the review worker that have not ended, whichever

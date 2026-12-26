@@ -186,6 +186,7 @@ fn a_five_minute_cache_sets_the_variable_on_a_fresh_and_a_resumed_activation() {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            command_output_max_chars: None,
             outputs: None,
             id,
             model: "example/role:high".to_string(),
