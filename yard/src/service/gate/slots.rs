@@ -1270,10 +1270,14 @@ impl BuildSlots {
             // group's pid, its running): the next build waits from the
             // latest, also for a hold a restart found already claimed.
             let first = taken.unclaimed.remove(key).is_some();
-            if first && let Some(number) = taken.numbers.get(key) {
-                self.log("claim", key, *number, None);
+            // Only that first claim ends places: naming the pid later must
+            // not end one the ticket began since.
+            if first {
+                if let Some(number) = taken.numbers.get(key) {
+                    self.log("claim", key, *number, None);
+                }
+                taken.claimed(key);
             }
-            taken.claimed(key);
             taken.started();
         }
         Ok(true)

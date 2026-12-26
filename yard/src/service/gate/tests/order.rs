@@ -535,3 +535,44 @@ fn under_sustained_arrivals_a_returning_ticket_gets_the_next_freed_slot() {
     assert!(ask(&slots, "newest", &of(30, check())).is_err());
     assert_eq!(again.join().unwrap(), Ok(1));
 }
+
+/// A run that began to wait before the ticket's claim asks again after it: the
+/// ticket's new place begins at that ask, not at the run's first.
+#[test]
+fn a_late_run_after_a_claim_begins_the_tickets_place_anew() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "j.slot.2", &of(1, run())), Ok(1));
+    assert_eq!(slots.claim("j.slot.2", None), Ok(true));
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("j.slot.2");
+    assert!(matches!(
+        ask(&slots, "k.slot.1", &of(1, run())),
+        Err(HeldBack::Queued {
+            ticket: Some(TicketId(2))
+        })
+    ));
+}
+
+/// The guard names its command's pid after a second run of the ticket began to
+/// wait: that run's wait is still the ticket's place.
+#[test]
+fn naming_the_pid_of_a_claimed_slot_keeps_a_place_begun_since() {
+    let (slots, clock) = timed(1);
+    assert_eq!(ask(&slots, "a.slot.1", &of(1, run())), Ok(1));
+    assert_eq!(slots.claim("a.slot.1", None), Ok(true));
+    assert!(ask(&slots, "b.slot.1", &of(1, run())).is_err());
+    assert_eq!(slots.claim("a.slot.1", Some(42)), Ok(true));
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    clock.advance(Duration::from_secs(600));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("a.slot.1");
+    assert_eq!(ask(&slots, "c.slot.1", &of(1, run())), Ok(1));
+}

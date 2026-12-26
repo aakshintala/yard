@@ -31,6 +31,9 @@ pub(super) struct Place {
     /// would get stays free for it.
     away: Option<(Need, Duration)>,
     ticket: Option<TicketId>,
+    /// Its ticket's place ended since it began: it keeps its own rank, but
+    /// the time it began starts no new place of the ticket.
+    stale: bool,
 }
 
 /// A ticket's place: its first unserved ask, whichever job or check made it,
@@ -102,19 +105,36 @@ impl Taken {
             spent: false,
             away: None,
             ticket: need.ticket,
+            stale: false,
         });
         place.spent = false;
         place.away = None;
         if let Some(ticket) = need.ticket {
-            let began = place.began;
-            let kept = self.tickets.entry(ticket).or_insert(TicketPlace {
+            let stopped = stops.is_some_and(|stops| {
+                let kept = self.tickets.get(&ticket);
+                kept.is_some_and(|kept| kept.stops != stops)
+            });
+            if stopped {
+                self.end_ticket_place(ticket);
+            }
+            let began = match self.places.get(key) {
+                Some(place) if !place.stale => place.began,
+                _ => now,
+            };
+            self.tickets.entry(ticket).or_insert(TicketPlace {
                 began,
                 stops: stops.unwrap_or(0),
             });
-            if let Some(stops) = stops
-                && kept.stops != stops
-            {
-                *kept = TicketPlace { began, stops };
+        }
+    }
+
+    /// `ticket`'s place is over. The places its runs and checks still have
+    /// begin no new one with the time they began.
+    fn end_ticket_place(&mut self, ticket: TicketId) {
+        self.tickets.remove(&ticket);
+        for place in self.places.values_mut() {
+            if place.ticket == Some(ticket) {
+                place.stale = true;
             }
         }
     }
@@ -174,19 +194,19 @@ impl Taken {
         if job_of(key).is_none() {
             // A check has no guard: its grant is its claim.
             if let Some(ticket) = self.places.remove(key).and_then(|place| place.ticket) {
-                self.tickets.remove(&ticket);
+                self.end_ticket_place(ticket);
             }
         } else if let Some(place) = self.places.get_mut(key) {
             place.left = now;
         }
     }
 
-    /// The guard of the run under `key` claimed its slot: the job's place
+    /// The guard of the run under `key` first claimed its slot: the job's place
     /// ends. A run of the job that is late to ask keeps it for itself alone.
     pub(super) fn claimed(&mut self, key: &str) {
         let turn = self.turn(key);
         if let Some(ticket) = self.keys.get(key).and_then(|need| need.ticket) {
-            self.tickets.remove(&ticket);
+            self.end_ticket_place(ticket);
         }
         let (Some(job), Some(turn)) = (job_of(key), turn) else {
             return;
