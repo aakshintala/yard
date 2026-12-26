@@ -37,27 +37,97 @@ fn failed_unread_seek_waits_before_retrying() {
     });
 }
 
+/// Starts a failed older read at a known scroll position.
+fn fail_seek(st: &mut State) {
+    let c = find(st).unwrap();
+    c.seek = Some(1);
+    c.next_before = Some(6);
+    c.older = true;
+    c.reach.set(Some([30.0, 100.0]));
+    let (place, round) = (c.place.clone(), c.round);
+    landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+}
+
 #[test]
 fn seek_retries_on_the_frame_clock_with_bounded_requests() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");
-    rt.update(|st, tx| {
-        let c = find(st).unwrap();
-        c.seek = Some(1);
-        c.next_before = Some(6);
-        let (place, round) = (c.place.clone(), c.round);
-        let mut requests = 1;
-        landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
-        let start = st.clock;
-        for frame in 1..=1500 {
-            st.clock = start + f64::from(frame) / 60.0;
-            unread::seek(st, tx);
-            if find(st).unwrap().older {
-                requests += 1;
-                landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+    fake.fail_reads("/api/topics?work=identities&state=any&order=started&before=6", Some(500));
+    rt.update(|st, _| fail_seek(st));
+    for (n, wait) in [1.0, 2.0, 10.0, 10.0].into_iter().enumerate() {
+        rt.update(|st, tx| {
+            let due = find(st).unwrap().seek_due.unwrap();
+            assert!(due - st.clock <= wait && due - st.clock > wait - 0.2);
+            for frame in 1..60 {
+                st.clock = due - wait + wait * f64::from(frame) / 60.0;
+                unread::seek(st, tx);
+                assert!(!find(st).unwrap().older, "retry before deadline");
             }
+            st.clock = due;
+            unread::seek(st, tx);
+            assert!(find(st).unwrap().older, "retry {n} at deadline");
+        });
+        // Let the real fake response land before issuing another read.
+        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older && c.seek_fails == (n + 2) as u32)));
+    }
+}
+
+#[test]
+fn failed_seek_deadlines_are_one_three_thirteen_and_twenty_three_seconds() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, tx| {
+        let start = st.clock;
+        fail_seek(st);
+        for (elapsed, next) in [(1.0, 3.0), (3.0, 13.0), (13.0, 23.0)] {
+            assert_eq!(find(st).unwrap().seek_due, Some(start + elapsed));
+            st.clock = start + elapsed - 0.001;
+            unread::seek(st, tx);
+            assert!(!find(st).unwrap().older);
+            st.clock = start + elapsed;
+            let c = find(st).unwrap();
+            let (place, round) = (c.place.clone(), c.round);
+            landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+            assert_eq!(find(st).unwrap().seek_due, Some(start + next));
         }
-        assert_eq!(requests, 5); // initial, 1s, 3s, 13s, 23s
+    });
+}
+
+#[test]
+fn scrolling_cancels_seek_and_manual_top_reads_without_waiting() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, tx| {
+        fail_seek(st);
+        unread::seek(st, tx); // relaid has temporarily removed the measurement
+        assert_eq!(find(st).unwrap().seek, Some(1));
+        find(st).unwrap().reach.set(Some([50.0, 100.0]));
+        unread::seek(st, tx);
+        let c = find(st).unwrap();
+        assert_eq!((c.seek, c.seek_due, c.seek_fails, c.seek_reach), (None, None, 0, None));
+        c.reach.set(Some([0.0, 100.0]));
+        top_shown(st);
+        assert!(find(st).unwrap().older, "manual top read starts immediately");
+    });
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older)));
+}
+
+#[test]
+fn mark_all_clears_every_seek_retry_field() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, _| {
+        fail_seek(st);
+        find(st).unwrap().seek_fails = 3;
+        unread::read_all(st);
+        let c = find(st).unwrap();
+        assert_eq!((c.seek, c.seek_due, c.seek_fails, c.seek_reach), (None, None, 0, None));
+    });
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.all.is_none())));
+    rt.update(|st, _| {
+        fail_seek(st);
+        let now = st.clock;
+        assert_eq!(find(st).unwrap().seek_due, Some(now + 1.0));
     });
 }
 
@@ -67,19 +137,34 @@ fn hidden_channel_waits_and_rail_channel_keeps_polling() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, "channel-identities");
         rt.update(|st, _| {
+            if size == PHONE { fail_seek(st); }
             crate::ui::thread::open(st, KEPT.into(), 1, "Thread".into());
-            let beside = unread::drawn(st);
-            assert_eq!(beside, size == MAC);
-            if beside {
-                assert!(tick(st));
-            } else {
-                assert!(!uncover(st));
-                for _ in 0..4 { assert!(!tick(st)); }
-                crate::ui::back(st);
-                assert!(uncover(st));
-                assert!(!uncover(st));
-            }
         });
+        rt.frame(0.1);
+        let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics?work=identities&state=any&order=started")).count();
+        let before = channel(&mut rt, |c| c.round);
+        let asked = reads(&fake);
+        if size == PHONE {
+            assert_eq!(channel(&mut rt, |c| (c.seek, c.seek_due, c.seek_fails, c.seek_reach)), (None, None, 0, None));
+        }
+        for _ in 0..3 {
+            rt.frame(10.1);
+            if size == MAC {
+                until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none())));
+            }
+        }
+        if size == PHONE {
+            assert_eq!(channel(&mut rt, |c| c.round), before);
+            assert_eq!(reads(&fake), asked);
+            rt.update(|st, _| crate::ui::back(st));
+            rt.frame(0.1);
+            assert_eq!(channel(&mut rt, |c| c.round), before + 1);
+            until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none())));
+            assert_eq!(reads(&fake), asked + 1);
+        } else {
+            assert_eq!(channel(&mut rt, |c| c.round), before + 3);
+            assert_eq!(reads(&fake), asked + 3);
+        }
     }
 }
 

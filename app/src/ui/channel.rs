@@ -266,6 +266,26 @@ impl Channel {
         self.reach.set(None);
     }
 
+    /// End a seek and discard all of its retry state.
+    fn clear_seek(&mut self) {
+        self.seek = None;
+        self.seek_due = None;
+        self.seek_fails = 0;
+        self.seek_reach = None;
+    }
+
+    /// Ignore the gap while the list is being laid out again after a failed read.
+    fn seek_scrolled(&mut self) -> bool {
+        if self.seek_due.is_some()
+            && matches!((self.seek_reach, self.reach.get()), (Some(was), Some(now)) if was != now)
+        {
+            self.clear_seek();
+            true
+        } else {
+            false
+        }
+    }
+
     /// A box as a new one starts in this place.
     fn blank(&self) -> Draft {
         if self.bare {
@@ -493,9 +513,7 @@ pub(super) fn uncover(st: &mut State) -> bool {
     let Some(c) = find(st) else { return false };
     if !drawn {
         c.covered = true;
-        c.seek = None;
-        c.seek_due = None;
-        c.seek_fails = 0;
+        c.clear_seek();
         return false;
     }
     if !c.covered || c.fresh.is_some() { return false; }
@@ -720,12 +738,13 @@ fn landed(
         }
         // Older threads that fail to read stay unread; reaching the top again asks again.
         (Err(_), Some(_)) => {
+            let reach = c.reach.get();
             c.relaid();
             c.older = false;
             if c.seek.is_some() {
                 c.seek_fails = c.seek_fails.saturating_add(1);
                 c.seek_due = Some(now + match c.seek_fails { 1 => 1.0, 2 => 2.0, _ => 10.0 });
-                c.seek_reach = c.reach.get();
+                c.seek_reach = reach;
             }
         }
         // A read again that fails keeps what is drawn.
@@ -840,7 +859,10 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 if let Some(c) = find(st) {
                     c.laid = c.laid.saturating_add(1);
                 }
-                if shown && find(st).is_some_and(|c| c.seek_due.is_none()) {
+                if shown && find(st).is_some_and(|c| {
+                    c.seek_scrolled();
+                    c.seek_due.is_none()
+                }) {
                     top_shown(st);
                 }
             },
