@@ -602,6 +602,19 @@ impl Conductor<'_> {
         if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
             return Ok(None);
         }
+        let repo = self.store.ticket(ticket)?.repo;
+        let runs = self
+            .code_host
+            .for_ticket(ticket)
+            .commit_runs(&repo, &commit.0)?;
+        if runs.iter().any(|run| {
+            matches!(
+                run.status.as_str(),
+                "pending" | "queued" | "waiting" | "requested"
+            )
+        }) {
+            return Ok(None);
+        }
         let workflows = match &facts.worktree {
             Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
             None => Err("the ticket has no worktree recorded".to_string()),

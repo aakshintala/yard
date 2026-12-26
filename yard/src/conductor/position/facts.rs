@@ -28,8 +28,8 @@ pub struct CancelledRun {
 
 impl CancelledRun {
     /// A failed check of `run` with `conclusion` gives no verdict: an
-    /// attempt before the one cancelled is still showing, or the attempt
-    /// cancelled or a later one ended `cancelled`. A later attempt that
+    /// attempt before or at the one cancelled is still showing, or a later
+    /// attempt ended `cancelled`. A later attempt that
     /// failed on its own is a real failure.
     pub fn hides(&self, run: RunAttempt, conclusion: Option<&str>) -> bool {
         if run.run != self.run {
@@ -37,7 +37,7 @@ impl CancelledRun {
         }
         let cancelled = conclusion == Some("cancelled");
         match self.attempt {
-            Some(attempt) => run.attempt < attempt || cancelled,
+            Some(attempt) => run.attempt <= attempt || cancelled,
             None => cancelled,
         }
     }

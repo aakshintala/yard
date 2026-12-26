@@ -3,7 +3,20 @@
 //! (`docs/design/ci-throughput.md`, section 6).
 
 use super::*;
-use yard::ports::github::{ActiveRun, RunAttempt};
+use yard::ports::github::{ActiveRun, CommitRun, RunAttempt};
+
+fn commit_run(id: i64, status: &str, conclusion: Option<&str>) -> CommitRun {
+    CommitRun {
+        workflow: "CI".into(),
+        run: RunAttempt {
+            run: id,
+            attempt: 1,
+        },
+        event: "pull_request".into(),
+        status: status.into(),
+        conclusion: conclusion.map(str::to_owned),
+    }
+}
 
 /// A run of `ticket`'s branch in progress since `started`, whose workflow
 /// takes `median` seconds.
@@ -26,6 +39,9 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     for ticket in [victim, nearly_done, fix] {
         world.run(ticket);
     }
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("cancelled")));
     world.store.record_main(REPO, true).unwrap();
     world
         .store
@@ -115,6 +131,9 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
     for ticket in [victim, fix] {
         world.run(ticket);
     }
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("cancelled")));
     world.store.record_main(REPO, true).unwrap();
     world
         .store
@@ -231,4 +250,135 @@ fn an_event_written_without_an_attempt_is_still_requeued() {
     assert_eq!(world.code_host.run_acts().len(), 1);
     assert_eq!(world.code_host.run_acts()[0].0, "rerun");
     assert_eq!(world.code_host.run_acts()[0].1.run, 7);
+}
+
+#[test]
+fn an_old_cancelled_run_is_not_requeued_after_the_pr_head_moves() {
+    let (world, victim, fix) = waiting_fix();
+    world.run(fix);
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    // GitHub has moved on, regardless of what the ticket's previous push said.
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c-new"), CheckState::Pending, 1),
+        )
+        .unwrap();
+    world.run(victim);
+    assert!(
+        !world
+            .code_host
+            .run_acts()
+            .iter()
+            .any(|(act, _)| *act == "rerun")
+    );
+    let events = world.store.events(victim).unwrap();
+    let ended = events
+        .iter()
+        .find(|event| event.name == "ci.requeued")
+        .unwrap();
+    assert_eq!(ended.payload["reason"], "run is not on the PR head");
+}
+
+#[test]
+fn cancelled_run_dependency_failure_does_not_merge_main() {
+    let world = World::new();
+    let victim = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(victim);
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    failed.checks[0].run = Some(RunAttempt {
+        run: 17,
+        attempt: 1,
+    });
+    failed.checks[0].conclusion = Some("failure".into());
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(17, "completed", Some("cancelled")));
+    assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(
+        !world
+            .record(victim)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+    assert!(!world.record(victim).contains(&"parked".to_string()));
+}
+
+#[test]
+fn cancelled_for_fix_then_moved_head_and_queued_run_never_parks() {
+    let (world, victim, fix) = waiting_fix();
+    world.run(fix);
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    failed.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
+    failed.checks[0].conclusion = Some("failure".into());
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(
+        !world
+            .record(victim)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+    // The head moves independently, and its workflow has not started a job.
+    world
+        .store
+        .append_event(victim, "push.done", &serde_json::json!({"commit":"c-new"}))
+        .unwrap();
+    let mut queued = FakeCodeHost::snapshot_at(&sha("c-new"), CheckState::Pending, 1);
+    queued.checks.clear();
+    world.code_host.set_pr(PrNumber(1), queued).unwrap();
+    world
+        .code_host
+        .put_commit_run("c-new", commit_run(18, "pending", None));
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(
+        !world
+            .code_host
+            .run_acts()
+            .iter()
+            .any(|(act, _)| *act == "rerun")
+    );
+    let names = world.record(victim);
+    assert!(
+        names
+            .iter()
+            .filter(|name| name.as_str() == "wait_ci.merged_main_before_rerun")
+            .count()
+            <= 1
+    );
+    assert!(!names.contains(&"parked".to_string()));
+}
+
+#[test]
+fn queued_workflow_without_checks_prevents_ci_missing() {
+    for status in ["pending", "queued", "waiting", "requested"] {
+        let world = World::new();
+        let victim = world.ticket(TicketKind::Task, &[]);
+        world.code_host.open_with(CheckState::Pending);
+        world.run(victim);
+        let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+        snapshot.checks.clear();
+        world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
+        world
+            .code_host
+            .put_commit_run("c1", commit_run(17, status, None));
+        world.clock.advance(CI_START + Duration::from_secs(90));
+        assert!(
+            matches!(world.run(victim).outcome, Outcome::Wait { .. }),
+            "{status}"
+        );
+        assert!(
+            !world.record(victim).contains(&"parked".to_string()),
+            "{status}"
+        );
+    }
 }

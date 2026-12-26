@@ -193,6 +193,7 @@ impl Conductor<'_> {
         }
         let effective = self.store.effective_priorities()?;
         let github = self.code_host.for_ticket(ticket.id);
+        let facts = Facts::fold(&self.events(ticket.id)?);
         for payload in owed {
             // The rerun endpoint takes the run alone; an event written before
             // it recorded `attempt` is requeued all the same (t-913).
@@ -221,6 +222,19 @@ impl Conductor<'_> {
                 None => false,
             };
             if waits {
+                continue;
+            }
+            // A run id identifies a fixed head. List the live PR head's runs
+            // before rerunning so an old run cannot cancel the new head's CI.
+            let Some(pr) = facts.pr else {
+                continue;
+            };
+            let head = github.fetch_pr(&ticket.repo, pr)?.head;
+            let runs = github.commit_runs(&ticket.repo, &head.0)?;
+            if !runs.iter().any(|candidate| candidate.run.run == run.run) {
+                let mut ended = payload.clone();
+                ended["reason"] = json!("run is not on the PR head");
+                self.store.append_event(ticket.id, CI_REQUEUED, &ended)?;
                 continue;
             }
             github.rerun_run(&ticket.repo, run)?;

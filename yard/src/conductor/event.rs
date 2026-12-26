@@ -1789,10 +1789,9 @@ pub const TICKET_EVICTED: &str = "ticket.evicted";
 /// (t-913, D-913-1). An event without `attempt` makes any attempt of the run
 /// that ended `cancelled` no verdict.
 pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
-/// A run cancelled for a fix, started again: `{run, attempt, for}`. The
-/// ticket's own pass asked GitHub to run it again once the fix's queued checks
-/// had started or the fix closed or stopped being one. Not folded into the
-/// position.
+/// A run cancelled for a fix, either started again or no longer owed:
+/// `{run, attempt, for, reason?}`. `reason` says why no rerun was asked
+/// when the run is no longer on the PR head. Not folded into the position.
 pub const CI_REQUEUED: &str = "ci.requeued";
 
 /// Whether `name` is one of yardd's notes on a red main's fix going first.

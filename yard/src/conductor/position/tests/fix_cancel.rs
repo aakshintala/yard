@@ -53,9 +53,9 @@ fn a_dependency_failure_in_the_attempt_cancelled_for_a_fix_has_no_verdict() {
 }
 
 #[test]
-fn a_failure_at_or_after_the_attempt_cancelled_is_judged() {
+fn a_failure_after_the_attempt_cancelled_is_judged() {
     let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
-    for attempt in [1, 2] {
+    for attempt in [2] {
         assert_eq!(
             at_published(&events, Some(&failed(attempt, "failure"))),
             Position::Run(Step::RerunCi),
