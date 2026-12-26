@@ -1791,7 +1791,8 @@ pub const TICKET_EVICTED: &str = "ticket.evicted";
 pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
 /// A run cancelled for a fix, either started again or no longer owed:
 /// `{run, attempt, for, reason?}`. `reason` says why no rerun was asked
-/// when the run is no longer on the PR head. Not folded into the position.
+/// when the run is no longer on the PR head or the cancel was refused. A
+/// refused cancel removes no-verdict protection for that attempt.
 pub const CI_REQUEUED: &str = "ci.requeued";
 
 /// Whether `name` is one of yardd's notes on a red main's fix going first.

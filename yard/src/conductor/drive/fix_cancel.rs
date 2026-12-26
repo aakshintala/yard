@@ -147,8 +147,10 @@ impl Conductor<'_> {
                     return Err(error.into());
                 }
                 Err(error) => {
+                    let mut refused = payload.clone();
+                    refused["reason"] = json!("cancel refused");
                     self.store
-                        .append_event(chosen.ticket, CI_REQUEUED, &payload)?;
+                        .append_event(chosen.ticket, CI_REQUEUED, &refused)?;
                     return Err(error.into());
                 }
             };

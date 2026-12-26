@@ -296,6 +296,8 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 - A workflow run that ends cancelled gives no verdict on any of its jobs, including dependency failures, even when another run in its concurrency group cancelled it. A workflow run at the current head in `pending`, `queued`, `waiting` or `requested` prevents a `ci_missing` park even if no check has started.
 - Measure 8 reads from the record: `ci.cancelled_for_fix` carries `saved_secs`, the median less the time the run had run (the most the fix could have waited for that runner). An eviction's saved time is from its `ticket.evicted` to the `unparked` that a freed lane ended, which is when the fix would otherwise have had a lane. The weekly report of section 7 is not built for any measure yet.
 
+- If GitHub confirms that it refused a cancel, `ci.requeued` records `reason: "cancel refused"`; that recorded attempt is not treated as cancelled. An unconfirmed cancel keeps its debt and no-verdict protection.
+
 ### Decided while building (t-913)
 
 - GitHub cancels a run by its id, on whichever attempt is current, so the `attempt` yard records can be older than the one it cancelled when the run was rerun between the list and the cancel. The read decides, not the cancel: all failed checks of the recorded attempt give no verdict, including dependent jobs that report failure; an earlier attempt waits as before. A later attempt that ended `cancelled` is also no verdict, while a later attempt that failed on its own is judged (D-913-1, t-2262).

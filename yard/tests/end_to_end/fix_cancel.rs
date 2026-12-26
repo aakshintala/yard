@@ -165,6 +165,32 @@ fn a_cancel_github_refuses_leaves_no_run_owed() {
     let requeued = names.iter().position(|name| *name == "ci.requeued");
     assert!(cancelled < requeued && requeued.is_some(), "{names:?}");
     assert_eq!(world.code_host.run_acts(), Vec::new());
+    let ended = world.store.events(victim).unwrap();
+    assert_eq!(
+        ended
+            .iter()
+            .find(|event| event.name == "ci.requeued")
+            .unwrap()
+            .payload["reason"],
+        "cancel refused"
+    );
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("failure")));
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    failed.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
+    failed.checks[0].conclusion = Some("failure".into());
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world.git.set_head(sha("c1"));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let outcome = world.run(victim).outcome;
+    assert!(
+        world
+            .record(victim)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string()),
+        "outcome: {outcome:?}, record: {:?}",
+        world.record(victim)
+    );
 }
 
 #[test]
@@ -300,7 +326,10 @@ fn cancelled_run_dependency_failure_does_not_merge_main() {
     world
         .code_host
         .put_commit_run("c1", commit_run(17, "completed", Some("cancelled")));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(!world.record(victim).contains(&"wait_ci.rerun".to_string()));
+    assert!(world.code_host.reruns().is_empty());
     assert!(
         !world
             .record(victim)
@@ -313,11 +342,15 @@ fn cancelled_run_dependency_failure_does_not_merge_main() {
 fn cancelled_for_fix_then_moved_head_and_queued_run_never_parks() {
     let (world, victim, fix) = waiting_fix();
     world.run(fix);
+    world.git.set_head(sha("c1"));
     let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
     failed.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
     failed.checks[0].conclusion = Some("failure".into());
     world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(!world.record(victim).contains(&"wait_ci.rerun".to_string()));
+    assert!(world.code_host.reruns().is_empty());
     assert!(
         !world
             .record(victim)
@@ -328,6 +361,7 @@ fn cancelled_for_fix_then_moved_head_and_queued_run_never_parks() {
         .store
         .append_event(victim, "push.done", &serde_json::json!({"commit":"c-new"}))
         .unwrap();
+    world.git.set_head(sha("c-new"));
     let mut queued = FakeCodeHost::snapshot_at(&sha("c-new"), CheckState::Pending, 1);
     queued.checks.clear();
     world.code_host.set_pr(PrNumber(1), queued).unwrap();
