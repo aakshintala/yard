@@ -101,6 +101,36 @@ pub enum Event {
         input: String,
         result: String,
         failed: bool,
+        /// The harness's id of the call, which ties it to its `Permission`
+        /// and `ReviewerUsage`; only Fiber gives one.
+        action: Option<String>,
+    },
+    /// How the call `action` was allowed or denied; `reviewer_model` and
+    /// `stage` are set when the harness's reviewer decided.
+    Permission {
+        action: Option<String>,
+        decision: String,
+        decided_by: String,
+        /// Empty when none was given.
+        reason: String,
+        reviewer_model: Option<String>,
+        stage: Option<u64>,
+    },
+    /// One model call of the reviewer. Its tokens are also in `Usage`, so
+    /// the two are never added. A `generation` seen again replaces itself.
+    ReviewerUsage {
+        generation: String,
+        purpose: String,
+        /// The call under review; none on a compaction.
+        action: Option<String>,
+        model: String,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        /// In US dollars; `None` when unknown.
+        cost: Option<f64>,
+        subscription: bool,
     },
 }
 

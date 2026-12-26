@@ -2443,9 +2443,9 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 | `events[].run` | integer | The run's number | session_events.run |
 | `events[].n` | integer | Its number in the run, from 0 | session_events.n |
 | `events[].at` | ms | When it was written | session_events.at |
-| `events[].kind` | `told`, `said`, `tool`, `compacted`, `usage`, `call1_usage`, `end` | harness.md section 3 | session_events.kind |
-| `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
-| `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `call1_usage`, nullable `input`, `cache_read` and `cache_write`; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
+| `events[].kind` | `told`, `said`, `tool`, `compacted`, `usage`, `call1_usage`, `permission`, `reviewer_usage`, `end` | harness.md section 3 | session_events.kind |
+| `events[].text` | string | What the session was told, what it said, a tool's input, the reason of a `permission`, or the harness's own error or limit message at the end | session_events.text |
+| `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut), and on Fiber its `action`; for `permission`, `action`, `decision`, `decided_by`, and `reviewer_model` and `stage` when the reviewer decided; for `reviewer_usage`, `generation`, `purpose`, `action`, `model`, the four token counts, `cost` and `subscription`; for `compacted`, `before` and `after`; for `usage`, the four token counts; for `call1_usage`, nullable `input`, `cache_read` and `cache_write`; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
 
 The run's page has a header "Session <id>", then the totals, then one quiet line: its ticket's id as a link to the ticket at its Runs tab, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; the count of events; and the count of secrets removed, when any were.
 
@@ -2454,9 +2454,9 @@ The totals come from the run and the events the page holds. A total that isn't k
 - How it ended and how long it took: `run.outcome` as "Done", "Failed" or "Stopped", the Runs tab's words, or "Running" and the time so far, brought up to date by each refresh. A run that ended with no outcome (an activation) has its time alone. The end event's status and limit are on its own line, not here (D-1570-1).
 - Its cost, from `run.cost_usd`.
 - The commands and how many failed: "24 commands, 2 failed", or "none failed". When any command does not say whether it failed, the number of commands is alone.
-- The tokens, all four kinds of every `usage` event added up, and the share read from cache: cache read over input, cache read and cache write. With no input side there is no share. A kind that any `usage` event leaves out is not known, so a total or share that needs it is left out. `call1_usage` is the first call's part of `usage`, so it is not added.
+- The tokens, all four kinds of every `usage` event added up, and the share read from cache: cache read over input, cache read and cache write. With no input side there is no share. A kind that any `usage` event leaves out is not known, so a total or share that needs it is left out. `call1_usage` is the first call's part of `usage`, so it is not added, and `reviewer_usage` is the reviewer's part of it, so it is not added either.
 
-Then its events in order, each with its time. `usage` and `call1_usage` are not listed.
+Then its events in order, each with its time. `usage`, `call1_usage`, `permission` and `reviewer_usage` are not listed.
 
 - Told: folded to one line, "Instructions" and their first words, for the first instructions and later ones alike. The line is a button, named by those words, with an open or closed state, and works from the keyboard. Open, the text whole is under it, drawn as a message is.
 - Said: the message whole, with no name.
@@ -2464,7 +2464,7 @@ Then its events in order, each with its time. `usage` and `call1_usage` are not 
 - Compacted: one quiet line, "Context compacted", with the sizes before and after when the harness gave them.
 - End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's text, as plain text, when it isn't the last message again.
 
-**Group.** Two or more consecutive commands make a group, folded at first to one line: the count, "<n> failed" in the danger colour when any did, and how long they took, as "3 commands", "1 failed", "4 min". Only a listed event ends a group: `usage` and `call1_usage` between or after commands are inside it. A failed command is folded like the rest. A command with no other beside it is shown as the command itself, with no group line. Events keep the order of their numbers, whatever their times.
+**Group.** Two or more consecutive commands make a group, folded at first to one line: the count, "<n> failed" in the danger colour when any did, and how long they took, as "3 commands", "1 failed", "4 min". Only a listed event ends a group: `usage`, `call1_usage`, `permission` and `reviewer_usage` between or after commands are inside it. A failed command is folded like the rest. A command with no other beside it is shown as the command itself, with no group line. Events keep the order of their numbers, whatever their times.
 
 - Its time runs from its first command to the next listed event after it. With none after it, a running run shows the time so far, brought up to date by each refresh, and an ended run the time up to `ended_at`, usage events after its last command or not (D-1572-1). A time that isn't known is left out: a job that ended while its run has no `ended_at` gives none.
 - The line is a button named by its words ("3 commands, 1 failed, 4 min"), with an open or closed state, and works from the keyboard. Open, a line for each command is under it, each folding and opening by itself.

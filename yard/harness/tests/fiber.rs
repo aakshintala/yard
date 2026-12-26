@@ -294,6 +294,7 @@ fn a_clean_end() {
                 input: r#"{"command":"echo hi"}"#.into(),
                 result: "hi\nExit code 0.\n".into(),
                 failed: false,
+                action: Some("a_a00fc0d4adc79343".into()),
             },
             &Event::Said("DONE".into()),
         ]

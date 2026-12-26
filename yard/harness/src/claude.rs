@@ -369,6 +369,7 @@ impl Parser {
                                     result: result_text(item.get("content")),
                                     failed: item.get("is_error").and_then(Value::as_bool)
                                         == Some(true),
+                                    action: None,
                                 });
                             }
                         }
@@ -419,6 +420,7 @@ impl Parser {
                 input,
                 result: String::new(),
                 failed: false,
+                action: None,
             })
             .collect()
     }
@@ -747,6 +749,7 @@ mod tests {
                     input: r#"{"command":"ls"}"#.into(),
                     result: "a\nb".into(),
                     failed: true,
+                    action: None,
                 },
                 Event::Said("done".into()),
                 Event::Tool {
@@ -754,6 +757,7 @@ mod tests {
                     input: "{}".into(),
                     result: String::new(),
                     failed: false,
+                    action: None,
                 },
             ]
         );
