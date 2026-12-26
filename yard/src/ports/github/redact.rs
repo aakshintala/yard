@@ -572,6 +572,15 @@ impl GitHub for Redacting<'_> {
         self.code_host.rerun_failed_jobs(repo, commit, runs)
     }
 
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[crate::ports::github::RunAttempt],
+    ) -> Result<Vec<crate::ports::github::RunAttempt>, PortError> {
+        self.code_host.ended_runs(repo, commit, runs)
+    }
+
     fn ended_failed_logs(
         &self,
         repo: &str,

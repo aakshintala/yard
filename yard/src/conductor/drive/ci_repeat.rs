@@ -18,8 +18,9 @@ impl Conductor<'_> {
     /// could not be had. Empty with no failed check. With `only`, just the
     /// failed checks of those names. The second list is those of them that
     /// `fix_first_pattern` names (t-1770). With that key set, a failed job
-    /// of a run still going whose log matches, or cannot be read yet, ends
-    /// the pass in a wait for the run (t-2105).
+    /// of a run still going whose log matches, or cannot be read yet (the
+    /// job may not be listed or finished), ends the pass in a wait for the
+    /// run (t-2105).
     pub(super) fn ci_failures(
         &self,
         ticket: &Ticket,
@@ -53,8 +54,18 @@ impl Conductor<'_> {
             (false, _) => Vec::new(),
             (true, None) => github.ended_failed_logs(&ticket.repo, commit)?,
             (true, Some(pattern)) => {
+                // Asked before the logs: a run ended by now has every
+                // failed job in the read that follows.
+                let runs: Vec<_> = failed.iter().filter_map(|check| check.run).collect();
+                let ended = github.ended_runs(&ticket.repo, commit, &runs)?;
                 let mut logs = github.failed_logs(&ticket.repo, commit)?;
-                if logs.iter().any(|log| holds_the_wait(pattern, &failed, log)) {
+                // A job not listed, or not finished, in a run still going
+                // has a log nobody has read.
+                let unread = failed.iter().any(|check| {
+                    check.run.is_some_and(|run| !ended.contains(&run))
+                        && !logs.iter().any(|log| is_log_of(log, check))
+                });
+                if unread || logs.iter().any(|log| holds_the_wait(pattern, &failed, log)) {
                     return Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone));
                 }
                 // Read, with no match: what failed is named as before the

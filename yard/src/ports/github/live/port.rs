@@ -665,6 +665,23 @@ impl GitHub for LiveGitHub {
         })
     }
 
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError> {
+        let listed = self.ci_runs(repo, commit)?;
+        let ended = |asked: &RunAttempt| {
+            listed.iter().any(|run| {
+                run.id == asked.run
+                    && run.run_attempt >= asked.attempt
+                    && finished(&run.status, run.conclusion.as_deref())
+            })
+        };
+        Ok(runs.iter().copied().filter(ended).collect())
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.job_logs(repo, commit, true)
     }

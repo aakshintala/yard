@@ -304,6 +304,38 @@ fn a_match_in_a_run_still_going_waits_and_the_fix_is_told_every_shard() {
     }
 }
 
+/// The check says failed before GitHub's job list shows the job finished.
+#[test]
+fn a_job_not_listed_yet_in_a_run_still_going_waits() {
+    for moved in [true, false] {
+        let world = World::new().parking_ci();
+        let ticket = shard_failed(&world, moved, &format!("MISSED   {MUTANT}\n"));
+        set_failed(&world, &["shard 0", "shard 2"]);
+        // Only shard 0 is listed, and it has no match.
+        world
+            .code_host
+            .set_failed_log(&sha("c1"), "shard 0", "TIMEOUT  a::slow\n");
+
+        let report = run_keyed(&world, ticket);
+        assert_waits(&world, ticket, report);
+
+        world
+            .code_host
+            .set_failed_log(&sha("c1"), "shard 0", &format!("MISSED   {MUTANT}\n"));
+        world.code_host.add_failed_log_in(
+            &sha("c1"),
+            "CI",
+            run_id(),
+            "shard 2",
+            &format!("MISSED   {SECOND}\n"),
+        );
+        world.code_host.end_run(&sha("c1"), run_id());
+        run_keyed(&world, ticket);
+
+        assert_fixed_first(&world, ticket);
+    }
+}
+
 /// GitHub refuses the log, which the adapter gives as empty.
 #[test]
 fn a_log_that_cannot_be_read_yet_waits_and_then_goes_to_the_fix() {

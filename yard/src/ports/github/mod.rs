@@ -751,6 +751,16 @@ pub trait GitHub {
         commit: &CommitSha,
     ) -> Result<Vec<FailedLog>, PortError>;
 
+    /// Those of `runs` on `commit` that have ended: listed as finished, at
+    /// that attempt or a later one. A run not listed yet has not. Asks for
+    /// nothing.
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError>;
+
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
     /// running or there are none, or while a push run on the head has not
@@ -1270,6 +1280,15 @@ impl GitHub for ForTicket<'_> {
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.scoped(|github| github.failed_logs(repo, commit))
+    }
+
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError> {
+        self.scoped(|github| github.ended_runs(repo, commit, runs))
     }
 
     fn ended_failed_logs(

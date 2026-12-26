@@ -543,6 +543,26 @@ fn failed_logs_reads_finished_failed_job_of_unfinished_run() {
 }
 
 #[test]
+fn ended_runs_leaves_out_a_run_going_unlisted_or_on_an_earlier_attempt() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(
+            1,
+            &[(1, 1, "in_progress", "null"), (2, 1, "completed", FAILURE)],
+        ),
+    ]);
+    let h = harness(&stub, "ended-runs");
+    let run = |run, attempt| RunAttempt { run, attempt };
+    let asked = [run(1, 1), run(2, 1), run(2, 2), run(3, 1)];
+    let ended = h
+        .code_host
+        .ended_runs(REPO, &CommitSha("c1".to_string()), &asked)
+        .unwrap();
+    assert_eq!(ended, [run(2, 1)]);
+}
+
+#[test]
 fn an_unfinished_run_s_log_is_marked_so_and_left_out_of_the_ended_logs() {
     let stub = Stub::start(vec![
         installation(),

@@ -77,6 +77,8 @@ pub struct FakeCodeHost {
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
+    /// The runs still going, for [`GitHub::ended_runs`].
+    going_runs: RefCell<Vec<(CommitSha, i64)>>,
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     /// What [`GitHub::active_runs`] lists, and each run cancelled or rerun.
     fix_runs: RefCell<(Vec<ActiveRun>, RunActs)>,
@@ -208,6 +210,7 @@ impl FakeCodeHost {
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
+            going_runs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
             fix_runs: RefCell::new((Vec::new(), Vec::new())),
@@ -868,10 +871,16 @@ impl FakeCodeHost {
         job: &str,
         log: &str,
     ) {
+        self.set_run_going(commit, run);
         self.add_failed_log_in(commit, workflow, run, job, log);
         if let Some((_, added)) = self.failed_logs.borrow_mut().last_mut() {
             added.run_unfinished = true;
         }
+    }
+
+    /// Run `run` on `commit` is still going until [`Self::end_run`].
+    pub fn set_run_going(&self, commit: &CommitSha, run: i64) {
+        self.going_runs.borrow_mut().push((commit.clone(), run));
     }
 
     /// GitHub now gives `job`'s log on `commit` as `text`.
@@ -885,6 +894,9 @@ impl FakeCodeHost {
 
     /// Run `run` on `commit` has ended: its logs are a finished run's.
     pub fn end_run(&self, commit: &CommitSha, run: i64) {
+        self.going_runs
+            .borrow_mut()
+            .retain(|(on, going)| on != commit || *going != run);
         for (on, log) in self.failed_logs.borrow_mut().iter_mut() {
             if on == commit && log.run == run {
                 log.run_unfinished = false;
@@ -1531,6 +1543,17 @@ impl GitHub for FakeCodeHost {
         let logs = self.failed_logs.borrow();
         let on = logs.iter().filter(|(on, _)| on == commit);
         Ok(on.map(|(_, log)| log.clone()).collect())
+    }
+
+    fn ended_runs(
+        &self,
+        _repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError> {
+        let going = self.going_runs.borrow();
+        let ended = |run: &RunAttempt| !going.contains(&(commit.clone(), run.run));
+        Ok(runs.iter().copied().filter(ended).collect())
     }
 
     fn ended_failed_logs(
