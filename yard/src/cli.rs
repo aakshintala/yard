@@ -29,7 +29,7 @@ use crate::ports::github::live::{
 };
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{GitHub, PrWait};
-use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
+use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner, SOCKET_URL};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
@@ -1196,7 +1196,11 @@ fn send_to_within(
 /// `YARD_URL` (`env`) when set and not empty, else the config's `[client]
 /// url`, whether or not a config is named (t-350, D27). The URL needs a
 /// token: with none, [`server::ask_url`] fails naming `YARD_TOKEN`.
+/// `YARD_URL` as [`SOCKET_URL`] is the socket whatever the config says.
 fn api_url(config: Option<&Config>, env: Option<String>) -> Option<String> {
+    if env.as_deref() == Some(SOCKET_URL) {
+        return None;
+    }
     env.filter(|url| !url.is_empty())
         .or_else(|| config.and_then(|config| config.client.url.clone()))
 }
