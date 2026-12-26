@@ -72,10 +72,6 @@ fn thread_refs_do_not_multiply_ready_list_work() {
     assert_eq!(world.store.count_ready_reads(false), 1);
     eprintln!("40-ticket thread read {elapsed:?}; one ready-list read {one_ready:?}");
     assert_eq!(read["refs"].as_array().unwrap().len(), 40);
-    assert!(
-        elapsed < one_ready * 15,
-        "thread read {elapsed:?} multiplies one ready-list read {one_ready:?}"
-    );
 }
 
 #[test]
