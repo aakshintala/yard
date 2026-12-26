@@ -1362,7 +1362,7 @@ impl Conductor<'_> {
                 findings.clear();
                 let commit = need(&facts.pushed, "a pushed commit")?;
                 let github = self.code_host.for_ticket(ticket.id);
-                let logs = github.failed_logs(&ticket.repo, commit)?;
+                let logs = github.ended_failed_logs(&ticket.repo, commit)?;
                 // Yardd's own round on that head, or a role's ruling.
                 match &facts.ci_fix {
                     Some(fix) if &fix.commit == commit => {

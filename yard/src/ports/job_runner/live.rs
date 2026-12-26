@@ -252,6 +252,9 @@ pub struct Model {
     /// The entry's `harness` key: a ticket marked `not-harness:` with it
     /// skips the entry (move.md section 9).
     pub harness: Option<String>,
+    /// As good as the entry before it: a pick may take either, by pace
+    /// (models.md section 3).
+    pub equal: bool,
 }
 
 impl Model {

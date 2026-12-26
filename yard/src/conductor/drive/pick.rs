@@ -162,11 +162,12 @@ impl Conductor<'_> {
                 skipped,
                 list,
                 marked,
+                paces,
                 ..
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
                 barred = marked;
-                Some((model, skipped, list))
+                Some((model, skipped, list, paces))
             }
             None => None,
         };
@@ -241,7 +242,7 @@ impl Conductor<'_> {
                     return Ok((Some(started), None));
                 }
                 let event = match model {
-                    Some((model, skipped, list)) => Event::JobModelPicked {
+                    Some((model, skipped, list, paces)) => Event::JobModelPicked {
                         chosen_by: chosen_by(&spec.quota, &model.model),
                         // Set only where the family is a preference
                         // (`family_preference`), and only reviews carry one.
@@ -257,6 +258,10 @@ impl Conductor<'_> {
                         list: list
                             .into_iter()
                             .map(|(model, provider)| Listed { model, provider })
+                            .collect(),
+                        paces: paces
+                            .into_iter()
+                            .map(|(model, pace_pct)| Paced { model, pace_pct })
                             .collect(),
                         session: Some(plan.name().to_string()),
                         why: plan.why().map(str::to_string),
@@ -489,6 +494,7 @@ impl Conductor<'_> {
             skipped,
             revision,
             list,
+            paces,
             chosen_by,
             author_family,
             ..
@@ -503,6 +509,7 @@ impl Conductor<'_> {
                     skipped,
                     revision,
                     list,
+                    paces,
                     chosen_by,
                     author_family,
                     session: Some(if lane { "new" } else { "fresh" }.to_string()),

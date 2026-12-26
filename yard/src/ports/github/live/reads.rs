@@ -554,6 +554,53 @@ impl LiveGitHub {
         super::super::log_failed_tests(self.patterns.get(repo), log)
     }
 
+    /// Lists the Actions runs on `commit`, every page, and reads the log of
+    /// each failed job of each failed run's latest attempt and, with
+    /// `unfinished`, of each run still going.
+    pub(super) fn job_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        unfinished: bool,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = Vec::new();
+        for run in self.ci_runs(repo, commit)? {
+            let done = finished(&run.status, run.conclusion.as_deref());
+            let wanted = match done {
+                true => failed_conclusion(&run.status, run.conclusion.as_deref()),
+                false => unfinished,
+            };
+            if !wanted {
+                continue;
+            }
+            for job in self.jobs(repo, run.id, run.run_attempt)? {
+                if !job.failed(done) {
+                    continue;
+                }
+                let answer = self.call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                    None,
+                )?;
+                let log = match answer.ok() {
+                    true => answer.body,
+                    false => String::new(),
+                };
+                logs.push(FailedLog {
+                    run: run.id,
+                    workflow: run.name.clone(),
+                    job: job.name,
+                    log,
+                    run_unfinished: !done,
+                });
+            }
+        }
+        Ok(logs)
+    }
+
     /// The jobs of one attempt of an Actions run.
     pub(super) fn jobs(&self, repo: &str, run: i64, attempt: u32) -> Result<Vec<Job>, PortError> {
         #[derive(Deserialize)]

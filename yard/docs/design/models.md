@@ -75,11 +75,24 @@ Quota never falls through to a cheaper tier: a deep ticket built on the small mo
 | `provider` | The subscription the model draws on: the name the quota reading uses. Optional in every config. Two entries that draw on one subscription should name it, or each learns the limit separately. An entry with none gets the provider `model:<model>`, so a limit it hits is still marked, against that model alone, and later jobs on it wait rather than fail in turn |
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
 | `display` | Optional. The model's name as a reader should see it. Used by the console only |
+| `equal` | Optional, default `false`. `true` says this entry is as good as the one before it for this kind of work, so a pick may take either by pace (section 3). Neighbours marked in a row are one group. It belongs to the entry's place on a list, not to the model: config load refuses it on a list's first entry and on a `[[models.pool]]` row, and a list set with `yard set` carries none, so it is in strict order (settings.md, "The pool"). A role's `model` list takes the key and does not read it: role sessions keep list order |
 | `harness` | Optional. The program the job's model runs in, where a ticket may need to avoid one (`not-harness:<name>`, move.md). Read by that mark only |
 
 An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).
 
-The order is the preference: the first entry is the model wanted when quota is no object. A role's `model` (roles.md section 1) takes the same list form.
+The order is the preference: the first entry is the model wanted when quota is no object. A person marks as `equal` the neighbours they would take in either order, and yard then spreads work across those subscriptions; nobody reorders a list to save quota:
+
+```toml
+build = [
+  { model = "<model-a>", family = "a", provider = "p1" },
+  { model = "<model-b>", family = "b", provider = "p2", equal = true },
+  { model = "<model-c>", family = "c", provider = "p3" },
+]
+```
+
+Here a build takes `<model-a>` or `<model-b>`, whichever subscription has more to spare, and `<model-c>` only when neither may run.
+
+A role's `model` (roles.md section 1) takes the same list form.
 
 ### The review family setting
 
@@ -124,12 +137,14 @@ The feed (D-183-1, as amended by t-1380). `GET <[quota] feed>` returns JSON of t
  "providers": [{"id": "claude", "name": "Claude", "status": "healthy|warning|critical|depleted",
                 "capturedAt": "<RFC 3339>",
                 "quotas": [{"key": "weekly", "label": "Weekly", "percentRemaining": 37,
-                            "resetsAt": "<RFC 3339>", "status": "healthy|..."}]}],
+                            "resetsAt": "<RFC 3339>", "periodMinutes": 10080,
+                            "status": "healthy|..."}]}],
  "disabledProviderIds": ["..."]}
 ```
 
 - A provider's `id` is matched to an entry's `provider`; a quota's `key` to an entry's `quota_key`.
 - Names for a reader: a provider's `name` and a quota's `label` are optional. One that is missing, empty or not text never makes the entry unreadable. The name shown is then made from the id or key: drop everything up to the last ":", split on "-", "_" and spaces, capitalise each word (`opencode-go` is "Opencode Go", `time:Monthly` is "Monthly"). There is no table of names and no setting. Ids and keys stay the identity for readings, history and `quota_key`.
+- `periodMinutes`, the length of the quota's period, is optional. One that is not a whole number from 1 to 527040 (366 days) is as if absent, and never makes the entry unreadable. When it is absent, the length is read from the word `daily`, `weekly` or `monthly` (30 days) in the quota's `key`, else in its `label`. A quota with neither, such as a session limit, has no known period and so no pace.
 - Status: the provider's `status`; when the entry has a `quota_key`, that quota's own `status` instead. A `quota_key` the feed does not list is `unknown`.
 - Percent left (for `min_left`): the matched quota's `percentRemaining`, else the lowest across the provider's quotas. Reset time (for a job's `depleted` with no reset in its message): `resetsAt` of the same quota, else of the quota with the lowest `percentRemaining`.
 - `at` is the provider's `capturedAt`, the feed's own time for when it read that provider, not `yardd`'s fetch time. Staleness against `max_age_minutes` is now minus `capturedAt`, so a feed serving an old cached reading reads as stale.
@@ -139,7 +154,11 @@ The feed (D-183-1, as amended by t-1380). `GET <[quota] feed>` returns JSON of t
 - A quota with no `resetsAt` keeps its percent and has no reset time. A quota with no `percentRemaining` keeps its status, has no percent, and is left out when the provider's lowest percent is picked. Absent means the field is not there: an explicit `null` is present but bad, so the entry cannot be read.
 - `percentRemaining` is compared as the feed gives it, fractions included: 9.6 is under a `min_left` of 10, and the lowest quota is chosen on the unrounded value. A reading with a status yard does not know is `unknown` but keeps its percent, so its `min_left` still applies.
 
-`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota. A quota's reading also stores the feed's names, `service` (the provider's `name`) and `label`, each null when the feed gave none that is usable.
+`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota. A quota's reading also stores the feed's names, `service` (the provider's `name`) and `label`, each null when the feed gave none that is usable, and `period_minutes`, the feed's `periodMinutes`, null the same way.
+
+Pace. The pace of a quota is its percent left divided by the percent of its period still to run, read at the moment of the pick. Over 1 it has some to spare; under 1 it runs out before its reset. A provider's pace is the lowest of its quotas' that have one; an entry with a `quota_key` reads that quota's own. For example, 69% left with 74% of the week to go is 0.93. A second provider with 47% of its week left and 30% to go (1.57), and 67% of its month left and 60% to go (1.12), counts as 1.12, so it is the one to use. A quota with no percent, no reset time, a reset already past or no known period has no pace, and neither has a stale reading. A pace reads `percentRemaining` with its fraction, to two decimal places, not the whole percent a floor reads. Paces are kept in hundredths.
+
+OPEN: free resets with an end date, which some providers give. The feed has no field for them yet. Once it has, yard shows them; using one stays a person's choice.
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
@@ -164,8 +183,18 @@ When a job is about to start, `yardd` walks the step's list in order and takes t
 | Quota | The provider's status, and the entry's `quota_key` when set, is `healthy` or `warning`. `critical` passes only for a ticket already in flight: finish what is started before starting more. `depleted` never passes. `unknown` passes |
 | Floor | `[quota.providers.<name>] min_left` (default none): the entry is skipped while the reading's `left` is known and below it. For a provider someone wants kept in reserve |
 | Order among those that pass | List order, with `unknown` entries after the known ones. Under `"prefer_different"` the family preference comes first: an `unknown` entry of another family is taken before a known one of an author's. A second review ranks a first reviewer's family between the two (move.md section 10) |
+| Pace among equals | Last, and only when the entry the rows above give has neighbours marked `equal`: the pick may move to one of them ("Equal entries", below). With no entry marked, nothing changes |
 
-The pick is recorded on the job's row (`model`, `family`, `provider`) and as `job.model_picked` with the entries passed over and why. A pick that is not the first entry is a fallback, and section 5 counts them. Under `"prefer_different"`, a review, behaviour, verify, plan verify or second review job that ran on an author's family (the planner's, for a plan verify) has `author_family` on its `job.model_picked`, which the page and `yard ticket show` show (console-api.md, `phases[].steps[]`).
+Equal entries. The walk above finds an entry. Of it and the entries of its `equal` group that also pass every row, the pick takes the one with the highest pace (section 2), the earlier on a tie, but it leaves the first only for a pace more than 0.1 higher, so picks do not flip on every reading. What that does not change:
+
+- The family rules, `min_left`, a host's refusals, dispatch stops, `not-harness` marks and entries already tried take an entry out before paces are read. When a refusal takes out the first of a group, the next one is first; it does not join the group before.
+- A fix stays on its build's family, and under `"prefer_different"` a pick moves only between entries the family preference ranks alike.
+- A plan verify's last entry, when it is of the planner's family, stays a last resort: no pace moves the pick to it.
+- A pin, the retry of a job that never reached a model, and a lane's running session keep their entry.
+- An `unknown` entry stays behind the known ones, whatever its mark.
+- An entry with a known status and no pace cannot be compared. If it is the first, it is taken; if not, it is passed over for no pace.
+
+The pick is recorded on the job's row (`model`, `family`, `provider`) and as `job.model_picked` with the entries passed over and why. When two or more equals were compared, `paces` lists each, the one taken included, with its pace in hundredths (`pace_pct`). A pick that passed over an entry for any reason but its pace is a fallback, and section 5 counts them; an equal passed over on pace could have run. Under `"prefer_different"`, a review, behaviour, verify, plan verify or second review job that ran on an author's family (the planner's, for a plan verify) has `author_family` on its `job.model_picked`, which the page and `yard ticket show` show (console-api.md, `phases[].steps[]`).
 
 A job that fails on a limit is started again by a fresh pick over the whole list: the first entry that passes and that this job has not yet tried, wherever it sits, since an `unknown` entry ranked behind the one that just failed may be earlier in the list. It is recorded as `job.retried` with `rule` `quota`, and is bounded by the list's length: an entry the pass has already started this job on is not taken again, whatever its reading says (with `backoff_minutes` at 0 it would be eligible at once). When every entry has been tried or is out, the pass waits on `quota:<step>`; the next pass starts over.
 
@@ -241,7 +270,7 @@ The config this guards against is still wrong. A list whose every entry is on on
 | Field | Meaning |
 |---|---|
 | `quota[]` | The current reading: `name`, `status`, `left`, `reset`, `source`, `at` |
-| `picks` | Jobs started, and how many were fallbacks |
+| `picks` | Jobs started, and how many were fallbacks (section 3: a move between equals on pace is none) |
 | `tokens` | Tokens those jobs used |
 | `model_moves` | `--model` unparks, and the share of those tickets that then merged with no further park |
 | `limit_failures` | Jobs that failed on a limit: each is a reading the feed should have given |
@@ -259,13 +288,14 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 
 | Where | What it says |
 |---|---|
-| contracts.md Config | `[models]` entries are lists; `review_family`; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
-| `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `job.model_picked` also gains `author_family`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
+| contracts.md Config | `[models]` entries are lists; `review_family`; `provider`, `quota_key`, `equal`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
+| `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`, `paces[]` of `model` and `pace_pct`); `job.retried` `rule` gains `quota`; `job.model_picked` also gains `author_family`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park. A host fits a ticket before it is placed; the condition `fit:<step>` and the park cause `host_fit` (section 4) |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to `[alerts] quota` |
 | pipeline.md section 1 | A `plan_verify` node walks its list barring the planner's families but at its last entry; load refuses a list with no entry of another family than one the planner's list can pick (section 1) |
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5; the step line for a job on an author's family; no `family` limit in settings under `prefer_different` |
+| settings.md "The pool" | A set list carries no `equal` mark |
 | move.md section 10 | The second review follows `review_family` |
 
 ## Old amendment numbers

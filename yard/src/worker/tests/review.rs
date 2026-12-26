@@ -869,6 +869,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
         quota_key: None,
+        equal: false,
     };
     config
         .models
