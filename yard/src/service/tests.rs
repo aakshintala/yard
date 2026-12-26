@@ -465,6 +465,22 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn lane_reconnect_does_not_end_a_check_running_on_another_host() {
+    let dir = temp_dir("cross-host-reconnect");
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let check = store.new_job(run, ticket, crate::ports::job_runner::JobKind::Check).unwrap();
+    store.set_job_host(check.id, "check-host").unwrap();
+    store.set_job_handle(check.id, &check.key).unwrap();
+
+    super::pass::end_lost(&config, "lane-host", &Shared::new(1), &[]).unwrap();
+    let check = store.jobs(ticket).unwrap().into_iter().find(|job| job.id == check.id).unwrap();
+    assert_eq!(check.state, None, "a check on another host must remain running");
+}
+
 /// D-857-1: a registration whose lost jobs cannot be ended (the store cannot
 /// be opened) fails, so the worker is refused and registers again, rather
 /// than staying connected with jobs left running.
