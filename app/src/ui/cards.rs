@@ -232,11 +232,16 @@ fn cancel_note(st: &mut State, id: u64, post: u64) {
     }
 }
 
-/// `yardd` took the close of question `post` of thread `id`: its note is done with.
-pub fn closed(st: &mut State, id: u64, post: u64) {
+/// A card write was taken: forget its note only when it is still the note sent.
+pub fn closed(st: &mut State, id: u64, post: u64, sent: &str) {
     if let Some(c) = cards(st, id) {
-        c.notes.remove(&post);
-        c.noting.remove(&post);
+        if c.notes.get(&post).is_some_and(|note| note.text == sent) {
+            c.notes.remove(&post);
+            c.noting.remove(&post);
+        } else if c.notes.contains_key(&post) {
+            // A later read of the settled card must not discard the newer note either.
+            c.held.insert(post);
+        }
     }
     super::thread::keep_notes(st, id);
 }

@@ -19,22 +19,22 @@ use std::rc::Rc;
 use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
-use serde::Serialize;
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
+use serde::Serialize;
 
 pub(super) mod bar;
+pub(super) mod edit;
 mod finder;
+pub(super) mod history;
 pub(super) mod keep;
 pub(super) mod mention;
 pub(super) mod menu;
-pub(crate) mod tick;
-pub(crate) mod rail;
-pub(super) mod subscribers;
 mod post_link;
+pub(crate) mod rail;
 mod standup;
+pub(super) mod subscribers;
+pub(crate) mod tick;
 mod unsure;
-pub(super) mod edit;
-pub(super) mod history;
 
 pub(super) use post_link::fade;
 pub use post_link::open_at;
@@ -44,7 +44,9 @@ pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich};
+use super::{
+    Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich,
+};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -184,7 +186,9 @@ impl Thread {
 
     /// A send is not known to have failed, so Send is not offered.
     pub(super) fn checking(&self) -> bool {
-        self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
+        self.unsure
+            .as_ref()
+            .is_some_and(|u| u.check != Check::Missing)
     }
 
     /// The line under the posts: why the last send failed, or that one may not have gone.
@@ -249,8 +253,8 @@ pub(super) fn keep_notes(st: &mut State, id: u64) {
 /// kept for the thread of console `origin`.
 fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: cards::Submitted) {
     let key = unsure_answers_key(origin, id);
-    let mut kept = crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &key)
-        .unwrap_or_default();
+    let mut kept =
+        crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &key).unwrap_or_default();
     kept.retain(|(p, _)| *p != post);
     kept.push((post, sent));
     st.put(&key, &kept);
@@ -298,7 +302,14 @@ pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words:
     open_with(st, origin, id, title, Some(Find::new(words)), None);
 }
 
-fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>, goto: Option<u64>) {
+fn open_with(
+    st: &mut State,
+    origin: String,
+    id: u64,
+    title: String,
+    find: Option<Find>,
+    goto: Option<u64>,
+) {
     // A role's sheet opened from the thread stands in its place: whatever opens takes that place.
     super::places::drop_sheet(st);
     if let Screen::Thread(t) = st.top()
@@ -329,9 +340,13 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         .is_some_and(|u| st.going.get(&(origin.clone(), id)) == Some(&u.send));
     let files = attach::restored(st, &draft_key(&origin, id));
     let cards = cards::Cards::restored(
-        crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &unsure_answers_key(&origin, id))
+        crate::prefs::get::<Vec<(u64, cards::Submitted)>>(
+            &st.prefs,
+            &unsure_answers_key(&origin, id),
+        )
+        .unwrap_or_default(),
+        crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id))
             .unwrap_or_default(),
-        crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
     let picked = mention::Picks::kept(st, &key, &draft.text);
@@ -445,7 +460,8 @@ pub(super) fn add_quote(st: &mut State, id: u64, post: u64, quote: &str) {
     let edit = draft(st, id);
     if !edit.text.is_empty() {
         let tail = edit.text.len() - edit.text.trim_end_matches('\n').len();
-        edit.text.push_str(&"\n".repeat(2usize.saturating_sub(tail)));
+        edit.text
+            .push_str(&"\n".repeat(2usize.saturating_sub(tail)));
     }
     edit.text.push_str(quote);
     edit.anchor = edit.text.len();
@@ -494,14 +510,16 @@ fn quoted(t: &Thread, k: &Kit) -> Option<El> {
 /// Pulling starts a new read, even when a timed read is still out.
 pub(super) fn pulled(st: &mut State) -> bool {
     let open = st.nav.entries().to_vec();
-    let id = open.iter().rev().find_map(|id| st.screens.iter().find_map(|(screen_id, s)| {
-        (*screen_id == *id)
-            .then_some(match s {
-                Screen::Thread(t) => Some(t.id),
-                _ => None,
-            })
-            .flatten()
-    }));
+    let id = open.iter().rev().find_map(|id| {
+        st.screens.iter().find_map(|(screen_id, s)| {
+            (*screen_id == *id)
+                .then_some(match s {
+                    Screen::Thread(t) => Some(t.id),
+                    _ => None,
+                })
+                .flatten()
+        })
+    });
     let Some(id) = id else { return false };
     let Some(t) = find(st, id) else { return false };
     if !super::pull::pulled(t.scroll.get().0.offset[1], &mut t.pull_armed) || t.pull_busy {
@@ -525,7 +543,11 @@ pub fn refresh(st: &mut State, id: u64) {
     }
     edit::reading(t);
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
-    let words = t.find.as_ref().map(|f| f.words.clone()).filter(|w| !w.is_empty());
+    let words = t
+        .find
+        .as_ref()
+        .map(|f| f.words.clone())
+        .filter(|w| !w.is_empty());
     let work = move |fetch: &dyn crate::client::Fetch| match words {
         Some(words) => client::find(fetch, &origin, id, &words),
         None => client::get(fetch, &origin, id),
@@ -552,7 +574,10 @@ fn read_nav(st: &mut State, id: u64) {
         move |fetch: &dyn crate::client::Fetch| match crate::client::nav::get(fetch, &origin) {
             Ok(nav) => Ok(nav),
             // No nav: the console's role list still names the roles.
-            Err(e) => Err((e, crate::client::roles::names(fetch, &origin).unwrap_or_default())),
+            Err(e) => Err((
+                e,
+                crate::client::roles::names(fetch, &origin).unwrap_or_default(),
+            )),
         },
         move |st, answer, _| {
             let Some(t) = find_uid(st, id, uid).filter(|t| t.nav.is_none()) else {
@@ -869,7 +894,10 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     }
     let (first, kept) = match &thread.standup {
         Some(_) => (0, standup::TOP.to_owned()),
-        None => (from.saturating_sub(WINDOW), format!("post-{}", thread.posts[from].id)),
+        None => (
+            from.saturating_sub(WINDOW),
+            format!("post-{}", thread.posts[from].id),
+        ),
     };
     t.first = Some(thread.posts[first].id);
     t.armed = false;
@@ -930,7 +958,10 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
         && let Read::Ready(thread) = &t.read
     {
         // The window stopped short of the newest: it is the newest posts again.
-        t.first = thread.posts.get(thread.posts.len().saturating_sub(WINDOW)).map(|p| p.id);
+        t.first = thread
+            .posts
+            .get(thread.posts.len().saturating_sub(WINDOW))
+            .map(|p| p.id);
     }
     away(st, id, false);
     tx.scroll_to_bottom("thread-posts");
@@ -1018,6 +1049,14 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
     };
     // A card's note is its own field, not the reply box's draft (t-1166): the draft stays in
     // the box. Files attached in the box still go with it.
+    let sent_note = card.as_ref().map(|(post, _)| {
+        t.cards
+            .kept_notes()
+            .into_iter()
+            .find(|(p, _)| p == post)
+            .map(|(_, note)| note)
+            .unwrap_or_default()
+    });
     let (draft, words) = match &card {
         Some((post, _)) => (String::new(), t.cards.note(*post)),
         None => (draft, words),
@@ -1109,7 +1148,8 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
         let to = Target::Reply(id);
         let open = find_uid(st, id, uid).is_some();
         // Whether the kept send is still this one: a read-back may have settled it already.
-        let ours = number != 0 && crate::prefs::get::<Unsure>(&st.prefs, &key).is_some_and(|u| u.send == number);
+        let ours = number != 0
+            && crate::prefs::get::<Unsure>(&st.prefs, &key).is_some_and(|u| u.send == number);
         if number != 0 && st.going.get(&going) == Some(&number) {
             st.going.remove(&going);
         }
@@ -1141,9 +1181,26 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
             Some(Ok(())) => {
                 settle(st);
                 match &carded {
-                    Some((post, None)) => cards::closed(st, id, *post),
-                    Some(_) => {
-                        if let Some(t) = find(st, id) {
+                    Some((post, option)) => {
+                        let sent = sent_note.as_deref().unwrap_or_default();
+                        if find(st, id).is_some() {
+                            cards::closed(st, id, *post, sent);
+                        } else {
+                            let key = notes_key(&kept, id);
+                            if let Some(mut notes) =
+                                crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &key)
+                            {
+                                notes.retain(|(p, note)| *p != *post || note != sent);
+                                if notes.is_empty() {
+                                    st.unset(&key);
+                                } else {
+                                    st.put(&key, &notes);
+                                }
+                            }
+                        }
+                        if option.is_some()
+                            && let Some(t) = find(st, id)
+                        {
                             t.cards.pick = None;
                         }
                     }
@@ -1275,7 +1332,8 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
 
 /// The roles the nav names: what `@role` makes a pill of.
 pub(super) fn roles(nav: Option<&Nav>) -> Vec<String> {
-    nav.map(|n| n.roles.keys().cloned().collect()).unwrap_or_default()
+    nav.map(|n| n.roles.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// What `edit` sends ([`rich::sendable`]), with the roles and names of `nav`.
@@ -1287,7 +1345,10 @@ pub(super) fn sendable(nav: Option<&Nav>, edit: &TextEdit) -> String {
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
 pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
     let State {
-        screens, spare, nav, ..
+        screens,
+        spare,
+        nav,
+        ..
     } = st;
     screens
         .iter_mut()
@@ -1320,7 +1381,11 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     mention::follow(t, &t.before.clone());
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
-        let names = t.nav.as_ref().map(|n| n.display_names()).unwrap_or_default();
+        let names = t
+            .nav
+            .as_ref()
+            .map(|n| n.display_names())
+            .unwrap_or_default();
         let roles = mention::offered(t, roles(t.nav.as_ref()));
         if rich::typed(&mut t.draft, &t.before, &roles, &names, at) {
             // The name the list was open on is picked: the list is done with.
@@ -1366,11 +1431,7 @@ fn day_line(at: i64) -> String {
     let t = super::local(at);
     let stamp = crate::time::format_local(t);
     let date = stamp.rsplit_once(' ').map_or(stamp.as_str(), |(d, _)| d);
-    format!(
-        "{} {date} {}",
-        DAYS[day(at).rem_euclid(7) as usize],
-        t.year
-    )
+    format!("{} {date} {}", DAYS[day(at).rem_euclid(7) as usize], t.year)
 }
 
 /// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
@@ -1391,7 +1452,11 @@ pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
     Some(head.rfind('\n').map_or(head, |n| &head[..n]))
 }
 
-fn toggle(set: impl Fn(&mut Thread) -> &mut HashSet<u64> + 'static, id: u64, post: u64) -> impl Fn(&mut State) + 'static {
+fn toggle(
+    set: impl Fn(&mut Thread) -> &mut HashSet<u64> + 'static,
+    id: u64,
+    post: u64,
+) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
         if let Some(t) = find(st, id) {
             let open = set(t);
@@ -1469,17 +1534,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         super::tables::build
     };
     let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
-    let mut out = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(4.0)
-        .child(
-            el().key(format!("body-{}", p.id))
-                .w_full()
-                .min_w(0.0)
-                .on_selection_change(post_actions::selected(at(t, p)))
-                .child(markdown),
-        );
+    let mut out = col().w_full().min_w(0.0).gap(4.0).child(
+        el().key(format!("body-{}", p.id))
+            .w_full()
+            .min_w(0.0)
+            .on_selection_change(post_actions::selected(at(t, p)))
+            .child(markdown),
+    );
     if cut(&p.text).is_some() {
         out = out.child(
             row().child(
@@ -1496,11 +1557,19 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         out = out.child(
             row().child(
                 super::wrapping(
-                    (if open { "Hide the detail" } else { "Show the detail" }).to_owned(),
+                    (if open {
+                        "Hide the detail"
+                    } else {
+                        "Show the detail"
+                    })
+                    .to_owned(),
                     k,
                     |b| {
-                        b.variant(ButtonVariant::Ghost)
-                            .on_press(toggle(|t| &mut t.detail, t.id, p.id))
+                        b.variant(ButtonVariant::Ghost).on_press(toggle(
+                            |t| &mut t.detail,
+                            t.id,
+                            p.id,
+                        ))
                     },
                 )
                 .key(format!("show-detail-{}", p.id)),
@@ -1539,14 +1608,25 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
                 .align(Align::Center),
         );
     }
-    let mut out = row().key(key).w_full().gap(10.0).pt(if grouped { 2.0 } else { 10.0 });
+    let mut out = row()
+        .key(key)
+        .w_full()
+        .gap(10.0)
+        .pt(if grouped { 2.0 } else { 10.0 });
     let side = el().w(28.0);
     out = match grouped {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
             let picture = nav.and_then(|n| n.picture(&p.sender));
-            let drawn = mark::view(nav.and_then(|n| n.mark(&p.sender)), picture, &p.sender, 28.0, false, k);
+            let drawn = mark::view(
+                nav.and_then(|n| n.mark(&p.sender)),
+                picture,
+                &p.sender,
+                28.0,
+                false,
+                k,
+            );
             out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
         }
     };
@@ -1587,7 +1667,11 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         said = said.child(chips);
     }
     let said = said.children(tick::saids(t, p, k));
-    let label = format!("{}: {}", home::name(&p.sender), p.text.lines().next().unwrap_or_default());
+    let label = format!(
+        "{}: {}",
+        home::name(&p.sender),
+        p.text.lines().next().unwrap_or_default()
+    );
     let row = post_link::dress(t, p.id, out.child(main.child(said)), k);
     post_actions::wrap(at, label, row, k)
 }
@@ -1632,7 +1716,11 @@ fn posts(
                     .gap(8.0)
                     .center_y()
                     .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
-                    .child(text(day_line(p.at)).font(k.ty.small_medium).color(k.c.text_muted))
+                    .child(
+                        text(day_line(p.at))
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_muted),
+                    )
                     .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
             );
         }
@@ -1685,7 +1773,11 @@ fn more_newer(st: &mut State, id: u64) {
         return;
     };
     let posts = &thread.posts;
-    let end = posts.iter().rposition(|p| p.id <= last).map_or(0, |i| i + 1) + WINDOW;
+    let end = posts
+        .iter()
+        .rposition(|p| p.id <= last)
+        .map_or(0, |i| i + 1)
+        + WINDOW;
     t.last = (end < posts.len()).then(|| posts[end - 1].id);
 }
 
@@ -1705,18 +1797,23 @@ fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
             .key(key)
     };
     if let Some(ticket) = &thread.ticket {
-        out = out.child(match about::words(Some(ticket), thread.ticket_title.as_deref()) {
-            Some(words) => {
-                about::link("thread-about".into(), ticket.clone(), words, true, k, phone)
-            }
-            None => line(format!("About {ticket}."), "thread-about"),
-        });
+        out = out.child(
+            match about::words(Some(ticket), thread.ticket_title.as_deref()) {
+                Some(words) => {
+                    about::link("thread-about".into(), ticket.clone(), words, true, k, phone)
+                }
+                None => line(format!("About {ticket}."), "thread-about"),
+            },
+        );
     }
     if let Some(c) = &thread.continues {
         out = out.child(line(format!("Continues {}.", c.title), "thread-continues"));
     }
     for c in &thread.continued_in {
-        out = out.child(line(format!("Continued in {}.", c.title), "thread-continued-in"));
+        out = out.child(line(
+            format!("Continued in {}.", c.title),
+            "thread-continued-in",
+        ));
     }
     out
 }
@@ -1741,9 +1838,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
-        .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
-            mac_box::paste(st, to, c) || attach::paste(st, to, c, tx)
-        });
+        .on_input_paste(
+            move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
+                mac_box::paste(st, to, c) || attach::paste(st, to, c, tx)
+            },
+        );
     let field = match device.phone {
         true => super::phone_box::area(field, to, device),
         false => mac_box::area(field, to, 2, device),
@@ -1802,7 +1901,10 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
             .disabled(!ready)
             .on_press(press)
             .build(k),
-        false => super::icons::send("Send").disabled(!ready).on_press(press).build(k),
+        false => super::icons::send("Send")
+            .disabled(!ready)
+            .on_press(press)
+            .build(k),
     };
     let button = button.key("send");
     let parts = mac_box::Parts {
@@ -1822,10 +1924,21 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    let mut content = col().w_full().grow(1.0).justify_end().px(16.0).pb(12.0)
-        .children(t.pull_busy.then(|| row().w_full().justify_center().py(8.0).child(
-            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("thread-pull-spinner"),
-        )))
+    let mut content = col()
+        .w_full()
+        .grow(1.0)
+        .justify_end()
+        .px(16.0)
+        .pb(12.0)
+        .children(t.pull_busy.then(|| {
+            row().w_full().justify_center().py(8.0).child(
+                rune_kit::Spinner::new()
+                    .size(18.0)
+                    .color(k.c.text_muted)
+                    .build(k)
+                    .key("thread-pull-spinner"),
+            )
+        }))
         .child(top(ready, k, device.phone));
     content = match &t.read {
         Read::Ready(thread) => {
@@ -1877,7 +1990,11 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
         .child(content);
     let newest_id = ready.and_then(|th| th.posts.last()).map_or(0, |p| p.id);
-    let mut middle = el().w_full().grow(1.0).min_h(0.0).child(super::card::follow(list, device));
+    let mut middle = el()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(super::card::follow(list, device));
     if t.away && newest_id > t.seen {
         middle = middle.child(
             row()
@@ -1899,7 +2016,14 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
         // open takes Escape first (console-api.md, The thread beside its channel, Closing).
         .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
-        .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k, device))
+        .child(bar::bar(
+            t,
+            ready,
+            back,
+            device.pane[0] >= crate::ui::WIDE,
+            k,
+            device,
+        ))
         .child(middle)
         .children(finder::bar(t, k))
         .child(reply(t, k, device))

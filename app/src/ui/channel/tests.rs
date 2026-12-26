@@ -1349,7 +1349,10 @@ fn a_send_that_may_not_have_gone_does_not_hide_the_quiet_line_put_there_after_it
         let page = *st.nav.top();
         quiet(st, page, "2 tickets stay");
     });
-    until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.unsure.is_some()));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.unsure.is_some()),
+    );
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "channel-line"));
 }
@@ -1515,7 +1518,12 @@ fn pasted_files_attach_up_to_ten_and_the_rest_are_refused_with_a_notice() {
 /// A new thread "hi" with a pasted image, sent from the eval page while the upload is held
 /// half sent, and the channel left before the upload ends.
 fn left_while_sending(fake: &Arc<Fake>) -> Runtime<State> {
-    let mut rt = eval_page(fake);
+    left_while_sending_on(fake, PHONE)
+}
+
+fn left_while_sending_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    serve_eval(fake, vec![]);
+    let mut rt = opened(fake, size, "channel-eval");
     crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);
@@ -1530,8 +1538,13 @@ fn left_while_sending(fake: &Arc<Fake>) -> Runtime<State> {
             matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))
         })
     });
-    crate::ui_tests::tap(&mut rt, "back");
-    until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+    if size == PHONE {
+        crate::ui_tests::tap(&mut rt, "back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+    } else {
+        crate::ui_tests::tap(&mut rt, "channel-identities");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place.key() == "draft:work:identities"));
+    }
     rt
 }
 
@@ -1547,14 +1560,64 @@ fn reopening_during_send_keeps_newer_draft() {
     typed(&mut rt, " newer");
     let before = channel(&mut rt, |c| c.draft.text().to_owned());
     assert_eq!(before, "hi newer");
-    let saved = read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "draft:work:eval"));
+    let saved = read(&mut rt, |st| {
+        crate::prefs::get::<Value>(&st.prefs, "draft:work:eval")
+    });
     assert!(saved.is_some());
     fake.release_uploads();
     until(&mut rt, |st| {
         crate::prefs::get::<Value>(&st.prefs, &attach::key("draft:work:eval")).is_none()
     });
     assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), before);
-    assert_eq!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "draft:work:eval")), saved);
+    assert_eq!(
+        read(&mut rt, |st| crate::prefs::get::<Value>(
+            &st.prefs,
+            "draft:work:eval"
+        )),
+        saved
+    );
+}
+
+#[test]
+fn newer_text_and_file_survive_an_earlier_send_on_phone_and_mac() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = left_while_sending_on(&fake, size);
+        crate::ui_tests::tap(&mut rt, "channel-eval");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        press(&mut rt, Key::End);
+        typed(&mut rt, " later");
+        let image = rune::ClipboardImage::from_png(png()).unwrap();
+        rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(held(&mut rt).0, 2);
+        let saved = read(&mut rt, |st| {
+            crate::prefs::get::<Value>(&st.prefs, "draft:work:eval")
+        });
+        assert!(saved.is_some());
+        fake.release_uploads();
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if !c.sending && c.files.len() == 1))
+        });
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi later");
+        assert_eq!(
+            read(&mut rt, |st| crate::prefs::get::<Value>(
+                &st.prefs,
+                "draft:work:eval"
+            )),
+            saved
+        );
+        assert_eq!(held(&mut rt).0, 1);
+        let saved_files = read(&mut rt, |st| {
+            crate::prefs::get::<Value>(&st.prefs, &attach::key("draft:work:eval"))
+        })
+        .unwrap();
+        assert_eq!(saved_files.as_array().unwrap().len(), 1);
+    }
 }
 
 #[test]

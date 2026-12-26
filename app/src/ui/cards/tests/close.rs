@@ -33,6 +33,115 @@ fn disabled(rt: &Runtime<State>, key: &str) -> bool {
 }
 
 #[test]
+fn note_is_read_only_during_close_and_editable_after_upload_failure() {
+    for size in SIZES {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        let dir = std::env::temp_dir().join(format!("yard-card-note-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        std::fs::write(&path, b"attachment").unwrap();
+        crate::ui_tests::tap(&mut rt, "reply");
+        rt.paste_content(rune::ClipboardContent::new("").with_files(vec![path]));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Original");
+        fake.hold_uploads();
+        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+        crate::ui_tests::tap(&mut rt, "close-note-18");
+        fake.wait_for_half_sent();
+        rt.frame(1.0 / 60.0);
+        crate::ui_tests::tap(&mut rt, "note-18");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Text("X".into()));
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+            "Original"
+        );
+        assert_eq!(
+            read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                &st.prefs,
+                &notes_kept()
+            )),
+            Some(vec![(18, "Original".into())])
+        );
+        fake.release_uploads();
+        until(&mut rt, settled);
+        typed(&mut rt, "note-18", "X");
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+            "OriginalX"
+        );
+        assert_eq!(
+            read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                &st.prefs,
+                &notes_kept()
+            )),
+            Some(vec![(18, "OriginalX".into())])
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn newer_note_survives_a_successful_earlier_card_write() {
+    for size in SIZES {
+        for answer in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, 10);
+            click(&mut rt, "add-note-18");
+            typed(&mut rt, "note-18", "Original");
+            if answer {
+                click(&mut rt, "pick-18-B");
+            } else {
+                fake.after_write(
+                    "POST /api/questions/18/close",
+                    "/api/topics/10",
+                    edited(10, closed_with("Original")),
+                );
+            }
+            fake.hold_writes();
+            crate::ui_tests::tap(
+                &mut rt,
+                if answer {
+                    "send-answer-18"
+                } else {
+                    "close-note-18"
+                },
+            );
+            until(&mut rt, |st| shown(st).is_some_and(|t| t.sending));
+            // A reopened field can have a different note while the old write is still out.
+            rt.update(|st, _| {
+                let t = crate::ui::thread::find(st, 10).unwrap();
+                t.cards.notes.insert(18, rune::TextEdit::new("Newer"));
+                crate::ui::thread::keep_notes(st, 10);
+            });
+            fake.release_writes();
+            until(&mut rt, |st| {
+                shown(st).is_some_and(|t| !t.sending && !t.reading)
+            });
+            assert_eq!(
+                read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+                "Newer"
+            );
+            assert_eq!(
+                read(&mut rt, |st| crate::prefs::get::<Vec<(u64, String)>>(
+                    &st.prefs,
+                    &notes_kept()
+                )),
+                Some(vec![(18, "Newer".into())])
+            );
+            let url = if answer {
+                "/api/questions/18/answer"
+            } else {
+                CLOSE
+            };
+            assert_eq!(sent(&fake, url)[0]["text"], "Original");
+        }
+    }
+}
+
+#[test]
 fn a_note_with_no_option_offers_close_with_note_and_an_option_swaps_it_for_send_answer() {
     for size in SIZES {
         let fake = Arc::new(Fake::console());
