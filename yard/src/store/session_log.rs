@@ -427,25 +427,12 @@ impl Store {
         let days = |n: u64| i64::try_from(n).unwrap_or(i64::MAX / DAY_MS) * DAY_MS;
         let before = now.saturating_sub(days(keep_days));
         let closed_before = now.saturating_sub(days(crate::session_log::KEEP_AFTER_CLOSE_DAYS));
+        // Read first with no write lock: most passes find nothing to delete.
+        if self.prunable_runs(before, closed_before)?.is_empty() {
+            return Ok(0);
+        }
         let tx = self.transaction()?;
-        let runs: Vec<i64> = {
-            let mut statement = self.conn.prepare(
-                "SELECT r.id FROM session_runs r
-                 LEFT JOIN tickets t ON t.id = r.ticket
-                 WHERE r.pruned_at IS NULL
-                   AND COALESCE(r.ended_at, r.started_at) < ?1
-                   AND (t.id IS NULL
-                        OR (t.state = ?2
-                            AND COALESCE((SELECT MAX(at) FROM events e
-                                          WHERE e.ticket_id = t.id), 0) < ?3))",
-            )?;
-            statement
-                .query_map(
-                    params![before, text(&TicketState::Closed)?, closed_before],
-                    |row| row.get(0),
-                )?
-                .collect::<Result<_, _>>()?
-        };
+        let runs = self.prunable_runs(before, closed_before)?;
         for run in &runs {
             self.conn.execute(
                 "DELETE FROM session_events_fts
@@ -462,7 +449,30 @@ impl Store {
         tx.commit()?;
         Ok(runs.len())
     }
+
+    /// The runs [`Store::prune_session_log`] is to empty.
+    fn prunable_runs(&self, before: i64, closed_before: i64) -> Result<Vec<i64>, StoreError> {
+        let mut statement = self.conn.prepare(PRUNABLE_RUNS)?;
+        let runs = statement
+            .query_map(
+                params![before, text(&TicketState::Closed)?, closed_before],
+                |row| row.get(0),
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(runs)
+    }
 }
+
+/// `seq > 0` lets the ticket's last time come from `events_ticket_at` alone,
+/// with no event row read.
+const PRUNABLE_RUNS: &str = "SELECT r.id FROM session_runs r
+     LEFT JOIN tickets t ON t.id = r.ticket
+     WHERE r.pruned_at IS NULL
+       AND COALESCE(r.ended_at, r.started_at) < ?1
+       AND (t.id IS NULL
+            OR (t.state = ?2
+                AND COALESCE((SELECT MAX(at) FROM events e
+                              WHERE e.ticket_id = t.id AND e.seq > 0), 0) < ?3))";
 
 #[cfg(test)]
 mod tests {
@@ -689,5 +699,24 @@ mod tests {
         assert_eq!(store.prune_session_log(90).unwrap(), 0);
         clock.advance(std::time::Duration::from_secs(31 * 86_400));
         assert_eq!(store.prune_session_log(90).unwrap(), 1);
+    }
+
+    #[test]
+    fn finding_runs_to_prune_reads_no_event_row() {
+        let (store, _) = store();
+        let mut statement = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {PRUNABLE_RUNS}"))
+            .unwrap();
+        let plan: Vec<String> = statement
+            .query_map(params![0, "closed", 0], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("COVERING INDEX events_ticket_at")),
+            "{plan:?}"
+        );
     }
 }

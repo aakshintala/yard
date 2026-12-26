@@ -20,6 +20,7 @@
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
 //! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
+//! | `build-blockage:<host>` | the same commands fill the host's build slots for two hours | the chief, or `[alerts] idle` when no chief is configured |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
@@ -158,6 +159,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "fit" => "no host can run the pipeline".to_string(),
         "stall" => "no event for 45 minutes".to_string(),
         "churn" => "goes round without moving on".to_string(),
+        "build-blockage" => "build slots held for two hours".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
         "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
@@ -209,6 +211,9 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "yardd's own {} use has been over its limit for 6 samples in a row, 5 minutes \
              apart. `yard status --history` prints them.",
             yardd_figure(what)
+        ),
+        "build-blockage" => format!(
+            "{what} has had all build slots held by the same commands for two hours or more:"
         ),
         "idle" => format!(
             "{what} has lanes free while tickets placeable on it have waited 10 minutes or more:"
@@ -947,7 +952,8 @@ impl Store {
             let post = self.post(root)?;
             match self.is_root(&post)? {
                 true if self.refuse_settled(root).is_ok() => {
-                    self.resolve_topic(root, super::commitments::YARDD, Some(body))?;
+                    let note = (!name.starts_with("build-blockage:")).then_some(body);
+                    self.resolve_topic(root, super::commitments::YARDD, note)?;
                 }
                 true => {}
                 false => {
@@ -975,6 +981,13 @@ impl Store {
 
     /// [`Self::condition_role`] and the other roles sent the same.
     fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
+        if name.starts_with("build-blockage:") {
+            if let Some(chief) = &self.chief {
+                return (chief.clone(), Vec::new());
+            }
+            let list = &self.routing.alerts.idle;
+            return (list.first().to_string(), Vec::new());
+        }
         let alerts = &self.routing.alerts;
         match alerts.condition(name, |of| self.role_of(of)) {
             Some(list) => (list.first().to_string(), list.rest().to_vec()),
@@ -1097,14 +1110,21 @@ impl Store {
         Ok(deleted)
     }
 
-    /// The names of the conditions `ticket` holds.
+    /// The names of the conditions `ticket` holds, oldest first. Reads only
+    /// that ticket's: no other condition or holder.
     pub fn conditions_held(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .open_conditions()?
-            .into_iter()
-            .filter(|open| open.tickets.contains(&ticket))
-            .map(|open| open.name)
-            .collect())
+        let mut statement = self.conn.prepare_cached(
+            "SELECT c.key, c.role FROM condition_holders h JOIN conditions c ON c.key = h.key
+             WHERE h.ticket = ?1 ORDER BY c.opened_at, c.key",
+        )?;
+        let names = statement
+            .query_map([ticket.0], |row| {
+                let key: String = row.get(0)?;
+                let role: Option<String> = row.get(1)?;
+                Ok(read_name(&key, role.as_deref()))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(names)
     }
 
     /// Every open condition, oldest first.
@@ -1184,9 +1204,11 @@ impl Store {
                 None,
             )?;
             // A red run's alert waits for no sweep (roles.md, "Alert
-            // sweeps").
+            // sweeps"), and a red main's for no shared one.
             if kind == PostKind::Alert
-                && (name.starts_with("release:") || name.starts_with("workflow:"))
+                && (name.starts_with("release:")
+                    || name.starts_with("workflow:")
+                    || (self.routing.sweep.minutes > 0 && name.starts_with("main:")))
             {
                 self.immediate_alert(&post)?;
             }
@@ -1951,6 +1973,28 @@ mod tests {
         assert_eq!(
             detail.as_deref(),
             Some(format!("Out: {} ({small}); {} ({deep}).", now["p"], now["p-y"]).as_str())
+        );
+    }
+
+    #[test]
+    fn the_conditions_a_ticket_is_held_by_are_its_own_oldest_first() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        store
+            .condition_set("main:example/widgets", &[a, b], None)
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        store.condition_set("disk", &[a], None).unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        store.condition_set("other", &[b], None).unwrap();
+        assert_eq!(
+            store.conditions_held(a).unwrap(),
+            ["main:example/widgets", "disk"]
+        );
+        assert_eq!(
+            store.conditions_held(b).unwrap(),
+            ["main:example/widgets", "other"]
         );
     }
 }

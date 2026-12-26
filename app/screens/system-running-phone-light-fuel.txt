@@ -31,7 +31,7 @@ system-panel "" 0 177 390 517 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Weekly" 16 250 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 72 254 92 12 bg=#e0e0e0 ink=#606060
 - "58% left" 16 286 44 12 bg=#e0e0e0 ink=#202020
-- "lasts, 17% to spare" 70 286 97 12 bg=#e0e0e0 ink=#606060
+- "lasts, 18% to spare" 70 286 98 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 310 358 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 16 334 46 20 bg=#e0e0e0 ink=#202020
 - "resets Fri 00:00" 72 338 82 12 bg=#e0e0e0 ink=#606060
@@ -45,7 +45,7 @@ system-panel "" 0 177 390 517 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Session" 16 502 49 20 bg=#e0e0e0 ink=#202020
 - "resets in 3 h" 75 506 64 12 bg=#e0e0e0 ink=#606060
 - "74% left" 16 538 43 12 bg=#e0e0e0 ink=#202020
-- "lasts, 70% to spare" 69 538 99 12 bg=#e0e0e0 ink=#606060
+- "lasts, 72% to spare" 69 538 99 12 bg=#e0e0e0 ink=#606060
 - "Weekly" 16 562 46 20 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 72 566 92 12 bg=#e0e0e0 ink=#606060
 - "61% left" 16 598 42 12 bg=#e0e0e0 ink=#202020
