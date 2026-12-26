@@ -245,6 +245,27 @@ fn named<'a>(cmds: &'a [Value], name: &str) -> Vec<&'a Value> {
 }
 
 #[test]
+fn pinned_tools_reach_fiber_session() {
+    let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&hub);
+    s.env.extend([
+        ("YARD_TOOLS".into(), "/state/job/tools".into()),
+        ("PATH".into(), "/state/job/tools/bin:/usr/bin:/bin".into()),
+    ]);
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    let cmds = commands(&hub);
+    let start = named(&cmds, "start")[0];
+    let env = start["args"]["env"].as_array().cloned().unwrap_or_default();
+    assert!(
+        env.contains(&json!("YARD_TOOLS=/state/job/tools"))
+            && env.contains(&json!("PATH=/state/job/tools/bin:/usr/bin:/bin")),
+        "pinned tools missing from Fiber start.env: {}",
+        start["args"]
+    );
+}
+
+#[test]
 fn a_clean_end() {
     let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
     let mut events = Vec::new();
