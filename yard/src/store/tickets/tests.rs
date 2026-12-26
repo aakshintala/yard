@@ -14,7 +14,11 @@ fn a_held_close_is_requested_again_after_its_workflow_park_is_released() {
     let (store, _) = store();
     let id = ticket(&store, "held close", &[]).id;
     store
-        .append_event(id, "close.requested", &serde_json::json!({"reason": "abandon", "by": "owner"}))
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
         .unwrap();
     assert!(store.close_requested().unwrap().contains(&id));
     store
@@ -31,6 +35,76 @@ fn a_held_close_is_requested_again_after_its_workflow_park_is_released() {
         store.close_requested().unwrap().contains(&id),
         "a released workflow save must keep its close request"
     );
+}
+
+#[test]
+fn a_close_parked_for_another_reason_at_after_merge_stays_out_once_unparked() {
+    let (store, _) = store();
+    let id = ticket(&store, "failed close", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "job_failed", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+}
+
+#[test]
+fn a_close_stopped_by_the_owner_stays_out_once_unparked() {
+    let (store, _) = store();
+    let id = ticket(&store, "stopped close", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+}
+
+#[test]
+fn a_workflow_save_release_does_not_end_a_close_a_later_failed_park_ends() {
+    let (store, _) = store();
+    let id = ticket(&store, "released then failed", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "workflow_edit", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "job_failed", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
 }
 
 #[test]
