@@ -797,6 +797,186 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Merges `origin/<main>`, as last fetched, into the worktree's branch.
+    pub(super) fn merge_fetched(&self, path: &Path) -> Result<MergeMain, PortError> {
+        let before = self.head(path)?;
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // The style is pinned: a `diff3` base section would write `|||||||`
+        // lines the repair's measure does not know.
+        let args = [
+            "-c",
+            "merge.conflictStyle=merge",
+            "merge",
+            "--no-edit",
+            main.as_str(),
+        ];
+        let merge = self.run(path, &args)?;
+        if !merge.success {
+            // `-z`: paths as stored, with no quoting of non-ASCII names, and
+            // not trimmed.
+            let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
+            let conflicted = self.run(path, &args)?;
+            if !conflicted.success {
+                return Err(conflicted.failure(&args));
+            }
+            let paths: Vec<String> = conflicted
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect();
+            // No conflict: git refused before merging, as for local
+            // changes or untracked files the merge would overwrite. Its
+            // message names them.
+            if paths.is_empty() {
+                return Err(PortError::MergeBlocked {
+                    port: "git",
+                    message: format!("git refused to merge main: {}", merge.stderr.trim()),
+                });
+            }
+            let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
+            return Ok(MergeMain::Conflict { main, paths });
+        }
+        let after = self.head(path)?;
+        Ok(if after == before {
+            MergeMain::UpToDate
+        } else {
+            MergeMain::Merged(after)
+        })
+    }
+
+    /// Whether `work`, a snapshot of the worktree, holds the files the
+    /// ticket's [`wip_ref`] on the remote holds.
+    fn is_saved(&self, worktree: &Worktree, work: &CommitSha) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        let wip = wip_ref(&worktree.branch);
+        let listed = self.git(path, &["ls-remote", REMOTE, &wip])?;
+        let Some(saved) = listed.split_whitespace().next() else {
+            return Ok(false);
+        };
+        let tree = |commit: &str| self.blob_named(path, &format!("{commit}^{{tree}}"));
+        Ok(tree(saved)? == tree(&work.0)?)
+    }
+
+    /// The merge git refused (`blocked`) for the worktree's uncommitted
+    /// work, saved already, as a job that stopped partway leaves it. Files
+    /// that differ from the save stay as they are, refused.
+    pub(super) fn merge_over_work(
+        &self,
+        worktree: &Worktree,
+        blocked: PortError,
+    ) -> Result<MergeMain, PortError> {
+        let path = &worktree.path;
+        let merging = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
+        if self.run(path, &merging)?.success
+            || self.pending_save(path)?.is_some()
+            || self.uncommitted(path)?.is_empty()
+        {
+            return Err(blocked);
+        }
+        let work = self.snapshot(path, "yard: work a stopped job left uncommitted")?;
+        if !self.is_saved(worktree, &work)? {
+            return Err(blocked);
+        }
+        let marker = self.merging_work(path)?;
+        let before = self.head(path)?;
+        write(&marker, &format!("{} {}\n", work.0, before.0))?;
+        write(&self.kept_save(path)?, &format!("{}\n", work.0))?;
+        self.finish_over_work(worktree, &work, &before)
+    }
+
+    /// The work and the head a [`Self::merge_over_work`] that has not
+    /// finished started from.
+    pub(super) fn unfinished_over_work(
+        &self,
+        path: &Path,
+    ) -> Result<Option<(CommitSha, CommitSha)>, PortError> {
+        let marker = self.merging_work(path)?;
+        let text = match fs::read_to_string(&marker) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed(format!("{}: {error}", marker.display()))),
+        };
+        let mut shas = text
+            .split_whitespace()
+            .map(|sha| CommitSha(sha.to_string()));
+        match (shas.next(), shas.next()) {
+            (Some(work), Some(before)) => Ok(Some((work, before))),
+            _ => Err(failed(format!("{}: {text:?}", marker.display()))),
+        }
+    }
+
+    /// Set `work` aside as the kept save, merge main, and lay the work back,
+    /// uncommitted. Where it does not fit the merge cleanly it is committed
+    /// on the branch instead and main merged onto that commit, so the
+    /// conflict is an ordinary merge in progress. The marker stays until the
+    /// end and each step can run again, so a call after a stop anywhere
+    /// finishes the same way.
+    pub(super) fn finish_over_work(
+        &self,
+        worktree: &Worktree,
+        work: &CommitSha,
+        before: &CommitSha,
+    ) -> Result<MergeMain, PortError> {
+        let path = &worktree.path;
+        let marker = self.merging_work(path)?;
+        let committed = ["merge-base", "--is-ancestor", &work.0, "HEAD"];
+        if !self.run(path, &committed)?.success {
+            let kept = self.pending_save(path)?;
+            if !kept.is_some_and(|(_, save)| save == work.0) {
+                // The work is in the worktree: never set aside, or laid back.
+                remove(&marker)?;
+                let head = self.head(path)?;
+                return match head == *before {
+                    true => self.merge_fetched(path),
+                    false => Ok(MergeMain::Merged(head)),
+                };
+            }
+            self.abort_merge(worktree)?;
+            self.git(path, &["reset", "--quiet", "--hard"])?;
+            self.git(path, &["clean", "--quiet", "-fd"])?;
+            let merged = match self.merge_fetched(path) {
+                Ok(merged) => merged,
+                Err(error) => {
+                    self.restore_saved(worktree)?;
+                    remove(&marker)?;
+                    return Err(error);
+                }
+            };
+            if !matches!(merged, MergeMain::Conflict { .. }) {
+                let base = format!("--merge-base={}^", work.0);
+                let args = ["merge-tree", "--write-tree", &base, "HEAD", &work.0];
+                let fits = self.run(path, &args)?;
+                match fits.code {
+                    Some(0) => {
+                        self.restore_saved(worktree)?;
+                        remove(&marker)?;
+                        let head = self.head(path)?;
+                        return Ok(match head == *before {
+                            true => MergeMain::UpToDate,
+                            false => MergeMain::Merged(head),
+                        });
+                    }
+                    Some(1) => {}
+                    _ => return Err(fits.failure(&args)),
+                }
+            }
+        }
+        self.abort_merge(worktree)?;
+        self.git(path, &["reset", "--quiet", "--hard", &work.0])?;
+        self.git(path, &["clean", "--quiet", "-fd"])?;
+        if let Some((kept, _)) = self.pending_save(path)? {
+            remove(&kept)?;
+        }
+        let merged = self.merge_fetched(path)?;
+        remove(&marker)?;
+        Ok(merged)
+    }
+
+    fn merging_work(&self, path: &Path) -> Result<PathBuf, PortError> {
+        Ok(self.kept_save(path)?.with_file_name("yard-merging-work"))
+    }
+
     /// The commit [`Git::save_wip`] saves: the head when the worktree holds
     /// nothing uncommitted, else a commit of its files on top of the head.
     pub(super) fn wip_commit(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
@@ -1658,4 +1838,12 @@ pub(super) fn wait_within(
         Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => child.wait().map(Some),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => child.try_wait(),
     }
+}
+
+fn write(file: &Path, text: &str) -> Result<(), PortError> {
+    fs::write(file, text).map_err(|error| failed(format!("{}: {error}", file.display())))
+}
+
+fn remove(file: &Path) -> Result<(), PortError> {
+    fs::remove_file(file).map_err(|error| failed(format!("{}: {error}", file.display())))
 }
