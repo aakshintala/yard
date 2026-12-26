@@ -1122,6 +1122,21 @@ fn a_pushed_ticket_placed_at_a_job_node_runs_that_job() {
     }
 }
 
+#[test]
+fn placement_after_answer_runs_the_placed_step() {
+    let events = vec![
+        claimed(),
+        parked(Step::Questions, ParkReason::Question),
+        Event::QuestionAnswered {
+            by: "surveyor".to_string(),
+            then: Some("questions".to_string()),
+        },
+        unparked(None),
+        placed_at("build"),
+    ];
+    assert_eq!(at(&events, None), Position::Run(Step::Build));
+}
+
 fn placed_at(node: &str) -> Event {
     Event::TicketPlaced {
         after_job: None,
