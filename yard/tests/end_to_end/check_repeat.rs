@@ -294,6 +294,32 @@ fn a_fixes_main_scan_on_an_up_to_date_first_build_gets_its_repair() {
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 
+#[test]
+fn a_shared_scan_does_not_exempt_a_branch_formatting_failure() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The runner reports the whole-check rerun's surviving failures. The
+    // scan fails on the base too, but the formatting diff is branch-owned.
+    let log = format!("{HERMETIC}{FMT_DIFF}");
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["scan:hermetic"], &["scan:hermetic"]),
+        &log,
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert_eq!(times(&world, ticket, "check.repaired"), 1, "{record:?}");
+    assert!(!record.contains(&"host.filed".to_string()), "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "check.done"]
+    );
+}
+
 /// A scan main fails too is not the branch's to repair: it goes the way of
 /// any failure main has, here a host ticket while main's CI is green.
 #[test]

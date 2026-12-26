@@ -839,7 +839,8 @@ impl Conductor<'_> {
         // main made for it, is the change's own: no merge of main fixes it,
         // so it goes on to the repair with none (t-1226).
         let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
-        let no_merge = check_repeat::no_merge_fixes(&failures)
+        let branch_text = check_repeat::no_merge_fixes(&failures);
+        let no_merge = branch_text
             || !check_repeat::repeated(facts, &commit, &failures).is_empty()
             || check_repeat::unnamed_too_often(facts, &failures);
         let named = check_repeat::is_named(&failures);
@@ -874,7 +875,8 @@ impl Conductor<'_> {
         // base: the merge's own grant (D-241-1). With that spent it is the
         // repair failing: no second repair and no host ticket. Not for a scan
         // main fails too, unless the ticket is to fix main (t-1531).
-        let mains_scan = check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main;
+        let mains_scan =
+            check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main && !branch_text;
         if facts.merge_grant && facts.head_job.is_some() && !facts.repaired && !mains_scan {
             let (tests, running) = failure_of(&result.output);
             let log = result.log;
@@ -939,7 +941,8 @@ impl Conductor<'_> {
             } => {
                 let suspects = suspects(&result.output);
                 let main_hangs = *base_timed_out;
-                let ours = suspects.is_empty()
+                let ours = branch_text
+                    || suspects.is_empty()
                     || suspects.iter().any(|test| !failed_on_base.contains(test));
                 // A `--recheck` run that fails goes to the repair, whatever
                 // the base says.
