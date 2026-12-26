@@ -34,6 +34,7 @@ mod role_alerts;
 mod role_names;
 mod role_sweeps;
 mod sessions;
+mod settlement;
 mod standing;
 mod standup;
 mod standup_console;

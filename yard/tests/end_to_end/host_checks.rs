@@ -1532,6 +1532,88 @@ fn a_second_loss_of_a_connected_mac_in_a_row_parks() {
     waits_on_the_mac(&conductor, ticket);
 }
 
+#[test]
+fn a_recovered_second_host_check_loss_parks_before_another_check() {
+    for (name, log) in [
+        ("check-recovered-loss", yard::store::LOST_UNREAD),
+        ("check-registered-loss", yard::store::LOST_ON_REGISTER),
+    ] {
+        let (world, path) = world_on_file(name);
+        let mac = Mac::new();
+        let ticket = app_ticket(&world);
+        let conductor = checked_on(&world, &mac, "test-host");
+        mac_registers_without_its_job(&path, &mac, ticket);
+        waits_on_the_mac(&conductor, ticket);
+        mac.jobs.fail_next_wait(|| {});
+        assert!(conductor.run(ticket).is_err());
+        let job = world
+            .store
+            .unfinished_job(ticket, JobKind::Check)
+            .unwrap()
+            .unwrap();
+        world
+            .store
+            .end_job_unfenced(&job.key, log, (None, Default::default()))
+            .unwrap();
+        world.store.start_yardd_run().unwrap();
+        let started = mac.checks().len();
+        parks_as_lost_twice(&conductor, ticket);
+        assert_eq!(mac.checks().len(), started, "a third check started");
+    }
+}
+
+#[test]
+fn a_recovered_loss_after_a_loss_without_a_job_parks() {
+    for (name, log) in [
+        ("check-no-job-recovered", yard::store::LOST_UNREAD),
+        ("check-no-job-registered", yard::store::LOST_ON_REGISTER),
+    ] {
+        let (world, path) = world_on_file(name);
+        let mac = Mac::new();
+        let ticket = app_ticket(&world);
+        let conductor = checked_on(&world, &mac, "test-host");
+        mac_registers_without_its_job(&path, &mac, ticket);
+        waits_on_the_mac(&conductor, ticket);
+        // Model a loss during checkout before any check job existed. The
+        // standard pipeline fixture runs a local check first, so replace the
+        // latest loss identity with the job-free event that checkout records.
+        let prior = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find_map(|row| match Event::from_row(&row).unwrap() {
+                Event::HostCheckLost {
+                    step, commit, host, ..
+                } => Some(Event::HostCheckLost {
+                    step,
+                    commit,
+                    host,
+                    job: None,
+                }),
+                _ => None,
+            })
+            .unwrap();
+        mac.jobs.fail_next_wait(|| {});
+        assert!(conductor.run(ticket).is_err());
+        let job = world
+            .store
+            .unfinished_job(ticket, JobKind::Check)
+            .unwrap()
+            .unwrap();
+        world
+            .store
+            .end_job_unfenced(&job.key, log, (None, Default::default()))
+            .unwrap();
+        super::receipts::append(&world, ticket, &prior);
+        world.store.start_yardd_run().unwrap();
+        let started = mac.checks().len();
+        parks_as_lost_twice(&conductor, ticket);
+        assert_eq!(mac.checks().len(), started, "a third check started");
+    }
+}
+
 /// t-1471: a host check of the step that completes between two losses
 /// clears the count.
 #[test]

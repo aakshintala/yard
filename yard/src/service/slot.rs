@@ -2140,6 +2140,60 @@ mod tests {
         shared.lock().awaiting.remove(host);
     }
 
+    /// Startup recovery must look at the check's execution host, not its lane.
+    #[test]
+    fn restart_recovers_a_cross_host_check_on_its_execution_host() {
+        for listed in [true, false] {
+            let config = config(Path::new("/tmp/yard-none"));
+            let (store, _) = store();
+            let id = ticket(&store, "t", &[]).id;
+            let run = store.start_run(id, "lane-host").unwrap();
+            let check = store.new_job(run, id, JobKind::Check).unwrap();
+            store.set_job_host(check.id, "check-host").unwrap();
+            store.set_job_handle(check.id, &check.key).unwrap();
+            let shared = Shared::new(1);
+            let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+            crate::service::reserve_unfinished(
+                &store,
+                &config,
+                "lane-host",
+                &shared,
+                &jobs,
+                Some(&[]),
+                Some(&[]),
+            )
+            .unwrap();
+            assert!(store.jobs(id).unwrap()[0].ended_at.is_none());
+            assert_eq!(shared.slots("lane-host").in_use(), 0);
+
+            let entries = [crate::worker::protocol::JobEntry {
+                key: check.key.clone(),
+                state: crate::worker::protocol::JobDirState::Running,
+                tools: None,
+            }];
+            let reported: &[crate::worker::protocol::JobEntry] =
+                if listed { &entries } else { &[] };
+            crate::service::reserve_unfinished(
+                &store,
+                &config,
+                "check-host",
+                &shared,
+                &jobs,
+                Some(reported),
+                Some(&[]),
+            )
+            .unwrap();
+            let recovered = &store.jobs(id).unwrap()[0];
+            if listed {
+                assert!(recovered.ended_at.is_none());
+                assert_eq!(shared.slots("check-host").in_use(), 1);
+            } else {
+                assert!(recovered.ended_at.is_some());
+                assert_eq!(recovered.log.as_deref(), Some(crate::store::LOST_UNREAD));
+            }
+        }
+    }
+
     /// A worker's first registration reports a dead supervisor even when no
     /// ticket pass is available to collect the job.
     #[test]
