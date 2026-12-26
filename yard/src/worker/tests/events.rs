@@ -12,7 +12,12 @@ fn serve_logs(yardd: &mut FakeYardd, store: &Store, mut done: impl FnMut(&Store)
                 false => store.log_append(&job, from, &events).unwrap(),
             };
             let closed = store.job_ticket_closed(&job).unwrap();
-            yardd.send(&Message::LogNext { job, next, closed });
+            yardd.send(&Message::LogNext {
+                job,
+                next,
+                closed,
+                refused: false,
+            });
         }
     }
 }
@@ -145,6 +150,14 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
             JobKind::Fix,
         )
         .unwrap();
+    let moved = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap();
+    store.set_job_host(moved.id, "lane-host").unwrap();
     let (mut stream, registered) = register(&dir, &addr);
     assert!(
         matches!(registered, Message::Registered { .. }),
@@ -162,30 +175,36 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
             stream.write_all(append.line().as_bytes()).unwrap();
             loop {
                 match read(&mut reader).unwrap().unwrap() {
-                    Message::LogNext { job: got, next, .. } => break (got, next),
+                    Message::LogNext {
+                        job: got,
+                        next,
+                        refused,
+                        ..
+                    } => break (got, next, refused),
                     _ => continue,
                 }
             }
         };
     let event = |n: u64| serde_json::from_str::<serde_json::Value>(&said(n)).unwrap();
-    // The other host's batch gets no answer: the next answer is this one's.
-    let refused = Message::LogAppend {
-        job: theirs.key.clone(),
-        from: 0,
-        events: vec![event(0)],
-    };
-    stream.write_all(refused.line().as_bytes()).unwrap();
+    assert_eq!(
+        next_for(&mut stream, &theirs.key, 0, vec![event(0)]),
+        (theirs.key.clone(), 0, true)
+    );
+    assert_eq!(
+        next_for(&mut stream, &moved.key, 0, Vec::new()),
+        (moved.key.clone(), 0, false)
+    );
     assert_eq!(
         next_for(&mut stream, &ours.key, 0, Vec::new()),
-        (ours.key.clone(), 0)
+        (ours.key.clone(), 0, false)
     );
     assert_eq!(
         next_for(&mut stream, &ours.key, 0, vec![event(0), event(1)]),
-        (ours.key.clone(), 2)
+        (ours.key.clone(), 2, false)
     );
     assert_eq!(
         next_for(&mut stream, &ours.key, 0, vec![event(0)]),
-        (ours.key.clone(), 2)
+        (ours.key.clone(), 2, false)
     );
     assert_eq!(store.log_next(&ours.key).unwrap(), 2);
     assert_eq!(store.session_run(&theirs.key).unwrap(), None);
@@ -200,17 +219,25 @@ fn foreign_check_log_is_not_retried() {
     let dir = temp_dir("foreign-check-log");
     let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
     let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
-    let ticket = store.new_ticket(&NewTicket {
-        github_issue: None,
-        repo: "example/widgets".to_string(),
-        title: "t".to_string(),
-        body: String::new(),
-        kind: TicketKind::Task,
-        internal: false,
-        tier: Tier::Normal,
-        blocked_by: Vec::new(),
-    }).unwrap();
-    let job = store.new_job(store.start_run(ticket.id, "other-host").unwrap(), ticket.id, JobKind::Check).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "t".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            tier: Tier::Normal,
+            blocked_by: Vec::new(),
+        })
+        .unwrap();
+    let job = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap();
     let hop = Hop::new(&addr);
     let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
     worker.log_every = Duration::from_millis(20);
@@ -220,14 +247,92 @@ fn foreign_check_log_is_not_retried() {
     fs::write(path.join("kind"), "check").unwrap();
     fs::write(path.join("exit"), "0").unwrap();
     let serving = worker.clone();
-    let thread = std::thread::spawn(move || { let _ = serving.connect_once(); });
+    let thread = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
     wait::wait_until("the foreign log to be requested", || hop.asks() >= 1);
-    worker.lock_logs().get_mut(&job.key).unwrap().asked = Some(std::time::Instant::now() - super::super::LOG_ANSWER);
+    worker.lock_logs().get_mut(&job.key).unwrap().asked =
+        Some(std::time::Instant::now() - super::super::LOG_ANSWER);
     std::thread::sleep(Duration::from_millis(500));
     let asks = hop.asks();
     hop.cut();
     thread.join().unwrap();
     assert_eq!(asks, 1, "the foreign check log was requested again");
+}
+
+/// Both refused kinds stay on disk and are not sent after a worker restart.
+#[test]
+fn refused_logs_survive_worker_restart() {
+    let dir = temp_dir("refused-log-restart");
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let mut config = yard_config(&dir, &addr);
+    config.service.host = "service-host".into();
+    let listener = Listener {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        shared: Arc::new(Shared::new(1)),
+        silence: crate::service::workers::SILENCE,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
+    };
+    std::thread::spawn(move || listener.serve(tcp));
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".into(),
+            title: "t".into(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            tier: Tier::Normal,
+            blocked_by: Vec::new(),
+        })
+        .unwrap();
+    let check = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap()
+        .key;
+    let activation = "t-0-activation-1000-1".to_string();
+    let hop = Hop::new(&addr);
+    let state = dir.join("worker-jobs");
+    for (key, kind) in [(&check, "check"), (&activation, "activation")] {
+        let path = state.join(key);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("kind"), kind).unwrap();
+        fs::write(path.join("exit"), "0").unwrap();
+        fs::write(path.join("events.jsonl"), said(0)).unwrap();
+    }
+    let start = || {
+        let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
+        worker.log_every = Duration::from_millis(20);
+        let worker = Arc::new(worker);
+        let serving = worker.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = serving.connect_once();
+        });
+        (worker, thread)
+    };
+    let (worker, first) = start();
+    wait::wait_until("both refusals to be persisted", || {
+        state.join(&check).join("log-refused").exists()
+            && state.join(&activation).join("log-refused").exists()
+    });
+    assert_eq!(hop.asks(), 2);
+    hop.cut();
+    first.join().unwrap();
+    drop(worker);
+    let (_worker, second) = start();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(hop.asks(), 2);
+    assert!(state.join(&check).is_dir());
+    assert!(state.join(&activation).is_dir());
+    hop.cut();
+    second.join().unwrap();
 }
 
 /// A running activation of `flywheel` in `config`'s store and a helper job
@@ -293,6 +398,13 @@ fn yardd_stores_the_log_of_a_helper_job_from_the_service_host() {
         events: vec![event(0)],
     };
     stream.write_all(unknown.line().as_bytes()).unwrap();
+    loop {
+        if let Message::LogNext { job, refused, .. } = read(&mut reader).unwrap().unwrap() {
+            assert_eq!(job, "t-0-helper-1000-99");
+            assert!(refused);
+            break;
+        }
+    }
     for (from, events, next) in [
         (0, Vec::new(), 0),
         (0, vec![event(0), event(1)], 2),
@@ -306,8 +418,6 @@ fn yardd_stores_the_log_of_a_helper_job_from_the_service_host() {
         stream.write_all(ask.line().as_bytes()).unwrap();
         loop {
             match read(&mut reader).unwrap().unwrap() {
-                // The unknown key's batch got no answer: the first answer is
-                // this helper's.
                 Message::LogNext { job, next: got, .. } => {
                     assert_eq!((job, got), (helper.clone(), next));
                     break;

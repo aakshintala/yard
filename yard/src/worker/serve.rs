@@ -393,8 +393,29 @@ impl Worker {
                     self.acks_taken.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
-                Message::LogNext { job, next, closed } => {
-                    self.log_next(job, next, closed);
+                Message::LogNext {
+                    job,
+                    next,
+                    closed,
+                    refused,
+                } => {
+                    self.log_next(job.clone(), next, closed, refused);
+                    if refused {
+                        match link.value(Message::LogRefused {
+                            id: 0,
+                            key: job.clone(),
+                            mark: true,
+                        }) {
+                            Ok(_) => {
+                                if let Some(cursor) = self.lock_logs().get_mut(&job) {
+                                    cursor.refusal_saved = true;
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("yard worker: marking refused log {job}: {error}")
+                            }
+                        }
+                    }
                     continue;
                 }
                 _ => {}

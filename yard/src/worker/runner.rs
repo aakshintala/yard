@@ -363,6 +363,7 @@ impl Runner {
             Message::Retool { id, key, to } => {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
+            Message::LogRefused { id, key, mark } => (id, self.log_refused(&key, mark)),
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
             Message::Remove { id, key } => (id, self.remove(&key)),
             other => {
@@ -485,6 +486,35 @@ impl Runner {
             .collect();
         jobs.sort_by(|a, b| a.key.cmp(&b.key));
         jobs
+    }
+
+    /// Persist a refusal without deleting the job or its log.
+    fn log_refused(&self, key: &str, mark: bool) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let path = self.config.state.join(key).join("log-refused");
+        if mark {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => file
+                    .write_all(b"refused\n")
+                    .map_err(|e| failed(format!("marking log {key}: {e}")))?,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(failed(format!("marking log {key}: {error}"))),
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                Ok(Answer::Value(serde_json::Value::Bool(true)))
+            }
+            Ok(_) => Err(failed(format!("refusal mark for {key} is not a file"))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Answer::Value(serde_json::Value::Bool(false)))
+            }
+            Err(error) => Err(failed(format!("reading refusal mark for {key}: {error}"))),
+        }
     }
 
     /// A live job runner for the job under `key`, with the check settings
