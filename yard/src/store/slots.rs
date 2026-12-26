@@ -97,11 +97,12 @@ impl Store {
     }
 
     /// Commit the wait, job end and saved work in one claim-fenced write.
+    /// Restoring waits leave the consecutive capacity-wait count unchanged.
     /// The waiting row also recovers a pass lost before it reports a park.
     pub fn begin_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
         self.while_held(held, || {
             self.conn.execute(
-                "UPDATE slot_waits SET count = count + 1, since_ms = ?2 WHERE ticket = ?1",
+                "UPDATE slot_waits SET count = count + CASE WHEN cause = 'restoring' THEN 0 ELSE 1 END, since_ms = ?2 WHERE ticket = ?1",
                 params![held.ticket.0, self.now().0],
             )?;
             Ok(())
