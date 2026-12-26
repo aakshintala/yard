@@ -856,7 +856,7 @@ pub(crate) mod testing {
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
 
-    pub(crate) use super::work::count_operation;
+    pub(crate) use super::work::{Taken, count_operation};
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]

@@ -14,6 +14,7 @@ mod fix_first;
 mod gone_close;
 mod hand_ci;
 mod harness_waits;
+mod history_cost;
 mod host_fit;
 mod kinds;
 mod lane_wait_moves;
