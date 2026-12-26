@@ -323,7 +323,7 @@ role_resume_max_tokens = 40000
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
-# for "claude", "fiber", "muse" and "cursor" only: a harness of any other
+# for "claude", "fiber", "muse" and "grok" only: a harness of any other
 # name fails the load.
 # A host that must not run a harness lists it in its worker.toml
 # refuse_harness (deploy/INSTALL.md).

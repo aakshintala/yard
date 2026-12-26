@@ -8,7 +8,7 @@
 
 use serde_json::json;
 use yard::conductor::{Outcome, ParkReason, Report, Wait};
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::TicketKind;
@@ -84,8 +84,8 @@ fn reviewers_end_through_the_tool_and_are_sent_the_claims_and_never_the_reasonin
             ..
         } = world.run(ticket).outcome
         {
-            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
-            world.github.set_pr(PR, snapshot).unwrap();
+            let snapshot = FakeCodeHost::snapshot(&pushed, CheckState::Passed);
+            world.code_host.set_pr(PR, snapshot).unwrap();
         }
         if world.started(JobKind::Verify) > 0 {
             break;
@@ -304,8 +304,8 @@ fn a_failed_reviewer_leaves_a_clean_tree(kind: JobKind) {
         else {
             break;
         };
-        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
-        world.github.set_pr(PR, green).unwrap();
+        let green = FakeCodeHost::snapshot(pushed, CheckState::Passed);
+        world.code_host.set_pr(PR, green).unwrap();
         ran = world.try_run(ticket, &world.jobs);
     }
     let kinds: Vec<_> = world.jobs.started().iter().map(|s| s.kind).collect();

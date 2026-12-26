@@ -79,11 +79,11 @@ fn held(open: usize, limit: u32) -> Refusal {
 /// An external close is reconciled before the count, and a reopen reverses it.
 #[test]
 fn a_pr_closed_on_github_without_a_ticket_event_is_not_counted() {
-    use crate::ports::github::{CheckState, GitHub, OpenPr, PrState, fake::FakeGitHub};
+    use crate::ports::github::{CheckState, GitHub, OpenPr, PrState, fake::FakeCodeHost};
     use crate::types::CommitSha;
 
     let rig = rig("open-prs-closed-externally", |_| {});
-    let github = FakeGitHub::new();
+    let github = FakeCodeHost::new();
     let head = CommitSha("abc".to_string());
     let pr = github
         .open_pr(&OpenPr {
@@ -97,7 +97,7 @@ fn a_pr_closed_on_github_without_a_ticket_event_is_not_counted() {
         })
         .unwrap();
     let id = rig.with_pr("a", pr.0 as u64);
-    let mut snapshot = FakeGitHub::snapshot(&head, CheckState::Passed);
+    let mut snapshot = FakeCodeHost::snapshot(&head, CheckState::Passed);
     snapshot.state = PrState::Closed;
     github.set_pr(pr, snapshot).unwrap();
     // The refresh reads the same GitHub state that the live lane reads.
@@ -118,7 +118,7 @@ fn a_pr_closed_on_github_without_a_ticket_event_is_not_counted() {
             &json!({"step": "wait_ci", "reason": "pr_closed", "seen": "closed", "logs": []}),
         )
         .unwrap();
-    let mut snapshot = FakeGitHub::snapshot(&head, CheckState::Passed);
+    let mut snapshot = FakeCodeHost::snapshot(&head, CheckState::Passed);
     snapshot.state = PrState::Open;
     github.set_pr(pr, snapshot).unwrap();
     super::super::watch::reconcile_ticket_prs(&rig.store, |repo, pr| {

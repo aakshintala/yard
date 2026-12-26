@@ -174,7 +174,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
             .contains(&"finding.evidence".to_string())
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert!(bodies.iter().all(|(_, body)| !body.contains("## Evidence")));
 }
 
@@ -227,10 +227,10 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
         ),
         "{stopped:?}"
     );
-    assert!(world.github.bodies().is_empty());
+    assert!(world.code_host.bodies().is_empty());
     let before = world.store.events(ticket).unwrap();
     world.git.locate_next(Located::Missing);
-    world.github.fail_next_set_pr_body();
+    world.code_host.fail_next_set_pr_body();
     assert!(matches!(
         conductor.run(ticket),
         Err(ConductorError::NeedsYardd { .. })
@@ -1444,7 +1444,7 @@ fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
 /// A ticket at the CI wait on `c1`, its PR now conflicting with main.
 pub(super) fn conflicting_at_ci_wait(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     conflict_on(world, "c1");
     ticket
@@ -1452,10 +1452,10 @@ pub(super) fn conflicting_at_ci_wait(world: &World) -> TicketId {
 
 /// GitHub shows PR 1 at `head`, conflicting with main and so with no checks.
 pub(super) fn conflict_on(world: &World, head: &str) {
-    let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Pending);
+    let mut snapshot = FakeCodeHost::snapshot(&sha(head), CheckState::Pending);
     snapshot.checks.clear();
     snapshot.mergeable = Mergeable::Conflicting;
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
 }
 
 #[test]
@@ -1483,8 +1483,8 @@ fn a_pr_that_conflicts_at_the_ci_wait_gets_main_merged_and_ships_the_new_head() 
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
 
-    let green = FakeGitHub::snapshot(&sha("m1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("m1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 }
 
@@ -1574,7 +1574,7 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
 
     // The PR body says which review rule applies to the repaired head: set
     // at the repair, and again at the push that follows.
-    let bodies = world.github.bodies();
+    let bodies = world.code_host.bodies();
     assert_eq!(bodies.len(), 2, "{bodies:?}");
     assert_eq!(bodies[0], bodies[1]);
     assert_eq!(bodies[0].0, PrNumber(1));
@@ -1592,7 +1592,7 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
         bodies[0].1
     );
 
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 }

@@ -169,9 +169,30 @@ pub struct CostDay {
     /// jobs the day's activations started, split by kind of session
     /// (`ticket`, `topic`, `post`, `dm`, `due`, `improve`).
     pub cost_by_kind: std::collections::BTreeMap<String, f64>,
+    /// Cost by the run's recorded wake reason and actual model.
+    #[serde(serialize_with = "wake_model_list")]
+    pub cost_by_wake_model: std::collections::BTreeMap<(String, String), f64>,
     /// The median time from a ticket's `parked` event to the role's
     /// `answer` or `unpark` that ended it, over the unparks of that day.
     pub park_answer_median_ms: Option<f64>,
+}
+
+/// JSON has no tuple keys: the pairs are a list, in the map's order.
+fn wake_model_list<S: serde::Serializer>(
+    costs: &std::collections::BTreeMap<(String, String), f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Pair<'a> {
+        wake_reason: &'a str,
+        model: &'a str,
+        cost_usd: f64,
+    }
+    serializer.collect_seq(costs.iter().map(|((wake_reason, model), &cost_usd)| Pair {
+        wake_reason,
+        model,
+        cost_usd,
+    }))
 }
 
 /// One session's compactions on one day.
@@ -533,6 +554,7 @@ impl Store {
                     sessions: 0,
                     late_wakes: Vec::new(),
                     cost_by_kind: Default::default(),
+                    cost_by_wake_model: Default::default(),
                     park_answer_median_ms: None,
                 });
             }
@@ -613,7 +635,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT a.role, zone_date(a.ended_at) AS day, a.cost_usd,
                     coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes,
-                    coalesce(s.kind, a.subject_kind)
+                    coalesce(s.kind, a.subject_kind), coalesce(a.wake_reason, 'unknown'), coalesce(a.model, 'unknown')
              FROM activations a LEFT JOIN sessions s ON s.id = a.session_id
              WHERE a.state = 'ended' AND zone_date(a.ended_at) >= ?1",
         )?;
@@ -638,6 +660,8 @@ impl Store {
             entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost - earlier);
             let kind: String = row.get(5)?;
             *entry.cost_by_kind.entry(kind).or_insert(0.0) += cost - earlier;
+            let pair = (row.get(6)?, row.get(7)?);
+            *entry.cost_by_wake_model.entry(pair).or_insert(0.0) += cost - earlier;
         }
         // The jobs an activation started record their own cost on their own
         // rows, which the activation's figure does not hold; they count
@@ -645,19 +669,23 @@ impl Store {
         // 6). A helper is a run of its own, never cumulative.
         let mut statement = self.conn.prepare(
             "SELECT a.role, zone_date(a.ended_at) AS day,
-                    coalesce(s.kind, a.subject_kind), SUM(j.cost_usd)
+                    coalesce(s.kind, a.subject_kind), SUM(j.cost_usd),
+                    coalesce(a.wake_reason, 'unknown'), coalesce(j.model, 'unknown')
              FROM jobs j JOIN activations a ON a.id = j.parent
                          LEFT JOIN sessions s ON s.id = a.session_id
              WHERE j.kind = 'helper' AND j.cost_usd IS NOT NULL AND a.state = 'ended'
                AND zone_date(a.ended_at) >= ?1
-             GROUP BY a.role, day, 3",
+             GROUP BY a.role, day, 3, 5, 6",
         )?;
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
             let (role, day, kind): (String, String, String) =
                 (row.get(0)?, row.get(1)?, row.get(2)?);
             if let Some(at) = find(&mut out, &role, &day) {
-                *out[at].cost_by_kind.entry(kind).or_insert(0.0) += row.get::<_, f64>(3)?;
+                let cost = row.get::<_, f64>(3)?;
+                *out[at].cost_by_kind.entry(kind).or_insert(0.0) += cost;
+                let pair = (row.get(4)?, row.get(5)?);
+                *out[at].cost_by_wake_model.entry(pair).or_insert(0.0) += cost;
             }
         }
         // The jobs a caller ran with `yard job run` outside any activation,
@@ -695,6 +723,24 @@ impl Store {
                 *entry
                     .cost_by_kind
                     .entry("helper".to_string())
+                    .or_insert(0.0) += cost;
+            }
+        }
+        // Attribute standalone helpers to their own model.
+        let mut statement = self.conn.prepare(
+            "SELECT caller, zone_date(ended_at), coalesce(model, 'unknown'), SUM(cost_usd)
+             FROM jobs WHERE kind = 'helper' AND parent IS NULL AND caller IS NOT NULL
+               AND ended_at IS NOT NULL AND cost_usd IS NOT NULL
+               AND zone_date(ended_at) >= ?1 GROUP BY 1, 2, 3",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day, model, cost): (String, String, String, f64) =
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                *out[at]
+                    .cost_by_wake_model
+                    .entry(("helper".into(), model))
                     .or_insert(0.0) += cost;
             }
         }

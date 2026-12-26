@@ -51,7 +51,9 @@ pub enum Presented {
     /// A lane token that is not valid, or a live role token whose role has
     /// left the config. Refused as `unauthorized` under every `enforce`
     /// value: a lane's token dies with its claim, or at `yard lane stop`,
-    /// whatever the mode (D-159-1).
+    /// whatever the mode (D-159-1). So is a role session's token that is bound
+    /// to an account and came from another one (t-1999): it is handed out as
+    /// that account's alone.
     Retired,
 }
 
@@ -108,6 +110,12 @@ pub fn resolve(
                     && store.token_used(row.id, &format!("socket:{peer}"))? =>
             {
                 Presented::Valid(Box::new(row))
+            }
+            // A session's token bound to an account, from any other.
+            Some(row)
+                if row.activation_id.is_some() && row.bind_uid.is_some_and(|uid| uid != peer) =>
+            {
+                Presented::Retired
             }
             // A lane token that is revoked, expired or whose claim is gone.
             Some(row) if row.claim_gen.is_some() => Presented::Retired,
@@ -607,5 +615,52 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A session token bound to its role's account is accepted from that uid
+    /// on the socket and nowhere else; an unbound one is taken from any uid
+    /// and over the network, as before (identities.md section 3, A Unix user
+    /// per role).
+    #[test]
+    fn a_session_token_bound_to_an_account_is_accepted_from_it_on_the_socket_only() {
+        let (store, _) = crate::store::testing::store();
+        let text = crate::config::testing::full("yard.db");
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let activation = crate::store::testing::running_activation(&store, "surveyor");
+        let own = own_uid();
+        let (account, other) = (own + 1, own + 2);
+        for (token, bound) in [("bound", Some(account)), ("unbound", None)] {
+            store
+                .issue_activation_token_for(
+                    activation,
+                    "surveyor",
+                    &hash(token),
+                    crate::types::Timestamp(i64::MAX),
+                    bound,
+                )
+                .unwrap();
+            let row = store.token_by_hash(&hash(token)).unwrap().unwrap();
+            assert_eq!(row.bind_uid, bound);
+            assert_eq!(row.activation_id, Some(activation));
+        }
+        let role = Actor::Identity("role:surveyor".to_string());
+        let socket = |token: &str, peer| resolve(&store, &config, Some(token), peer, own).unwrap();
+        let network = |token: &str| resolve_bearer(&store, token, "10.0.0.2:1").unwrap();
+
+        let refused = socket("bound", other);
+        assert_eq!(refused.token, Presented::Retired);
+        assert_eq!(refused.actor, Actor::Uid(other));
+        assert!(network("bound").is_none());
+        // Neither refusal counts as a use.
+        let row = store.token_by_hash(&hash("bound")).unwrap().unwrap();
+        assert_eq!(row.last_used_at, None);
+        let accepted = socket("bound", account);
+        assert!(matches!(accepted.token, Presented::Valid(_)));
+        assert_eq!(accepted.actor, role);
+
+        for peer in [account, other] {
+            assert_eq!(socket("unbound", peer).actor, role);
+        }
+        assert_eq!(network("unbound").unwrap().actor, role);
     }
 }

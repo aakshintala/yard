@@ -104,11 +104,12 @@ Redaction. One pass runs at the GitHub port, over every free-text field yard sen
 | Removed | Replaced by |
 |---|---|
 | Every secret yardd holds: each token it has loaded or issued, and the App keys' text | `[redacted]` |
+| Every GitHub token, whole, by its shape as well as by its value | `[redacted]` |
 | A path inside a worktree | The path from the repo's root |
 | A home path, `/Users/<x>` or `/home/<x>` from any host | `~`. A user name outside a path is not matched: it is an ordinary word, and may be the repository owner's name |
 | A configured host name or address of 4 or more characters, as a whole word, any case; and any name ending `.ts.net` | `[host]` |
 
-Apart from the home path's shape and `.ts.net`, it works on values yardd knows, not on patterns for what a secret looks like, so it cannot be told what it missed. That is why a lane's brief still says to write no path or host name.
+Apart from the shapes of a GitHub token and a home path, and `.ts.net`, it works on values yardd knows, not on patterns for what a secret looks like, so it cannot be told what it missed. That is why a lane's brief still says to write no path or host name.
 
 When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions, so a fix's `changed` reaches it at that push.
 

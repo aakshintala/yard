@@ -1436,7 +1436,7 @@ fn a_miss_marks_a_post_and_a_session_day_is_recorded_once() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };
@@ -1551,10 +1551,13 @@ fn a_read_of_questions_with_another_kind_is_a_usage_error_before_the_config_is_r
 #[test]
 fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_subscribers() {
     let world = World::new("board-members");
-    let root = world
-        .store
-        .new_post(&board_post("owner", "surveyor", "look"))
-        .unwrap();
+    // Not Direct, where the role's own post is stored to the owner.
+    let root = world.store.outside_standing(|| {
+        world
+            .store
+            .new_post(&board_post("owner", "surveyor", "look"))
+            .unwrap()
+    });
     let reply = world
         .store
         .new_post_tagged(
@@ -2297,7 +2300,7 @@ fn read_topic_after_with_decisions_is_refused() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };

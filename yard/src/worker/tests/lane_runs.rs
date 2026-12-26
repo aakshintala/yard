@@ -249,7 +249,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
     };
     let ports = Ports {
         store: &lane.store,
-        github: &lane.github,
+        code_host: &lane.code_host,
         jobs: &jobs,
         git: &lane.git,
     };
@@ -280,6 +280,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "wip.saved",
         "questions.done",
         "build.baseline",
+        "build.start_state",
         "job.model_picked",
         "wip.saved",
         "build.done",

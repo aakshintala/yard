@@ -6,7 +6,7 @@ use crate::config::testing;
 use crate::ports::PortError;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
-use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::github::live::stub::{Reply, Stub, reply};
 use crate::ports::github::live::tests::key_file;
 use crate::ports::job_runner::fake::FakeJobRunner;
@@ -66,7 +66,7 @@ struct World {
     dir: TempDir,
     config: Config,
     store: Store,
-    github: FakeGitHub,
+    code_host: FakeCodeHost,
     jobs: FakeJobRunner,
     git: FakeGit,
     clock: Arc<FakeClock>,
@@ -91,7 +91,7 @@ impl World {
             clock,
             config,
             dir,
-            github: FakeGitHub::new(),
+            code_host: FakeCodeHost::new(),
             jobs: FakeJobRunner::new(),
             git: FakeGit::new(),
         }
@@ -110,7 +110,7 @@ impl World {
         let env = Env {
             store: &store,
             config: &self.config,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs: &self.jobs,
             git: &self.git,
         };
@@ -123,7 +123,7 @@ impl World {
         let env = Env {
             store: &self.store,
             config: &self.config,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs: &self.jobs,
             git: &self.git,
         };
@@ -141,7 +141,7 @@ impl World {
         let env = Env {
             store: &store,
             config: &self.config,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs: &self.jobs,
             git: &self.git,
         };
@@ -205,7 +205,7 @@ impl World {
         let env = Env {
             store: &self.store,
             config: &self.config,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs: &self.jobs,
             git: &self.git,
         };
@@ -308,8 +308,8 @@ fn drive_ticket(world: &World, ticket: TicketId) -> Output {
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
         let opened = events.iter().rev().find(|e| e.name == "open_pr.done");
         let pr = opened.map_or(1, |e| e.payload["pr"].as_i64().unwrap());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(pr), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(pr), green).unwrap();
     }
     panic!("the ticket did not stop in twenty passes");
 }
@@ -551,12 +551,12 @@ fn parked_after_the_pr_opens(name: &str) -> World {
     // Red CI starts a fix_ci job, whose brief the world's own directory lacks.
     world.config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     world.new_ticket("Work", &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     // GitHub refuses the rerun, and the fix for the red CI fails: the
     // ticket parks.
     world
-        .github
+        .code_host
         .answer_next_rerun(crate::ports::github::Rerun::Refused("no".to_string()));
     world
         .jobs
@@ -643,7 +643,7 @@ fn pass(world: &World, jobs: &dyn JobRunner) -> Result<Output, CliError> {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs,
         git: &world.git,
     };
@@ -820,6 +820,7 @@ fn run_wires_the_live_adapters_from_the_config() {
             "wip.saved",
             "questions.done",
             "build.baseline",
+            "build.start_state",
             "job.model_picked",
             "wip.saved",
             "build.done",
@@ -832,9 +833,9 @@ fn run_wires_the_live_adapters_from_the_config() {
     );
     assert_eq!(events[2]["payload"]["model"], "model-a");
     assert_eq!(events[2]["payload"]["provider"], "model:model-a");
-    assert_eq!(events[6]["payload"]["model"], "model-a");
-    assert_eq!(events[13]["payload"]["pr"], 1);
-    let pushed = events[12]["payload"]["commit"].as_str().unwrap();
+    assert_eq!(events[7]["payload"]["model"], "model-a");
+    assert_eq!(events[14]["payload"]["pr"], 1);
+    let pushed = events[13]["payload"]["commit"].as_str().unwrap();
     let remote = crate::testing::command("git")
         .args([
             "-C",
@@ -846,7 +847,7 @@ fn run_wires_the_live_adapters_from_the_config() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
     // The check job's save is on the remote at the wip ref.
-    let saved = events[10]["payload"]["commit"].as_str().unwrap();
+    let saved = events[11]["payload"]["commit"].as_str().unwrap();
     let wip = crate::testing::command("git")
         .args(["-C", dir.join("remote.git").to_str().unwrap()])
         .args(["rev-parse", "refs/yard/wip/yard/t-1"])
@@ -1176,9 +1177,8 @@ fn decide_in_repo(
     repo: &str,
     text: &str,
 ) -> Result<Output, CliError> {
-    // A repo decision is major: with no --to it goes to the role's
-    // default ratifier, and from an activation it opens with its `Read
-    // at` line (R19).
+    // A minor repo decision with no --to is to nobody; from an
+    // activation it opens with its `Read at` line (R19).
     let text = &format!("Read at: none.\n{text}");
     let args = [
         "post",

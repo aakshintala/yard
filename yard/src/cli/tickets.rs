@@ -666,7 +666,7 @@ pub(super) fn run_pass(
     };
     let redactor = Redactor::from_config(env.config, Box::new(issued));
     let github = Redacting {
-        github: env.github,
+        code_host: env.code_host,
         redactor: &redactor,
     };
     // This path hears no worker: the hosts a diagnosis may name are read
@@ -680,7 +680,7 @@ pub(super) fn run_pass(
         hosts: Some(&hosts),
         others: None,
         store: env.store,
-        github: &github,
+        code_host: &github,
         jobs: env.jobs,
         git: env.git,
         holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
@@ -894,8 +894,19 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let effective = conductor::Facts::fold(&events).tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;
+    // The builds that quit with no edit, and where each moved (models.md
+    // section 3).
+    let mut gave_up = Vec::new();
     for event in &events {
         match event {
+            Event::JobRetried {
+                job,
+                rule,
+                model,
+                text,
+                next,
+                ..
+            } if rule == "gave_up" => gave_up.push((*job, model, text, next)),
             Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
             Event::CloseSavedDeleted { .. } => saved = None,
             _ => {}
@@ -995,6 +1006,23 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             job.kind, job.key
         );
     }
+    let gave_up = gave_up
+        .into_iter()
+        .map(|(id, model, said, next)| {
+            let key = jobs.iter().find(|job| job.id == id).map(|job| &job.key);
+            json!({ "job": key, "model": model, "text": said, "next": next })
+        })
+        .collect::<Vec<_>>();
+    for moved in &gave_up {
+        let field = |name: &str| moved[name].as_str();
+        text += &format!(
+            "\njob.retried gave_up: build job {} on {} gave up, next {}: {}",
+            field("job").unwrap_or("unknown"),
+            field("model").unwrap_or("unknown"),
+            field("next").unwrap_or("not chosen, waiting for quota"),
+            field("text").unwrap_or_default(),
+        );
+    }
     if let Some((reference, commit)) = saved {
         text += &format!("\nsaved work: {reference} at {commit}");
     }
@@ -1039,6 +1067,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                         "wrote": wrote })
             })
             .collect();
+    }
+    if !gave_up.is_empty() {
+        value["gave_up"] = gave_up.into();
     }
     Output::new(value, text)
 }

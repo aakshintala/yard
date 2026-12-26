@@ -102,8 +102,8 @@ If step 4 or 5 fails, it is run once more and both logs are kept. Two failures c
 | Most tokens, by the caps | 400,000: 300,000 for the lane's job (the canary's cap) and 100,000 proposed for the role's session | 2.8 million |
 
 - Both double if every step has to be run again.
-- The real figures should be far below the caps. That is UNVERIFIED: Codex, Pi, Cursor and Antigravity have no driver yet or no measured run. The first run writes down each tool's time and tokens, and this table then gets them.
-- The runs use the logins' subscriptions, so they use up quota and, for a subscription, add no bill. What they cost in dollars is UNVERIFIED. Muse, Cursor, Codex and Antigravity report no cost, so the line says "cost not reported" and never 0.
+- The real figures should be far below the caps. That is UNVERIFIED: Codex, Pi, Grok Build and Antigravity have no driver yet or no measured run. The first run writes down each tool's time and tokens, and this table then gets them.
+- The runs use the logins' subscriptions, so they use up quota and, for a subscription, add no bill. What they cost in dollars is UNVERIFIED. Muse, Grok Build, Codex and Antigravity report no cost, so the line says "cost not reported" and never 0.
 - Each tool uses one cheap model, named in `eval/canary/config.json`.
 
 ### Who starts it
@@ -389,7 +389,7 @@ For the owner, beside the table at the end of section 4:
 To be checked by the row named:
 
 - UNVERIFIED: every time, token and cost figure in section 3 that isn't a cap (row 7).
-- UNVERIFIED: that Cursor, Muse, Codex, Pi and Antigravity can each be run with no person there, as the check needs. `agy -p` may hang (row 7).
+- UNVERIFIED: that Grok Build, Muse, Codex, Pi and Antigravity can each be run with no person there, as the check needs. `agy -p` may hang (row 7).
 - UNVERIFIED: that GitHub's answer for the newest release leaves out pre-releases in the way section 2 relies on, and allows one read a day with no login from many installs behind one address (row 2).
 - UNVERIFIED: that an app one release older or newer than `yardd` works. The app is updated apart from it, so `rc.1`'s app is tried against `rc.2`'s `yardd` and the other way round in step 8 of the full round.
 

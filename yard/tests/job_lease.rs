@@ -13,7 +13,7 @@ use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Git;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use yard::store::{NewTicket, Store, StoreError, TicketKind};
@@ -90,7 +90,7 @@ struct World {
     holder: &'static str,
     clock: Arc<FakeClock>,
     store: Store,
-    github: FakeGitHub,
+    code_host: FakeCodeHost,
     git: FakeGit,
 }
 
@@ -114,7 +114,7 @@ impl World {
                 .unwrap()
                 .with_only_marked(only_marked),
             clock,
-            github: FakeGitHub::new(),
+            code_host: FakeCodeHost::new(),
             git: FakeGit::new(),
         }
     }
@@ -139,7 +139,7 @@ impl World {
             hosts: None,
             others: None,
             store: &self.store,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs,
             git: &self.git,
             holder: self.holder.to_string(),
@@ -214,6 +214,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
             "wip.saved",
             "questions.done",
             "build.baseline",
+            "build.start_state",
             "job.started"
         ]
     );

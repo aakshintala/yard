@@ -46,6 +46,18 @@ impl TryFrom<String> for Subject {
     }
 }
 
+/// The template as the config wrote it.
+impl std::fmt::Display for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.pieces.iter().try_for_each(|piece| match piece {
+            Piece::Text(literal) => f.write_str(literal),
+            Piece::Id => f.write_str("{id}"),
+            Piece::Title => f.write_str("{title}"),
+            Piece::Issue => f.write_str("{issue}"),
+        })
+    }
+}
+
 /// A repo's two subject templates, as the conductor reads them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Subjects {

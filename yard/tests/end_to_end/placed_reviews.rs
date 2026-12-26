@@ -51,7 +51,7 @@ fn merged_after_reviews(world: &World, ticket: TicketId, reviews: usize) {
     let read = |names: &[String]| names.iter().filter(|n| *n == "review.done").count();
     assert_eq!(read(&record[..merged]), reviews, "{record:?}");
     assert_eq!(read(&record), reviews, "{record:?}");
-    assert_eq!(world.github.squashes().len(), 1);
+    assert_eq!(world.code_host.squashes().len(), 1);
 }
 
 /// The jobs started from the `from`th on.
@@ -163,7 +163,7 @@ fn a_placement_during_the_merge_pass_stops_that_merge() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
-    world.github.queue_base_heads(&["b1", "b1", "b1", "b1"]);
+    world.code_host.queue_base_heads(&["b1", "b1", "b1", "b1"]);
     // The first check job is the ticket's own; the second is the merge check.
     let checks = Cell::new(0);
     let squashes = Cell::new(usize::MAX);
@@ -171,7 +171,7 @@ fn a_placement_during_the_merge_pass_stops_that_merge() {
         if kind == JobKind::Check {
             checks.set(checks.get() + 1);
             if checks.get() == 2 {
-                squashes.set(world.github.squashes().len());
+                squashes.set(world.code_host.squashes().len());
                 place_at(&world, ticket, "code_review", WHY);
             }
         }
@@ -208,7 +208,7 @@ fn a_placement_during_the_merge_call_is_refused() {
         refusal.replace(placed.unwrap_err().to_string());
     };
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &|| {},
@@ -218,7 +218,7 @@ fn a_placement_during_the_merge_call_is_refused() {
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
 
@@ -259,7 +259,7 @@ fn a_ticket_placed_at_a_second_review_that_ran_runs_it_again() {
         // A merge GitHub refuses once leaves the ticket at its merge with the
         // second review read: a hold would stop it before that review is due.
         let github = Limited {
-            inner: &world.github,
+            inner: &world.code_host,
             on_open: Cell::new(false),
             on_read: Cell::new(false),
             after_read: &|| {},
@@ -269,7 +269,7 @@ fn a_ticket_placed_at_a_second_review_that_ran_runs_it_again() {
             runs_down: Cell::new(false),
         };
         let conductor = Conductor {
-            github: &github,
+            code_host: &github,
             ..second_review_conductor(&world)
         };
         let ticket = world.ticket(TicketKind::Task, &[]);

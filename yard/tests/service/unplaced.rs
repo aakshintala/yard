@@ -421,12 +421,12 @@ fn a_pass_sets_its_hosts_own_build_cap_not_the_first_hosts_or_the_last_ticks() {
     let a = world.ticket("a", TicketKind::Task);
     assert_eq!(world.shared.slots("far-host").cap(), 1);
     let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
-    let github = world.lanes.github.lock().unwrap();
+    let github = world.lanes.code_host.lock().unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let git = world.lanes.git.lock().unwrap();
     let ports = Ports {
         store: &store,
-        github: &*github,
+        code_host: &*github,
         jobs: &*jobs,
         git: &*git,
     };
@@ -535,7 +535,7 @@ fn pass_with_change_before_the_build<T>(
     world.shared.slots("far-host").reserve("another-pass", None);
     let kept = before(&world.shared);
     let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
-    let github = world.lanes.github.lock().unwrap();
+    let github = world.lanes.code_host.lock().unwrap();
     let fakes = world.lanes.jobs.lock().unwrap();
     let git = world.lanes.git.lock().unwrap();
     let jobs = AfterFirstJob {
@@ -544,7 +544,7 @@ fn pass_with_change_before_the_build<T>(
     };
     let ports = Ports {
         store: &store,
-        github: &*github,
+        code_host: &*github,
         jobs: &jobs,
         git: &*git,
     };
