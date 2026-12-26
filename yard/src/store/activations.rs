@@ -461,17 +461,19 @@ impl Store {
         let row = self.activation(id)?;
         let subject = row.subject()?;
         let reminders = subject.wake == Some(Wake::Reminders);
+        let shared = subject.wake == Some(Wake::Sweep);
         if row.state != ActivationState::Queued
-            || !(subject.kind == SubjectKind::Alerts || reminders)
+            || !(subject.kind == SubjectKind::Alerts || reminders || shared)
         {
             return Ok(false);
         }
         let Some(batch) = subject.id else {
             return Ok(false);
         };
-        let empty = match reminders {
-            true => self.current_reminders(batch)?.is_empty(),
-            false => self.current_alert_batch_members(batch)?.is_empty(),
+        let empty = match (shared, reminders) {
+            (true, _) => self.current_sweep_items(batch)?.is_empty(),
+            (_, true) => self.current_reminders(batch)?.is_empty(),
+            _ => self.current_alert_batch_members(batch)?.is_empty(),
         };
         // A run that takes over from a cheaper one runs with none of its
         // batch left open.
@@ -482,9 +484,10 @@ impl Store {
             "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1 AND state = 'queued'",
             params![id, self.now().0],
         )?;
-        match reminders {
-            true => self.end_reminder_batch(batch)?,
-            false => self.end_alert_batch(batch)?,
+        match (shared, reminders) {
+            (true, _) => self.end_role_batch(batch, true)?,
+            (_, true) => self.end_reminder_batch(batch)?,
+            _ => self.end_alert_batch(batch)?,
         }
         tx.commit()?;
         Ok(true)

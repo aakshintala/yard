@@ -619,6 +619,13 @@ worker_token_days = 30
 [roles]
 standup_chair = "surveyor"
 # standup_wait_minutes = 30
+# Every sweep_minutes, on the clock, a role's waiting reminders and alerts go
+# to one run together; 0 or no key turns this off: reminders and alerts then
+# have a ten-minute sweep each, and an event reminder starts a run at once
+# (docs/design/roles.md, section 3). One run takes at most
+# sweep_max_members, default 10; more runs at the same boundary take the rest.
+sweep_minutes = 15
+# sweep_max_members = 10
 # The authority file, the owner's alone: carried whole before the charter in
 # every brief, and yard role charter apply never writes it. Required once a
 # role has a charter. Its cap counts in each role's sum within

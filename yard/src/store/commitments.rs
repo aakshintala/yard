@@ -855,12 +855,19 @@ impl Store {
             "SELECT COALESCE(SUM((COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
                                  + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))
                  / MAX(1, (SELECT count(*) FROM reminder_batch_members
-                           WHERE 'R-' || batch = subject_id))), 0)
+                           WHERE 'R-' || batch = subject_id),
+                          (SELECT count(*) FROM role_batch_members
+                           WHERE 'S-' || batch = subject_id))), 0)
              FROM activations
              WHERE role = ?1 AND subject_kind = 'due'
                AND (subject_id = ?2
                     OR subject_id IN (SELECT 'R-' || batch FROM reminder_batch_members
                                       WHERE commitment = ?4)
+                    OR subject_id IN (SELECT 'S-' || m.batch FROM role_batch_members m
+                                      WHERE (m.kind = 'reminder' AND m.item = ?4)
+                                         OR (m.kind = 'fire'
+                                             AND (SELECT body FROM posts WHERE id = m.item)
+                                                 LIKE ?3))
                     OR (subject_id LIKE 'F-%'
                         AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
                             LIKE ?3))",
@@ -1388,8 +1395,9 @@ impl Store {
             },
             _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
-        // A timed reminder waits for the role's next sweep.
-        if wake && !self.wait_for_sweep(commitment.id, at)? {
+        // A reminder waits for the role's next sweep, unless it is urgent.
+        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
+        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
             self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         }
         Ok(Some(post))

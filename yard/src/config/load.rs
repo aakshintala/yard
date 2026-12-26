@@ -353,6 +353,7 @@ impl Config {
                 .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
                 .collect(),
             standup: self.standup.clone(),
+            sweep: self.sweep,
         }
     }
 
@@ -711,10 +712,12 @@ impl Config {
         // `[roles]` holds settings beside the roles' tables: read them out
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
-        let as_written = sets.is_empty() && !authority_given;
+        let (sweep, sweep_given) = sweep::take(&mut table)?;
+        let as_written = sets.is_empty() && !authority_given && !sweep_given;
         let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
+        config.sweep = sweep;
         config.authority = authority;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));

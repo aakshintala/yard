@@ -1582,6 +1582,11 @@ pub enum ActivationCommand {
         /// What is left open, in one line.
         #[arg(long)]
         why: String,
+        /// In a run of the shared sweep: only this listed reminder (`C-<n>`)
+        /// or alert (`P-<n>`) goes to the normal model, and the run goes on
+        /// with the others. Repeat it for more.
+        #[arg(long)]
+        only: Vec<String>,
     },
     /// Declare how the caller's activation ends (roles.md section 3): run
     /// from the activation's token. The last declaration stands; with none,

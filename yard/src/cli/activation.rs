@@ -380,15 +380,30 @@ pub(super) fn activation_command(
             if let Some(declared) = &row.declared {
                 text.push_str(&format!("\n{}", declared_line(declared)));
             }
+            if let Some(cost) = store.activation_sweep_cost(&row)? {
+                text.push_str(&format!(
+                    "\nsweep batch: {} members, ${:.2}",
+                    cost.members, cost.cost_usd
+                ));
+            }
             text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
             return Output::new(row, text);
         }
-        ActivationCommand::HandUp { why } => {
+        ActivationCommand::HandUp { why, only } => {
             let id = store.caller_activation().ok_or_else(|| {
                 CliError::Usage(
                     "yard activation hand-up runs from an activation's token".to_string(),
                 )
             })?;
+            if !only.is_empty() {
+                store.hand_up_members(id, why, only)?;
+                let text = format!(
+                    "A-{id} hands up {}: {}; go on with the others",
+                    only.join(", "),
+                    why.trim()
+                );
+                return Output::new(store.activation(id)?, text);
+            }
             store.hand_up_activation(id, why)?;
             let text = format!(
                 "A-{id} hands up: {}; a normal-model run follows a clean exit",

@@ -31,6 +31,7 @@ mod reminders;
 mod resume;
 mod role_alerts;
 mod role_names;
+mod role_sweeps;
 mod sessions;
 mod standing;
 mod standup;

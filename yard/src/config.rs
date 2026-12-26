@@ -29,6 +29,7 @@ mod role;
 pub mod route_check;
 pub mod routes;
 mod sections;
+pub mod sweep;
 
 pub use console::*;
 pub use glob::Glob;
@@ -41,6 +42,7 @@ pub use repo::*;
 pub use role::*;
 pub use routes::{Alerts, Questions, RepoOf, RoleList};
 pub use sections::*;
+pub use sweep::Sweep;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +165,9 @@ pub struct Config {
     /// section 4, "The stand-up").
     #[serde(skip)]
     pub standup: Standup,
+    /// `[roles] sweep_minutes` and `sweep_max_members` (roles.md, section 3).
+    #[serde(skip)]
+    pub sweep: Sweep,
     /// `[roles] authority` and `authority_max_bytes` (roles.md, section 1).
     #[serde(skip)]
     pub authority: authority::Authority,
@@ -340,6 +345,7 @@ pub(crate) mod testing {
     pub(crate) const ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
     /// Its `[roles]` and the roles' tables, as it writes them.
     const HEAD: &str = "[roles]\nstandup_chair = \"surveyor\"\n";
+    const SWEEP: &str = "sweep_minutes = 15\n";
     const TABLES: [&str; 3] = [
         "[roles.surveyor]\nactivations = false\nratifier = \"flywheel\"\n",
         "[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n",
@@ -348,12 +354,15 @@ pub(crate) mod testing {
     ];
 
     /// The example config, `yard.example.toml`, with `database` as its
-    /// database: what a test that needs no other roles loads.
+    /// database: what a test that needs no other roles loads. It leaves out
+    /// the shared role sweep, which a test of it turns on itself.
     pub(crate) fn full(database: &str) -> String {
         // A single-host config: the example is the box's, with a worker.
         let example = include_str!("../yard.example.toml")
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
+        assert!(example.contains(SWEEP), "yard.example.toml has no {SWEEP}");
+        let example = example.replacen(SWEEP, "", 1);
         example.replacen(
             "database = \"yard.db\"",
             &format!("database = \"{database}\""),

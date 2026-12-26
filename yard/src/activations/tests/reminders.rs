@@ -342,8 +342,7 @@ fn on_time_is_refused_on_every_and_on_an_event() {
     };
     assert_eq!(
         refused("every:1h"),
-        "--on-time works with at: or in: only; a repeating reminder waits for the next sweep, \
-         up to 10 minutes"
+        "--on-time works with at: or in: only; a repeating reminder waits for the next sweep"
     );
     for event in [
         "ticket:1:closed",
@@ -353,8 +352,8 @@ fn on_time_is_refused_on_every_and_on_an_event() {
     ] {
         assert_eq!(
             refused(event),
-            "--on-time works with at: or in: only; an event reminder starts its run when the \
-             event happens",
+            "--on-time works with at: or in: only; an event reminder waits for the shared \
+             sweep, or with it off starts when the event happens",
             "{event}"
         );
     }
