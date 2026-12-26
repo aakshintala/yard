@@ -71,7 +71,7 @@ pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
 }
 
 fn done_when(d: &Detail, known: &links::Known, k: &Kit) -> El {
-    let ticked = Kind::of(d) == Kind::Done;
+    let ticked = Kind::of(d) == Kind::Done && super::head::close_reason(d).is_none();
     let n = if ticked { d.done_when.len() } else { 0 };
     let mut s = section("ticket-done-when", "Done when", Some(format!("{n} of {}", d.done_when.len())), k);
     let who = confirmation(d);
