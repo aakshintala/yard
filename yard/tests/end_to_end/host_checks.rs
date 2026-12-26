@@ -213,7 +213,7 @@ fn a_pass_takes_its_lane_back_before_work_and_not_to_read_pending_checks() {
     let mac = Mac::new();
     mac.queued.set(true);
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let _ = checked_on(&world, &mac, "test-host").run(ticket).unwrap();
     mac.queued.set(false);
@@ -243,8 +243,8 @@ fn a_pass_takes_its_lane_back_before_work_and_not_to_read_pending_checks() {
 
     let pushed = world.git.pushed().last().unwrap().clone();
     for attempt in [1, 2] {
-        let failed = FakeGitHub::snapshot_at(&pushed, CheckState::Failed, attempt);
-        world.github.set_pr(PrNumber(1), failed).unwrap();
+        let failed = FakeCodeHost::snapshot_at(&pushed, CheckState::Failed, attempt);
+        world.code_host.set_pr(PrNumber(1), failed).unwrap();
         let _ = conductor.run(ticket).unwrap();
     }
     assert_eq!(calls.take().first().map(|call| call.1), Some(0));
