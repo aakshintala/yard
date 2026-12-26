@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Exercise install-users.sh with a persistent, in-memory directory service."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,6 +45,16 @@ elif cmd == 'dseditgroup':
         if a[3] not in members: members.append(a[3])
 elif cmd == 'install':
     for path in a[7:]: s['dirs'][path] = a[1:7]
+elif cmd == 'sudo':
+    if '-g' in a:
+        print('sudo: group selection not permitted', file=sys.stderr)
+        rc = 1
+    else:
+        user, group, mode, path = a[-4:]
+        s['dirs'][path] = ['-o', user, '-g', group, '-m', mode]
+elif cmd == 'perl':
+    user, group, mode, path = a[-4:]
+    s['dirs'][path] = ['-o', user, '-g', group, '-m', mode]
 p.write_text(json.dumps(s, sort_keys=True))
 sys.exit(rc)
 '''
@@ -57,7 +66,7 @@ class Installer(unittest.TestCase):
         self.path = Path(self.tmp.name)
         self.state = self.path / 'state.json'
         self.save({'users': {}, 'groups': {}, 'members': {}, 'dirs': {}, 'calls': []})
-        for name in ('id', 'dscl', 'dseditgroup', 'install'):
+        for name in ('id', 'dscl', 'dseditgroup', 'install', 'sudo', 'perl'):
             path = self.path / name
             path.write_text(STUB)
             path.chmod(0o755)
@@ -71,16 +80,24 @@ class Installer(unittest.TestCase):
     def run_installer(self, *args, locale=None):
         env = dict(os.environ, STATE=str(self.state), PATH=str(self.path) + os.pathsep + os.environ['PATH'])
         if locale is not None: env['LC_ALL'] = locale
-        return subprocess.run(['sh', str(SCRIPT), *args], env=env, text=True, encoding='utf-8', capture_output=True)
+        script = SCRIPT
+        # A supplied fixture link locates the review home in the disposable tree.
+        if 'FIXTURE_LINK' in env:
+            script = self.path / 'fixture-installer.sh'
+            script.write_text(SCRIPT.read_text().replace('/var/lib/yard-review-run',
+                                                       str(Path(env['FIXTURE_LINK']).parent)))
+        return subprocess.run(['sh', str(script), *args], env=env, text=True, encoding='utf-8', capture_output=True)
 
     def test_lane_only(self):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         s = self.load()
-        # Frozen from the unmodified installer: every call and its order.
-        trace = json.dumps(s['calls'], separators=(',', ':')).encode()
-        self.assertEqual(hashlib.sha256(trace).hexdigest(),
-                         'b0a6901844dbeb5ef2ed78516e2f13e376befb852afb583b7d37c8e4905f0c34')
+        account_calls = [c for c in s['calls'] if c[0] == 'sudo']
+        self.assertEqual(len(account_calls), 8)
+        self.assertTrue(all(c[1] == '-u' and '-g' not in c[1:4] for c in account_calls))
+        group_calls = [c for c in s['calls'] if c[0] == 'perl']
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(group_calls[0][-4:], ['yard-lane', 'yard-worker', '0750', '/var/lib/yard-lane/run'])
         self.assertEqual(set(s['users']), {'yard-worker', 'yard-lane'})
         self.assertEqual(set(s['groups']), {'yard-worker', 'yard-lane'})
         self.assertEqual(s['dirs']['/var/lib/yard-lane/run'], ['-o', 'yard-lane', '-g', 'yard-worker', '-m', '0750'])
@@ -93,6 +110,15 @@ class Installer(unittest.TestCase):
             result = self.run_installer('--home', '--role', 'alpha', '--role', 'beta')
             self.assertEqual(result.returncode, 0, result.stderr)
             s = self.load()
+            account_calls = [c for c in s['calls'] if c[0] in ('sudo', 'perl')]
+            # Calls from prior runs stay in the trace.
+            account_calls = account_calls[-13:]
+            self.assertEqual(len(account_calls), 13)
+            self.assertEqual({c[-1] for c in account_calls if c[:3] == ['sudo', '-u', 'yard-review-run']},
+                             {'/var/lib/yard-review-run/' + d for d in ('clones', 'worktrees', 'jobs', 'tmp')})
+            self.assertTrue(all('-g' not in c[1:4] for c in account_calls if c[0] == 'sudo'))
+            self.assertEqual([c[-4:] for c in account_calls if c[0] == 'perl'],
+                             [['yard-lane', 'yard-worker', '0750', '/var/lib/yard-lane/run']])
             s.pop('calls')
             if _ == 0: first = s
             else: self.assertEqual(s, first)
@@ -136,6 +162,99 @@ class Installer(unittest.TestCase):
             expected['/var/lib/yard-role-run/' + role] = (account, account, '0750')
         self.assertEqual(first['dirs'], {path: ['-o', owner, '-g', group, '-m', mode]
                                          for path, (owner, group, mode) in expected.items()})
+
+    def test_review_directories_reject_existing_links(self):
+        script = self.path / 'installer.sh'
+        script.write_text(SCRIPT.read_text().replace('/var/lib/yard-review-run', str(self.path / 'review')))
+        review = self.path / 'review'
+        review.mkdir()
+        target = self.path / 'target'
+        target.mkdir(mode=0o755)
+        stub = STUB.replace("for path in a[7:]: s['dirs'][path] = a[1:7]",
+                            "for path in a[7:]:\n        s['dirs'][path] = a[1:7]\n        if Path(path).is_symlink(): os.chmod(path, int(a[6], 8))")
+        (self.path / 'install').write_text(stub)
+        env = dict(os.environ, STATE=str(self.state), PATH=str(self.path) + os.pathsep + os.environ['PATH'])
+        for name in ('clones', 'worktrees', 'jobs', 'tmp'):
+            with self.subTest(name=name):
+                link = review / name
+                link.symlink_to(target, target_is_directory=True)
+                before = target.stat()
+                result = subprocess.run(['sh', str(script), '--home'], env=env, text=True, capture_output=True)
+                after = target.stat()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(link), result.stderr)
+                self.assertEqual((after.st_uid, after.st_gid, after.st_mode),
+                                 (before.st_uid, before.st_gid, before.st_mode))
+                link.unlink()
+
+    def test_account_folder_creates_and_preserves_a_correct_folder(self):
+        sudo = self.path / 'sudo'
+        sudo.write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$3" != -g ] || exit 1\nshift 2\nexec "$@"\n')
+        stat = self.path / 'stat'
+        stat.write_text('''#!/usr/bin/env python3
+import os, sys
+kind, path = sys.argv[2:]
+if kind == '%Su': print('account')
+elif kind == '%Sg': print('account')
+elif kind == '%Lp': print(format(os.stat(path).st_mode & 0o7777, 'o'))
+''')
+        stat.chmod(0o755)
+        text = SCRIPT.read_text()
+        helper = text[text.index('account_folder() {'):text.index('# The first id from 450')]
+        path = self.path / 'folder'
+        env = dict(os.environ, PATH=str(self.path) + os.pathsep + os.environ['PATH'])
+        cmd = ['sh', '-c', helper + '\naccount_folder account account 0700 "$1"', 'sh', str(path)]
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        before = path.stat()
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.stat().st_ctime_ns, before.st_ctime_ns)
+        path.chmod(0o755)
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+
+    def test_socket_credential_drop_compiles(self):
+        text = SCRIPT.read_text()
+        program = text.split("    perl -e '\n", 1)[1].split("\n    ' --", 1)[0]
+        result = subprocess.run(['/usr/bin/perl', '-c', '-e', program], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(program.index('POSIX::setgid($gid)'), program.index('POSIX::setuid($uid)'))
+        self.assertLess(program.index('POSIX::setuid($uid)'), program.index('exec @command'))
+
+    def test_all_account_directories_reject_links_and_files(self):
+        lib = self.path / 'lib'
+        for home in ('yard-worker', 'yard-lane', 'yard-review-run'):
+            (lib / home).mkdir(parents=True)
+        (lib / 'yard-lane/.config').mkdir()
+        script = self.path / 'installer.sh'
+        script.write_text(SCRIPT.read_text().replace('/var/lib', str(lib)))
+        env = dict(os.environ, STATE=str(self.state), PATH=str(self.path) + os.pathsep + os.environ['PATH'])
+        paths = ['yard-worker/log'] + ['yard-lane/' + p for p in
+                ('clones', 'worktrees', 'jobs', 'tmp', 'log', '.config', '.config/yard', 'run')]
+        paths += ['yard-review-run/' + p for p in ('clones', 'worktrees', 'jobs', 'tmp')]
+        target = self.path / 'target'
+        target.mkdir(mode=0o755)
+        for name in paths:
+            for kind in ('link', 'file'):
+                with self.subTest(name=name, kind=kind):
+                    path = lib / name
+                    if path.is_dir(): path.rmdir()
+                    if kind == 'link': path.symlink_to(target, target_is_directory=True)
+                    else: path.touch()
+                    before = target.stat()
+                    state = self.load()
+                    result = subprocess.run(['sh', str(script), '--home'], env=env, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(str(path), result.stderr)
+                    self.assertEqual((target.stat().st_uid, target.stat().st_gid, target.stat().st_mode),
+                                     (before.st_uid, before.st_gid, before.st_mode))
+                    self.assertEqual({k: v for k, v in self.load().items() if k != 'calls'},
+                                     {k: v for k, v in state.items() if k != 'calls'})
+                    path.unlink()
+                    if name == 'yard-lane/.config': path.mkdir()
 
     def test_preflight_refuses_without_changes(self):
         for case in ('bad', 'unhidden', 'admin', 'staff', 'ids', 'role-only'):

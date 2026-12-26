@@ -572,6 +572,7 @@ impl Shared {
             .entry(host.to_string())
             .or_insert_with(|| {
                 let made = Arc::new(BuildSlots::new(self.first_cap));
+                made.set_host(host);
                 made.set_restoring(awaited);
                 if let Some(ledger) = ledger.as_ref() {
                     made.keep_in(host, ledger.clone());

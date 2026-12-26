@@ -254,9 +254,11 @@ const NESTED_DEPTH: usize = 3;
 /// cargo again into a directory of its own under the one its environment
 /// names (the app's live tests build yard into `<target>/yard-live`), and
 /// that directory's workspace crates are judged fresh by mtime like the
-/// outer one's. One is a directory holding cargo's `CACHEDIR.TAG`, found up
-/// to [`NESTED_DEPTH`] levels down; a profile directory (one holding
-/// `.fingerprint`) is not looked into, nor a symlink followed.
+/// outer one's. One is a directory holding cargo's `CACHEDIR.TAG` or a
+/// profile directory ([`is_profile`]): cargo writes the tag only into a
+/// directory it makes itself, so one made before cargo ran there has none
+/// (t-2115). Found up to [`NESTED_DEPTH`] levels down; a profile directory is
+/// not looked into, nor a symlink followed.
 fn nested_targets(target: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut level = vec![target.to_path_buf()];
@@ -271,10 +273,12 @@ fn nested_targets(target: &Path) -> Vec<PathBuf> {
                     continue;
                 }
                 let path = entry.path();
-                if path.join(".fingerprint").is_dir() {
+                if is_profile(&path) {
                     continue;
                 }
-                if path.join("CACHEDIR.TAG").is_file() {
+                if path.join("CACHEDIR.TAG").is_file()
+                    || dirs_in(&path).is_ok_and(|dirs| dirs.iter().any(|dir| is_profile(dir)))
+                {
                     found.push(path.clone());
                 }
                 next.push(path);
@@ -284,6 +288,13 @@ fn nested_targets(target: &Path) -> Vec<PathBuf> {
     }
     found.sort();
     found
+}
+
+/// Whether `dir` is a profile directory, which cargo builds into: it holds
+/// cargo's `.cargo-lock`, or `.fingerprint`, which cargo 1.100's layout no
+/// longer has.
+fn is_profile(dir: &Path) -> bool {
+    dir.join(".cargo-lock").is_file() || dir.join(".fingerprint").is_dir()
 }
 
 /// `cargo clean -p` of `members` of the workspace at `root` into `target`.

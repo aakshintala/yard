@@ -58,7 +58,7 @@ pub(super) fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, St
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             if let Some(thread) = thread_of(topic.root.id) {
                 value["place"] = json!(thread.place());
-                inbox::direct(store, thread, false, &mut value)?;
+                inbox::direct(&mut value);
             }
             Ok(value)
         })

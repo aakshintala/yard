@@ -71,6 +71,14 @@ fn commands_with_no_listed_event_between_them_are_one_group() {
 }
 
 #[test]
+fn the_reviewers_events_are_left_out_and_end_no_group() {
+    let events = [("tool", 1, false), ("permission", 2, false), ("reviewer_usage", 2, false), ("tool", 3, false), ("permission", 4, false), ("reviewer_usage", 5, false)];
+    let l = log(ended(11), &events);
+    assert_eq!(listed(&l), [[0, 3]]);
+    assert_eq!(lines(&l, 99), ["2 commands, 10 min"]);
+}
+
+#[test]
 fn a_run_with_no_messages_is_one_group() {
     let l = log(ended(4), &[("tool", 0, false), ("tool", 1, false), ("tool", 2, false)]);
     assert_eq!(listed(&l), [[0, 1, 2]]);

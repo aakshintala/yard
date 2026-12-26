@@ -9,7 +9,7 @@ const FLAKY: &str = "widgets::holds_three";
 /// The PR at `head` with each check in `failed` failed on attempt `attempt`
 /// of Actions run 1.
 fn failing(head: &str, failed: &[&str], attempt: u32) -> yard::ports::github::PrSnapshot {
-    let mut snapshot = FakeGitHub::snapshot_at(&sha(head), CheckState::Failed, attempt);
+    let mut snapshot = FakeCodeHost::snapshot_at(&sha(head), CheckState::Failed, attempt);
     let check = snapshot.checks[0].clone();
     snapshot.checks = failed
         .iter()
@@ -23,16 +23,16 @@ fn failing(head: &str, failed: &[&str], attempt: u32) -> yard::ports::github::Pr
 
 /// A ticket whose PR at `c1` failed `ci`, was rerun by wait_ci, and failed
 /// `ci` again.
-fn failed_after_rerun(world: &World) -> TicketId {
+pub(super) fn failed_after_rerun(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    world.code_host.open_with(CheckState::Failed);
     let rerun = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
     };
     assert_eq!(world.run(ticket).outcome, rerun);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"], 2))
         .unwrap();
     ticket
@@ -67,19 +67,19 @@ fn named_times(record: &[String], name: &str) -> usize {
 fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     // `lint` fails on a red main too; `test` is the ticket's own.
-    world.github.set_main_red("m-red", &["lint"]);
+    world.code_host.set_main_red("m-red", &["lint"]);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["lint", "test"], 1))
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "lint", "lint: unused import");
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
     let rerun = Outcome::Wait {
         step: Step::WaitCi,
@@ -87,7 +87,7 @@ fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
     };
     assert_eq!(world.run(ticket).outcome, rerun);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["lint", "test"], 2))
         .unwrap();
 
@@ -118,7 +118,7 @@ fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
     assert!(!brief.contains("earlier fix_ci rounds"), "{brief}");
     assert!(!brief.contains("Before any change"), "{brief}");
     // One rerun only: wait_ci's own.
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
 }
 
 /// A test that fails its rerun too, with a closed flake ticket of its own,
@@ -139,18 +139,18 @@ fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
     let flake = world.store.new_ticket(&flake).unwrap().id;
     world.store.close_ticket(flake).unwrap();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["test"], 1))
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["test"], 2))
         .unwrap();
 
@@ -168,7 +168,7 @@ fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
 fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.set_failed_tests(&sha("c1"), &[FLAKY]);
+    world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
     let flake = NewTicket {
         github_issue: None,
@@ -206,7 +206,7 @@ fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
 #[test]
 fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     let world = World::new();
-    world.github.set_failed_tests(&sha("c1"), &[FLAKY]);
+    world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
 
@@ -236,8 +236,8 @@ fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     assert_eq!(suspected["commit"], "c1");
 
     // The rerun passes: the flake is seen and the ticket goes on.
-    let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 3);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 3);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     assert_eq!(drive(&world, ticket), Outcome::Done);
     let seen = sightings(&world, ticket);
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -258,7 +258,7 @@ fn a_second_failure_after_the_flake_rerun_counts_the_round_and_starts_the_next()
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
         .unwrap();
 
@@ -299,7 +299,7 @@ fn the_fix_ci_limit_alerts_at_round_3_and_parks_ci_failed_at_round_5() {
     }
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
         .unwrap();
 
@@ -472,7 +472,7 @@ fn round_two_carries_the_earlier_fix_ci_handoffs_and_no_other_jobs() {
         )
         .unwrap();
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
         .unwrap();
     world.run(ticket);
@@ -506,7 +506,7 @@ fn a_suspected_flake_whose_rerun_is_not_taken_yet_is_counted_and_asked_again() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    world.github.answer_next_rerun(Rerun::NotYet);
+    world.code_host.answer_next_rerun(Rerun::NotYet);
     let waiting = Outcome::Wait {
         step: Step::Fix,
         on: Wait::FailedRunNotDone,
@@ -533,7 +533,7 @@ fn a_refused_flake_rerun_parks_with_its_round_counted() {
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
     world
-        .github
+        .code_host
         .answer_next_rerun(Rerun::Refused("the run is too old".to_string()));
     let Outcome::Park(park) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -568,7 +568,7 @@ fn an_owed_flake_rerun_in_round_four_is_asked_again_not_parked() {
             .unwrap();
     }
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    world.github.answer_next_rerun(Rerun::NotYet);
+    world.code_host.answer_next_rerun(Rerun::NotYet);
     let waiting = Outcome::Wait {
         step: Step::Fix,
         on: Wait::FailedRunNotDone,
@@ -593,7 +593,7 @@ fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
     // The first pass dies right after GitHub takes the request.
-    world.github.die_after_next_rerun();
+    world.code_host.die_after_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
     let asked = payloads(&world, ticket, "fix_ci.rerun_asked");
     assert_eq!(asked.len(), 1);
@@ -603,10 +603,10 @@ fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
     );
     assert_eq!(reruns(&world, ticket), ["c1"]);
     // wait_ci's request, then the flake's: a real one past attempt 2.
-    assert_eq!(world.github.reruns(), [sha("c1"), sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c1")]);
     // A second request would take this answer and park: it is never sent.
     world
-        .github
+        .code_host
         .answer_next_rerun(yard::ports::github::Rerun::Refused(
             "sent twice".to_string(),
         ));
@@ -623,7 +623,7 @@ fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
         recorded[1]["runs"],
         serde_json::json!([{"run": 1, "attempt": 3}])
     );
-    assert_eq!(world.github.reruns(), [sha("c1"), sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c1")]);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
 }
 
@@ -635,16 +635,16 @@ fn a_flake_rerun_asked_and_not_sent_is_sent_on_replay() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    world.github.fail_before_next_rerun();
+    world.code_host.fail_before_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
     assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
     let rerun = Outcome::Wait {
         step: Step::WaitCi,
         on: Wait::Rerun,
     };
     assert_eq!(world.run(ticket).outcome, rerun);
-    assert_eq!(world.github.reruns(), [sha("c1"), sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c1")]);
     assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
     let recorded = payloads(&world, ticket, "wait_ci.rerun");
     assert_eq!(
@@ -668,7 +668,7 @@ fn a_flake_rerun_past_attempt_one_gets_a_new_attempt() {
         on: Wait::Rerun,
     };
     assert_eq!(world.run(ticket).outcome, rerun);
-    assert_eq!(world.github.reruns(), [sha("c1"), sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c1")]);
 }
 
 /// An ask recorded before it carried a baseline (no `runs`) cannot tell a
@@ -678,7 +678,7 @@ fn a_legacy_flake_rerun_ask_with_no_baseline_parks() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    world.github.die_after_next_rerun();
+    world.code_host.die_after_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
     // The ask again, as an older version wrote it: no `runs` field.
     let legacy = serde_json::json!({"commit": "c1", "declined": false});
@@ -699,19 +699,19 @@ fn a_legacy_flake_rerun_ask_with_no_baseline_parks() {
 fn a_partly_refused_flake_rerun_parks_and_asks_the_refused_run_again() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
-    world.github.add_failed_run(&sha("c1"), 2, true);
-    world.github.add_failed_run(&sha("c1"), 3, true);
+    world.code_host.add_failed_run(&sha("c1"), 2, true);
+    world.code_host.add_failed_run(&sha("c1"), 3, true);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    world.github.refuse_rerun_of(2, "the run is too old");
+    world.code_host.refuse_rerun_of(2, "the run is too old");
     let Outcome::Park(park) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
     assert_eq!(park.reason, ParkReason::CiFailed);
     // Runs 1 and 3 were taken though run 2 was refused between them; the
     // refusal did not stop run 3 from being asked.
-    assert_eq!(world.github.reruns(), [sha("c1"), sha("c1"), sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c1"), sha("c1")]);
     assert_eq!(reruns(&world, ticket), ["c1"]);
-    world.github.accept_reruns();
+    world.code_host.accept_reruns();
     world
         .store
         .append_event(ticket, "unparked", &serde_json::json!({"by": "switchyard"}))
@@ -722,7 +722,7 @@ fn a_partly_refused_flake_rerun_parks_and_asks_the_refused_run_again() {
     };
     assert_eq!(world.run(ticket).outcome, rerun);
     // Only run 2 was sent on the replay.
-    assert_eq!(world.github.reruns().len(), 4);
+    assert_eq!(world.code_host.reruns().len(), 4);
     let recorded = payloads(&world, ticket, "wait_ci.rerun");
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[1]["runs"].as_array().unwrap().len(), 3);
@@ -737,11 +737,11 @@ fn a_partly_refused_flake_rerun_parks_and_asks_the_refused_run_again() {
 fn a_legacy_flake_rerun_ask_with_a_runs_list_parks_and_sends_nothing() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
-    world.github.add_failed_run(&sha("c1"), 2, true);
+    world.code_host.add_failed_run(&sha("c1"), 2, true);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    world.github.die_after_next_rerun();
+    world.code_host.die_after_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
-    let sent = world.github.reruns().len();
+    let sent = world.code_host.reruns().len();
     let legacy = serde_json::json!({
         "commit": "c1", "declined": false, "runs": [{"run": 1, "attempt": 2}]
     });
@@ -751,7 +751,7 @@ fn a_legacy_flake_rerun_ask_with_a_runs_list_parks_and_sends_nothing() {
         .unwrap();
     let outcome = world.run(ticket).outcome;
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
-    assert_eq!(world.github.reruns().len(), sent);
+    assert_eq!(world.code_host.reruns().len(), sent);
 }
 
 /// A ticket whose PR at `c1` failed `test` on `widgets::count` while main had
@@ -759,14 +759,14 @@ fn a_legacy_flake_rerun_ask_with_a_runs_list_parks_and_sends_nothing() {
 /// failed on `m1` naming `failed_on_m1`, while main moved on again to `m2`.
 fn failed_again_after_merge(world: &World, failed_on_m1: &str) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["test"], 1))
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     world.run(ticket);
@@ -775,10 +775,10 @@ fn failed_again_after_merge(world: &World, failed_on_m1: &str) -> TicketId {
     assert_eq!(merges.len(), 1, "a first failure merges main once");
     assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("m1", &["test"], 1))
         .unwrap();
-    world.github.add_failed_log(
+    world.code_host.add_failed_log(
         &sha("m1"),
         "test",
         &format!("test {failed_on_m1} ... FAILED"),
@@ -887,7 +887,7 @@ fn a_repeat_of_the_last_heads_ci_failure_goes_to_the_fix_without_merging_main_ag
     assert_eq!(failure["checks"], serde_json::json!(["test"]));
     assert_eq!(payloads(&world, ticket, "fix.done")[0]["node"], "fix_ci");
     assert!(!world.git.pushed().contains(&sha("m2")));
-    assert!(world.github.reruns().is_empty(), "a repeat is no flake");
+    assert!(world.code_host.reruns().is_empty(), "a repeat is no flake");
 }
 
 /// A failure on the merged head that names none of the tests the head before
@@ -921,14 +921,14 @@ fn a_different_ci_failure_on_the_merged_head_merges_main_again() {
 fn a_repeat_after_a_repaired_merge_goes_to_the_fix_without_merging_main_again() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["test"], 1))
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
     world.git.set_merge_main(MergeMain::Conflict {
         main: sha("main1"),
@@ -941,11 +941,11 @@ fn a_repeat_after_a_repaired_merge_goes_to_the_fix_without_merging_main_again() 
     assert_eq!(repaired.len(), 1, "{:?}", world.record(ticket));
     let head = sha(repaired[0]["commit"].as_str().unwrap());
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing(&head.0, &["test"], 1))
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&head, "test", "test widgets::count ... FAILED");
     world.git.set_merge_main(MergeMain::Merged(sha("m2")));
 
@@ -958,7 +958,7 @@ fn a_repeat_after_a_repaired_merge_goes_to_the_fix_without_merging_main_again() 
         "{record:?}"
     );
     assert!(record.contains(&"wait_ci.failed".to_string()), "{record:?}");
-    assert!(world.github.reruns().is_empty(), "a repeat is no flake");
+    assert!(world.code_host.reruns().is_empty(), "a repeat is no flake");
 }
 
 /// CI fails on `widgets::count`, wait_ci merges main as `m1`, and while CI
@@ -983,10 +983,10 @@ fn failed_again_after_conflict_repair(
     let head = world.git.current_head(&world.worktree(ticket)).unwrap();
     assert_eq!(world.git.pushed().last(), Some(&head));
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing(&head.0, &["test"], 1))
         .unwrap();
-    world.github.add_failed_log(
+    world.code_host.add_failed_log(
         &head,
         "test",
         &format!("test {failed_on_repaired} ... FAILED"),
@@ -1017,7 +1017,7 @@ fn a_repeat_after_a_conflict_repair_goes_to_fix_ci_without_merging_main_again() 
     let fixes = payloads(&world, ticket, "fix.done");
     assert_eq!(fixes.last().unwrap()["node"], "fix_ci");
     assert!(!world.git.pushed().contains(&sha("m2")));
-    assert!(world.github.reruns().is_empty(), "a repeat is no flake");
+    assert!(world.code_host.reruns().is_empty(), "a repeat is no flake");
 }
 
 /// Another test failing after the conflict repair is a new failure: main is
@@ -1058,25 +1058,25 @@ fn a_no_test_failure_repeats_on_the_same_workflow_job_and_not_on_another_workflo
     for (second, repeats) in [("CI", true), ("Release", false)] {
         let world = World::new();
         let ticket = world.ticket(TicketKind::Task, &[]);
-        world.github.open_with(CheckState::Pending);
+        world.code_host.open_with(CheckState::Pending);
         world.run(ticket);
         world
-            .github
+            .code_host
             .set_pr(PrNumber(1), failing("c1", &["build"], 1))
             .unwrap();
         world
-            .github
+            .code_host
             .add_failed_log_in(&sha("c1"), "CI", 1, "build", "error: no test line");
         world.git.set_merge_main(MergeMain::Merged(sha("m1")));
         world.run(ticket);
         let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
         assert_eq!(merges[0]["failed"], serde_json::json!(["job:CI/build"]));
         world
-            .github
+            .code_host
             .set_pr(PrNumber(1), failing("m1", &["build"], 1))
             .unwrap();
         world
-            .github
+            .code_host
             .add_failed_log_in(&sha("m1"), second, 1, "build", "error: no test line");
         world.git.set_merge_main(MergeMain::Merged(sha("m2")));
 
@@ -1095,17 +1095,17 @@ fn a_no_test_failure_repeats_on_the_same_workflow_job_and_not_on_another_workflo
 fn a_failed_log_read_that_errors_records_nothing_and_the_retry_names_the_test() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
     world
-        .github
+        .code_host
         .set_pr(PrNumber(1), failing("c1", &["test"], 1))
         .unwrap();
     world
-        .github
+        .code_host
         .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
-    world.github.fail_log_reads(1);
+    world.code_host.fail_log_reads(1);
 
     assert!(world.conductor("lane-a").run(ticket).is_err());
     let record = world.record(ticket);
@@ -1279,7 +1279,7 @@ fn each_fix_ci_round_is_verified_with_its_repair() {
 
     for attempt in [1, 2] {
         world
-            .github
+            .code_host
             .set_pr(PrNumber(1), failing(&first, &["ci"], attempt))
             .unwrap();
         world.run(ticket);
@@ -1333,7 +1333,7 @@ fn a_ci_fix_on_a_waiting_review_fix_is_judged_by_one_verify() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Passed);
+    world.code_host.open_with(CheckState::Passed);
     // The reviews find it and the fix is pushed; CI fails on that push.
     let mut outcome = world.run(ticket).outcome;
     for _ in 0..5 {
@@ -1347,7 +1347,7 @@ fn a_ci_fix_on_a_waiting_review_fix_is_judged_by_one_verify() {
     let fixed = pushed["commit"].as_str().unwrap().to_string();
     for attempt in [1, 2] {
         world
-            .github
+            .code_host
             .set_pr(PrNumber(1), failing(&fixed, &["ci"], attempt))
             .unwrap();
         world.run(ticket);

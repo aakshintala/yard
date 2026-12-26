@@ -52,6 +52,8 @@ impl Conductor<'_> {
         // no longer lists is no pin there, and the job walks the list.
         let list = spec.models.unwrap_or(kind);
         spec.quota.pin = self.store.model_pin(spec.ticket, list)?.map(Box::new);
+        // The entry that gave up on this ticket's build.
+        spec.quota.gave_up = self.gave_up_entry(step, spec)?;
         Ok(())
     }
 }

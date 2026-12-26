@@ -386,7 +386,9 @@ impl gate::HoldLedger for StoreHolds {
             if record_expired(&config, &hold, left.as_ref())
                 && let Some(shared) = shared.upgrade()
             {
-                shared.slots(&hold.host).free_key(&hold.key);
+                shared
+                    .slots(&hold.host)
+                    .free_key_reason(&hold.key, "past deadline");
             }
             expiring
                 .lock()
@@ -462,7 +464,9 @@ pub(crate) fn drop_if_unlisted(config: &Config, shared: &Shared, hold: &crate::s
     let dropped = Store::open_configured(config, Arc::new(SystemClock))
         .and_then(|store| store.drop_slot_hold(&hold.key));
     match dropped {
-        Ok(()) => shared.slots(&hold.host).free_key(&hold.key),
+        Ok(()) => shared
+            .slots(&hold.host)
+            .free_key_reason(&hold.key, "guard not listed"),
         Err(error) => eprintln!("yardd: dropping the slot hold {}: {error}", hold.key),
     }
 }
@@ -487,8 +491,6 @@ pub fn started(
     store.waiters_reset()?;
     // Every role is present for `[alerts] present_minutes` from now.
     store.service_started()?;
-    // Each role's standing topic with the owner (roles.md section 10).
-    store.open_standing_topics(&config.role_names())?;
     // The roles may have changed while yardd was down.
     store.free_role_ids(&config.role_names())?;
     Ok(shared)
@@ -678,7 +680,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
         move |repo, pr, sha| {
             let live = live_ports(&read_config.get(), &read_yard, Some(repo), &read_tokens).ok()?;
             let text = crate::ports::github::GitHub::merged_pr(
-                &live.github,
+                &live.code_host,
                 repo,
                 &crate::types::CommitSha(sha.to_string()),
                 pr.map(crate::types::PrNumber),

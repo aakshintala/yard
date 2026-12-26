@@ -6,15 +6,15 @@ use super::*;
 /// job starts, so the merge step after the reviews reads a conflict.
 fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
     let head = world.git.current_head(&world.worktree(ticket)).unwrap();
-    let green = FakeGitHub::snapshot(&head, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    let green = FakeCodeHost::snapshot(&head, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green.clone()).unwrap();
     let started = |kind| {
         if kind == JobKind::Review {
             let conflicting = PrSnapshot {
                 mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
-            world.github.set_pr(PrNumber(1), conflicting)?;
+            world.code_host.set_pr(PrNumber(1), conflicting)?;
         }
         Ok(())
     };
@@ -157,8 +157,8 @@ fn repaired_to_done(
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(world);
     world.run(ticket);
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green.clone()).unwrap();
     conflict_in_widget(world);
     let started = |kind| {
         if kind == JobKind::Verify {
@@ -166,7 +166,7 @@ fn repaired_to_done(
                 mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
-            world.github.set_pr(PrNumber(1), conflicting)?;
+            world.code_host.set_pr(PrNumber(1), conflicting)?;
         }
         Ok(())
     };
@@ -190,8 +190,8 @@ fn repaired_to_done(
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(times(world, ticket, "merge.repaired"), 1);
     let head = world.git.current_head(&world.worktree(ticket)).unwrap();
-    let green = FakeGitHub::snapshot(&head, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&head, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     ticket
 }
@@ -351,7 +351,7 @@ fn the_pr_body_lists_each_repaired_merge_and_the_review_it_had() {
     world.run(ticket);
     let second = world.git.current_head(&world.worktree(ticket)).unwrap();
 
-    let (_, body) = world.github.bodies().pop().expect("a PR body");
+    let (_, body) = world.code_host.bodies().pop().expect("a PR body");
     let one = format!(
         "- main main1, conflicted in src/widget.rs, repaired as {first}: one review of the \
          resolution reads it on {first}"
@@ -708,7 +708,7 @@ pub(super) fn file_world(name: &str) -> (World, rusqlite::Connection) {
         passes: dir,
         store: Store::open(&path, clock.clone()).unwrap(),
         clock,
-        github: FakeGitHub::new(),
+        code_host: FakeCodeHost::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
         pipelines: Default::default(),
@@ -1025,7 +1025,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
         "{checks:?}"
     );
     // The PR opened later in the same pass carries the new title and body.
-    let opened = world.github.opened();
+    let opened = world.code_host.opened();
     assert_eq!(opened[0].title, "The widget holds four items");
     assert!(
         opened[0].body.starts_with("It should hold four items."),
@@ -1079,8 +1079,8 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
     world.run(ticket);
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green.clone()).unwrap();
     world.git.set_merge_main(MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
@@ -1092,7 +1092,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
                 mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
-            world.github.set_pr(PrNumber(1), conflicting).unwrap();
+            world.code_host.set_pr(PrNumber(1), conflicting).unwrap();
         }
         edit(kind);
     };
@@ -1109,8 +1109,8 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
         ..world.conductor("lane-a")
     };
     conductor.run(ticket).unwrap();
-    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c3"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     conductor.run(ticket).unwrap();
 
     let reviews = jobs_of(&world, JobKind::Review);
@@ -1142,7 +1142,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         world.store.edit_ticket(ticket, &edit).unwrap();
     };
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         refusals: Cell::new(0),
@@ -1155,15 +1155,15 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         fresh: None,
         hosts: None,
         others: None,
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
     conductor.run(ticket).unwrap();
-    assert_eq!(world.github.opened()[0].title, "Add the widget");
+    assert_eq!(world.code_host.opened()[0].title, "Add the widget");
     // The first write is the PR step's; the second is the merge step's,
     // which writes the PR's title again from the ticket (t-644).
     let edited = (PrNumber(1), "The widget holds four items".to_string());
-    assert_eq!(world.github.titles(), [edited.clone(), edited]);
+    assert_eq!(world.code_host.titles(), [edited.clone(), edited]);
 }
 
 /// A title edit made while an earlier pass opened the PR, which died before
@@ -1174,7 +1174,7 @@ fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
-    let pr = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
+    let pr = world.code_host.open_pr(&open_pr(&worktree, "c1")).unwrap();
     let edit = yard::store::TicketEdit {
         at: Some(1),
         title: Some("The widget holds four items"),
@@ -1188,7 +1188,7 @@ fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
     // The first write is the retried PR step's; the second is the merge
     // step's, which writes the PR's title again from the ticket (t-644).
     let edited = (pr, "The widget holds four items".to_string());
-    assert_eq!(world.github.titles(), [edited.clone(), edited]);
+    assert_eq!(world.code_host.titles(), [edited.clone(), edited]);
 }
 
 /// A check has no model to pick, so its start is `job.started`: the check's

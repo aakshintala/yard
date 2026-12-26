@@ -270,19 +270,23 @@ impl Store {
             ..new.clone()
         });
         let new = led.as_ref().unwrap_or(new);
+        // One meant for a conversation whose messages are threads now goes
+        // to the thread it answers (roles.md section 10).
+        let moved = self.after_the_move(new, seen)?;
+        let (new, seen) = match &moved {
+            Some((new, seen)) => (new, *seen),
+            None => (new, seen),
+        };
         // A removed role's name is no addressee (roles.md, Amendment
-        // 2026-12-09); checked before the standing rewrite clears it.
-        // A reply in a role's standing topic is stored to that role whatever
-        // `to` it carries, so a wrong `to` there is not checked (t-1147).
+        // 2026-12-09). A reply in a Direct thread is stored to its role
+        // whatever `to` it carries, so a wrong `to` there is not checked
+        // (t-1147).
         let in_direct = match (new.kind, new.reply_to) {
             (PostKind::Post, Some(id))
                 if !(new.sender == super::super::commitments::YARDD && new.addressee.is_some()) =>
             {
                 match self.topic_root(id) {
-                    Ok(root) => {
-                        self.standing_role(root.id)?.is_some()
-                            || self.split_direct_role(root.id)?.is_some()
-                    }
+                    Ok(root) => self.split_direct_role(root.id)?.is_some(),
                     Err(StoreError::NotInTopic(_)) => false,
                     Err(error) => return Err(error),
                 }
@@ -299,17 +303,7 @@ impl Store {
                 "{addressee} was removed as a role: it is not a configured role"
             )));
         }
-        // The owner's plain note to a role is a reply in its standing topic
-        // (roles.md section 10, D-208-1).
-        // A note that marks a name `fyi` opens its own topic, as one with a
-        // second `--to` does: the standing topic is the owner's and the
-        // role's alone.
-        let standing = match fyi.is_empty() {
-            true => self.standing_post(new, tags, work)?,
-            false => None,
-        };
-        let standing_role = self.standing_owed(new, tags, standing.is_some())?;
-        let new = standing.as_ref().unwrap_or(new);
+        let direct_role = self.direct_owed(new, tags)?;
         // A decision's `Read at` line, whether it is major and who ratifies
         // it (roles.md section 2b).
         let (decided, major) = match new.kind {
@@ -332,9 +326,9 @@ impl Store {
         }
         let mut verdict = None;
         let mut tagged = tags.to_vec();
-        // The owner's line in a standing topic tags its role: it is sent
-        // the post, not only subscribed to it.
-        tagged.extend(standing_role);
+        // The owner's line in a Direct thread tags its role: it is sent the
+        // post, not only subscribed to it.
+        tagged.extend(direct_role);
         if !in_direct
             && let Some(addressee) = &new.addressee
             && addressee != "all"
@@ -409,19 +403,15 @@ impl Store {
             _ => None,
         };
         let standup_word = counted.and_then(|_| super::super::standup::standup_line(&new.body));
-        // A post in a role's standing topic (kind `dm`) is stored as
-        // addressed to that role, whatever the client sent, so no other
-        // role's `post:<kind>` wake matches it; the role's own post there
-        // is to the owner. A role tagged in is still subscribed and sent it
-        // (roles.md, The standing topic; t-1147).
+        // In a Direct thread the owner's post is stored as addressed to the
+        // role, and the role's to the owner, whatever the client sent
+        // (t-1147); another role's is to all, as in a channel.
         let dm = match &thread {
-            Some(root) => self
-                .standing_role(root.id)?
-                .or(self.split_direct_role(root.id)?)
-                .map(|role| match new.sender == role {
-                    true => OWNER.to_string(),
-                    false => role,
-                }),
+            Some(root) => match self.split_direct_role(root.id)? {
+                Some(role) if new.sender == OWNER => Some(role),
+                Some(role) if new.sender == role => Some(OWNER.to_string()),
+                _ => None,
+            },
             None => None,
         };
         // The chair's summary of a stand-up.
@@ -464,7 +454,7 @@ impl Store {
             // A post in a thread goes to everyone subscribed to it: it names
             // no addressee (console-api.md, The board).
             (PostKind::Post, Some(_))
-                if thread.is_some() && dm.is_none() && new.addressee.is_some() =>
+                if thread.is_some() && !in_direct && new.addressee.is_some() =>
             {
                 return Err(StoreError::Board(
                     "a post in a thread goes to everyone subscribed to it: drop --to, and \
@@ -495,7 +485,7 @@ impl Store {
                 }
                 // Before the reopening event: a refusal rolls it back, and
                 // its id must not be offered as the retry's `--seen`.
-                self.check_seen(&new.sender, Some(root.id), seen, None)?;
+                self.check_seen(&new.sender, Some(root.id), seen)?;
                 self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 (
@@ -511,10 +501,7 @@ impl Store {
                 // `yardd` reads nothing: the owner's post in its thread is
                 // sent to a role as a tag (console-api.md Amendment 14, "A
                 // reply to yardd").
-                if root.sender == super::super::commitments::YARDD
-                    && new.sender == OWNER
-                    && !self.is_standing_topic(root.id)?
-                {
+                if root.sender == super::super::commitments::YARDD && new.sender == OWNER {
                     let reader = self.yardd_reader(root)?;
                     if !tagged.contains(&reader) {
                         tagged.push(reader);
@@ -543,6 +530,16 @@ impl Store {
                     {
                         String::new()
                     }
+                    // A minor `repo` decision is to nobody too (roles.md
+                    // section 2b).
+                    None if new.kind == PostKind::Decision
+                        && !major
+                        && asked.is_some_and(|asked| {
+                            asked.reach == Some(super::super::ReachKind::Repo)
+                        }) =>
+                    {
+                        String::new()
+                    }
                     None => return Err(StoreError::NoAddressee),
                 };
                 (addressee, None)
@@ -566,7 +563,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
-        self.check_seen(&new.sender, topic, seen, new.reply_to)?;
+        self.check_seen(&new.sender, topic, seen)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,
@@ -634,6 +631,9 @@ impl Store {
                 }
                 false => {}
             }
+        }
+        if work.is_none() {
+            self.record_direct(&post)?;
         }
         if !fyi.is_empty() && post.topic.is_none() && !self.is_root(&post)? {
             return Err(StoreError::Board(

@@ -67,7 +67,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         hosts: None,
         others: None,
         store: &h.store,
-        github: &h.github,
+        code_host: &h.code_host,
         jobs: &jobs,
         git: &git,
         holder: "lane-a".to_string(),
@@ -81,6 +81,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             repo.receipt_days = 0;
             config
         }),
+        retake: None,
     };
 
     let report = conductor.run(ticket).unwrap();
@@ -114,7 +115,7 @@ fn the_retries_of_one_call_never_sleep_longer_than_a_minute_in_total() {
     let stub = Stub::start(script);
     let h = harness(&stub, "budget");
 
-    let limited = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    let limited = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     assert!(limited.to_string().contains("rate limited"), "{limited}");
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(40)]);
 }
@@ -152,7 +153,7 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
     let h = harness(&stub, "lock-lost");
     let watch = lease_left(&h, Duration::from_secs(60));
     let flag = watch.clone();
-    let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
+    let github = h.code_host.with_sleep(Box::new(move |_| flag.lose()));
 
     let error = github
         .merge_unless_lost(
@@ -184,7 +185,7 @@ fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
     let h = harness(&stub, "lock-lost-pending");
 
     let merged = h
-        .github
+        .code_host
         .merge_unless_lost(
             REPO,
             PrNumber(72),
@@ -208,7 +209,7 @@ fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left(
     let watch = lease_left(&h, Duration::from_secs(30));
 
     let error = h
-        .github
+        .code_host
         .merge_unless_lost(
             REPO,
             PrNumber(72),
@@ -238,7 +239,7 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
     let watch = lease_left(&h, Duration::from_secs(40));
     let clock = h.clock.clone();
     let github = h
-        .github
+        .code_host
         .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
 
     let error = github
@@ -269,7 +270,7 @@ fn a_status_post_is_not_sent_again_after_the_gated_call_used_its_time() {
     let h = harness(&stub, "gated-deadline");
     let clock = h.clock.clone();
     let github = h
-        .github
+        .code_host
         .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(25))));
 
     let error = github
@@ -289,7 +290,7 @@ fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
     let watch = lease_left(&h, Duration::from_secs(31));
 
     let merged = h
-        .github
+        .code_host
         .merge_unless_lost(
             REPO,
             PrNumber(72),

@@ -219,6 +219,42 @@ pub fn run(
         status: reports_status(order.kind, &|name| std::env::var(name).ok()),
         startup: None,
     };
+    if order.kind == super::JobKind::Activation {
+        // Hooks live in the activation worktree rather than in the order.
+        // Treat any nonempty hooks object as material that must not be lost.
+        let hook_file = order.worktree.join(crate::activations::HOOK_SETTINGS);
+        let hooks = match fs::read_to_string(&hook_file) {
+            Ok(text) => {
+                let settings: Value = serde_json::from_str(&text)
+                    .map_err(|e| invalid(format!("activation hooks: {e}")))?;
+                settings.get("hooks").is_some_and(|hooks| {
+                    hooks.as_object().is_none_or(|entries| !entries.is_empty())
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        driver
+            .role_capabilities()
+            .check(
+                &picked.name,
+                harness::RoleMaterial {
+                    system_text: order.system.is_some(),
+                    rules: order.auto_mode_settings.is_some(),
+                    hooks,
+                    environment: true,
+                },
+            )
+            .map_err(invalid)?;
+        // Capability declarations do not enable a new role launch. Account
+        // isolation and the config checks arrive in a later ticket.
+        if driver != harness::Driver::Claude {
+            return Err(invalid(format!(
+                "{} cannot start an activation yet",
+                picked.name
+            )));
+        }
+    }
     // An activation on Claude Code starts with none of the startup
     // material a role does not use, and its fixed part in the system
     // prompt, which Claude Code caches across sessions; another harness
@@ -244,6 +280,7 @@ pub fn run(
             None => None,
         };
         spec.startup = Some(harness::Startup {
+            tools: order.role_tools.clone(),
             system_file,
             settings_file,
         });
@@ -1275,6 +1312,41 @@ mod tests {
             !sent.contains(harness::status::INSTRUCTION.trim()),
             "{sent}"
         );
+    }
+
+    #[test]
+    fn activations_refuse_unsupported_material_before_starting_a_driver() {
+        let root = crate::testing::TempDir::new("builtin", "role-refusal");
+        let job = root.path().join("t-0-activation-1");
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("prompt.md"), "subject").unwrap();
+        let hook_dir = root.path().join(".claude");
+        fs::create_dir_all(&hook_dir).unwrap();
+        for (rules, hooks, expected) in [
+            (true, false, "rules"),
+            (false, true, "hooks"),
+            (false, false, "environment"),
+        ] {
+            let path = hook_dir.join("settings.json");
+            if hooks {
+                fs::write(&path, r#"{"hooks":{"PreCompact":[]}}"#).unwrap();
+            } else if path.exists() {
+                fs::remove_file(&path).unwrap();
+            }
+            let order = json!({
+                "kind": "activation", "worktree": root.path(), "findings": [],
+                "system": "fixed", "auto_mode_settings": rules.then_some("{}"),
+                "harness": {"name": "fiber", "program": "never-started", "model": "example/role", "idle_secs": 30, "tool_idle_secs": 30},
+            });
+            fs::write(job.join(ORDER), order.to_string()).unwrap();
+            let error = run(&job, None, None, false, None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("fiber") && error.contains(expected),
+                "{error}"
+            );
+        }
     }
 
     #[test]

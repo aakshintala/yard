@@ -15,7 +15,7 @@ use yard::conductor::{Conductor, Event, Outcome, ParkReason};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
-use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
@@ -79,7 +79,7 @@ struct World {
     clock: Arc<FakeClock>,
     passes: std::path::PathBuf,
     store: Store,
-    github: FakeGitHub,
+    code_host: FakeCodeHost,
     git: FakeGit,
 }
 
@@ -97,7 +97,7 @@ impl World {
                     repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
                     ..team::team()
                 }),
-            github: FakeGitHub::new(),
+            code_host: FakeCodeHost::new(),
             git: FakeGit::new(),
         }
     }
@@ -173,7 +173,7 @@ impl World {
             hosts: None,
             others: None,
             store: &self.store,
-            github: &self.github,
+            code_host: &self.code_host,
             jobs,
             git: &self.git,
             holder: "lane-a".to_string(),
@@ -186,6 +186,7 @@ impl World {
                 repo.receipt_days = 0;
                 config
             }),
+            retake: None,
         };
         conductor.run(ticket).unwrap().outcome
     }

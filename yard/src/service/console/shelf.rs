@@ -120,14 +120,11 @@ pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, Store
 }
 
 /// `GET /api/direct/{role}/shelf`, `roles` being the configured ones: read
-/// for one of them, and for any other name that has a standing conversation
+/// for one of them, and for any other name that had a Direct conversation
 /// or a shelf row (a retired role, D-1508-1 point 4); else `None`.
 pub fn direct(store: &Store, roles: &[&str], role: &str) -> Result<Option<Value>, StoreError> {
     let place = ShelfPlace::Direct(role);
-    if !roles.contains(&role)
-        && store.standing_topic(role)?.is_none()
-        && store.shelf(place)?.is_empty()
-    {
+    if !roles.contains(&role) && !store.had_conversation(role)? && store.shelf(place)?.is_empty() {
         return Ok(None);
     }
     sections(store, place).map(Some)
@@ -163,24 +160,29 @@ fn sections(store: &Store, place: ShelfPlace<'_>) -> Result<Value, StoreError> {
     }
     pinned.sort_by_key(|item| (item.pinned_at, item.id));
     items.sort_by_key(|item| Reverse((item.at, item.id)));
+    let mut ready = super::tickets::ReadyList::default();
     let mut cards = Vec::new();
     for item in tickets {
-        let card = item_json(store, &item)?;
+        let card = item_with_ready(store, &item, &mut ready)?;
         let open = card["state"].as_str().is_some_and(|state| state != "done");
         cards.push((Reverse(open), Reverse((item.at, item.id)), card));
     }
     cards.sort_by_key(|(open, newest, _)| (*open, *newest));
     Ok(json!({
-        "pinned": all_json(store, &pinned)?,
+        "pinned": all_json(store, &pinned, &mut ready)?,
         "tickets": cards.into_iter().map(|(_, _, card)| card).collect::<Vec<_>>(),
-        "items": all_json(store, &items)?,
+        "items": all_json(store, &items, &mut ready)?,
     }))
 }
 
 /// `shelf[]` on `GET /api/topics/{id}`: the items whose `topic` is the
 /// thread of root `root`, on whichever shelf, oldest first.
-pub fn of_topic(store: &Store, root: i64) -> Result<Vec<Value>, StoreError> {
-    all_json(store, &store.shelf_of_topic(root)?)
+pub(super) fn of_topic(
+    store: &Store,
+    root: i64,
+    ready: &mut super::tickets::ReadyList,
+) -> Result<Vec<Value>, StoreError> {
+    all_json(store, &store.shelf_of_topic(root)?, ready)
 }
 
 /// `shelves[]` on `GET /api/tickets/{id}`: each shelf the ticket is on, as
@@ -200,8 +202,15 @@ pub fn of_ticket(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreErr
     Ok(shelves)
 }
 
-fn all_json(store: &Store, items: &[ShelfItem]) -> Result<Vec<Value>, StoreError> {
-    items.iter().map(|item| item_json(store, item)).collect()
+fn all_json(
+    store: &Store,
+    items: &[ShelfItem],
+    ready: &mut super::tickets::ReadyList,
+) -> Result<Vec<Value>, StoreError> {
+    items
+        .iter()
+        .map(|item| item_with_ready(store, item, ready))
+        .collect()
 }
 
 /// One item, `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`;
@@ -209,6 +218,14 @@ fn all_json(store: &Store, items: &[ShelfItem]) -> Result<Vec<Value>, StoreError
 /// the host of its newest run while it runs, else null. A ticket the store
 /// no longer has reads both as null.
 pub(crate) fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreError> {
+    item_with_ready(store, item, &mut super::tickets::ReadyList::default())
+}
+
+fn item_with_ready(
+    store: &Store,
+    item: &ShelfItem,
+    ready: &mut super::tickets::ReadyList,
+) -> Result<Value, StoreError> {
     let mut value = json!({
         "id": item.id,
         "kind": item.kind.word(),
@@ -236,7 +253,7 @@ pub(crate) fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreE
                 Ok(ticket) => {
                     let id = ticket.id;
                     value["title"] = json!(ticket.title);
-                    let state = super::tickets::state_of(store, ticket)?;
+                    let state = super::tickets::state_with_ready(store, ticket, ready)?;
                     let lane = match state {
                         "running" => store.runs(id)?.pop().map(|run| run.host),
                         _ => None,

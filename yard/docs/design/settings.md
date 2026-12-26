@@ -1,6 +1,6 @@
 # Settings: what an operator changes is config, and changes without a release
 
-Status: proposal, 2026-12-05. Nothing here is built. Items under "Not verified" are claims nobody has checked.
+Status: operating settings, reload and repo settings are built. Later proposals and unchecked claims are marked below.
 
 ## The problem
 
@@ -77,7 +77,15 @@ Operating settings, the whole list:
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
 | `repos.<name>.fix_cancel_after_secs` | 60 | At least 1. Seconds a red main's fix's required check waits for a runner before yard cancels other tickets' runs (ci-throughput.md section 6; repos.md section 4). `fix_cancel_max_fraction` is the file's alone |
+| `repos.<name>.pr_title`, `repos.<name>.commit_message` | The file's | A one-line template over `{id}`, `{title}` and `{issue}`, with no CI skip marker (Repo settings, below) |
+| `repos.<name>.overlap_wait_minutes` | The file's | At least 0 |
+| `repos.<name>.failure_group_hours` | The file's | At least 0 |
 | `repos.<name>.share_milestones` | `[]` | A list of milestone names, each once, or `[]`. The milestones a share of the repo's lanes goes to (order.md section 3, A share of lanes for some milestones) |
+| `repos.<name>.pull_requests.labels`, `repos.<name>.pull_requests.draft_checks`, `repos.<name>.deep_paths` | The file's | Lists of exact strings; repo approval rules below apply |
+| `repos.<name>.pull_requests.draft`, `repos.<name>.file_flake_tickets` | The file's | Booleans; repo approval rules below apply |
+| `repos.<name>.close_issue` | The file's | `"always"`, `"merged"` or `"never"` |
+| `repos.<name>.split_lines`, `repos.<name>.merge_method` | The file's | As config load checks them |
+| `repos.<name>.alert_workflows` | The file's | A whole TOML array of inline tables, checked as config load checks it |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
@@ -94,48 +102,44 @@ Rejected: every key settable by command. A role could then grant itself a right,
 
 ## Repo settings: approved rollout (t-1746)
 
-This section is the approved design. Only the chief override protection is built in t-2044; the repo-key groups, decision checks, command options, reload message and decision display below are later slices. Until those slices land, the existing operating-key list and command behavior below remain in force. `yard set` stores values and never writes `yard.toml`.
-
-| Planned repo keys | Default and bound |
-|---|---|
-| `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours` | The file's; templates refuse the skip markers below |
-| `pull_requests.labels`, `pull_requests.draft`, `pull_requests.draft_checks`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` | The file's; a ratified decision is required |
-| `deep_paths` | The file's; a ratified decision is required and all file entries must remain |
+This section is built (t-2044, t-2045, t-2046). `yard set` stores values and never writes `yard.toml`. Every new value is checked as config load checks it.
 
 For `repos.<name>.*`, the role must own the repo (`role` names it), irrespective of `enforce`; the chief's role token follows the same rule. Admin needs no decision but cannot set refused keys. Other-repo keys and refused keys say they are the chief's to change in the file. Repo rules instead say `yard set` never changes them and name repo-policy.md section 3.
 
 | Group | Keys and bounds |
 |---|---|
-| Alone | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs` |
-| Ratified decision | `pull_requests.labels`, `pull_requests.draft`, `pull_requests.draft_checks`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` |
-| Ratified decision, preserving file entries | `deep_paths`; the value must contain every entry in the file's list |
+| Alone | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` |
+| Alone, unless it drops an entry | `deep_paths`; exact strings, preserving every entry of the file's list, with or without a decision. Dropping a file entry is the chief's to change in the file |
+| Ratified decision | `pull_requests.draft`, `pull_requests.draft_checks` |
 | Refused | Every other repo key, including `milestones`, `required_checks`, `added_checks`, `review`, `merge_approval`, `no_ci` and check commands |
 
 `alert_workflows` is set whole as a TOML array of inline tables. `pr_title` and `commit_message` refuse, case-insensitively, `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, and a `skip-checks: true` line. A test classifies every repo config key and nested key so additions cannot go unclassified.
 
-For these keys, `yard set <key> <value> --dry-run` (also with `--clear`) runs every check except the decision check, writes nothing, and prints old and new state on separate lines. The new line is a TOML assignment, such as `repos."example/project".pull_requests.draft = false`; a clear is `clear repos."example/project".deep_paths`. Applying a ratified change uses `--why <text> --decision <id>`. Clearing `deep_paths` requires a decision; clearing other keys does not.
+For these keys, `yard set <key> <value> --dry-run` (also with `--clear`) runs every check except the decision check, writes nothing, and prints old and new state on separate lines. The new line is a TOML assignment, such as `repos."example/project".pull_requests.draft = false`; a clear is `clear repos."example/project".deep_paths`. Applying a ratified change uses `--why <text> --decision <id>`. Dropping an entry now in force in `deep_paths`, including by a clear, needs a decision; retaining every entry needs none. Clearing either draft key needs a decision when it changes the value in force. Clearing an Alone key needs none. Supplying a decision for a change needing none is refused.
 
 The decision must be the caller's own major post, ratified by an authorized role other than the caller, without standing objection or replacement, and ratified after the key's last change including a clear. It must contain the dry-run new line as a whole line, ignoring surrounding spaces and backticks. Read ratification and objection as the store's existing major-post reader does, not from the `decisions` table; implement the check as a function accepting the required line, for reuse by repo-policy.md section 3. Yardd cannot read conditions under a ratification: the role must keep them. These checks apply under every `enforce` value.
 
-`yard settings` and JSON will show the decision with value, who and why; `setting.changed` will carry it. On reload, a changed file value still overridden by a stored value will be reported with the setter. Until roles have separate accounts, their sessions run as yardd's user and can act as admin: these checks prevent mistakes, not deliberate circumvention.
+`yard settings` and JSON show the decision with value, who and why; `setting.changed` carries it (null when none was needed). On reload, a changed file value still overridden by a stored value is reported with the setter. Until roles have separate accounts, their sessions run as yardd's user and can act as admin: these checks prevent mistakes, not deliberate circumvention.
 
 ## `yard set`
 
 ```
 yard set <key> <value> --why <text>     # value is TOML: 3, "x", ["a", "b"]
 yard set <key> --clear --why <text>     # back to the file's value
-yard settings [--json]                  # every operating key: in force, the file's, who set it, when, why
+yard set <key> <value> --dry-run        # repos.<name>.* only: old and new state, nothing written (also with --clear)
+yard set <key> <value> --why <text> --decision <id>  # when approval is required
+yard settings [--json]                  # every operating key: in force, the file's, who set it, when, why, decision
 ```
 
 | Rule | Detail |
 |---|---|
-| Who | Every role and admin; no lane and no worker. identities.md section 1 gains the row `set`, `settings`. `--why` is required, at most 200 bytes |
-| Stored | One row per key in the store: value, by, why, at. `setting.changed` {`key`, `from`, `to`, `by`, `why`} is appended; `to` is null on `--clear` |
+| Who | Every role and admin; no lane and no worker. identities.md section 1 gains the row `set`, `settings`. `--why` is required, at most 200 bytes, except with `--dry-run`. A `repos.<name>.*` key also needs the role to own the repo (Repo settings, above) |
+| Stored | One row per key in the store: value, by, why, at. `setting.changed` {`key`, `from`, `to`, `by`, `why`, `decision`} is appended; `to` is null on `--clear` |
 | Checked | The value is checked against its bound, then the file with every set value applied is checked as config load checks it. A failure is refused with that message and writes nothing |
 | Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value |
 | Chief's, admin's and the owner's value | A value set by the configured chief (`chief = true`), admin, or the owner from the console is changed only by admin or the owner. A role, including the chief, cannot change or clear it; the refusal names the setter and time. The lock covers overlapping model keys in either direction. The one-way bounds bind neither admin nor owner |
 | A set value the file no longer allows | At start and at a reload, in this order: the file alone is checked, and a failure is the file's (start fails, a reload is refused). Then each stored value is checked alone against the file (its bound, its pool); one that fails is not used. Then the file with the remaining values is checked whole; if that fails, none of the remaining values of the failing table is used. For each value not used the file's is in force, `yard settings` marks the row `ignored` with the reason, and `setting.ignored` is appended once. `yardd` still starts and the reload still applies |
-| Decisions | Existing non-repo operating settings keep their current rules. For the planned repo-key groups, yardd checks ratification as specified in Repo settings above; that check is not built yet |
+| Decisions | Existing non-repo operating settings keep their current rules. For repo keys, yardd checks the caller's ratified major post and exact preview line as specified above, atomically with the write; the last change includes clears, preventing replay |
 
 Example: Claude's weekly quota is nearly spent.
 
@@ -150,6 +154,7 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 `yard config reload` (admin) makes `yardd` read `yard.toml` again.
 
 - The file is loaded and checked, then the set values are applied in the order "A set value the file no longer allows" gives. A file that fails alone changes nothing and prints the load error.
+- A key the file changed that a set value still overrides is named, with who set it: `<key>: the file changed, but the value set by <by> is still in force`.
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
 - Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start), and `github`: adding or removing the whole `[github]` table (setup.md section 8; a change inside an existing table is reloaded). A reload whose file changes one is refused, naming the key and saying a restart is needed.
 - Stored values are the `settings` table's rows (key, TOML value, who, why, when, and the reason the value is ignored). A reload reads them after the file passes: a model list that names a model the new file's `[models]` and roles' lists no longer hold is marked ignored, and `setting.ignored` (an `audit` row of `key` and `reason`) is appended once.
@@ -157,6 +162,23 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 - A running job keeps what it started with.
 
 Rejected: rereading on a signal. The caller gets no error back when the file is wrong. Rejected: watching the file. A half-written edit would be loaded.
+
+## `yard config check --against`
+
+`yard --config <new file> config check --against <live file>` shows what the new file changes, as yard reads it, before it is installed. A file can load and still be wrong: a block added one line early moves a line into the next entry of a list. A reload names the changed keys, but only once they are in force, and for a list only the list.
+
+It needs no `yardd`, token or store. The new file is loaded and checked as without `--against`, and the park-route output and its exit 1 are unchanged. After them come the differences, or `no change`; they never change the exit code. `--json` carries the same facts under `against`.
+
+The live file is only read as TOML, so it need not pass this build's load checks; one that cannot be read or parsed exits 1 and is named. Each side reads the `roles.d` folder beside its own file, so two files in one folder show no difference in role files. A charter is not compared.
+
+There is one block per changed key, the keys being those a reload names (so a table with no keys is not named): the dotted key, then the old and the new value written from the parsed value, never copied from the file's text, with `(not set)` for a file that lacks the key. Unlike a reload, this prints values.
+
+A list is compared entry by entry when every item on each side that has the key is a table. Any other list, such as a model list that mixes names and tables, shows its whole old and new value. By entry:
+
+- Equal entries are matched first, first to first. They are not printed, only counted.
+- Of those left, an old and a new entry are one changed entry when they hold the same naming key with the same value and no other entry left on either side does. The naming key is the first of `name`, `workflow`, `job`, `path`, `paths`, `pattern`, `model` that the entry holds as a string. Its line shows the old and the new inline table.
+- Any other entry left is removed or added. Entries are never paired by position or likeness.
+- One line says the order changed when the entries on both sides, equal or changed, do not follow each other in the same order. An entry added or removed ahead of them is not a change of order.
 
 ## What a check runs with
 
@@ -173,6 +195,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 | Key | Where it is described |
 |---|---|
 | `test_slots`, `test_slot_threads` | `[hosts.<name>]` only, for any host, a worker's too: ci-throughput.md section 5 and worker.md section 6. A host with `test_slots = 0` (default) does not split its checks |
+| `ci_released` | `[hosts.<name>]` only, for any host, a worker's too: worker.md section 6a. The most tickets waiting on GitHub's checks without a lane; default half the lane cap in effect, 0 for none |
 | `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings; until that command exists, `yard status` does |
 
 ## Pause outlives a restart

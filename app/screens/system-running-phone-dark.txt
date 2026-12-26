@@ -10,8 +10,8 @@ system-head "" 0 48 390 81 bg=#000000 ink=#e0e0e0
 - "2 machines connected" 35 112 118 12 bg=#000000 ink=#e0e0e0
 system-tab-bar "" 0 129 390 48 bg=#000000 ink=#e0e0e0
 system-tabs "" 16 129 358 48 bg=#000000 ink=#e0e0e0 label="System"
-system-tab-overview "" 16 137 70 32 bg=#000000 ink=#e0e0e0 label="Overview"
-- "Overview" 26 147 50 12 bg=#000000 ink=#e0e0e0
+system-tab-overview "" 16 137 70 32 bg=#404040 ink=#e0e0e0 label="Overview"
+- "Overview" 26 147 50 12 bg=#404040 ink=#e0e0e0
 system-tab-work "" 90 137 60 32 bg=#000000 ink=#e0e0e0 label="Work 9"
 - "Work" 100 147 27 12 bg=#000000 ink=#e0e0e0
 - "9" 133 147 7 12 bg=#000000 ink=#e0e0e0

@@ -22,7 +22,7 @@ fn merge(world: &mut World, ticket: TicketId) {
 }
 
 fn methods(world: &World) -> Vec<MergeMethod> {
-    let github = world.lanes.github.lock().unwrap();
+    let github = world.lanes.code_host.lock().unwrap();
     github.squashes().iter().map(|(_, s)| s.method).collect()
 }
 

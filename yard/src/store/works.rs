@@ -411,14 +411,7 @@ impl Store {
             )));
         }
         check_name(by)?;
-        if let Some(role) = self.standing_role(id)? {
-            return Err(StoreError::Board(format!(
-                "this is {role}'s Direct conversation; place one of its messages instead"
-            )));
-        }
         let tx = self.join()?;
-        // A thread inside a Direct conversation leaves it first (D-998-1).
-        self.split_dm_thread(id, by)?;
         let root = self.topic_root(id)?;
         let from = self.work_of(root.id)?;
         let to = work.map(|slug| self.work(slug)).transpose()?;
@@ -433,6 +426,7 @@ impl Store {
         }
         // General has no effect on an already unchannelled Direct split.
         if from.is_none() && to.is_none() && self.split_direct_role(root.id)?.is_some() {
+            // One split out of an old conversation answers with its event.
             let event = self
                 .topic(root.id)?
                 .replies
@@ -443,7 +437,9 @@ impl Store {
                             .body
                             .starts_with("Split out of the Direct conversation by ")
                 })
-                .ok_or_else(|| StoreError::Board("split event missing".into()))?;
+                .ok_or_else(|| {
+                    StoreError::Board(format!("thread {} is in Direct already", root.id))
+                })?;
             if let Some(tx) = tx {
                 tx.commit()?;
             }
@@ -906,7 +902,10 @@ mod tests {
             "is in design already",
         );
         let back = store.place_topic(root.id, None, "owner").unwrap();
-        assert_eq!(back.body, "Moved from The design to General by owner");
+        assert_eq!(
+            back.body,
+            "Moved from The design to Direct · surveyor by owner"
+        );
         assert_eq!(store.work_of(root.id).unwrap(), None);
         // The event waits on no one: the note still waits on surveyor.
         let topic = store.topic(root.id).unwrap();

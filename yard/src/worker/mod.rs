@@ -253,6 +253,9 @@ pub struct Worker {
     /// Tests: how many heartbeat acks were taken in.
     #[cfg(test)]
     pub(crate) acks_taken: AtomicU64,
+    /// Completed session-log scans, for tests that need an observable look.
+    #[cfg(test)]
+    pub(crate) log_looks: AtomicU64,
     /// Held while an order for the update helper is carried out: the helper
     /// takes one request at a time.
     updating: Mutex<()>,

@@ -46,7 +46,7 @@ impl Conductor<'_> {
         };
         // A suspect is a fact about the failure, park or round alike.
         self.note_cache_suspect(ticket, facts, pr)?;
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         let pattern = self
             .settings()
             .failed_test_pattern()

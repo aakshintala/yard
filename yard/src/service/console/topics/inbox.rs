@@ -16,10 +16,7 @@ use crate::store::{OWNER, Store, StoreError};
 /// gives it with `place` and `asked_by`; an entry that is no thread (a park)
 /// is passed on as that fill gives it. `unread` is every other thread that
 /// is unread (followed with an unread post, or marked), the latest post first, each with
-/// `place` and `last: {by, line}`. An entry of a standing topic says so by
-/// `direct_role`, and `direct_thread` names the thread inside it its newest
-/// post is in (app.md, Inbox rows; t-1169). With no unread post, a marked thread inside it
-/// is the one the row is about (D-1577-1).
+/// `place` and `last: {by, line}`.
 pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     // Before the threads: a mark made while they are read is left unseen.
     let mark = store.last_unread_mark()?;
@@ -41,7 +38,7 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
         let mut value = thread_summary(store, roles, thread)?;
         value["place"] = json!(thread.place());
         value["asked_by"] = entry["asked_by"].clone();
-        direct(store, thread, false, &mut value)?;
+        direct(&mut value);
         needs.push(value);
     }
     let mut unread = Vec::new();
@@ -54,7 +51,7 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
                 Some(_) => json!({ "by": value["last_from"], "line": value["headline"] }),
                 None => json!({ "by": last.sender, "line": thread.line_of(last) }),
             };
-            direct(store, thread, true, &mut value)?;
+            direct(&mut value);
             unread.push((last.at, last.id, value));
         }
     }
@@ -72,8 +69,7 @@ fn listed(thread: &Thread, owed: &BTreeSet<i64>) -> bool {
 /// post at or before `through`, in one transaction, so a later post stays unread. A mark also
 /// clears every reaction up to now (D-1521-1), and every unread mark up to `view`, the `mark`
 /// of the read (every mark when `None`). Returns the threads whose row moved or whose reaction
-/// or unread mark cleared, so a repeat returns 0. A Direct conversation counts one for each
-/// cleared mark inside it, and one for the rest of it.
+/// or unread mark cleared, so a repeat returns 0.
 pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, StoreError> {
     store.joined(|| {
         let all = live_threads(store)?;
@@ -92,14 +88,8 @@ pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, Sto
                 .map(|post| post.id)
                 .filter(|id| *id <= through)
                 .max();
-            // A thread of a standing topic may be behind the conversation's own mark.
-            let moved = target.is_some_and(|target| {
-                thread.read.is_none_or(|(post, _)| post < target)
-                    || thread
-                        .dm
-                        .iter()
-                        .any(|dm| dm.threads.values().any(|post| *post < target))
-            });
+            let moved =
+                target.is_some_and(|target| thread.read.is_none_or(|(post, _)| post < target));
             let cleared: BTreeSet<i64> = thread
                 .marks
                 .iter()
@@ -117,10 +107,6 @@ pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, Sto
             // With no post that old, the row's post stays and only its time moves.
             let target = target.unwrap_or(0);
             store.see(root, target, view)?;
-            // Each thread inside a standing topic is read too (D-998-1).
-            for top in thread.threads_inside() {
-                store.see(top, target, view)?;
-            }
             // Each cleared mark counts its thread, and what else was unread in it counts one.
             let beside = !thread.unread_through(through).is_subset(&cleared);
             marked += (cleared.len() + usize::from(beside)).max(1);
@@ -129,51 +115,10 @@ pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, Sto
     })
 }
 
-/// Marks an entry of a role's standing topic with the owner: `direct_role`, the role, and
-/// `direct_thread: {id, title}`, the thread inside the conversation that holds its newest post,
-/// null when that post is a top-level message. Both are null for any other thread. The
-/// standing topic's root is `yardd`'s note, never a title (app.md, Inbox rows).
-pub(super) fn direct(
-    store: &Store,
-    thread: &Thread,
-    unread: bool,
-    value: &mut Value,
-) -> Result<(), StoreError> {
-    let role = store.standing_role(thread.topic.root.id)?;
-    // The row is about the newest unread post, not the newest post: another thread of the
-    // conversation may hold a newer one the owner has seen or wrote.
-    // With no unread post, it is about the marked thread with the latest post (D-1577-1).
-    let unread_post = thread.newest_unread().filter(|_| role.is_some());
-    let marked = match unread_post {
-        Some(_) => None,
-        None => thread.newest_marked().filter(|_| role.is_some()),
-    };
-    let last = unread_post
-        .or(marked.map(|(_, post)| post))
-        .unwrap_or_else(|| thread.last());
-    if role.is_some() {
-        value["last_id"] = json!(last.id);
-    }
-    if unread && role.is_some() {
-        value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
-    }
-    // A marked message with no reply is named too: opening it clears its mark.
-    let top = marked.map(|(top, _)| top).or_else(|| {
-        thread
-            .dm
-            .as_ref()
-            .and_then(|dm| dm.tops.get(&last.id))
-            .copied()
-    });
-    let top = top.filter(|_| role.is_some()).and_then(|top| {
-        std::iter::once(&thread.topic.root)
-            .chain(&thread.topic.replies)
-            .find(|post| post.id == top)
-    });
-    value["direct_role"] = json!(role);
-    value["direct_thread"] =
-        json!(top.map(|post| json!({ "id": post.id, "title": post.headline() })));
-    Ok(())
+/// Installed apps read `direct_role` and `direct_thread` on each row; both are always null.
+pub(super) fn direct(value: &mut Value) {
+    value["direct_role"] = Value::Null;
+    value["direct_thread"] = Value::Null;
 }
 
 #[cfg(test)]
@@ -243,16 +188,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_standing_topic_holding_only_its_root_is_read() {
-        let (store, _) = crate::store::testing::store();
-        store.open_standing_topic("flywheel").unwrap();
-        assert_eq!(
-            ids(&inbox(&store, &ROLES).unwrap(), "unread"),
-            Vec::<i64>::new()
-        );
-    }
-
-    #[test]
     fn a_thread_read_leaves_unread() {
         let (store, _) = crate::store::testing::store();
         let root = post(&store, OWNER, "flywheel", PostKind::Post, None);
@@ -297,59 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_standing_topic_entry_names_its_role_and_the_thread_its_newest_post_is_in() {
-        let (store, clock) = crate::store::testing::store();
-        let tick = || clock.advance(Duration::from_secs(60));
-        let standing = store.open_standing_topic("flywheel").unwrap();
-        tick();
-        // The owner's note lands in the standing topic as a top-level message.
-        let note = post(&store, OWNER, "flywheel", PostKind::Post, None);
-        tick();
-        let reply = post(&store, "flywheel", "", PostKind::Post, Some(standing));
-        let found = inbox(&store, &ROLES).unwrap();
-        assert_eq!(ids(&found, "unread"), vec![standing]);
-        let entry = &found["unread"][0];
-        assert_eq!(entry["direct_role"], json!("flywheel"));
-        // The newest post is outside any thread: no thread is named.
-        assert_eq!(entry["direct_thread"], Value::Null);
-        assert_eq!(entry["last_id"], json!(reply));
-
-        // A reply in the note's thread: the entry names that thread by its message.
-        tick();
-        let inside = post(&store, "flywheel", "", PostKind::Post, Some(note));
-        let found = inbox(&store, &ROLES).unwrap();
-        let entry = &found["unread"][0];
-        assert_eq!(entry["direct_role"], json!("flywheel"));
-        assert_eq!(
-            entry["direct_thread"],
-            json!({"id": note, "title": "From owner."})
-        );
-        assert_eq!(entry["last_id"], json!(inside));
-    }
-
-    #[test]
-    fn a_standing_topic_entry_is_about_its_newest_unread_post_not_its_newest_post() {
-        let (store, clock) = crate::store::testing::store();
-        let tick = || clock.advance(Duration::from_secs(60));
-        let standing = store.open_standing_topic("flywheel").unwrap();
-        tick();
-        let a = post(&store, OWNER, "flywheel", PostKind::Post, None);
-        tick();
-        let b = post(&store, OWNER, "flywheel", PostKind::Post, None);
-        tick();
-        let unread_in_a = post(&store, "flywheel", "", PostKind::Post, Some(a));
-        tick();
-        let seen_in_b = post(&store, "flywheel", "", PostKind::Post, Some(b));
-        store.mark_read(b, seen_in_b).unwrap();
-        let found = inbox(&store, &ROLES).unwrap();
-        assert_eq!(ids(&found, "unread"), vec![standing]);
-        let entry = &found["unread"][0];
-        assert_eq!(entry["last_id"], json!(unread_in_a));
-        assert_eq!(entry["direct_thread"]["id"], json!(a));
-    }
-
-    #[test]
-    fn a_thread_that_is_no_standing_topic_names_no_role() {
+    fn an_inbox_thread_names_no_direct_thread() {
         let (store, _) = crate::store::testing::store();
         let root = post(&store, OWNER, "flywheel", PostKind::Post, None);
         post(&store, "flywheel", "", PostKind::Post, Some(root));

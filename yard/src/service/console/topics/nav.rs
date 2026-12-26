@@ -49,7 +49,7 @@ pub fn nav(
         needs_you += usize::from(topic.owed);
         alert |= topic.open && topic.kind == PostKind::Alert && topic.sender == "yardd";
         let mine = topic.subscribers.iter().any(|name| name == OWNER);
-        let direct_role = match &topic.standing {
+        let direct_role = match &topic.split_role {
             Some(role) => roles.iter().position(|candidate| *candidate == role),
             None => (topic.work.is_none()
                 && mine
@@ -72,7 +72,7 @@ pub fn nav(
             && !(topic.open && matches!(topic.kind, PostKind::Question | PostKind::Park));
         if (mine || topic.marked > 0)
             && topic.work.is_none()
-            && topic.standing.is_none()
+            && topic.split_role.is_none()
             && direct_role.is_none()
             && !ended_notice
         {

@@ -75,6 +75,7 @@ fn a_clean_end() {
                 input,
                 result,
                 failed,
+                ..
             } => Some((
                 name.as_str(),
                 input.as_str(),

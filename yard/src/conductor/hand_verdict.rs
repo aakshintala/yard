@@ -51,7 +51,7 @@ pub fn hand_verdicts(
     store.forget_hand_verdicts(repo, &open)?;
     let decider = Decider {
         store,
-        github,
+        code_host: github,
         repo,
         flake: settings.flake(),
     };

@@ -15,8 +15,6 @@ use std::collections::HashMap;
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
-pub use dm_threads::DmMarks;
-
 use super::{Store, StoreError, parsed};
 use crate::ports::github::redact::Known;
 use crate::types::{TicketId, Timestamp};
@@ -1030,13 +1028,15 @@ pub use between::{BETWEEN_PAGE, BetweenPage};
 mod edits;
 pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
-mod dm_threads;
+mod direct_migration;
+mod direct_recent;
 mod names;
 pub(super) use names::index_stored;
 mod nav;
 pub(crate) use nav::TopicNav;
 mod pages;
 pub(crate) use pages::TopicPage;
+mod recent;
 mod rows;
 mod topics;
 mod unstarted;

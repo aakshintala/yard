@@ -5,8 +5,8 @@ ticket-put-shelf "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Put on shelf"
 ticket-block "" 16 89 358 44 bg=#000000 ink=#e0e0e0
 - "Blocked by t-50" 51 101 311 20 bg=#000000 ink=#e0e0e0
 ticket-tabs "" 16 133 358 48 bg=#000000 ink=#e0e0e0 label="Ticket"
-ticket-tab-overview "" 16 141 70 32 bg=#000000 ink=#e0e0e0 label="Overview"
-- "Overview" 26 151 50 12 bg=#000000 ink=#e0e0e0
+ticket-tab-overview "" 16 141 70 32 bg=#404040 ink=#e0e0e0 label="Overview"
+- "Overview" 26 151 50 12 bg=#404040 ink=#e0e0e0
 ticket-tab-activity "" 90 141 69 32 bg=#000000 ink=#e0e0e0 label="Activity 1"
 - "Activity" 100 151 39 12 bg=#000000 ink=#e0e0e0
 - "1" 145 151 4 12 bg=#000000 ink=#e0e0e0

@@ -14,7 +14,7 @@ pub(super) fn adopt_as(
     let rows = yard::conductor::adopt(
         &world.store,
         &world.git,
-        &world.github,
+        &world.code_host,
         ticket,
         "flywheel",
         "repaired the lane by hand",
@@ -34,13 +34,13 @@ fn adopted(world: &World, ticket: TicketId) -> serde_json::Value {
 fn a_rebased_branch_is_adopted_with_rewritten_and_both_reviews_run_on_it_again() {
     let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     // A role rebases the branch: r1 replaces c1 and does not descend from it.
     let rebased = sha("r1");
     world.git.set_head(rebased.clone());
-    let pending = FakeGitHub::snapshot(&rebased, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&rebased, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -68,8 +68,8 @@ fn a_rebased_branch_is_adopted_with_rewritten_and_both_reviews_run_on_it_again()
         on: Wait::ChecksPending,
     };
     assert_eq!(world.run(ticket).outcome, waiting);
-    let green = FakeGitHub::snapshot(&rebased, CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&rebased, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     let events = world.store.events(ticket).unwrap();
     let after = events
@@ -116,13 +116,13 @@ fn a_rebased_branch_is_adopted_with_rewritten_and_both_reviews_run_on_it_again()
 fn a_rewritten_branch_pushed_from_another_clone_resets_the_worktree_to_it() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     // A role rebases the branch in its own clone and pushes r1: GitHub shows
     // it, the lane's worktree is still at the pushed c1.
     let rebased = sha("r1");
-    let pending = FakeGitHub::snapshot(&rebased, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&rebased, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -150,14 +150,14 @@ fn a_rewritten_branch_pushed_from_another_clone_resets_the_worktree_to_it() {
 fn rewritten_does_not_reset_away_a_local_unpushed_commit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Pending);
+    world.code_host.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     // A clean local commit never pushed, and a PR head unrelated to it.
     world.git.set_head(sha("l1"));
     let rebased = sha("r1");
-    let pending = FakeGitHub::snapshot(&rebased, CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&rebased, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -192,7 +192,7 @@ fn rewritten_on_a_head_that_descends_adopts_as_without_it() {
 fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outcome) {
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
     let failed = failed_not_actions("c1");
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -229,8 +229,8 @@ fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
     assert_eq!(pushed.payload["commit"], "b1");
 
     // The rebuilt head holds the checked tree: the next pass checks nothing.
-    let pending = FakeGitHub::snapshot(&sha("b1"), CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&sha("b1"), CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let before = world.record(ticket).len();
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
     assert!(!world.record(ticket)[before..].contains(&"check.done".to_string()));
@@ -271,7 +271,7 @@ fn an_amended_head_beside_a_remote_head_with_the_same_parent_is_pushed_not_parke
 fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
     let failed = failed_not_actions("c1");
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -290,7 +290,7 @@ fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     let failed = failed_not_actions("c1");
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
     };

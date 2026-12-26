@@ -1235,6 +1235,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod bound_token_tests;
+#[cfg(test)]
 mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;

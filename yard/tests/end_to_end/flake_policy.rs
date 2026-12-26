@@ -53,7 +53,7 @@ fn with_flake_fail_a_local_pass_on_rerun_fails_the_check_and_goes_to_repair() {
 fn with_flake_fail_a_ci_pass_on_rerun_parks_as_a_ci_failure() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.set_failed_tests(&sha("c1"), &[FLAKY]);
+    world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
 
     // Twice: the second run parks again and sights nothing more.
@@ -89,7 +89,7 @@ fn with_file_flake_tickets_off_sightings_are_recorded_and_nothing_is_filed() {
     }
     // CI sightings file nothing either.
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.set_failed_tests(&sha("c4"), &[FLAKY]);
+    world.code_host.set_failed_tests(&sha("c4"), &[FLAKY]);
     rerun_then(&world, ticket, 4, "c4", CheckState::Passed);
     assert_eq!(world.run_with(ticket, no_filing), done());
     assert_eq!(sightings(&world, ticket).len(), 1);

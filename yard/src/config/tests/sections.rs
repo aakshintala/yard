@@ -662,6 +662,23 @@ fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
     assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
 }
 
+/// A host's `ci_released` is half its lanes in effect, rounded down, unless
+/// it sets its own; 0 turns it off, and a host not listed has none.
+#[test]
+fn a_hosts_ci_released_is_half_its_lanes_unless_set() {
+    let text = testing::full("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let of = |config: &Config, lanes| Host::ci_released_of(config, "lane-host", lanes);
+    assert_eq!([0, 1, 2, 5, 12].map(|n| of(&config, n)), [0, 0, 1, 2, 6]);
+    assert_eq!(Host::ci_released_of(&config, "unlisted", 12), 0);
+    for set in [0, 7] {
+        let line = format!("[hosts.lane-host]\nci_released = {set}\n");
+        let text = text.replacen("[hosts.lane-host]\n", &line, 1);
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(of(&config, 5), set);
+    }
+}
+
 #[test]
 fn the_owners_time_zone_is_a_name_or_absent() {
     let text = testing::full("yard.db");
@@ -968,6 +985,31 @@ fn the_example_gives_the_box_host_a_worker_token() {
     let config = Config::load(Path::new("yard.example.toml")).unwrap();
     assert!(config.remote(&config.service.host));
     assert!(config.service.worker_listen.is_some());
+}
+
+/// What `yard-setup base` writes loads as it is: no GitHub, no repo, jobs in
+/// a worker, and no role that starts anything (setup.md, section 1).
+#[test]
+fn the_setup_programs_config_files_load() {
+    let etc = crate::testing::TempDir::new("config", "setup-etc");
+    for file in [
+        "setup/yard.toml",
+        "starter/authority.md",
+        "starter/auto-mode.json",
+    ] {
+        let name = Path::new(file).file_name().unwrap();
+        std::fs::copy(Path::new("deploy").join(file), etc.join(name)).unwrap();
+    }
+    let config = Config::load(&etc.join("yard.toml")).unwrap();
+    assert!(config.github.is_none());
+    assert!(config.repos.is_empty());
+    assert!(config.remote(&config.service.host));
+    assert!(config.activating_roles().is_empty());
+    let path = Path::new("deploy/setup/worker.toml");
+    let worker = crate::worker::WorkerConfig::load(path).unwrap();
+    assert_eq!(worker.host, config.service.host);
+    let listen = config.service.worker_listen.unwrap().to_string();
+    assert_eq!(worker.yardd, listen);
 }
 
 #[test]

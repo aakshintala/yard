@@ -65,7 +65,7 @@ impl On {
                 let roles: Vec<&str> = self.roles.iter().map(String::as_str).collect();
                 thread.general(&roles)
             }
-            // Its standing topic is Direct with it by what it is (t-1257).
+            // A recorded Direct thread stays Direct whoever else joins.
             Channel::Role(role) => thread.direct_with(role),
         }
     }
@@ -141,11 +141,6 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
                 // Behind with nothing unread, its row moves all the same.
                 marked += thread.unread_count().max(1);
             }
-            // Each thread inside a standing topic is read too (D-998-1).
-            let tops = thread.threads_inside();
-            for top in tops {
-                store.mark_read(top, newest)?;
-            }
         }
         Ok(Some(marked))
     })
@@ -172,11 +167,6 @@ pub fn mark_legacy(
                 store.mark_read(thread.topic.root.id, newest)?;
                 // Behind with nothing unread, its row moves all the same.
                 marked += thread.unread_count().max(1);
-            }
-            // Each thread inside a standing topic is read too (D-998-1).
-            let tops = thread.threads_inside();
-            for top in tops {
-                store.mark_read(top, newest)?;
             }
             Ok(())
         })?;

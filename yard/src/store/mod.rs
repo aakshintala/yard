@@ -89,10 +89,12 @@ pub mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+mod migrate_copy;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
+pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
@@ -173,6 +175,9 @@ mod stale_parks;
 mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
+#[cfg(test)]
+pub(crate) use standing_migration::legacy_standing_topic;
+mod standing_migration;
 mod standing_reports;
 mod standup;
 mod stop_notice;
@@ -256,7 +261,7 @@ pub use experiment::{
 pub use files::{
     BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
     FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
-    clean_name, files_report, kind_of, sync_files,
+    clean_name, files_report, kind_of, sync_files, used_hashes,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use fuel::{Fuel, reset_words};
@@ -307,8 +312,8 @@ pub use pictures::{
     check_picture, too_large as picture_too_large,
 };
 pub use posts::{
-    BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
-    NewPost, OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
+    BETWEEN_PAGE, BetweenPage, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost,
+    OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
     QuestionBody, QuestionDiff, QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS,
     TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES, Topic, Unstarted,
     check_question_title, check_title, first_line, fit_headline, fit_template, fit_text, headed,
@@ -384,7 +389,7 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
-    /// Whether the post being written keeps out of the standing topics
+    /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
     /// The asker, while the reply being written is the owner's typed answer

@@ -80,8 +80,8 @@ fn role_reads_rebuild_the_fixtures() {
             major: false,
             repos: vec!["example/yard".to_string()],
         };
-        // A repo decision is major (roles.md section 2b): surveyor, to whom
-        // it is addressed, ratifies it, so it stands.
+        // Surveyor, to whom it is addressed, ratifies it (roles.md
+        // section 2b).
         let new = NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),

@@ -16,6 +16,7 @@ use crate::types::Tier;
 pub mod authority;
 pub mod auto_mode;
 mod console;
+pub mod diff;
 pub mod glob;
 mod host_checks;
 mod hosts;

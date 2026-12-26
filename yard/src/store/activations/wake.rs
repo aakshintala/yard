@@ -353,7 +353,8 @@ impl Store {
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
                     topic.root.ticket,
-                    post.sender == OWNER && self.is_standing_topic(topic.root.id)?,
+                    post.sender == OWNER
+                        && self.split_direct_role(topic.root.id)?.as_deref() == Some(role),
                     YARDD,
                 )?;
             }

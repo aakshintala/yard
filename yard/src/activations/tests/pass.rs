@@ -1,38 +1,39 @@
 //! `yard topic pass` (roles.md section 3, "How an activation ends";
 //! D-1142-1), through the engine: `flywheel` is subscribed to
-//! `surveyor`'s standing topic, and the owner's note there is surveyor's
+//! `surveyor`'s Direct thread, and the owner's note there is surveyor's
 //! to answer.
 
 use super::*;
 
 const OTHER: &str = "surveyor";
 
-/// A harness where `flywheel` and `surveyor` both activate and have their
-/// standing topics, with `flywheel` subscribed to surveyor's, whose root
-/// is returned.
+/// A harness where `flywheel` and `surveyor` both activate, with
+/// `flywheel` subscribed to a Direct thread of surveyor's, whose root is
+/// returned.
 fn subscribed() -> (Harness, i64) {
     let h = harness(&format!(
         "\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
          max_tokens_per_day = 100000000\n"
     ));
-    h.store
-        .open_standing_topics(&h.config.role_names())
-        .unwrap();
-    let root = h.store.standing_topic(OTHER).unwrap().unwrap();
+    let root = note_to(&h, OTHER, None, None).id;
     h.store.subscribe_topic(root, ROLE).unwrap();
     (h, root)
 }
 
-/// The owner's note to `to`, with no ticket: it lands in `to`'s standing
-/// topic, addressed to that role.
-fn note_to(h: &Harness, to: &str, ticket: Option<TicketId>) -> crate::store::Post {
+/// The owner's note to `to`, in the thread of root `thread` when given.
+fn note_to(
+    h: &Harness,
+    to: &str,
+    thread: Option<i64>,
+    ticket: Option<TicketId>,
+) -> crate::store::Post {
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: Some(to.to_string()),
         kind: PostKind::Post,
         ticket,
-        reply_to: None,
+        reply_to: thread,
         body: "A couple of pieces of feedback from the mobile app:".to_string(),
     };
     h.store.new_post_placed(&new, &[], None, None).unwrap()
@@ -58,15 +59,15 @@ fn role_alerts(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// The ticket's case: two owner notes in a row on another role's standing
-/// topic, each read and passed with no post, end `settled` twice, start
+/// The ticket's case: two owner notes in a row in another role's Direct
+/// thread, each read and passed with no post, end `settled` twice, start
 /// no restart of the role and raise no "failed twice" alert.
 #[test]
 fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
     let (mut h, root) = subscribed();
     let mut ended = Vec::new();
     for _ in 0..2 {
-        let post = note_to(&h, OTHER, None);
+        let post = note_to(&h, OTHER, Some(root), None);
         assert_eq!((post.topic, post.addressee.as_str()), (Some(root), OTHER));
         h.jobs.hold(true);
         h.tick();
@@ -118,8 +119,8 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
 /// second alerts, as before: what the pass is for.
 #[test]
 fn a_quiet_end_with_no_pass_is_still_unsettled_and_alerts_twice() {
-    let (h, _) = subscribed();
-    note_to(&h, OTHER, None);
+    let (h, root) = subscribed();
+    note_to(&h, OTHER, Some(root), None);
     h.jobs.hold(true);
     h.tick();
     let id = running(&h);
@@ -132,15 +133,16 @@ fn a_quiet_end_with_no_pass_is_still_unsettled_and_alerts_twice() {
 }
 
 /// A post the owner addressed to the role by name, or wrote in its
-/// standing topic, needs a reply: the pass is refused with that reason
+/// Direct thread, needs a reply: the pass is refused with that reason
 /// and records nothing (D-1142-1, 2).
 #[test]
 fn a_pass_on_the_owners_note_to_the_role_is_refused() {
     for ticketed in [false, true] {
         let (mut h, _) = subscribed();
-        let own = h.store.standing_topic(ROLE).unwrap().unwrap();
+        let own = h.post(ROLE, "owner", PostKind::Post, None);
         let t1 = ticket(&h.store, "one", &[]).id;
-        let post = note_to(&h, ROLE, ticketed.then_some(t1));
+        let thread = (!ticketed).then_some(own);
+        let post = note_to(&h, ROLE, thread, ticketed.then_some(t1));
         match ticketed {
             false => assert_eq!(post.topic, Some(own)),
             true => assert_eq!((post.topic, post.addressee.as_str()), (None, ROLE)),
@@ -165,7 +167,7 @@ fn a_pass_on_the_owners_note_to_the_role_is_refused() {
 #[test]
 fn a_pass_is_refused_off_its_subject_without_a_token_or_without_a_reason() {
     let (mut h, root) = subscribed();
-    let post = note_to(&h, OTHER, None);
+    let post = note_to(&h, OTHER, Some(root), None);
     let elsewhere = h.post(OTHER, "all", PostKind::Post, None);
     h.jobs.hold(true);
     h.tick();
@@ -191,26 +193,28 @@ fn a_pass_is_refused_off_its_subject_without_a_token_or_without_a_reason() {
     );
 }
 
-/// The owner's `all` post in the role's own standing topic needs a reply:
-/// a pass on the topic's root, or on any post of the window, is refused.
+/// The owner's `all` post in the role's own Direct thread needs a reply:
+/// a pass on any such post of the window is refused.
 #[test]
-fn a_pass_on_the_root_of_the_roles_own_topic_with_an_owner_post_is_refused() {
+fn a_pass_on_an_owner_post_in_the_roles_own_direct_thread_is_refused() {
     let (mut h, _) = subscribed();
-    let own = h.store.standing_topic(ROLE).unwrap().unwrap();
-    let new = NewPost {
-        sender: "owner".to_string(),
-        addressee: Some("all".to_string()),
-        kind: PostKind::Post,
-        ticket: None,
-        reply_to: Some(own),
-        body: "a lead-in".to_string(),
-    };
-    let post = h.store.new_post_placed(&new, &[], None, None).unwrap();
+    let own = h.post(ROLE, "owner", PostKind::Post, None);
+    let posts = ["a lead-in", "and the rest"].map(|body| {
+        let new = NewPost {
+            sender: "owner".to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(own),
+            body: body.to_string(),
+        };
+        h.store.new_post_placed(&new, &[], None, None).unwrap().id
+    });
     h.jobs.hold(true);
     h.tick();
     let id = running(&h);
     h.writing(Some(id));
-    for target in [own, post.id] {
+    for target in posts {
         let refused = h.store.pass_post(target, "x").unwrap_err().to_string();
         assert!(refused.contains("needs a reply, not a pass"), "{refused}");
     }
@@ -223,7 +227,7 @@ fn a_pass_on_the_root_of_the_roles_own_topic_with_an_owner_post_is_refused() {
 #[test]
 fn a_pass_on_a_post_before_the_roles_own_reply_is_refused() {
     let (mut h, root) = subscribed();
-    let old = note_to(&h, OTHER, None);
+    let old = note_to(&h, OTHER, Some(root), None);
     h.store
         .new_post_placed(
             &NewPost {
@@ -239,7 +243,7 @@ fn a_pass_on_a_post_before_the_roles_own_reply_is_refused() {
             None,
         )
         .unwrap();
-    let fresh = note_to(&h, OTHER, None);
+    let fresh = note_to(&h, OTHER, Some(root), None);
     h.jobs.hold(true);
     h.tick();
     let id = running(&h);
@@ -253,8 +257,8 @@ fn a_pass_on_a_post_before_the_roles_own_reply_is_refused() {
 /// Runs one activation on an owner note to `OTHER`'s topic, with `calls`
 /// made inside it in order, and returns its row after it ended.
 fn ends_after(calls: impl Fn(&Harness, i64, i64)) -> Activation {
-    let (mut h, _) = subscribed();
-    let post = note_to(&h, OTHER, None);
+    let (mut h, root) = subscribed();
+    let post = note_to(&h, OTHER, Some(root), None);
     h.jobs.hold(true);
     h.tick();
     let id = running(&h);

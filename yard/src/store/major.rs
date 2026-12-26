@@ -15,13 +15,14 @@
 
 mod charter_changes;
 pub mod charter_diff;
+mod setting_approval;
 
 use std::path::Path;
 
 use rusqlite::params;
 
 use super::posts::OWNER;
-use super::{NewPost, NewReach, Post, PostKind, ReachKind, Store, StoreError};
+use super::{NewPost, NewReach, Post, PostKind, Store, StoreError};
 
 /// SQL: decision `n` stands, so it can replace another: a minor decision, a
 /// decision from before R19, or a major one its ratifier ratified.
@@ -284,8 +285,8 @@ impl Store {
     }
 
     /// The checks section 2b adds to a decision post, before its reach:
-    /// the `Read at` line from an activation; whether it is major (`--major`,
-    /// a `repo` decision or a charter diff); and a major decision's
+    /// the `Read at` line from an activation; whether it is major (`--major`
+    /// or a charter diff); and a major decision's
     /// ratifier, the default when `--to` is left out. Returns the post with
     /// its addressee and whether it is major.
     pub(super) fn check_major(
@@ -300,8 +301,7 @@ impl Store {
             ));
         }
         let charter = self.charter_of(&new.body);
-        let major = asked.is_some_and(|asked| asked.major || asked.reach == Some(ReachKind::Repo))
-            || charter.is_some();
+        let major = asked.is_some_and(|asked| asked.major) || charter.is_some();
         if !major {
             return Ok((new.clone(), false));
         }
@@ -323,9 +323,11 @@ impl Store {
                  address it with --to to the role whose area it touches"
             )));
         }
-        // A charter edit to the owner is the proposal of a change to
-        // `## May decide`, which only the owner applies: no role ratifies it,
-        // and `yard role charter apply` refuses it as unratified.
+        // A charter edit to the owner is the proposal of a `## May decide`
+        // edit that gives more power, which only the owner makes: no role
+        // ratifies it, and `yard role charter apply` refuses it as
+        // unratified. One that only narrows or rewords that section goes to
+        // a role, and the chief installs it by hand once ratified.
         let to_owner = charter.is_some() && ratifier == OWNER;
         if !to_owner && !self.is_role(&ratifier) {
             return Err(refused(format!(
@@ -557,6 +559,9 @@ impl Store {
 }
 
 #[cfg(test)]
+mod repo_rule_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -568,12 +573,17 @@ mod tests {
     use crate::types::TicketId;
 
     /// A store whose roles have charters and start activations.
-    fn roles_store() -> Store {
+    pub(super) fn roles_store() -> Store {
         roles_store_with_clock().0
     }
 
     fn roles_store_with_clock() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
         let (store, clock) = store();
+        (routed(store), clock)
+    }
+
+    /// `store` with those roles.
+    pub(super) fn routed(store: Store) -> Store {
         let charters: BTreeMap<String, PathBuf> = ["surveyor", "flywheel", "switchyard"]
             .iter()
             .map(|role| {
@@ -583,12 +593,11 @@ mod tests {
                 )
             })
             .collect();
-        let store = store.with_routing(ParkRouting {
+        store.with_routing(ParkRouting {
             charters,
             starting: vec!["surveyor".into(), "flywheel".into(), "switchyard".into()],
             ..crate::store::testing::team()
-        });
-        (store, clock)
+        })
     }
 
     #[test]
@@ -656,7 +665,12 @@ mod tests {
         }
     }
 
-    fn decision(sender: &str, to: Option<&str>, ticket: Option<TicketId>, body: &str) -> NewPost {
+    pub(super) fn decision(
+        sender: &str,
+        to: Option<&str>,
+        ticket: Option<TicketId>,
+        body: &str,
+    ) -> NewPost {
         NewPost {
             sender: sender.to_string(),
             addressee: to.map(String::from),
@@ -688,7 +702,12 @@ mod tests {
         )
     }
 
-    fn reply(store: &Store, sender: &str, decision: i64, body: &str) -> Result<Post, StoreError> {
+    pub(super) fn reply(
+        store: &Store,
+        sender: &str,
+        decision: i64,
+        body: &str,
+    ) -> Result<Post, StoreError> {
         post(
             store,
             &NewPost {
@@ -702,13 +721,17 @@ mod tests {
         )
     }
 
-    fn charter_diff(file: &str) -> String {
+    pub(super) fn charter_diff(file: &str) -> String {
         format!(
             "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,1 +1,2 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
         )
     }
 
-    fn headed(store: &Store, new: &NewPost, asked: Option<&NewReach>) -> Result<Post, StoreError> {
+    pub(super) fn headed(
+        store: &Store,
+        new: &NewPost,
+        asked: Option<&NewReach>,
+    ) -> Result<Post, StoreError> {
         store.new_post_with(new, &[], (None, None), asked)
     }
 
@@ -716,7 +739,7 @@ mod tests {
         headed(store, new, None)
     }
 
-    fn refusal(result: Result<Post, StoreError>) -> String {
+    pub(super) fn refusal(result: Result<Post, StoreError>) -> String {
         result.unwrap_err().to_string()
     }
 
@@ -726,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn major_is_set_by_the_flag_by_a_repo_reach_and_by_a_charter_diff() {
+    fn major_is_set_by_the_flag_and_by_a_charter_diff_and_not_by_a_repo_reach() {
         let store = roles_store();
         let minor = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
         assert!(!minor.decision.unwrap().major);
@@ -739,7 +762,7 @@ mod tests {
             Some(repo_reach("docs/a.md")),
         )
         .unwrap();
-        assert!(repo.decision.unwrap().major);
+        assert!(!repo.decision.unwrap().major);
         let diff = post(
             &store,
             &decision(
@@ -1525,6 +1548,7 @@ mod tests {
         let write = |replaces: Option<i64>| {
             let asked = NewReach {
                 replaces,
+                major: true,
                 ..repo_reach("docs/a.md")
             };
             headed(
