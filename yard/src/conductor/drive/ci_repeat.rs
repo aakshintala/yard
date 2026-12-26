@@ -12,6 +12,9 @@
 use super::*;
 use crate::ports::github::{FailedTestPattern, log_failed_tests};
 
+/// Failed names, fix-first names, and names caused by a failed build.
+type CiFailures = (Vec<String>, Vec<String>, Vec<String>);
+
 impl Conductor<'_> {
     /// What failed in CI on the pushed head: each test a failed check's log
     /// names, and `job:<check>` for a failed check whose log names none or
@@ -24,7 +27,7 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
         only: Option<&[String]>,
-    ) -> Result<(Vec<String>, Vec<String>, Vec<String>), Halt> {
+    ) -> Result<CiFailures, Halt> {
         let failed: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) => snapshot
                 .checks

@@ -145,7 +145,10 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
     parse_with_build_failures(xml).map(|(failed, passed, _)| (failed, passed))
 }
 
-fn parse_with_build_failures(xml: &str) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+/// Failed, passed, and build-caused failed test names.
+type ParsedCases = (Vec<String>, Vec<String>, Vec<String>);
+
+fn parse_with_build_failures(xml: &str) -> Result<ParsedCases, String> {
     let mut failed: Vec<String> = Vec::new();
     let mut build_failed: Vec<String> = Vec::new();
     let mut passed: Vec<String> = Vec::new();

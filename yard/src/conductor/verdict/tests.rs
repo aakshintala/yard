@@ -154,7 +154,7 @@ error: could not compile `yard`</failure></testcase>
         "failure",
         Some((xml.to_string(), binaries(&["yard"]))),
     );
-    let failures = read_failures(&[head.clone()], &test_jobs()).unwrap();
+    let failures = read_failures(std::slice::from_ref(&head), &test_jobs()).unwrap();
     assert_eq!(
         failures.build_failed,
         [id("yard", "builds_program"), id("yard", "retried_build")]
