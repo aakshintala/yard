@@ -140,6 +140,16 @@ pub fn price(model: &str) -> Option<Price> {
     let model = model.split(':').next().unwrap_or(model);
     let model = model.strip_prefix("fiber/").unwrap_or(model);
     let model = model.strip_prefix("codex/").unwrap_or(model);
+    // Antigravity's effort-suffixed Claude IDs use the same published model
+    // rates; Gemini IDs with no published rate remain unknown.
+    for base in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+        if model
+            .strip_prefix(base)
+            .is_some_and(|suffix| matches!(suffix, "-low" | "-medium" | "-high"))
+        {
+            return PRICES.iter().find(|(m, _)| *m == base).map(|(_, p)| *p);
+        }
+    }
     PRICES.iter().find(|(m, _)| *m == model).map(|(_, p)| *p)
 }
 
@@ -166,6 +176,17 @@ mod tests {
         let mut u = Usage::default();
         *field(&mut u) = 1_000_000;
         u
+    }
+
+    #[test]
+    fn antigravity_claude_effort_models_are_priced_and_unknown_gemini_is_not() {
+        assert_eq!(price("claude-opus-5-5-high"), price("claude-opus-5-5"));
+        assert_eq!(
+            price("claude-sonnet-5-5-medium"),
+            price("claude-sonnet-5-5")
+        );
+        assert_eq!(price("gemini-4-neon-high"), None);
+        assert_eq!(price("claude-opus-5-5-unknown"), None);
     }
 
     #[test]

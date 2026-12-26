@@ -212,6 +212,34 @@ fn a_ticket_waiting_on_ci_gives_its_lane_to_the_fix_and_has_it_back() {
     assert_eq!(rig.stop(victim), None, "unparked once the fix closed");
 }
 
+/// A ticket waiting on CI that gave its lane up is never evicted, since
+/// that frees no lane: the one still holding its lane is, though it began
+/// to wait later (worker.md section 6a).
+#[test]
+fn a_ticket_waiting_on_ci_without_a_lane_is_never_evicted() {
+    let mut rig = rig("fix-first-released", 1);
+    let host = rig.config.service.host.clone();
+    let released = rig.held("without a lane", &host, None);
+    let row = Waiting::new(Reason::Ci).on(&host).holding(false);
+    rig.store.yardd_ticked().unwrap();
+    rig.store.wait_set(released, &row).unwrap();
+    let other = rig.held("waits on a job slot", &host, Some(Reason::JobCap));
+    let fix = rig.fix("fix");
+
+    rig.tick();
+    assert_eq!(rig.evicted(released), None);
+    assert_eq!(rig.stop(released), None);
+    assert!(!rig.passed().contains(&fix), "{:?}", rig.passed());
+
+    let victim = Waiting::new(Reason::Ci).on(&host).holding(true);
+    rig.store.wait_set(released, &row).unwrap();
+    rig.store.wait_set(other, &victim).unwrap();
+    rig.tick();
+    assert_eq!(rig.evicted(released), None);
+    assert!(rig.evicted(other).is_some());
+    assert!(rig.passed().contains(&fix), "{:?}", rig.passed());
+}
+
 /// No ticket on the full host waits on CI: a ticket held there waiting on
 /// a job slot, or with no wait at all, is not evicted, and the fix waits.
 #[test]

@@ -187,7 +187,7 @@ pub enum Driver {
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
-    /// Antigravity lane driver; not yet available by configured name.
+    /// Antigravity lane driver; role launch is not yet supported.
     Antigravity,
 }
 
@@ -199,11 +199,12 @@ impl Driver {
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
             "grok" => Some(Driver::Grok),
+            "antigravity" => Some(Driver::Antigravity),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "grok"];
+    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "grok", "antigravity"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a

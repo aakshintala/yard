@@ -89,6 +89,7 @@ mod moves;
 mod own_samples;
 mod passes;
 mod progress;
+mod slot_wait;
 use progress::TickRunning;
 pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
@@ -118,7 +119,7 @@ use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};
 pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
-pub(crate) use passes::{admitted_row, write_wait};
+pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
