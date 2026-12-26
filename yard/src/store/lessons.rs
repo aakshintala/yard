@@ -14,7 +14,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::posts::check_sender;
-use super::{Store, StoreError, TEXT_MAX_BYTES, parsed, text};
+use super::{Store, StoreError, SweepItem, TEXT_MAX_BYTES, parsed, text};
 use crate::types::{TicketId, Timestamp};
 
 /// The scope forms a lesson may name, as the refusal of any other lists
@@ -99,7 +99,7 @@ pub enum Wake {
     Fire,
     /// A sweep's batch of timed reminders, written `R-<id>`.
     Reminders,
-    /// One part of the shared sweep's batch of reminders and alerts, written
+    /// One part of the shared sweep's batch of stops, reminders and alerts, written
     /// `S-<id>` (roles.md section 2a).
     Sweep,
 }
@@ -255,7 +255,7 @@ impl Scope {
             Scope::Repo(repo) => facts.repo.as_deref() == Some(repo.as_str()),
             Scope::Tool(name) => whole_word(&facts.text, name),
             Scope::Kind(kind) => facts.kind == *kind,
-            Scope::Park(reason) => facts.park_reason.as_deref() == Some(reason.as_str()),
+            Scope::Park(reason) => facts.park_reasons.contains(reason),
             Scope::Ticket(ticket) => facts.ticket == Some(*ticket),
         }
     }
@@ -399,9 +399,8 @@ struct SubjectFacts {
     repo: Option<String>,
     /// The subject's text, for `tool:` scopes.
     text: String,
-    /// The park's reason, for `park:` scopes; none unless the subject is a
-    /// park.
-    park_reason: Option<String>,
+    /// The reason of each stop the subject is or holds, for `park:` scopes.
+    park_reasons: Vec<String>,
 }
 
 const COLUMNS: &str = "id, role, kind, text, evidence, created_at, created_by, activation, \
@@ -842,7 +841,7 @@ impl Store {
         // The repo of a `post` subject with no ticket that is a `repo`
         // decision: the post's own.
         let mut post_repo = None;
-        let mut park_reason = None;
+        let mut park_reasons = Vec::new();
         let (ticket, text) = match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
                 let topic = self.topic(id)?;
@@ -874,12 +873,19 @@ impl Store {
                     return Err(StoreError::NoParkEvent(seq));
                 }
                 let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
-                park_reason = super::parks::stop_reason(&name, &parsed);
+                park_reasons.extend(super::parks::stop_reason(&name, &parsed));
                 let ticket = self.ticket(TicketId(ticket))?;
                 let text = format!("{}\n{}\n{payload}", ticket.title, ticket.body);
                 (Some(ticket.id), text)
             }
             (SubjectKind::Due, Some(_)) if subject.wake.is_some() => {
+                if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
+                    for item in self.current_sweep_items(batch)? {
+                        if let SweepItem::Stop { reason, .. } = item {
+                            park_reasons.push(reason);
+                        }
+                    }
+                }
                 let (ticket, text) = self.woken_by(subject)?;
                 (ticket, text)
             }
@@ -918,7 +924,7 @@ impl Store {
             ticket,
             repo,
             text,
-            park_reason,
+            park_reasons,
         })
     }
 }

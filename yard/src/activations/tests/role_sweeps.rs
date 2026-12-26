@@ -7,18 +7,18 @@ use crate::store::{Commitment, CommitmentState};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const QUARTER: i64 = 15 * 60_000;
-const NORMAL: &str = "model-a";
-const CHEAP: &str = "model-b-cheap";
+pub(super) const NORMAL: &str = "model-a";
+pub(super) const CHEAP: &str = "model-b-cheap";
 
 /// The role with `role` in its table and a shared sweep of 15 minutes and
 /// `members` members a run.
-fn shared(role: &str, members: usize) -> Harness {
+pub(super) fn shared(role: &str, members: usize) -> Harness {
     let mut h = harness(role);
     sweep(&mut h, 15, members);
     h
 }
 
-fn sweep(h: &mut Harness, minutes: u32, members: usize) {
+pub(super) fn sweep(h: &mut Harness, minutes: u32, members: usize) {
     h.config.sweep.minutes = minutes.into();
     h.config.sweep.max_members = members;
     let (spare, _) = crate::store::testing::store();
@@ -26,7 +26,7 @@ fn sweep(h: &mut Harness, minutes: u32, members: usize) {
     h.store = store.with_routing(h.config.park_routing());
 }
 
-fn entry(key: &str, model: &str) -> String {
+pub(super) fn entry(key: &str, model: &str) -> String {
     format!(
         "wake_models.{key} = {{ model = \"{model}\", effort = \"low\", family = \"family-a\" }}\n"
     )
@@ -36,11 +36,11 @@ fn one_cheap() -> String {
     entry("reminder", CHEAP) + &entry("alert", CHEAP)
 }
 
-fn remind(h: &Harness, text: &str) -> Commitment {
+pub(super) fn remind(h: &Harness, text: &str) -> Commitment {
     h.store.add_commitment(ROLE, "in:2m", text, 30).unwrap()
 }
 
-fn alert(h: &Harness, name: &str) -> (TicketId, i64) {
+pub(super) fn alert(h: &Harness, name: &str) -> (TicketId, i64) {
     let t = ticket(&h.store, name, &[]).id;
     let new = NewPost {
         sender: "yardd".into(),
@@ -54,14 +54,14 @@ fn alert(h: &Harness, name: &str) -> (TicketId, i64) {
 }
 
 /// Let `minutes` pass, fire what is due and tick once.
-fn later(h: &Harness, minutes: u32) -> Vec<i64> {
+pub(super) fn later(h: &Harness, minutes: u32) -> Vec<i64> {
     h.clock.advance(minutes * MINUTE);
     h.store.fire_due().unwrap();
     h.tick()
 }
 
 /// Fire what is due, with no tick between, then tick at the next boundary.
-fn boundary(h: &Harness) -> Vec<i64> {
+pub(super) fn boundary(h: &Harness) -> Vec<i64> {
     h.clock.advance(3 * MINUTE);
     h.store.fire_due().unwrap();
     let wait = QUARTER - h.store.now().0.rem_euclid(QUARTER);
@@ -70,7 +70,7 @@ fn boundary(h: &Harness) -> Vec<i64> {
 }
 
 /// The subject of the brief of the `n`th job started.
-fn brief(h: &Harness, n: usize) -> String {
+pub(super) fn brief(h: &Harness, n: usize) -> String {
     section(&h.jobs.started()[n].brief, "Subject").to_string()
 }
 
@@ -80,16 +80,16 @@ fn done(h: &Harness, one: &Commitment) {
         .unwrap();
 }
 
-fn batch(h: &Harness, id: i64) -> i64 {
+pub(super) fn batch(h: &Harness, id: i64) -> i64 {
     h.row(id).subject().unwrap().id.unwrap()
 }
 
-fn end(h: &Harness, id: i64, succeeded: bool) {
+pub(super) fn end(h: &Harness, id: i64, succeeded: bool) {
     let exit = Exit::Job { succeeded };
     h.store.end_activation(id, exit, &Ended::default()).unwrap();
 }
 
-fn model(h: &Harness, id: i64) -> String {
+pub(super) fn model(h: &Harness, id: i64) -> String {
     h.row(id).model.unwrap()
 }
 
