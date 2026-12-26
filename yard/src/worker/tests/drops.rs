@@ -108,6 +108,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
         quota_key: None,
+        equal: false,
     };
     config
         .models

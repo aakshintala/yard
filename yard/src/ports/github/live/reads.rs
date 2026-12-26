@@ -525,6 +525,11 @@ impl LiveGitHub {
                 &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
                 None,
             )?;
+            // A failed build cannot establish that any test in this job is
+            // flaky, even if the next attempt passes.
+            if log.ok() && crate::ports::job_runner::test_report::build_failed_output(&log.body) {
+                continue;
+            }
             let mut names = if log.ok() {
                 self.log_tests(repo, &log.body)
             } else {
