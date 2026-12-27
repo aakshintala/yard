@@ -627,6 +627,9 @@ impl Console {
         if !target.starts_with('/') || target.contains("..") {
             return Answer::error(400, api);
         }
+        if read {
+            return self.get(request);
+        }
         if let Some(route) = path.strip_prefix("/auth/") {
             return self.auth(route, request);
         }
@@ -730,251 +733,9 @@ impl Console {
             };
         }
         let _ = by;
-        if !read {
-            let mut answer = Answer::error(405, api);
-            answer.allow = Some("GET, HEAD");
-            return answer;
-        }
-        // Held until the answer is built (`heavy`).
-        let turn = heavy::is(path).then(|| self.shared.heavy.turn());
-        if turn.is_some() {
-            timing::mark("turn");
-        }
-        match path {
-            "/" => Answer::asset("text/html; charset=utf-8", HOME),
-            APP_SITE_ASSOCIATION => self.app_site_association(),
-            "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
-            "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
-            "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
-            "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
-            "/pause" | "/pause.js" => self.pause_page(request),
-            "/api/system" => match self.system() {
-                Ok(value) => {
-                    timing::mark("totals");
-                    Answer::json(200, &value)
-                }
-                Err(error) => {
-                    eprintln!("yardd: console /api/system: {error}");
-                    Answer::error(500, true)
-                }
-            },
-            "/api/status" => self.status(),
-            "/api/settings" => {
-                let config = self.config.get();
-                self.read("/api/settings", |store| {
-                    settings::read(&config, store).map(Some)
-                })
-            }
-            "/api/activity" => {
-                let query = target.split('#').next().unwrap_or("");
-                let query = query.split_once('?').map_or("", |(_, query)| query);
-                let all = query.split('&').any(|pair| pair == "all=1");
-                self.read("/api/activity", |store| {
-                    activity::list(store, all).map(Some)
-                })
-            }
-            "/api/tickets" => match tickets::Filter::parse(query_of(target)) {
-                Some(filter) => self.read("/api/tickets", |store| tickets::list(store, filter)),
-                None => Answer::error(400, true),
-            },
-            "/api/roles" => {
-                let config = self.config.get();
-                let names = config.role_names();
-                self.read("/api/roles", |store| roles::list(store, &names).map(Some))
-            }
-            "/api/rounds" => {
-                let query = target.split('#').next().unwrap_or("");
-                let query = query.split_once('?').map_or("", |(_, query)| query);
-                match rounds::days(query) {
-                    Some(days) => {
-                        self.read("/api/rounds", |store| rounds::report(store, days).map(Some))
-                    }
-                    None => Answer::error(400, true),
-                }
-            }
-            "/api/reports" => {
-                let query = query_of(target);
-                let config = self.config.get();
-                let repo = reports::chosen_repo(query, &config);
-                match (reports::range_days(query), repo) {
-                    (Some(days), Ok(repo)) => self.read("/api/reports", |store| {
-                        reports::week(store, days, repo.as_deref(), &config).map(Some)
-                    }),
-                    _ => Answer::error(400, true),
-                }
-            }
-            "/api/reports/standing" => {
-                let config = self.config.get();
-                let query = query_of(target);
-                if query.is_empty() {
-                    return self.read("/api/reports/standing", |store| {
-                        reports::standing::list(store, &config).map(Some)
-                    });
-                }
-                let repo = query
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix("repo=").and_then(files::percent_decode));
-                match repo {
-                    Some(repo) => self.read("/api/reports/standing", |store| {
-                        reports::standing::one(store, &config, &repo)
-                    }),
-                    None => Answer::error(404, true),
-                }
-            }
-            "/api/needs-you" => {
-                self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
-            }
-            "/api/search" => {
-                let config = self.config.get();
-                let roles = config.role_names();
-                let mut unknown = None;
-                let answer = self.read("/api/search", |store| {
-                    match topics::search::answer(store, &roles, query_of(target))? {
-                        Ok(value) => Ok(Some(value)),
-                        Err(name) => {
-                            unknown = Some(name);
-                            Ok(Some(Value::Null))
-                        }
-                    }
-                });
-                match unknown {
-                    // 400 naming the parameter whose value it does not know.
-                    Some(name) => Answer::json(400, &json!({ "ok": false, "error": name })),
-                    None => answer,
-                }
-            }
-            "/api/inbox" => {
-                let config = self.config.get();
-                let roles = config.role_names();
-                self.read("/api/inbox", |store| {
-                    topics::inbox::inbox(store, &roles).map(Some)
-                })
-            }
-            "/api/recent" => match topics::Query::parse(query_of(target)) {
-                Some(query) => {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    self.read("/api/recent", |store| {
-                        topics::recent::recent(store, &roles, query.before).map(Some)
-                    })
-                }
-                None => Answer::error(400, true),
-            },
-            "/api/topics" => match topics::Query::parse(query_of(target)) {
-                Some(query) => {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    self.read("/api/topics", |store| {
-                        topics::list(store, &roles, &query).map(Some)
-                    })
-                }
-                None => Answer::error(400, true),
-            },
-            "/api/general/shelf" => {
-                self.read("/api/general/shelf", |store| shelf::channel(store, None))
-            }
-            "/api/nav" => {
-                let config = self.config.get();
-                let roles = config.role_names();
-                let jobs = config.job_roles();
-                let paused = self.shared.lock().paused;
-                self.read("/api/nav", |store| {
-                    topics::nav(store, &roles, &jobs, paused).map(Some)
-                })
-            }
-            _ => {
-                if let Some(route) = sessions::Route::of(path) {
-                    self.sessions(request, &route, query_of(target))
-                } else if let Some(id) = path.strip_prefix("/api/tickets/") {
-                    match id.parse::<TicketId>() {
-                        Ok(id) => {
-                            let models = &self.config.get().models;
-                            self.read("/api/tickets/{id}", |store| tickets::one(store, models, id))
-                        }
-                        Err(_) => Answer::error(404, true),
-                    }
-                } else if let Some(name) = path
-                    .strip_prefix("/api/roles/")
-                    .and_then(|rest| rest.strip_suffix("/activations"))
-                {
-                    let config = self.config.get();
-                    let names = config.role_names();
-                    match rounds::days(query_of(target)) {
-                        Some(days) => self.read("/api/roles/{name}/activations", |store| {
-                            roles::activations(store, &names, name, days)
-                        }),
-                        None => Answer::error(400, true),
-                    }
-                } else if let Some(slug) = path
-                    .strip_prefix("/api/works/")
-                    .and_then(|rest| rest.strip_suffix("/shelf"))
-                    .filter(|slug| !slug.is_empty() && !slug.contains('/'))
-                {
-                    self.read("/api/works/{slug}/shelf", |store| {
-                        shelf::channel(store, Some(slug))
-                    })
-                } else if let Some(name) = path.strip_prefix("/api/roles/") {
-                    let config = self.config.get();
-                    let names = config.role_names();
-                    let jobs = config.job_roles();
-                    self.read("/api/roles/{name}", |store| {
-                        roles::one(store, &names, &jobs, name)
-                    })
-                } else if let Some(role) = path
-                    .strip_prefix("/api/direct/")
-                    .and_then(|rest| rest.strip_suffix("/shelf"))
-                    .filter(|role| !role.is_empty() && !role.contains('/'))
-                {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    self.read("/api/direct/{role}/shelf", |store| {
-                        shelf::direct(store, &roles, role)
-                    })
-                } else if let Some(role) = path.strip_prefix("/api/direct/") {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    let before = query_of(target).split('&').find_map(|pair| {
-                        pair.strip_prefix("before=")
-                            .map(|value| value.parse::<i64>())
-                    });
-                    match before.transpose() {
-                        Ok(before) => self.read("/api/direct/{role}", |store| {
-                            topics::direct(store, &roles, role, before)
-                        }),
-                        Err(_) => Answer::error(400, true),
-                    }
-                } else if let Some(name) = path.strip_prefix(PICTURES) {
-                    self.picture(request, name)
-                } else if let Some(id) = path.strip_prefix(VIEWER) {
-                    self.viewer(request, id)
-                } else if let Some(id) = post_edits::history_id(path) {
-                    self.read("/api/posts/{id}/history", |store| {
-                        post_edits::history(store, id)
-                    })
-                } else if let Some(id) = path.strip_prefix("/api/topics/") {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    match id.parse::<i64>() {
-                        Ok(id) => self.read("/api/topics/{id}", |store| {
-                            let query = query_of(target);
-                            match topics::one(store, &roles, id)? {
-                                // With `q`, the posts that match it (console-api.md, Search).
-                                Some(value)
-                                    if query.split('&').any(|pair| pair.starts_with("q=")) =>
-                                {
-                                    let words = topics::search::words_in(query);
-                                    topics::search::with_matches(store, value, &words).map(Some)
-                                }
-                                value => Ok(value),
-                            }
-                        }),
-                        Err(_) => Answer::error(404, true),
-                    }
-                } else {
-                    Answer::error(404, api)
-                }
-            }
-        }
+        let mut answer = Answer::error(405, api);
+        answer.allow = Some("GET, HEAD");
+        answer
     }
 
     /// The largest upload, as the config in force sets it.
@@ -1661,6 +1422,7 @@ mod activity;
 mod builds;
 mod files;
 mod fuel;
+mod get;
 pub(super) mod heavy;
 mod passkey;
 mod phases;
@@ -1672,6 +1434,11 @@ pub(crate) mod reports;
 mod roles;
 mod rounds;
 mod sessions;
+
+#[cfg(test)]
+pub(crate) fn history_cost_operations() -> Vec<&'static str> {
+    get::Route::ALL.iter().map(|r| r.name()).collect()
+}
 mod settings;
 mod system;
 use system::recorded_row;
