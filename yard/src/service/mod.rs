@@ -292,11 +292,6 @@ pub struct State {
     /// ticket's start does. Memory only.
     #[serde(skip)]
     pub harness_resumed: BTreeSet<TicketId>,
-    /// Per host, the urgent ticket last let in over the lane cap for its
-    /// build slot (order.md section 4): no other goes over while it is.
-    /// Memory only.
-    #[serde(skip)]
-    pub urgent_over: BTreeMap<String, TicketId>,
     /// The repos with a ticket waiting for a lane, each with a host it could
     /// start on: a repo's
     /// held lanes on a host are lent while it is not here for that host

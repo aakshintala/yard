@@ -3,9 +3,11 @@
 
 use super::lane_wait_moves::{Rig, rig};
 use super::*;
-use crate::service::gate::{JobAsk, Need};
-use crate::store::{Caps, Held};
-use crate::types::Priority;
+use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::ports::job_runner::{JobRunner, JobSpec};
+use crate::service::gate::{Gated, JobAsk, Need, Starts};
+use crate::store::{Caps, Held, Waiting};
+use crate::types::{Priority, Tier};
 
 /// A host whose worker takes `capacity` lanes and whose role cap is one,
 /// with `builds` build slots. A filler holds the one lane.
@@ -28,6 +30,42 @@ fn need(ticket: TicketId) -> Need {
         ticket: Some(ticket),
         retry_secs: 60,
         ..Default::default()
+    }
+}
+
+fn job_spec(ticket: TicketId) -> JobSpec {
+    JobSpec {
+        edit: false,
+        models: None,
+        command: None,
+        quota: Default::default(),
+        not_harness: Vec::new(),
+        head: None,
+        builds: None,
+        token: None,
+        ticket,
+        ticket_kind: crate::store::TicketKind::Task,
+        kind: JobKind::Build,
+        worktree: PathBuf::from("w"),
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        family_preference: None,
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        check_log: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
+        slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 
@@ -160,4 +198,92 @@ fn a_full_job_cap_holds_an_urgent_ticket() {
     rig.tick();
     assert!(rig.ran_on(urgent).is_empty());
     assert_eq!(rig.waits_for(urgent), "job_cap");
+}
+
+/// A ticket waiting on CI without a lane counts toward neither the worker's
+/// capacity nor the cap.
+#[test]
+fn a_ticket_waiting_on_ci_takes_no_lane_from_an_urgent_one() {
+    let mut rig = full_host("urgent-ci", 2, 1);
+    // A wait is written only once a run has ticked.
+    rig.tick();
+    let ci = ticket(&rig.store, "on ci", &[]).id;
+    let who = holder(&rig.from);
+    rig.store
+        .claim(ci, &who, Duration::from_secs(3600))
+        .unwrap();
+    let waiting = Waiting::new(crate::store::Reason::Ci)
+        .holding(false)
+        .on(&rig.from);
+    assert!(rig.store.wait_set(ci, &waiting).unwrap());
+    rig.not_due(ci);
+    let urgent = rig.slot_waiter(Priority::Urgent);
+    rig.tick();
+    assert_eq!(rig.ran_on(urgent), [rig.from.clone()]);
+}
+
+#[test]
+fn a_restart_does_not_let_a_second_urgent_ticket_over_the_cap() {
+    let mut rig = full_host("urgent-restart", 3, 2);
+    let first = rig.slot_waiter(Priority::Urgent);
+    rig.tick();
+    assert_eq!(rig.ran_on(first), [rig.from.clone()]);
+    let held = Held {
+        ticket: first,
+        holder: &holder(&rig.from),
+        lease: Duration::from_secs(3600),
+    };
+    rig.store.resume_slot_wait(held).unwrap();
+
+    rig.restart();
+    rig.shared.slots(&rig.from).set_cap(2);
+    rig.not_due(first);
+    let second = rig.slot_waiter(Priority::Urgent);
+    rig.tick();
+    assert!(rig.ran_on(second).is_empty());
+    assert_eq!(rig.waits_for(second), "lane_cap");
+}
+
+/// The slot admission kept goes through the gate to the resumed job: its
+/// command takes it ahead of a build that asks first.
+#[test]
+fn the_resumed_job_starts_over_the_cap_and_claims_the_kept_slot() {
+    let mut rig = full_host("urgent-handoff", 2, 1);
+    let urgent = rig.slot_waiter(Priority::Urgent);
+    let (told, seen) = std::sync::mpsc::channel();
+    let pass = move |id: TicketId, host: &str, shared: &Shared, store: &Store| {
+        if id != urgent {
+            return;
+        }
+        let slots = shared.slots(host);
+        let who = holder(host);
+        let jobs = FakeJobRunner::new();
+        let starts = Starts::default();
+        let gate = Gated {
+            jobs: &jobs,
+            slots: &slots,
+            review_slots: None,
+            starts: &starts,
+            apply_caps: &|| Ok(()),
+            clear: &|| {},
+            need: &need,
+            store,
+            holder: &who,
+            lease: Duration::from_secs(3600),
+            queue: Duration::ZERO,
+            retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+            host_check: None,
+            paused: &|| None,
+        };
+        let spec = job_spec(id);
+        let kept = gate.keep_slot(host, &spec);
+        let started = gate.start("job", &spec).is_ok();
+        let later = slots.take("later", Duration::ZERO, &need(TicketId(99)));
+        let own = slots.take("job.slot.1", Duration::ZERO, &need(id));
+        told.send((kept, started, later.is_ok(), own)).unwrap();
+    };
+    *rig.lanes.on_pass.lock().unwrap() = Some(Box::new(pass));
+    rig.tick();
+    assert_eq!(seen.try_recv(), Ok((Some(true), true, false, Ok(1))));
 }

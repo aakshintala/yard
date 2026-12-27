@@ -42,11 +42,13 @@ pub(super) fn may_go(
             .count()
             >= most as usize
     });
-    let holder = shared.lock().urgent_over.get(host).copied();
-    let another_over = used > lanes as usize
-        && holder.is_some_and(|holder| {
-            holder != ticket.id && here().any(|(_, other)| other.id == holder)
-        });
+    let mut another_over = false;
+    if used > lanes as usize {
+        for (_, other) in here().filter(|(_, other)| other.id != ticket.id) {
+            let over = store.last_event_named(other.id, LANE_OVER_CAP)?;
+            another_over |= over.is_some_and(|event| event["host"] == host);
+        }
+    }
     Ok((used < most && !at_ceiling && !another_over).then_some(wait.job))
 }
 

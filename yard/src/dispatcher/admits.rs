@@ -214,7 +214,7 @@ pub fn admission(
             }
         }
         if let Some(why) = full {
-            let job = urgent::may_go(store, config, shared, &ticket, &host, &sharing, lanes)?;
+            let job = urgent::may_go(store, config, shared, &ticket, &host, &in_flight, lanes)?;
             let Some(job) = job else {
                 return Ok(Err(why));
             };
@@ -303,8 +303,16 @@ pub fn admission(
     }
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
-    if over {
-        state.urgent_over.insert(host.clone(), id);
+    drop(state);
+    // Kept in the record, so a restart still knows which lane is over.
+    let was_over = events
+        .iter()
+        .rev()
+        .find(|event| event.name == LANE_OVER_CAP)
+        .is_some_and(|event| !event.payload["host"].is_null());
+    if starting && (over || was_over) {
+        let on = over.then_some(&host);
+        store.append_event(id, LANE_OVER_CAP, &json!({ "host": on }))?;
     }
     Ok(Ok(host))
 }

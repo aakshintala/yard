@@ -9,6 +9,8 @@ use crate::ports::job_runner::JobState;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::Message;
 
+pub(super) type OnPass = Box<dyn Fn(TicketId, &str, &Shared, &Store) + Send>;
+
 /// Each pass claims its ticket on the host it runs on, as the conductor's
 /// does, notes that host, and ends `Done`. A worktree removal is noted.
 pub(super) struct Moves {
@@ -20,6 +22,8 @@ pub(super) struct Moves {
     /// pass's ticket.
     pub(super) kept: Mutex<Vec<(TicketId, TicketId)>>,
     removed: Mutex<Vec<(String, TicketId)>>,
+    /// What a test has each pass do on its host, after the claim.
+    pub(super) on_pass: Mutex<Option<OnPass>>,
     /// Tickets whose pass takes a job slot on its host, or waits for one.
     job_cap: Mutex<Vec<TicketId>>,
     /// The jobs that got a slot, with the host.
@@ -39,6 +43,9 @@ impl Lanes for Moves {
             store
                 .claim(id, &holder(&host), Duration::from_secs(3600))
                 .unwrap();
+        }
+        if let Some(on_pass) = self.on_pass.lock().unwrap().as_ref() {
+            on_pass(id, &host, shared, &store);
         }
         // A job of a ticket that waits for a slot asks the host's real job
         // slots, as the gate does; the slot it takes stays taken.
@@ -138,6 +145,7 @@ pub(super) fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
         kept: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
         job_cap: Mutex::new(Vec::new()),
+        on_pass: Mutex::new(None),
         started: Mutex::new(Vec::new()),
     });
     let shared = Arc::new(Shared::new(4));
@@ -158,6 +166,21 @@ impl Rig {
     pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
+    }
+
+    /// yardd restarts: what it held in memory is gone, the record stays.
+    pub(super) fn restart(&mut self) {
+        self.shared = Arc::new(Shared::new(4));
+        let config = self.dispatcher.config.clone();
+        let lanes = self.lanes.clone();
+        let shared = self.shared.clone();
+        self.dispatcher = Dispatcher::new(config, self.clock.clone(), lanes, shared).unwrap();
+    }
+
+    /// `id`'s next pass is not due for an hour.
+    pub(super) fn not_due(&self, id: TicketId) {
+        let due = self.clock.monotonic() + Duration::from_secs(3600);
+        self.shared.lock().not_before.insert(id, due);
     }
 
     fn advance(&self, secs: u64) {
