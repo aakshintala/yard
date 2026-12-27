@@ -156,6 +156,42 @@ impl World {
     }
 }
 
+/// Finished results must not consume the daemon's memory without bound.
+#[cfg(target_os = "linux")]
+#[test]
+fn finished_results_do_not_accumulate_without_bound() {
+    fn anonymous_kb() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("RssAnon:"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _worker = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let connection = Connection::new("lane-host", listener.accept().unwrap().0);
+    let before = anonymous_kb();
+    for index in 0..8192 {
+        let mut ended = failed();
+        ended.output = JobOutput::Review {
+            findings: vec![("finding ".repeat(2048), Cause::Implementation)],
+            blocks_main: Vec::new(),
+            notes: Vec::new(),
+        };
+        connection.receive(Message::Finished {
+            key: format!("job-{index}"),
+            ended,
+        });
+    }
+    let growth = anonymous_kb().saturating_sub(before);
+    assert!(growth < 64 * 1024, "finished results added {growth} KiB");
+}
+
 /// The harness itself: a claimed ticket's first model job goes to the
 /// remote lane worker, through yardd's own policy and the worker protocol.
 #[test]
