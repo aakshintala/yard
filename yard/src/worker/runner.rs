@@ -335,9 +335,13 @@ impl Runner {
                 id,
                 ticket,
                 base_branch,
+                reopens,
                 call,
                 token,
-            } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            } => (
+                id,
+                self.git(peer, ticket, &base_branch, reopens, call, token),
+            ),
             Message::JobGit {
                 id,
                 job,
@@ -1115,7 +1119,8 @@ impl Runner {
     }
 
     /// The tombstone for `ticket`: [`REMOVED`] once its worktree is removed, and
-    /// [`CLOSED`] once the worker deletes its branch, closing it.
+    /// [`CLOSED`] (optionally followed by the reopen count) once the worker
+    /// deletes its branch. A later reopening can clear a close at claim.
     fn closed(&self, ticket: &str) -> PathBuf {
         self.config.state.join("closed").join(ticket)
     }

@@ -400,6 +400,8 @@ A `repo` decision's state is derived from the store, not stored:
 
 A live decision is in brief part 7 of every activation on the repo (section 3), on the role sheet (below, "What the owner sees") and in the self-improvement run's inputs (section 4). A `lapsed` decision stays live: its rule is in no document yet, so dropping it would lose it. It leaves only when a new decision replaces it with a new document ticket.
 
+A split closes its ticket, but the rule that ticket was to write is still coming. So in the transaction that files the slices, `yardd` moves the `doc_ticket` of each live `repo` decision naming the parent to one slice: the first whose body names the decision's post id (`P-<id>`), else the first whose body names its document, as the path from the repo root, else the last in build order. The slice's own body is read, not the parent's problem copied under it. The decision's text and ratification stay, and it is recorded when that slice merges. A decision that is not live at the split, such as one awaiting its ratifier, keeps the parent.
+
 ### Minor and major decisions
 
 Not every decision needs a second role.
