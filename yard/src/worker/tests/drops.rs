@@ -306,6 +306,7 @@ impl crate::service::Lanes for DroppingLanes {
         };
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
+            reopens: Arc::new(|_| Ok(0)),
             workers: self.workers.clone(),
             host: "lane-host".to_string(),
             main: "main".to_string(),
@@ -683,6 +684,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
     // The git port reaches the worker the same way.
     let git = crate::ports::git::remote::RemoteGit {
         lane_token: no_lane_token(),
+        reopens: Arc::new(|_| Ok(0)),
         workers: runner.workers.clone(),
         host: "lane-host".to_string(),
         main: "main".to_string(),

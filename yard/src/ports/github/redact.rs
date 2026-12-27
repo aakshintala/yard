@@ -505,6 +505,9 @@ impl Redacting<'_> {
 }
 
 impl GitHub for Redacting<'_> {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         let request = OpenPr {
             title: self.clean(&request.title),
@@ -569,6 +572,10 @@ impl GitHub for Redacting<'_> {
 
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
         self.code_host.mark_ready(repo, pr)
+    }
+
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.code_host.merge_held(repo, pr)
     }
 
     fn merge_unless_lost(
@@ -679,6 +686,15 @@ impl GitHub for Redacting<'_> {
         self.code_host.issue_comments(repo, issue)
     }
 
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<crate::ports::github::ExternalIssue, PortError> {
+        self.code_host.external_issue(as_repo, repo, number)
+    }
+
     fn repo_comments(
         &self,
         repo: &str,
@@ -781,6 +797,23 @@ impl GitHub for Redacting<'_> {
         repo: &str,
     ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
         self.code_host.base_finished_run(repo)
+    }
+
+    fn last_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::ports::github::FinishedMainRun>>, PortError> {
+        self.code_host.last_finished_run(repo)
+    }
+
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<crate::ports::github::FailedLog>, PortError> {
+        self.code_host.finished_run_logs(repo, commit, run, attempt)
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

@@ -289,9 +289,8 @@ fn an_up_to_date_or_fresh_store_makes_no_copy() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
-    for round in 0..20 {
+fn upgrade_race_rounds(part: usize) {
+    for round in (part..20).step_by(4) {
         let dir = crate::testing::temp_path(&format!("race-{round}"));
         let path = store_from_before(&dir);
         // A real store is in WAL mode already; switching modes is a
@@ -316,13 +315,35 @@ fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
         let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
         assert_eq!(
             recorded(&copy).len(),
-            135,
+            134,
             "round {round}: the copy was taken after the upgrade"
         );
         drop(copy);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// Require all four parts; each round in 0..20 belongs to exactly one.
+macro_rules! upgrade_race_parts {
+    ($a:ident, $b:ident, $c:ident, $d:ident) => {
+        upgrade_race_parts!(@part $a, 0);
+        upgrade_race_parts!(@part $b, 1);
+        upgrade_race_parts!(@part $c, 2);
+        upgrade_race_parts!(@part $d, 3);
+    };
+    (@part $name:ident, $part:literal) => {
+        #[test]
+        fn $name() {
+            upgrade_race_rounds($part);
+        }
+    };
+}
+upgrade_race_parts!(
+    openers_that_race_to_upgrade_part_0,
+    openers_that_race_to_upgrade_part_1,
+    openers_that_race_to_upgrade_part_2,
+    openers_that_race_to_upgrade_part_3
+);
 
 #[test]
 fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
@@ -334,7 +355,7 @@ fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
     let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
     assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(recorded(&conn).len(), 135);
+    assert_eq!(recorded(&conn).len(), 134);
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }

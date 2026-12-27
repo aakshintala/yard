@@ -102,6 +102,11 @@ impl<'a> Settings<'a> {
             .unwrap_or_default()
     }
 
+    /// The repo's `red_main_holds_merges`; a repo with no table holds.
+    pub fn red_main_holds_merges(&self) -> bool {
+        self.repo().is_none_or(|repo| repo.red_main_holds_merges)
+    }
+
     /// The repo's `main_checks`: the failed checks on a red main that a
     /// head may wait out (order.md section 4). Empty: all of them.
     pub fn main_checks(&self) -> Vec<String> {

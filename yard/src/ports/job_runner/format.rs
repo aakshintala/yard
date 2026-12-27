@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::live::CHECK_ID;
+
 /// The file in a job dir holding the one line a failed format run left,
 /// which the job's log ends with.
 pub const FORMAT_NOTE: &str = "format";
@@ -45,20 +47,23 @@ pub fn head(worktree: &Path) -> Option<String> {
 
 /// Run `command` with `/bin/sh -c` in `worktree`, then amend the job's own
 /// commit when the job made one (the head is no longer `started`) and left
-/// nothing uncommitted. `None` when all went well; otherwise the one line
-/// the job's log ends with.
+/// nothing uncommitted. `mark` is the job dir the command carries as
+/// [`CHECK_ID`], so what it starts is ended with the job (t-1959); `None`
+/// leaves it unset. `None` as the result when all went well; otherwise the
+/// one line the job's log ends with.
 pub fn run(
     command: &str,
     worktree: &Path,
     started: Option<&str>,
     timeout: Duration,
+    mark: Option<&Path>,
 ) -> Option<String> {
     let committed = started.is_some_and(|started| head(worktree).as_deref() != Some(started));
     let clean = match status(worktree) {
         Ok(status) => status.is_empty(),
         Err(error) => return Some(note(command, &format!("git status: {error}"))),
     };
-    if let Err(error) = shell(command, worktree, timeout) {
+    if let Err(error) = shell(command, worktree, timeout, mark) {
         return Some(note(command, &error));
     }
     if !(committed && clean) {
@@ -106,9 +111,19 @@ fn note(command: &str, why: &str) -> String {
 
 /// Run `command` to its end, or kill its group at `timeout`. An error says
 /// how it ended and the last line of its output.
-fn shell(command: &str, worktree: &Path, timeout: Duration) -> Result<(), String> {
+fn shell(
+    command: &str,
+    worktree: &Path,
+    timeout: Duration,
+    mark: Option<&Path>,
+) -> Result<(), String> {
     let mut sh = Command::new("/bin/sh");
     sh.args(["-c", command]).current_dir(worktree);
+    // macOS finds a detached child only by this mark (worker.md, section 7).
+    match mark {
+        Some(dir) => sh.env(CHECK_ID, dir),
+        None => sh.env_remove(CHECK_ID),
+    };
     let output = bounded(sh, timeout).map_err(|error| error.to_string())?;
     if output.status.success() {
         return Ok(());
@@ -228,6 +243,9 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
 
+    /// Names the file a `format_probe` child writes to; set only on that child.
+    const PROBE: &str = "YARD_TEST_FORMAT_PROBE";
+
     /// A repo with one commit holding `lib.rs`, badly formatted.
     fn repo(name: &str) -> TempDir {
         let dir = TempDir::new("format", name);
@@ -264,7 +282,10 @@ mod tests {
         let dir = repo("uncommitted");
         let started = head(&dir);
         fs::write(dir.join("lib.rs"), "fn   main()   {}\n").unwrap();
-        assert_eq!(run(FORMAT, &dir, started.as_deref(), FORMAT_TIMEOUT), None);
+        assert_eq!(
+            run(FORMAT, &dir, started.as_deref(), FORMAT_TIMEOUT, None),
+            None
+        );
         assert_eq!(
             fs::read_to_string(dir.join("lib.rs")).unwrap(),
             "fn main() {}\n"
@@ -283,7 +304,10 @@ mod tests {
         fs::write(dir.join("lib.rs"), "fn   main()   { let  x = 1; }\n").unwrap();
         commit(&dir, "t-1: the job's change");
         let jobs = head(&dir);
-        assert_eq!(run(FORMAT, &dir, started.as_deref(), FORMAT_TIMEOUT), None);
+        assert_eq!(
+            run(FORMAT, &dir, started.as_deref(), FORMAT_TIMEOUT, None),
+            None
+        );
         assert_eq!(
             sh(&dir, &["status", "--porcelain"]),
             "",
@@ -313,7 +337,10 @@ mod tests {
         commit(&dir, "t-1: part");
         let jobs = head(&dir);
         fs::write(dir.join("other.rs"), "more\n").unwrap();
-        assert_eq!(run(FORMAT, &dir, started.as_deref(), FORMAT_TIMEOUT), None);
+        assert_eq!(
+            run(FORMAT, &dir, started.as_deref(), FORMAT_TIMEOUT, None),
+            None
+        );
         assert_eq!(head(&dir), jobs);
         assert_eq!(
             fs::read_to_string(dir.join("lib.rs")).unwrap(),
@@ -327,7 +354,7 @@ mod tests {
         let started = head(&dir);
         fs::write(dir.join("lib.rs"), "fn   main()   {}\n").unwrap();
         let command = "echo 'error: expected item' >&2; exit 1";
-        let line = run(command, &dir, started.as_deref(), FORMAT_TIMEOUT).unwrap();
+        let line = run(command, &dir, started.as_deref(), FORMAT_TIMEOUT, None).unwrap();
         assert_eq!(
             line,
             format!(
@@ -349,6 +376,7 @@ mod tests {
             &dir,
             head(&dir).as_deref(),
             Duration::from_millis(200),
+            None,
         )
         .unwrap();
         assert!(line.ends_with("it ran past 0 s and was killed"), "{line}");
@@ -363,11 +391,56 @@ mod tests {
             &dir,
             head(&dir).as_deref(),
             Duration::from_millis(500),
+            None,
         )
         .unwrap();
         assert!(began.elapsed() < Duration::from_secs(10), "{line}");
         assert_eq!(line.lines().count(), 1, "{line}");
         assert!(line.contains("sleep 30 & / exit 3"), "{line}");
+    }
+
+    /// t-1959: a format command given no mark sees `YARD_CHECK_ID` unset, even
+    /// when the supervisor itself inherited one. The inherited value is given
+    /// to a child process only, so the parallel tests keep their environment.
+    #[test]
+    fn an_unmarked_format_command_has_no_inherited_mark() {
+        let scratch = TempDir::new("format", "inherited-mark-out");
+        let out = scratch.join("probe");
+        let exe = std::env::current_exe().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let child = crate::testing::command(exe)
+            .args([
+                "--exact",
+                &format!("{module}::format_probe"),
+                "--test-threads=1",
+            ])
+            .env(PROBE, &out)
+            .env(CHECK_ID, "/inherited-mark")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert_eq!(fs::read_to_string(out).unwrap(), "unset");
+    }
+
+    /// Runs only as the child of the test above: it returns at once unless
+    /// `YARD_TEST_FORMAT_PROBE` names the file to write the formatter's view to.
+    #[test]
+    fn format_probe() {
+        // hermetic: the parent test sets it on this child process only.
+        let Some(out) = std::env::var_os(PROBE) else {
+            return;
+        };
+        let dir = repo("format-probe");
+        let started = head(&dir);
+        let command = format!(
+            "if [ -n \"${{YARD_CHECK_ID+x}}\" ]; then printf set; else printf unset; fi > '{}'",
+            Path::new(&out).display()
+        );
+        let _ = run(&command, &dir, started.as_deref(), FORMAT_TIMEOUT, None);
     }
 
     #[test]
