@@ -78,7 +78,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | | | |
-| `set`, `settings` (settings.md; chief-set values are held from roles; a role sets a `repos.<name>.*` key only for a repo it owns; the two draft keys and removals of previously added deep paths need a ratified major post for the exact preview line) | | yes | yes | | | |
+| `set`, `settings` (settings.md; chief-set values are held from other roles; admin- and owner-set values are held from all roles; a role sets a `repos.<name>.*` key only for a repo it owns; the two draft keys and removals of previously added deep paths need a ratified major post for the exact preview line) | | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | |
 | `activation resume` (roles.md, startup-failure hold) | yes | yes | | | | |
 | `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held | |
@@ -566,7 +566,7 @@ Decided (P-12472, ratified with conditions in P-12474; D-1727-1) and built on Li
 10. Enforcement. `enforce = "on"` is refused while any role session would still run as `yardd`'s user.
 11. Tools with no permission reviewer. A role may run on one only with its account set and `enforce = "on"`; config load refuses it otherwise (D-1780-1; harness.md, "What limits a role with no reviewer").
 
-Deploys: before the first role moves, every role runner is in the update helper's `services`, behind its gate, and checked by `yard doctor`.
+Deploys: before the first role moves, every role runner is in the update helper's `services`, behind its gate, and checked by `yard doctor`. On Linux the helper installer discovers enabled role runner instances, adds any missing ones without removing or reordering existing services, and installs each instance's gate. Deploy and rollback restart them; running role sessions survive. The gate keeps them down during an unfinished install. Doctor names and fails a missing or down runner, a running runner on a different build from `yardd`, and an instance absent from the helper's `services`. It says when it cannot read the helper config or determine a running build rather than claiming that check passed. The helper config is root-only, so a doctor without access cannot check its services. Before returning to a build that does not know the role account setting, remove that setting first.
 
 Proof on the VM, before rh2. From a role account, each of these fails: reading the store, the keys, another role's home or a lane worktree; connecting to another role's runner; using another role's token; ratifying its own decision; and changing its charter. A session can be stopped, messaged, and picked up after a `yardd` restart. A deploy and a rollback are each made while a role session runs: the session survives both and the runner ends on the right build.
 

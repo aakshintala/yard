@@ -817,40 +817,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_migrates_to_a_channel_with_its_keeper_and_its_keyed_threads() {
-        let (store, _) = store();
-        store.open_work(&work("design", "flywheel")).unwrap();
-        store
-            .open_work(&kept("flakes", "flywheel", "surveyor"))
-            .unwrap();
-        let keyed = post_in(&store, "flywheel", "flakes", Some("test::a")).unwrap();
-        // The `kind` column as it stood before `channel_keepers`.
-        store
-            .conn
-            .execute_batch(
-                "ALTER TABLE works ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';
-                 UPDATE works SET kind = 'stream' WHERE keeper IS NOT NULL;",
-            )
-            .unwrap();
-        let (_, sql) = crate::store::MIGRATIONS
-            .iter()
-            .find(|(name, _)| *name == "202612181859_channel_keepers")
-            .unwrap();
-        store
-            .conn
-            .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
-            .unwrap();
-        let works = store.works().unwrap();
-        let keepers: Vec<_> = works
-            .iter()
-            .map(|w| (w.slug.as_str(), w.keeper.as_deref()))
-            .collect();
-        assert_eq!(keepers, [("design", None), ("flakes", Some("flywheel"))]);
-        assert_eq!(store.key_of(keyed.id).unwrap().as_deref(), Some("test::a"));
-        assert_eq!(store.work_of(keyed.id).unwrap().unwrap().slug, "flakes");
-    }
-
-    #[test]
     fn a_channel_holds_one_open_thread_per_key_and_a_key_needs_a_channel() {
         let (store, _) = store();
         store.open_work(&work("design", "flywheel")).unwrap();

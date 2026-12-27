@@ -16,7 +16,7 @@ const REPO: &str = "example/widgets";
 fn config(close_issue: &str) -> Config {
     let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
-        &format!("[repos.\"example/widgets\"]\nclose_issue = \"{close_issue}\"\n"),
+        &format!("[repos.\"example/widgets\"]\nclose_issue = \"{close_issue}\"\nsighting_logins = [\"tester\"]\n"),
         1,
     );
     Config::parse(&text, Path::new("etc")).unwrap()
@@ -114,6 +114,49 @@ fn a_closed_tickets_first_publish_closes_its_issue_as_the_key_says() {
         let comments = github.comments();
         assert_eq!(comments.len(), 1, "{key}, merged {merged}");
         assert!(comments[0].1.ends_with(note), "{key}: {}", comments[0].1);
+    }
+}
+
+#[test]
+fn a_sighting_on_an_issue_left_open_after_merge_does_not_reopen_its_ticket() {
+    let config = config("never");
+    for filed_first in [false, true] {
+        let (store, _clock) = store();
+        let github = FakeCodeHost::new();
+        let id = made_in_yard(&store);
+        if filed_first {
+            sync(&store, &config, &github);
+        }
+        merge(&store, id);
+        store.close_ticket(id).unwrap();
+        sync(&store, &config, &github);
+        let number = store.ticket(id).unwrap().github_issue.unwrap();
+        assert!(
+            store
+                .events(id)
+                .unwrap()
+                .iter()
+                .all(|event| event.name != "after_merge.issue_closed")
+        );
+        github.add_comment(
+            number,
+            IssueComment {
+                author: "tester".to_string(),
+                body: "Failed on a head without the fix.".to_string(),
+                url: format!("https://github.com/{REPO}/issues/{number}#issuecomment-1"),
+                created_at: Timestamp(i64::MAX / 2),
+            },
+        );
+        sync(&store, &config, &github);
+        assert_eq!(github.issue_state(REPO, number).unwrap(), IssueState::Open);
+        assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+        assert!(
+            store
+                .events(id)
+                .unwrap()
+                .iter()
+                .all(|event| event.name != "ticket.reopened")
+        );
     }
 }
 

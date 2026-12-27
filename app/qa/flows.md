@@ -82,7 +82,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 3. `back`: Escape closes the thread first.
 4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
 5. Each pane once: Inbox, Tickets, System, Reports, Settings, each as a card (app.md, On the Mac; Tickets in the app; Reports in the app). Drawing: `tickets-wide.txt`, `system-1200.txt`, `reports-wide.txt`.
-6. `size ipad`: a window narrower than 900 points, so the panes are not cards (app.md, On the Mac). Drawing: `pane-899-channel.txt`, `pane-899-thread.txt`.
+6. `size ipad`: the iPad is drawn as a real iPad is, its device the iOS one (`device.phone` true) at 834 by 1194 points, so it is laid out as on iPhone and answers touch; the panes are not cards (app.md, On the Mac). The Mac under 900 points is not reachable here (`size mac` is 1100 points); its drawings are `pane-899-channel.txt` and `pane-899-thread.txt`, which the tests in `src/ui/card_tests.rs` compare.
 
 ## 8. A narrow iPhone
 

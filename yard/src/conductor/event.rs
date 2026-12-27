@@ -604,6 +604,13 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// A clean first-push workflow merge carries a passed local check from
+    /// `before` to `commit`; CI still checks the resulting PR head.
+    #[serde(rename = "workflow_merge.check_carried")]
+    WorkflowCheckCarried {
+        before: CommitSha,
+        commit: CommitSha,
+    },
     /// Merging main commit `main` into the branch conflicted in `files` at the
     /// CI wait, the merge step or before a rerun after a failed check. The
     /// merge is left in progress in the worktree and a fix job is sent to
@@ -1368,10 +1375,12 @@ pub enum Event {
     /// `Store::end_job_with_form`, while the job runs, not by the conductor. It
     /// refuses, writing nothing, a token minted for another job or for none
     /// (the token's scope names its job's key), a job of another lane's ticket,
-    /// a job that has ended or already recorded a handoff, and a form with a
-    /// fault, one line per fault naming its field. Only the lane running the
-    /// job, or a review or verify by the reviewer job's token minted for it,
-    /// may run it.
+    /// a job that has ended without a recorded handoff, and a form with a
+    /// fault, one line per fault naming its field. An identical repeat for the
+    /// same job, outcome and leak-scanned JSON form returns the recorded
+    /// handoff without appending an event; a different outcome or form is
+    /// refused. Only the lane running the job, or a review or verify by the
+    /// reviewer job's token minted for it, may run it.
     ///
     /// The `--form` file must sit outside the job's worktree (yard sets
     /// `YARD_WORKTREE` in a model job's environment), normally under `$TMPDIR`
