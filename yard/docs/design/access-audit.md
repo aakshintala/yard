@@ -1,18 +1,23 @@
-# Caller identities and command permissions
+# Caller identities, command and console permissions
 
 Audit, 2026-12-27. A snapshot: it is not kept up to date.
 
-Inspected commit: `22d1b7ce3a380883d0840188412a65e05d26d345`.
+Command portion (t-2514) inspected commit: `22d1b7ce3a380883d0840188412a65e05d26d345`.
+Console portion (t-2515) inspected commit: `5ff28ec9314b7d54a4cecfd498c49b63b24a6799`.
 
-This is t-2514, the command portion of t-2508. **Console HTTP routes,
-external-text data flow and secret-flow tracing are pending**, not cleared by
-this document. No build, lint, test, live-store read, live-settings read or
-GitHub query was performed. Product behavior and checks are unchanged.
+This combines the command and console portions of t-2508. Command citations
+retain their original provenance; console citations below refer to the second
+commit, not a re-audit of commands at that commit. **External-text data flow
+and secret-flow tracing remain pending**, not cleared by this document.
+No build, lint, test, live-store read, live-settings read or GitHub query was
+performed. Product behavior and checks are unchanged.
 
 ## Provisional highest-harm findings
 
-The order below is provisional: final ranking awaits the console and data-flow
-portions. Deployment uncertainties are not confirmed vulnerabilities. “Shown”
+The order below remains provisional: final ranking awaits the data-flow
+portion. Console inspection adds the same unimplemented restart at its HTTP
+entry point (finding 10); no live exposure is inferred from route admission.
+Deployment uncertainties are not confirmed vulnerabilities. “Shown”
 means source or an existing test was read, not that a live installation was
 exercised. Each finding distinguishes that evidence from what is suspected.
 
@@ -121,11 +126,15 @@ exercised. Each finding distinguishes that evidence from what is suspected.
     row in `identities.md:107`. Smallest fix: connect the operation to activation
     cancellation/restart, respecting that row, or explicitly retire the promise.
     Proof: restarting a running fixture changes its observable run, while an
-    unknown or idle role keeps its documented refusal.
+    unknown or idle role keeps its documented refusal. The console also admits
+    the owner's one-use restart request but always returns 409 after checking
+    the role name (**shown**, `yard/src/service/console/actions.rs:316`); its
+    fix and proof must cover both transports, not just the CLI.
 
 ## Scope and evidence notation
 
-All source citations below are repo-relative at the commit above. Within the
+All command source citations below are repo-relative at the command commit above.
+Within the
 matrices, `authz:N` abbreviates **`yard/src/service/authz.rs:N`**. The citation in
 a row applies to every cell, together with the shared gates below. A row's
 `shown` claim is about the authorization branch read, not a successful live run.
@@ -143,7 +152,7 @@ the downstream check or fixture named in the scope ledger.
   **F**: file ownership rule; **D**: decision rule; **L**: stand-up chair;
   **G**: configured repo/credential grant; **V**: own activation.
 - **N** in the console-owner column: no CLI credential for that actor, not a
-  refusal of the corresponding HTTP operation. Console routes are pending.
+  refusal of the corresponding HTTP operation. See the separate console matrix.
 - **!**: admission exceeds what has been shown reachable; see finding 6.
 
 The matrix is for **enforce on**, valid live credentials and ordinary configured
@@ -590,6 +599,207 @@ must not be counted as isolation from OS-readable files or other processes.
   marked not built in identities. Their absence is not a false refusal in an
   implemented CLI. This slice does not evaluate future multi-user or rental rules.
 
+## Console HTTP matrix (t-2515)
+
+Console citations in this section use the console commit above. Abbreviations
+are repo-relative: `http:N` = `yard/src/service/console.rs:N`; `pk:N`,
+`wr:N`, `act:N`, `file:N`, `push:N`, `sess:N`, `set:N` respectively mean
+`yard/src/service/console/{passkey,writes,actions,files,push,sessions,settings}.rs:N`.
+The O/A/R/L/W/RW/RJ/HJ/OT/U columns retain the caller kinds above. O now means
+an established owner console session, cookie or bearer, not possession of a
+passkey without signing in. R means a **running activation's** role bearer;
+ordinary bound role credentials cannot resolve over HTTP. Admin has no HTTP
+peer-uid identity. Someone with Admin OS authority can obtain other credentials,
+but that is not an Admin grant in this matrix. No off/warn overlay widens the
+console session gates; `/v1/command` retains the command overlay.
+
+### Shared checks and cell meanings — shown
+
+- **G**, all routes except command: accepted Host first (`http:519`), then
+  bearer precedence over cookie (`http:507`). Non-read cookie requests require
+  accepted Origin; no CORS preflight is granted (`http:558`, `pk:630`). Bearer
+  requests skip Origin, not authentication. On non-API-read, non-session-log
+  paths an explicitly supplied bearer must be a live console session (`http:530`,
+  `pk:420`), even for otherwise public assets/auth routes. Thus public A cells
+  mean an anonymous request or no incompatible Authorization header.
+- **B**, ordinary GET/HEAD `/api/` reads: live owner session or resolved Role
+  bearer (`http:545`, `pk:438`). Other valid token kinds get 403; missing or
+  invalid credentials get 401. No token in a cookie acts as a role credential.
+  HEAD uses the GET authorization and construction path but emits no body
+  (`http:580`). Every A is admission, not guaranteed object existence.
+- **S**, session-tier writes: G plus live console session and configured passkey
+  support (`http:622`, `pk:475`). Tokens cannot substitute for that session.
+  **K**, one-use tier: S plus request/session-bound challenge; with signed writes
+  on, a fresh verified assertion is required; off, a one-use challenge still is
+  (`pk:500`). Consumption and write share the transaction (`pk:235`, `http:1158`).
+  Neither a passkey alone nor a session alone satisfies K. The tier is selected
+  from path/body/stored question, not a client declaration (`pk:333`).
+- **J**, session-log reads: independently resolve owner session or bearer, pass
+  actor and job scope into the store (`sess:104`); store reader policy applies
+  (`yard/src/store/session_read.rs:157`). Owner/owner token see all; role excludes
+  other roles' standing DMs; lane requires an author-side job on its own ticket,
+  excludes outside/review runs and filters events/tool results (`session_read.rs`
+  in that directory, lines 56, 119, 201). Worker/reviewer/helper identities refuse.
+- **P**, public credential bootstrap, not general authority: G plus the proof
+  specified in the row. U can attempt it but succeeds only with that proof.
+  **R** always means refused for that credential alone; the row/shared citation
+  covers every cell. Public assets do not confer private data access.
+- Shared bounds: head/body and deadlines (`http:46`, `http:356`), separate command,
+  request and heavy-read caps (`http:445`); unknown API writes get 404 before
+  credentials (`http:524`), unknown reads still meet B, unsupported methods get
+  405 (`http:733`). `/api/test/write` is test-only (`http:635`), not production.
+
+### Reads, assets, bootstrap and command transport
+
+All rows are **shown admission**. Ordinary read handlers use an unscoped store
+(`http:1248`); this table does not silently claim caller filtering inside them.
+Grouped GET/HEAD spelling denotes two methods of the same route, not two grants.
+
+| Method and route | O | A | R | L | W | RW | RJ | HJ | OT | U | Shared / route-specific check |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| GET/HEAD `/` | A | A | A | A | A | A | A | A | A | A | G; static moved-page, http:746 |
+| GET/HEAD `/.well-known/apple-app-site-association` | A | A | A | A | A | A | A | A | A | A | G; extra rp-id Host exception, http:514,996 |
+| GET/HEAD `/enrol` | A | A | A | A | A | A | A | A | A | A | G; page only, http:748 |
+| GET/HEAD `/enrol.js` | A | A | A | A | A | A | A | A | A | A | G; http:749 |
+| GET/HEAD `/origin.js` | A | A | A | A | A | A | A | A | A | A | G; http:750 |
+| GET/HEAD `/viewer.js` | A | A | A | A | A | A | A | A | A | A | G; http:751 |
+| GET/HEAD `/pause.js` | A | A | A | A | A | A | A | A | A | A | G; script only, act:100 |
+| GET/HEAD `/pause` | A | R | R | R | R | R | R | R | R | R | G; live session else 401 sign-in page, act:104 |
+| GET/HEAD `/files/{id}` | A | R | R | R | R | R | R | R | R | R | G; session and readable_file as owner, file:125,238 |
+| GET/HEAD `/auth/origin` | A | A | A | A | A | A | A | A | A | A | G; configuration origin only, pk:664 |
+| POST `/auth/enrol/options` | P | P | P | P | P | P | P | P | P | P | G; JSON, configured RP, live one-time enrolment code, pk:605,680 |
+| POST `/auth/enrol` | P | P | P | P | P | P | P | P | P | P | G; code/state and registration, consume code, pk:703 |
+| POST `/auth/login/options` | A | A | A | A | A | A | A | A | A | A | G; configured RP/registered passkeys, challenge only, pk:756,786 |
+| POST `/auth/login` | P | P | P | P | P | P | P | P | P | P | G; fresh sign-in proof; cookie or app token, pk:790 |
+| POST `/auth/logout` | A | A | A | A | A | A | A | A | A | A | G; ends only presented session, no credential is harmless, pk:846 |
+| POST `/auth/challenge` | S | R | R | R | R | R | R | R | R | R | G; live session, challenge for specified request only, pk:869 |
+| POST `/v1/command` | R | R | CLI | CLI | CLI | CLI | CLI | CLI | CLI | R | Command-specific matrix/overlay above (CLI means only that caller's allowed leaves); bearer only, JSON, no body token, http:481,1010; role is activation only; no Host/Origin/session gate |
+| GET/HEAD `/api/system` | A | R | A | R | R | R | R | R | R | R | B; http:753,1281 |
+| GET/HEAD `/api/status` | A | R | A | R | R | R | R | R | R | R | B; http:763,1270 |
+| GET/HEAD `/api/settings` | A | R | A | R | R | R | R | R | R | R | B; http:764; set:73 |
+| GET/HEAD `/api/activity` | A | R | A | R | R | R | R | R | R | R | B; http:770 |
+| GET/HEAD `/api/tickets` | A | R | A | R | R | R | R | R | R | R | B; parsed filter, http:778 |
+| GET/HEAD `/api/tickets/{id}` | A | R | A | R | R | R | R | R | R | R | B; ticket id, http:890 |
+| GET/HEAD `/api/roles` | A | R | A | R | R | R | R | R | R | R | B; configured names, http:782 |
+| GET/HEAD `/api/roles/{name}` | A | R | A | R | R | R | R | R | R | R | B; configured names, http:918 |
+| GET/HEAD `/api/roles/{name}/activations` | A | R | A | R | R | R | R | R | R | R | B; days/name, http:898 |
+| GET/HEAD `/api/rounds` | A | R | A | R | R | R | R | R | R | R | B; days, http:787 |
+| GET/HEAD `/api/reports` | A | R | A | R | R | R | R | R | R | R | B; range/repo, http:797 |
+| GET/HEAD `/api/reports/standing` | A | R | A | R | R | R | R | R | R | R | B; optional repo, http:808 |
+| GET/HEAD `/api/needs-you` | A | R | A | R | R | R | R | R | R | R | B; http:826 |
+| GET/HEAD `/api/search` | A | R | A | R | R | R | R | R | R | R | B; query parser, http:829 |
+| GET/HEAD `/api/inbox` | A | R | A | R | R | R | R | R | R | R | B; owner view, http:848 |
+| GET/HEAD `/api/recent` | A | R | A | R | R | R | R | R | R | R | B; parsed query, http:855 |
+| GET/HEAD `/api/topics` | A | R | A | R | R | R | R | R | R | R | B; parsed query, http:865 |
+| GET/HEAD `/api/topics/{id}` | A | R | A | R | R | R | R | R | R | R | B; id and optional search, http:956 |
+| GET/HEAD `/api/direct/{role}` | A | R | A | R | R | R | R | R | R | R | B; role/before, http:935 |
+| GET/HEAD `/api/posts/{id}/history` | A | R | A | R | R | R | R | R | R | R | B; history id, http:952 |
+| GET/HEAD `/api/general/shelf` | A | R | A | R | R | R | R | R | R | R | B; http:875 |
+| GET/HEAD `/api/works/{slug}/shelf` | A | R | A | R | R | R | R | R | R | R | B; one slug segment, http:910 |
+| GET/HEAD `/api/direct/{role}/shelf` | A | R | A | R | R | R | R | R | R | R | B; role, http:925 |
+| GET/HEAD `/api/nav` | A | R | A | R | R | R | R | R | R | R | B; http:878 |
+| GET/HEAD `/api/pictures/{name}` | A | R | A | R | R | R | R | R | R | R | B; picture existence/cache hash, http:1222 |
+| GET/HEAD `/api/files/{id}` | A | R | A | R | R | R | R | R | R | R | B; readable_file as owner; text redirects unless framed, file:125,202 |
+| GET/HEAD `/api/files/{id}/text` | A | R | A | R | R | R | R | R | R | R | B; text kinds only, file:171 |
+| GET/HEAD `/api/push` | A | R | A | R | R | R | R | R | R | R | B; public key/device metadata, push:116 |
+| GET/HEAD `/api/tickets/{id}/sessions` | J | R | J | J | R | R | R | R | J | R | J; sess:38,158 |
+| GET/HEAD `/api/sessions/{run}/events` | J | R | J | J | R | R | R | R | J | R | J; positive run/after, sess:48,165 |
+| GET/HEAD `/api/sessions/search` | J | R | J | J | R | R | R | R | J | R | J; nonblank q/limit, sess:39,185 |
+
+### Console writes
+
+Every row below is **shown admission**: O has the indicated tier; **each of
+A/R/L/W/RW/RJ/HJ/OT/U is R** by G/S/K above, except the explicitly public blocked
+report. This factored nine-column vector applies separately to every row; it
+is not an inference from CLI permissions. Store completion is **suspected**
+unless stated below: settle with the named handler's store checks and a fixture
+for the intended object/state. This avoids marking all downstream scope safe
+merely because owner admission was read. `wr:110` inventories the write paths;
+`http:648–731` dispatches methods, including DELETE variants.
+
+| Method and route | O | A/R/L/W/RW/RJ/HJ/OT/U | Route-specific check or downstream ledger |
+|---|---|---|---|
+| POST `/api/topics` | S | R each | wr:770; open_write, role/channel validation |
+| POST `/api/app-reports` | S | R each | wr:771; app_report_write, yardd attribution, configured reports channel |
+| POST `/api/works` | S/K | R each | pk:388; K if keeper string, wr:772 |
+| POST `/api/works/{slug}` | S/K | R each | pk:384; K if keeper field present, wr:816 |
+| POST `/api/works/{slug}/hidden` | S | R each | wr:815; hidden_write as owner |
+| POST `/api/topics/{id}/place` | S | R each | wr:773; place_write as owner |
+| POST `/api/topics/{id}/subscribe` | S | R each | wr:834; owner subscription |
+| POST `/api/topics/{id}/unsubscribe` | S | R each | wr:839; owner subscription |
+| POST `/api/topics/{id}/seen` | S | R each | wr:864; owner read marker |
+| POST `/api/topics/{id}/unread` | S | R each | wr:887; standing-thread restriction |
+| POST `/api/seen?in={channel}` | S | R each | http:708; wr:905,918; owner markers, special inbox through/mark |
+| POST `/api/topics/{id}/title` | S | R each | wr:808; title validation, rename as owner |
+| POST `/api/topics/{id}/summary` | S | R each | wr:774; summary limits/owner attribution |
+| POST `/api/topics/{id}/reply` | S | R each | wr:933; reply_write; off-mode yes/no keep-list answer is documented, not a signed grant |
+| POST `/api/questions/{id}/answer` | S/K | R each | pk:398; K for stored keep-list question; wr:934 |
+| POST `/api/questions/{id}/close` | S | R each | wr:935; close_write; no approval grant |
+| POST `/api/roles/{name}/notes` | S | R each | wr:936; known role; post as owner |
+| POST `/api/posts/{id}/edit` | S | R each | wr:845; store edit_post with OWNER and revision |
+| POST `/api/posts/{id}/reactions` | S | R each | wr:854; owner reaction |
+| DELETE `/api/posts/{id}/reactions` | S | R each | http:722; wr:859; remove owner's reaction |
+| POST `/api/tickets/{id}/unpark` | K | R each | pk:394; http:1135,1158; workflow snapshot rechecked inside write |
+| POST `/api/tickets/{id}/park-move` | K | R each | pk:394; wr:957; configured target/owner move |
+| POST `/api/decisions/{id}/retract` | S | R each | wr:974; store retract_decision as owner |
+| POST `/api/decisions/{id}/confirm` | K | R each | pk:394; wr:992; store confirm_decision as owner |
+| POST `/api/decisions/{id}/end` | S | R each | wr:1010; store end_decision as owner |
+| POST `/api/needs-you/dismiss` | S | R each | wr:825; owner dismiss_alerts |
+| POST `/api/general/shelf` | S | R each | wr:817; shelf::put |
+| POST `/api/works/{slug}/shelf` | S | R each | wr:817; shelf::put |
+| POST `/api/direct/{role}/shelf` | S | R each | wr:818; shelf::put |
+| POST `/api/shelf/{id}/pin` | S | R each | wr:822; shelf::pin |
+| DELETE `/api/shelf/{id}` | S | R each | http:725; wr:823; shelf::remove |
+| POST `/api/picture` | S | R each | shown owner fixed in handler; bytes/type/store limits, http:1175 |
+| DELETE `/api/picture` | S | R each | shown owner fixed in handler, http:1207 |
+| POST `/api/files` | S | R each | shown upload attributed OWNER, limits/name, file:59 |
+| DELETE `/api/files/{id}` | S | R each | file:101; remove_file as OWNER |
+| POST `/api/files/blocked` | A | A each | shown public exception before admit; G but no Origin/session, http:617,563; bounded parsed report only, file:288 |
+| POST `/api/settings` | S | R each | set:100; supported setting/why via settings::set as OWNER |
+| POST `/api/passkeys/{id}` | S | R each | shown rename/remove, not enrolment; last credential protected, set:152,195 |
+| POST `/api/push/subscriptions` | S | R each | push:95; APNs kind/body and device binding |
+| DELETE `/api/push/subscriptions/{id}` | S | R each | shown removal scoped OWNER, push:87 |
+| POST `/api/push/settings` | S | R each | push:105; switches_body |
+| POST `/api/push/test` | S | R each | push:98; JSON; queues notification test |
+| POST `/api/actions/pause` | K | R each | act:212; owner global/repo pause |
+| POST `/api/actions/resume` | K | R each | act:238; pause replacement/resume rules |
+| POST `/api/actions/stop-lane` | K | R each | act:145,165,266; deploy fence and stop snapshot |
+| POST `/api/actions/restart-role` | K | R each | shown configured role then always 409, act:316; finding 10 |
+| POST `/api/actions/restart-workers` | K | R each | act:145,326; deploy fence, send after commit |
+
+### Console policy comparison: separate excess and missing lists
+
+- **Excess — suspected comparison, not established bypass:** activation readers
+  use owner-oriented ordinary HTTP views, including Direct, inbox and files
+  (`http:935`, `http:848`, `file:136`), unlike caller-aware CLI/session readers.
+  `console-api.md:46` explicitly permits activation reads; the narrower private
+  standing-session rule is implemented in J (`contracts.md:150`; roles' lookup
+  discussion at `roles.md:1587` is also caller-scoped). Determine whether any returned field is meant to be
+  private to another role before calling this an excess permission. Settle by
+  tracing Direct/search/settings serializers against identities section 4a and
+  roles' standing-topic policy, with two synthetic role fixtures. No outsider
+  reachability or exposed secret is claimed; data-flow inspection remains pending.
+- **Excess — no new shown policy mismatch:** public assets/auth bootstrap are
+  not authorization to act as owner; enrolment needs its separate code, login
+  needs its proof, and the blocked-report exception changes only telemetry.
+  Session-tier settings/passkey removal and off-mode approvals are documented
+  (`identities.md:672`, `console-api.md:817`), not silently upgraded to signed.
+- **Missing — shown:** console restart-role is admitted but never implemented
+  (`act:316`), extending finding 10 against `identities.md:107` to HTTP.
+- **Missing — intentional, not a recommended widening:** owner token is refused
+  ordinary HTTP reads/writes but accepted as All in J; its documented role-like
+  reads are CLI permissions, not console Owner equivalence (`identities.md:29`,
+  `pk:438`, `sess:104`). Admin/ordinary role tokens have no HTTP identity grant;
+  activation exception must be kept distinct (`identities.md:227,235`).
+- **Agreement / limits:** owner answer and K require console session proof,
+  unlike socket attribution (`identities.md:19,661`); protected post edits reuse
+  author/revision store enforcement (`contracts.md:313`, `wr:847`). Stop/restart
+  external effects retain deploy fencing (`act:145`); unpark rechecks workflow
+  state (`http:1158`). These gates do not establish every downstream store rule.
+  No live origin, proxy, signed-writes value, session lifetime or credential
+  inventory was inspected. Ask the owner for redacted effective values and
+  forwarding/isolation evidence; never infer internet exposure from a listener.
+
 ## Questions needing unavailable evidence
 
 These are audit evidence requests, not build-blocking design questions. No live
@@ -618,9 +828,9 @@ store/settings or GitHub access was attempted.
 
 ## Pending work, validation and handoff
 
-- **Pending console:** route inventory, session/passkey/signed tiers, bearer HTTP
-  mount and host/origin/CSRF checks, and each route's reuse of scoped store readers.
-  Reading CLI bearer resolution is not auditing every HTTP route.
+- **Console inventory complete at admission:** HTTP routes and shared gates are
+  tabulated above. Suspected downstream cells still need their named store trace
+  or fixture; they are not a completed data-flow audit.
 - **Pending data flow:** external issues/comments/web/job output to prompts,
   subprocess arguments, paths and app display; all secret-to-log/error/post/brief/
   environment paths. Request Debug redaction alone is not an end-to-end guarantee.

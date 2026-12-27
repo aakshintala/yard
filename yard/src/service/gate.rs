@@ -198,6 +198,9 @@ pub struct Need {
     /// How long after a check's wait ran out its pass asks again, in
     /// seconds: `[service] wait_secs`.
     pub retry_secs: u64,
+    /// The waiting job takes a job slot of the pool these build slots count:
+    /// while that has no room, no freed slot is held for it.
+    pub takes_job: bool,
 }
 
 impl Need {
@@ -219,6 +222,7 @@ impl Need {
             marked: false,
             level: crate::types::Priority::Normal,
             retry_secs: config.service.wait_secs,
+            takes_job: false,
         }
     }
 

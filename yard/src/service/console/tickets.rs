@@ -1344,6 +1344,12 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             format!("Findings' cause set to {cause} by {by}")
         }
         Event::Merged { .. } => "Merged".to_string(),
+        Event::MergeSent { .. } => "Merge sent".to_string(),
+        Event::MergeAnswered { .. } => "The merge sent did not merge".to_string(),
+        Event::MergeHeadMoving { .. } => {
+            "Moving the branch past a merge with no answer".to_string()
+        }
+        Event::MergeHeadMoved { .. } => "Branch moved past a merge with no answer".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::MigrationRenumbered { from, to, .. } => {

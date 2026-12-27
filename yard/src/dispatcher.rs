@@ -91,6 +91,7 @@ mod own_samples;
 mod passes;
 mod progress;
 use progress::TickRunning;
+pub(crate) use progress::counts;
 pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;

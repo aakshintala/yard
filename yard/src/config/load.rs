@@ -394,7 +394,8 @@ impl Config {
     /// What a load warns about without failing: each activating role with
     /// no `max_tokens_per_day`.
     pub fn warnings(&self) -> Vec<String> {
-        self.unbudgeted_roles()
+        let mut warnings: Vec<String> = self
+            .unbudgeted_roles()
             .into_iter()
             .map(|name| {
                 format!(
@@ -403,7 +404,9 @@ impl Config {
                      nothing until [roles.{name}] sets one"
                 )
             })
-            .collect()
+            .collect();
+        warnings.extend(self.authority.fixed_part_warnings(&self.roles));
+        warnings
     }
 
     /// What a load from a file warns about in `generated`: each glob that
