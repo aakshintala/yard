@@ -431,6 +431,11 @@ fn question_prompt(kind: TicketKind) -> String {
 fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
     let brief = fs::read_to_string(path).unwrap();
+    assert!(
+        brief.contains(
+            "then clippy and the conflicted files' other tests through `yard slot run --`."
+        )
+    );
     assert!(brief.contains(
         "A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
     ));
