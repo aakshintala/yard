@@ -341,6 +341,18 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_fixed_part_does_not_stop_config_load() {
+        let dir = crate::testing::TempDir::new("authority", "fixed-part-warning");
+        let file = testing::authority_file(dir.path());
+        let authority = std::fs::read_to_string(file).unwrap();
+        let room = super::FIXED_PART_MAX_CHARS - super::fixed_part_chars(&authority, "");
+        let charter = "c".repeat(room - testing::MAY_DECIDE.chars().count() + 1)
+            + testing::MAY_DECIDE;
+        load(dir.path(), &charter, "authority = \"authority.md\"\n")
+            .expect("an oversized fixed part must warn rather than stop config load");
+    }
+
+    #[test]
     fn a_configured_roles_fixed_part_over_10_000_characters_fails_load() {
         let dir = crate::testing::TempDir::new("authority", "fixed-part");
         let file = testing::authority_file(dir.path());
