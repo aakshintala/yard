@@ -146,7 +146,8 @@ fn a_channel_that_is_hidden_has_settings_and_general_has_none() {
 fn a_save_sends_what_changed_and_the_sidebar_and_top_show_the_new_name() {
     for (size, hash) in [(PHONE, "# "), (MAC, "#")] {
         let fake = Arc::new(Fake::console());
-        fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes saved","slug":"flaky-tests","staying":0}"#);
+        // The console still sends `staying`; a save must not show the tickets line it used to.
+        fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes saved","slug":"flaky-tests","staying":2}"#);
         let mut rt = sheet(&fake, size, "flaky-tests");
         // No nav read lands, so what is drawn is what the save put there.
         fake.hold_reads("/api/nav");
@@ -163,6 +164,11 @@ fn a_save_sends_what_changed_and_the_sidebar_and_top_show_the_new_name() {
         }
         assert!(shows(&rt, "Flakes"), "the sidebar: {:?}", texts(&rt));
         assert!(!shows(&rt, "Flaky tests"), "{:?}", texts(&rt));
+        assert!(
+            !texts(&rt).iter().any(|t| t.contains("stay in this channel")),
+            "a save shows no tickets-staying line: {:?}",
+            texts(&rt)
+        );
         fake.release_reads();
     }
 }
