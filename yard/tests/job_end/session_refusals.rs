@@ -14,7 +14,7 @@ use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{LanePlace, Store};
 use yard::types::TicketId;
 
-use crate::world::*;
+use super::world::*;
 
 /// pipeline.md section 4: the runner starts a resume and the harness then
 /// refuses it, its session deleted or expired. The job is retried once as a

@@ -58,7 +58,8 @@ fn a_commitment_on_the_subject_is_whole_and_another_is_one_line() {
     let there = store
         .add_commitment(ROLE, "ticket:t-2:merged", &long, 30)
         .unwrap();
-    let built = brief(&store, &format!("park:{}", park(&store, t1)));
+    let alert = write(&store, PostKind::Alert, Some(t1), "Look.").id;
+    let built = brief(&store, &format!("post:{alert}"));
     let part = part(&built, "Commitments");
     let whole = part
         .lines()
@@ -497,6 +498,7 @@ fn bytes_in_full(store: &Store, built: &Brief) -> usize {
         topic: None,
         thread: None,
         repo: Some(REPO.to_string()),
+        alert: false,
     };
     let live = [crate::store::CommitmentState::Open];
     let entries: Vec<String> = store
@@ -517,7 +519,7 @@ fn bytes_in_full(store: &Store, built: &Brief) -> usize {
         )
         .0,
         headlines(store, ROLE, budget, &nothing, None, None, &none, "").unwrap(),
-        super::super::factory(store, ROLE, &role, &nothing).unwrap(),
+        super::super::factory(store, ROLE, &role, None).unwrap(),
     ];
     let mut bytes = built.text().len();
     for part in full {
@@ -570,4 +572,80 @@ fn the_size_of_one_fixed_stores_brief() {
     let (before, after) = (bytes_in_full(&store, &built), built.text().len());
     println!("fixed store brief: {before} bytes before, {after} bytes after");
     assert!(after < before, "{after} of {before}");
+}
+
+#[test]
+fn a_park_or_post_session_is_given_what_touches_its_subject_and_a_count_of_the_rest() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let t2 = ticket(&store, "other", &[]).id;
+    let asked = write(&store, PostKind::Post, Some(t1), "Look.").id;
+    let parked = park(&store, t1);
+    let here = store
+        .add_commitment(ROLE, "ticket:t-1:merged", "HERE", 30)
+        .unwrap();
+    store
+        .add_commitment(ROLE, "ticket:t-2:merged", "THERE", 30)
+        .unwrap();
+    let store = another_session(store, t2);
+    store.add_journal("held: about t-1 too", None).unwrap();
+    store.add_journal("held: ELSEWHERE", None).unwrap();
+    for subject in [format!("park:{parked}"), format!("post:{asked}")] {
+        let built = brief(&store, &subject);
+        let commitments = part(&built, "Commitments");
+        assert!(commitments.contains(&here.name()), "{commitments}");
+        assert!(!commitments.contains("THERE"), "{commitments}");
+        assert!(
+            commitments.contains(
+                "1 commitments not about this subject left out; \
+                 `yard commitment list --role coordinator`\n"
+            ),
+            "{commitments}"
+        );
+        let journal = part(&built, "Your journal");
+        assert!(journal.contains("about t-1 too"), "{journal}");
+        assert!(!journal.contains("ELSEWHERE"), "{journal}");
+        assert!(
+            journal.contains("1 lines left out; `yard journal list --role coordinator`\n"),
+            "{journal}"
+        );
+    }
+}
+
+#[test]
+fn an_alert_post_keeps_the_whole_context_even_with_a_ticket() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let t2 = ticket(&store, "other", &[]).id;
+    let alert = write(&store, PostKind::Alert, Some(t1), "Look.").id;
+    park(&store, t2);
+    store
+        .add_commitment(ROLE, "ticket:t-2:merged", "THERE", 30)
+        .unwrap();
+    let store = another_session(store, t2);
+    store.add_journal("held: ELSEWHERE", None).unwrap();
+    let built = brief(&store, &format!("post:{alert}"));
+    assert!(part(&built, "Commitments").contains("THERE"));
+    assert!(part(&built, "Your journal").contains("ELSEWHERE"));
+    let factory = part(&built, "The factory now");
+    assert!(factory.contains("parked t-2"), "{factory}");
+}
+
+#[test]
+fn a_matched_lesson_is_cut_to_300_characters_and_says_where_it_is_whole() {
+    let (store, _) = store();
+    let post = write(&store, PostKind::Post, None, "Look.");
+    let id = lesson(&store, &["kind:post"], &format!("{} TAIL", "y".repeat(320)));
+    let built = brief(&store, &format!("post:{}", post.id));
+    let lessons = part(&built, "Lessons for this subject");
+    let line = format!("- L-{id}: {}...\n", "y".repeat(297));
+    assert!(lessons.contains(&line), "{lessons}");
+    assert!(!lessons.contains("TAIL"), "{lessons}");
+    assert!(
+        lessons.contains(&format!(
+            "Full text: `yard lesson list --role coordinator --subject post:{}`\n",
+            post.id
+        )),
+        "{lessons}"
+    );
 }

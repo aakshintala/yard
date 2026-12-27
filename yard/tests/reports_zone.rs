@@ -1,9 +1,9 @@
 //! The midnights of `GET /api/reports` (console-api.md, "Reports") in the
-//! owner's time zone. The zone is the process's, so this file holds one test:
-//! it is its own process.
+//! owner's time zone. The zone is the process's, so the test runs in a process
+//! of its own.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::own_process;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +24,13 @@ fn utc(days: i64, hour: i64, minute: i64) -> i64 {
 
 #[test]
 fn days_run_from_midnight_to_midnight_in_the_owners_zone_across_a_clock_change() {
+    if !own_process::is_child(
+        module_path!(),
+        "days_run_from_midnight_to_midnight_in_the_owners_zone_across_a_clock_change",
+        &[],
+    ) {
+        return;
+    }
     set_process_zone(Some("America/Los_Angeles")).unwrap();
     let dir = hermetic::TempDir::new("reports", "zone");
     let clock = Arc::new(FakeClock::new(Timestamp(utc(-1, 0, 0))));

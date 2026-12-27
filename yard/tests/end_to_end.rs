@@ -58,8 +58,7 @@ mod group;
 mod group_checks;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 #[path = "end_to_end/host_checks.rs"]
 mod host_checks;
 #[path = "end_to_end/job_retries.rs"]
@@ -114,8 +113,6 @@ mod second_review_carry;
 mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
-#[path = "support/team.rs"]
-mod team;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]
