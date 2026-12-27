@@ -189,7 +189,6 @@ pub(crate) fn models(
         // verify list, unless its node names another (models.md, section 1).
         (JobKind::Plan, &models.build),
         (JobKind::PlanVerify, &models.verify),
-        (JobKind::Summarise, models.summarise()),
     ];
     let mut map = HashMap::new();
     for tier in Tier::ALL {

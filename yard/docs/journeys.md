@@ -8,7 +8,7 @@ How much each line is tested depends on what happens if it breaks:
 
 - **Thorough**: real harm. Work is lost, a secret leaks, a refused action happens, money is wasted, work quietly stops, or someone is told something untrue. Every odd case we can think of is tested, nearly all of them by small tests.
 - **One**: someone can't do what they need to. One start-to-finish test.
-- Anything that is only annoying or looks slightly off is not on the list and gets no test.
+- Anything that is only annoying or looks slightly off is not on the list and gets no test. Reviewers do not report a missing test for a claim whose failure would only have that effect; showing something untrue is never in that group.
 
 Whatever a line's grade, a wrong number, a wrong state, old information shown as current, or "sent" when it wasn't is real harm and is tested thoroughly.
 
