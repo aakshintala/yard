@@ -819,7 +819,10 @@ fn five_sign_in_answers_do_not_show_down() {
         until(&mut rt, |st| !reading(st));
     }
     assert_ne!(read(&mut rt, health), Some(Health::Down));
-    assert!(read(&mut rt, |st| st.signin.open), "the sign-in sheet is not open");
+    assert!(
+        read(&mut rt, |st| st.signin.open),
+        "the sign-in sheet is not open"
+    );
 }
 
 /// A 401 `sign_in` between failed reads is an answer: it clears the failed count, so Down shows
@@ -841,7 +844,10 @@ fn a_sign_in_answer_between_failed_reads_is_not_down() {
     rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
     let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
-    assert!((3.0..=4.0).contains(&wait), "the retry after sign-in waits {wait} s");
+    assert!(
+        (3.0..=4.0).contains(&wait),
+        "the retry after sign-in waits {wait} s"
+    );
     fake.require_session("reader-token");
     rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 1 && !reading(st));
@@ -864,7 +870,10 @@ fn a_sign_in_answer_clears_the_failed_view_when_no_list_has_landed() {
     fake.fail_reads("/api/nav", Some(500));
     rt.update(|st, _| refresh(st));
     until(&mut rt, |st| health(st) == Some(Health::Down));
-    assert!(has(&rt, "home-error"), "the failed view is not drawn at Down");
+    assert!(
+        has(&rt, "home-error"),
+        "the failed view is not drawn at Down"
+    );
     fake.fail_reads("/api/nav", None);
     fake.require_session("expired");
     // A pull keeps the failed view while its read is out, which is where the view can outlive
