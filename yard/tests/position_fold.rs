@@ -1160,6 +1160,7 @@ impl World {
                     causes: Default::default(),
                     failed: Vec::new(),
                     refused: Vec::new(),
+                    unsent: Vec::new(),
                 }
             }
             // GitHub refuses a merge now and then (405): the step is tried
@@ -1376,6 +1377,7 @@ fn any_event(rng: &mut Rng) -> Event {
             causes: Default::default(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         },
         21 => Event::FindingsSettled {
             findings: vec![finding],
@@ -1709,6 +1711,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     assert!(!holds(
         &MERGE_NEEDS_CI_ON_THE_READ_HEAD,
