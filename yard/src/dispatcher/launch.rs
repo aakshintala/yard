@@ -310,7 +310,11 @@ impl Dispatcher {
                                 if !backing_off {
                                     let row = match state.launch_paused(&ticket.repo) {
                                         true => paused_row(id)?,
-                                        false => Some(why.waiting(placed)),
+                                        false => Some(self.capacity_wait(
+                                            why.waiting(placed),
+                                            &ticket,
+                                            placed,
+                                        )),
                                     };
                                     rows.push((id, row));
                                 }
@@ -427,7 +431,13 @@ impl Dispatcher {
                     // A lane wait the repo's `host_for_label` kept on one
                     // kind of host says so (worker.md section 6).
                     let rule = kind_rule(&self.config, &ticket);
-                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
+                    let row = row.map(|row| {
+                        self.capacity_wait(
+                            kinds::with_lane_note(&rule, row),
+                            &ticket,
+                            keys.get(&id).is_some_and(|key| !key.unplaced),
+                        )
+                    });
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted
@@ -503,6 +513,19 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
+    }
+
+    /// Attribute only new, unplaced capacity waits; placed rows and history stay intact.
+    fn capacity_wait(&self, mut row: Waiting, ticket: &Ticket, placed: bool) -> Waiting {
+        if !placed
+            && matches!(
+                row.reason,
+                Reason::LaneCap | Reason::JobCap | Reason::Outranked
+            )
+        {
+            row.host = hosts::sole_host(&self.config, &self.shared, ticket);
+        }
+        row
     }
 
     /// The row for a ticket admission refused with `why`: `None` ends its

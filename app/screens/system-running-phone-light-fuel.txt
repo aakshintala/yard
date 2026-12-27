@@ -3,7 +3,7 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "System" 68 14 50 21 bg=#e0e0e0 ink=#202020
 - "running" 126 14 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 48 390 81 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 38 56 336 21 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 5 things to watch." 38 56 336 21 bg=#e0e0e0 ink=#202020
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#e0e0e0 ink=#202020
 - "main green" 170 86 58 12 bg=#e0e0e0 ink=#202020
 - "backup 0 min ago" 259 86 93 12 bg=#e0e0e0 ink=#202020

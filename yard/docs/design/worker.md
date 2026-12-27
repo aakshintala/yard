@@ -238,6 +238,8 @@ The problem. A ticket that could run and does not is held by one limit at a time
 
 The rule: `yardd` records each stretch a ready ticket spent waiting, with the one limit that held it.
 
+New unplaced `lane_cap`, `job_cap` and resulting `outranked` rows name a host only when the ticket must run there: its `host_mark`, or the sole host in `config.host_order()` that passes `serves()`, the repo's kind rule and `mark_bars()`. Otherwise `host` is null, so `yard waits` charges no one host and System shows the ready count once across all machines. Placed rows are unchanged. Old closed rows keep their recorded host: no migration guesses restrictions that were never recorded, and those totals age out of the reporting window. System's host lane-wait counts and `yard status` use the same open `lane_cap` rows.
+
 | Piece | Rule |
 |---|---|
 | Which tickets | An open ticket that is not parked or held (`yard ticket hold`); a ticket with an open blocker has waits once it has a pushed head, since its passes continue up to merge (DECISION-t-1318-1). A blocked ticket without a pushed head is not waiting on a limit; parks.md section 5 reports parks |

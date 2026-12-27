@@ -190,11 +190,10 @@ fn each_read_is_drawn(dark: bool) {
                 drawings.push(drawing);
                 if name == "runway" {
                     assert!(
-                        texts(&rt)
+                        !texts(&rt)
                             .iter()
                             .any(|t| t.contains("Codex Weekly runs out")),
-                        "{on} {shade}: no attention row for Codex: {:?}",
-                        texts(&rt)
+                        "{on} {shade}: subscription appeared in attention"
                     );
                     tab(&mut rt, "fuel");
                     // Each subscription has its bar, the one whose rate is not known too.
@@ -1217,33 +1216,23 @@ fn a_ticket_row_opens_the_ticket() {
 }
 
 #[test]
-fn a_fuel_shortage_row_and_a_full_host_row_open_their_tabs() {
-    let body = edited(SYSTEM, |v| {
+fn ignored_conditions_and_capacity_leave_attention_empty_but_fuel_keeps_runway() {
+    let body = edited(QUIET, |v| {
+        v["conditions"] = json!(
+            ["yardd:cpu", "yardd:memory", "github", "unknown:new"]
+                .map(|name| json!({"name": name, "role": "surveyor", "tickets": [], "since": NOW}))
+        );
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
         v["quota"][1]["at_reset"] = (-29).into();
         v["quota"][1]["runs_out_at"] = (NOW + 31 * DAY / 20).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
-    for (says, section) in [
-        ("Codex Weekly runs out", "system-fuel"),
-        ("All 4 lanes on box are taken", "system-machines"),
-    ] {
-        // A window too short to hold the head over a section.
-        let (_, mut rt) = system(&body, (PHONE.0, 520.0));
-        let key = attention_row(&rt, says);
-        assert!(!has(&rt, section), "{section} is on Overview");
-        click(&mut rt, &key);
-        rt.frame(1.0 / 60.0);
-        assert!(has(&rt, section), "{says}: no {section}");
-        // The tab opens at its top, so the section starts in sight; Machines runs on below it.
-        let [_, top, ..] = rect(&rt, section);
-        let [_, list_top, _, list_h] = rect(&rt, "system-list");
-        assert!(
-            top >= list_top && top < list_top + list_h,
-            "{says}: {section} is off screen"
-        );
-    }
+    let (_, mut rt) = system(&body, WIDE);
+    assert!(shows(&rt, "Nothing needs attention."), "{:?}", texts(&rt));
+    assert!(shows(&rt, "Yard is running."), "{:?}", texts(&rt));
+    tab(&mut rt, "fuel");
+    assert!(texts(&rt).iter().any(|t| t.contains("runs out")));
 }
 
 #[test]
@@ -1388,26 +1377,32 @@ fn full_lanes_alone_do_not_need_attention() {
 }
 
 #[test]
-fn a_full_machine_row_names_only_the_tickets_waiting_on_its_lanes() {
-    // t-59 has no recorded wait; t-60 waits on another host's lanes; t-61 on something else.
-    let body = edited(SYSTEM, |v| {
-        v["hosts"][0]["lanes_busy"] = 4.into();
-        let waits = v["waiting"].as_array_mut().unwrap();
-        let ready = |id: &str, host: &str, reason: &str| {
-            json!({"ticket": id, "title": id, "kind": "ready", "on": null, "since": 1,
-                   "why": {"reason": reason, "host": host, "cause": "unplaced",
-                           "detail": "x", "since": 1}, "park": null})
-        };
-        waits.push(ready("t-60", "mac", "lane_cap"));
-        waits.push(ready("t-61", "box", "host_fit"));
+fn main_and_machine_conditions_still_make_attention_rows() {
+    for name in ["main:demo", "host:box", "host:box:disk", "host:box:memory"] {
+        let body = edited(QUIET, |v| {
+            v["conditions"] = json!([{"name": name, "role": "surveyor", "tickets": [], "since": NOW, "detail": "Needs repair"}]);
+        });
+        let (_, rt) = system(&body, WIDE);
+        assert!(shows(&rt, "Needs repair"), "{name}: {:?}", texts(&rt));
+        assert!(!shows(&rt, "Yard is running."), "{name}");
+    }
+}
+
+#[test]
+fn ready_tickets_for_any_lane_are_shown_once_on_work() {
+    let body = edited(QUIET, |v| {
+        v["ready_any_lane"] = 43.into();
     });
-    let (_, rt) = system(&body, WIDE);
-    attention_row(&rt, "All 4 lanes on box are taken");
-    let lines: Vec<String> = texts(&rt)
-        .into_iter()
-        .filter(|t| t.ends_with("wait for a lane."))
-        .collect();
-    assert_eq!(lines, ["t-57, t-58 wait for a lane."], "{:?}", texts(&rt));
+    let (_, mut rt) = system(&body, WIDE);
+    assert!(shows(&rt, "Nothing needs attention."));
+    tab(&mut rt, "work");
+    assert_eq!(
+        texts(&rt)
+            .iter()
+            .filter(|t| t.as_str() == "43 ready and waiting for any lane.")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -1734,7 +1729,7 @@ fn monthly_runs_out(v: &mut Value) {
 }
 
 #[test]
-fn attention_orders_limits_by_the_servers_projection_then_left_then_name() {
+fn subscriptions_do_not_add_attention_rows_regardless_of_projection_order() {
     // Each service sorts against the order its row is expected in.
     let limit = |name: &str, service: &str, left: u32, rate: f64| {
         serde_json::json!({
@@ -1759,11 +1754,11 @@ fn attention_orders_limits_by_the_servers_projection_then_left_then_name() {
         .filter(|t| t.ends_with(" before it resets"))
         .filter_map(|t| t.split_once(" runs out ").map(|(name, _)| name.to_owned()))
         .collect();
-    assert_eq!(rows, ["B Weekly", "A Weekly", "D Weekly", "C Weekly"]);
+    assert!(rows.is_empty(), "{rows:?}");
 }
 
 #[test]
-fn fuel_groups_limits_under_their_service_and_attention_names_them_in_full() {
+fn fuel_groups_limits_under_their_service_without_attention_rows() {
     let body = edited(QUOTA, monthly_runs_out);
     let (_, mut rt) = system(&body, WIDE);
     // By what is left at reset, least first, which is not the server's order.
@@ -1771,15 +1766,7 @@ fn fuel_groups_limits_under_their_service_and_attention_names_them_in_full() {
         .into_iter()
         .filter(|t| t.contains(" runs out ") && t.ends_with(" before it resets"))
         .collect();
-    let starts = [
-        "Muse Monthly runs out ",
-        "OpenCode Go Monthly runs out ",
-        "Codex Weekly runs out ",
-    ];
-    assert_eq!(rows.len(), 3, "{rows:?}");
-    for (row, start) in rows.iter().zip(starts) {
-        assert!(row.starts_with(start), "{rows:?}");
-    }
+    assert!(rows.is_empty(), "{rows:?}");
     tab(&mut rt, "fuel");
     let words = [
         "Claude",
@@ -1825,7 +1812,7 @@ fn a_console_without_the_service_and_limit_fields_is_drawn_by_name() {
         }
     });
     let (_, mut rt) = system(&body, PHONE);
-    attention_row(&rt, "Codex runs out ");
+    assert!(!texts(&rt).iter().any(|t| t.contains("Codex runs out ")));
     tab(&mut rt, "fuel");
     assert!(
         !texts(&rt)

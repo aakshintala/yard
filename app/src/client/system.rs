@@ -42,6 +42,9 @@ pub struct System {
     pub stuck: u32,
     #[serde(default)]
     pub waiting: Vec<Waiting>,
+    /// Unplaced tickets ready for any lane, counted once across machines.
+    #[serde(default)]
+    pub ready_any_lane: usize,
     #[serde(default)]
     pub conditions: Vec<Condition>,
     #[serde(default)]

@@ -1303,7 +1303,13 @@ impl Console {
         // has at most one open row, so a row is a ticket.
         let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
             std::collections::BTreeMap::new();
+        let mut ready_any_lane = 0usize;
         for wait in store.open_waits()? {
+            if wait.host.is_none()
+                && matches!(wait.reason.as_str(), "lane_cap" | "job_cap" | "outranked")
+            {
+                ready_any_lane += 1;
+            }
             let resource = match wait.reason.as_str() {
                 "lane_cap" => "lanes",
                 "build_slot" => "builds",
@@ -1642,6 +1648,7 @@ impl Console {
             "merging": merging,
             "stuck": stuck,
             "waiting": waiting,
+            "ready_any_lane": ready_any_lane,
             "mains": mains,
             "conditions": conditions,
             "quota": quota,
