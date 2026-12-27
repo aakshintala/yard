@@ -408,7 +408,7 @@ const SEEDS: &[(&str, &str)] = &[
         "INSERT INTO role_batches (role, sweep_at, part, ended_at) VALUES ('x', 900000, 1, 1);",
     ),
     (
-        // A member is one of four kinds.
+        // A member is one of the baseline's three kinds.
         "role_batch_members",
         "INSERT INTO role_batch_members (batch, kind, item, waiting_since)
              VALUES ((SELECT MIN(id) FROM role_batches), 'alert', 1, 1);",
@@ -428,10 +428,10 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, 1);",
     ),
     (
-        // Only a stream has a `keeper`.
+        // A work needs its identity, scope and timestamps.
         "works",
-        "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
-             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
+        "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
+             VALUES ('x', 'x', 'x', 'x', 1, 1);",
     ),
     (
         // An ended activation has an `end_reason`, and a queued one has none.
