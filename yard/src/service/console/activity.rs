@@ -14,19 +14,37 @@ use crate::dispatcher::{SPEND_STOPPED, UNPARKED};
 use crate::store::{OWNER, Post, PostKind, Store, StoreError, Ticket};
 use crate::types::{TicketId, Timestamp};
 
+/// The event names, their row kinds, and whether they need `all=1`.
+/// This single list supplies both the SQL filter and row classification.
+const ACTIVITY_EVENTS: &[(&str, &str, bool)] = &[
+    ("merge.done", "merge", false),
+    (SAVE_UNUSED, "merge", false),
+    ("parked", "park", false),
+    (UNPARKED, "park", false),
+    (SPEND_STOPPED, "park", false),
+    (HOLD_PASSED, "main", false),
+    ("push.done", "ci", true),
+    ("wait_ci.done", "ci", true),
+    ("wait_ci.rerun", "ci", true),
+    ("ci_fix.sent", "ci", true),
+];
+
 /// `GET /api/activity`. Pushes and CI results are left out unless `all`.
 pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
     let today = start_of_day(store);
     let mut tickets = BTreeMap::new();
     let mut items: Vec<(Timestamp, Value)> = Vec::new();
-    for row in store.events_since(today)? {
-        let kind = match row.name.as_str() {
-            "merge.done" | SAVE_UNUSED => "merge",
-            "parked" | UNPARKED | SPEND_STOPPED => "park",
-            HOLD_PASSED => "main",
-            "push.done" | "wait_ci.done" | "wait_ci.rerun" | "ci_fix.sent" if all => "ci",
-            _ => continue,
-        };
+    let names: Vec<_> = ACTIVITY_EVENTS
+        .iter()
+        .filter(|(_, _, only_all)| all || !only_all)
+        .collect();
+    let query_names: Vec<_> = names.iter().map(|(name, _, _)| *name).collect();
+    for row in store.events_named_since(today, &query_names)? {
+        let kind = names
+            .iter()
+            .find(|(name, _, _)| *name == row.name)
+            .expect("query returns only requested activity events")
+            .1;
         let ticket = ticket(store, &mut tickets, row.ticket)?;
         let event = Event::from_row(&row).unwrap_or(Event::Unknown);
         let mut text = event_text(&row.name, &event, ticket);

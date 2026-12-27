@@ -177,62 +177,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "refs ticket state calls tickets::read, loading full ticket events"
     ),
     exception!(
-        "/api/activity",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
         "/api/rounds",
         ClosedTickets,
         Steps,
