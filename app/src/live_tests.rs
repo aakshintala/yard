@@ -190,18 +190,7 @@ impl Live {
         let role = lines.next().unwrap();
         // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
         let stderr_path = dir.join("yardd.err");
-        let daemon = Command::new(yardd)
-            .arg("--config")
-            .arg(dir.join("yard.toml"))
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", &dir)
-            .env("TZ", "UTC")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
-            .spawn()
-            .unwrap();
+        let daemon = spawn_daemon(yardd, &dir);
         let origin = format!("http://127.0.0.1:{port}");
         let http = Arc::new(Http::new());
         http.set_token(&origin, Some(session.into()));
@@ -343,6 +332,21 @@ impl Live {
     }
 }
 
+fn spawn_daemon(yardd: &Path, dir: &Path) -> Child {
+    Command::new(yardd)
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir)
+        .env("TZ", "UTC")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(dir.join("yardd.err")).unwrap()))
+        .spawn()
+        .unwrap()
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -456,6 +460,38 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     let answer = answer.unwrap_or_else(|| panic!("no card answer: {read:?}"));
     assert_eq!(answer.source, "go");
     assert_eq!(answer.values["day"], "2026-12-11");
+}
+
+#[test]
+fn an_open_system_says_down_and_recovers_with_the_changed_store() {
+    let mut live = Live::start("recovery");
+    let mut rt = live.app(PHONE);
+    crate::ui_tests::tap(&mut rt, "home-system");
+    redrawn(&mut rt, "the running System page", |rt| {
+        shows(rt, "running") && has(rt, "system-list")
+    });
+
+    live.daemon.kill().unwrap();
+    live.daemon.wait().unwrap();
+    redrawn(&mut rt, "yardd not answering", |rt| {
+        shows(rt, "yardd is not answering since ")
+    });
+    assert!(
+        shows(&rt, "Last known at "),
+        "last readings must be marked old: {:?}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "system-last-known"));
+
+    // Change the store only after the sole writer has stopped, before restarting it.
+    run(&built().app_store, |c| c.arg(&live.dir).arg("pause"));
+    live.daemon = spawn_daemon(&built().yardd, &live.dir);
+    redrawn(&mut rt, "the changed pause after recovery", |rt| {
+        shows(rt, "Changed while down")
+            && shows(rt, "Yard is paused")
+            && !shows(rt, "yardd is not answering since ")
+            && !shows(rt, "Last known at ")
+    });
 }
 
 #[test]
