@@ -387,7 +387,8 @@ fn the_merge_runs_where_counter_has_no_total() {
     let whole = [PASSED_A, FAILED_B, PASSED_C].concat();
     let root = downloaded("merge-parts-before-3-10", &[&whole]);
     let script = Path::new(CRATE).join("scripts/merge-parts.py");
-    let wrapper = "import collections, runpy, sys; del collections.Counter.total; \
+    let wrapper = "import collections, runpy, sys; \
+                   hasattr(collections.Counter, 'total') and delattr(collections.Counter, 'total'); \
                    sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
     let output = hermetic::command("python3")
         .args(["-c", wrapper])
