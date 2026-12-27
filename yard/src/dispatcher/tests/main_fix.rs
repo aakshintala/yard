@@ -216,6 +216,29 @@ fn a_red_run_keeps_failure_before_timestamped_cleanup() {
     assert!(filed[0].body.contains("distinct failure"));
 }
 
+/// CRLF offsets preserve UTF-8 failure output and the last 40 full lines.
+#[test]
+fn a_red_run_keeps_crlf_failure_before_cleanup() {
+    for marker in ["Post job cleanup:", "Post job cleanup."] {
+        let lanes = Arc::new(RedRun::new());
+        lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+        {
+            let mut log = lanes.log.lock().unwrap();
+            *log = format!(
+                "test net::a ... FAILED\r\n{}failure: café\r\n{marker}\r\ncleanup\r\n",
+                "earlier output\r\n".repeat(45)
+            );
+        }
+        let (mut dispatcher, store, _dir) = red_main("fix-crlf-cleanup", lanes);
+        dispatcher.tick().unwrap();
+        let filed = fixes(&store);
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].body.contains("failure: café"));
+        assert!(!filed[0].body.contains(marker));
+        assert_eq!(filed[0].body.matches("earlier output").count(), 39);
+    }
+}
+
 /// Error annotations retain each failed step, and the complete log is
 /// available to the ticket's lane without GitHub credentials.
 #[test]

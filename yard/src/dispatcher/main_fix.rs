@@ -467,18 +467,19 @@ fn excerpt(log: &str) -> String {
 /// [`OUTPUT_LINES`] and [`OUTPUT_BYTES`].
 fn tail(log: &str) -> &str {
     let log = log
-        .lines()
+        .split_inclusive('\n')
         .scan(0, |offset, line| {
             let start = *offset;
-            *offset += line.len() + 1;
+            *offset += line.len();
             Some((start, line))
         })
         .find(|(_, line)| line.contains("Post job cleanup:") || line.contains("Post job cleanup."))
         .map_or(log, |(start, _)| &log[..start]);
-    let lines: Vec<&str> = log.trim_end().lines().collect();
-    let from = lines.len().saturating_sub(OUTPUT_LINES);
-    let skipped: usize = lines[..from].iter().map(|line| line.len() + 1).sum();
-    let mut text = log.trim_end().get(skipped..).unwrap_or_default();
+    let trimmed = log.trim_end();
+    let line_count = trimmed.lines().count();
+    let from = line_count.saturating_sub(OUTPUT_LINES);
+    let skipped: usize = trimmed.split_inclusive('\n').take(from).map(str::len).sum();
+    let mut text = &trimmed[skipped..];
     if text.len() > OUTPUT_BYTES {
         let mut start = text.len() - OUTPUT_BYTES;
         while !text.is_char_boundary(start) {
