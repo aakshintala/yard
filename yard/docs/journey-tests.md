@@ -2,6 +2,8 @@
 
 The list, its numbers and its grades are `journeys.md`. This file says what covered each line when it was written (ticket t-2480). It was made by reading; no test was run.
 
+Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurrent console reads and backup, checks the memory limits and reads each of 34 diagnostic routes once in CI. Its ignored `console_read_timing_sweep` measures those routes at 200,000 and 400,000 events when run by hand.
+
 ## How to read it
 
 - A **start-to-finish** test starts the real `yardd`, its store, and the command line or app, with stand-ins only for GitHub and the models. Only those count in the second column. Each one named there was read, and fails when the line's harm happens in the part it names.
