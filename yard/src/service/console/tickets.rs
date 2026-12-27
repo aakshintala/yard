@@ -1448,6 +1448,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
         | Event::CheckMergeRepairGranted { .. }
+        | Event::WorkflowCheckCarried { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }

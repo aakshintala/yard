@@ -782,6 +782,11 @@ impl Facts {
                     facts.head_job = None;
                     facts.check_failed = None;
                 }
+                Event::WorkflowCheckCarried { before, commit } => {
+                    if facts.checked.as_ref() == Some(before) && facts.head.as_ref() == Some(commit) {
+                        facts.checked = Some(commit.clone());
+                    }
+                }
                 Event::MergeRepairStarted {
                     main,
                     files,
