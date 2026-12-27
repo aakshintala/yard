@@ -20,7 +20,7 @@ const PRE_SQUASH_ROWS: &str = include_str!("../testdata/pre_squash_rows.txt");
 
 /// The last migration the baseline replaced.
 const LAST: &str = "202612261301_role_sweeps";
-const STOP_SWEEPS: &str = "202612270001_stop_sweeps";
+const STOP_SWEEPS: &str = "202612271201_stop_sweeps";
 
 /// Every table, index, view and trigger, by kind and name, as its SQL.
 fn schema(conn: &Connection) -> String {

@@ -201,8 +201,10 @@ mod triage;
 mod typed_answer;
 mod verdicts;
 mod wake_models;
+mod warmups;
 pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
+pub use warmups::{OpenWarmup, RecentSession, WarmupDay, WarmupEnd};
 mod waits;
 mod wal;
 mod work_edit;
@@ -359,10 +361,11 @@ pub use slots::{Caps, SlotHold, SlotWait};
 pub use stale_quarantine::{StaleQuarantine, entry_ticket};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
-    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
-    RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
-    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket, TicketEdit,
-    TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
+    Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
+    NewTicket, PRIORITY_WHY_MAX, RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED,
+    TICKET_SUMMARY, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, bad_summary,
+    mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};

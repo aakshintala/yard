@@ -2,8 +2,8 @@
 //! a thread queues one model job that summarises it, under a daily token
 //! cap. The press is one transaction: it reads the stored summary, finds a
 //! job already queued or running for the topic, or takes a reserve from the
-//! day's cap and queues one. `yardd`'s engine (`crate::summaries`) starts
-//! the job, stops it at its reserve, and ends it here.
+//! day's cap and queues one. Nothing calls it now that the feature is gone;
+//! it stays until the settings and this module are removed.
 
 use rusqlite::{OptionalExtension, params};
 
