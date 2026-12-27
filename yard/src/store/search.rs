@@ -886,25 +886,58 @@ mod tests {
         }
     }
 
+    /// A ticket with two decisions on it: one plain, one recorder-only.
+    /// Returns the ticket's id.
+    fn ticket_with_two_decisions(store: &Store) -> crate::types::TicketId {
+        let t = ticket(store, "a", &[]);
+        let plain = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, plainly.",
+            recorded_by: "owner",
+            said_at: store.now(),
+        };
+        store
+            .record_owner_said_with(&plain, &crate::store::Terms::default())
+            .unwrap();
+        let withheld = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, zebra.",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            asked: Some("May I zebra?"),
+            covers: Some("the zebra"),
+            keep_list: Some(crate::store::KeepItem::Credentials),
+            ..Default::default()
+        };
+        store.record_owner_said_with(&withheld, &terms).unwrap();
+        t.id
+    }
+
     #[test]
     fn a_role_can_count_decisions_without_reading_a_column() {
         let (store, _files) = on_disk("count-decisions");
+        ticket_with_two_decisions(&store);
         let store = store.with_caller("flywheel");
         assert_eq!(
             store.query("SELECT count(*) FROM decisions").unwrap().rows,
-            [[serde_json::json!(0)]]
+            [[serde_json::json!(2)]]
         );
     }
 
     #[test]
     fn a_role_can_join_decisions_without_reading_a_column() {
         let (store, _files) = on_disk("join-decisions");
+        let ticket = ticket_with_two_decisions(&store);
         let store = store.with_caller("flywheel");
         let rows = store
             .query("select t.id from tickets t left join decisions d on 1=1 limit 1")
             .unwrap()
             .rows;
-        assert!(rows.is_empty(), "{rows:?}");
+        assert_eq!(rows, [[serde_json::json!(ticket.0)]]);
     }
 
     #[test]
