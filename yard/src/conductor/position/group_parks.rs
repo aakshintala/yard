@@ -141,8 +141,10 @@ pub fn members_at(
     step: Step,
     running: &[(JobKind, Option<String>)],
 ) -> Option<String> {
+    // The walk stays at the first member with no result, parked or not.
+    let waits = shape.pipeline.group_waits(shape, facts);
     let due = shape.pipeline.group_due(shape, facts);
-    if due.first()?.0 != step {
+    if waits.first()?.0 != step || due.is_empty() {
         return None;
     }
     let names: Vec<String> = due

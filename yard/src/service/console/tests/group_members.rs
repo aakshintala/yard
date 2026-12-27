@@ -3,7 +3,7 @@
 
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
-use crate::conductor::Event;
+use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
 use crate::store::ReviewKind;
@@ -110,4 +110,26 @@ fn a_ticket_is_one_entry_naming_the_running_members() {
         }],
     );
     says("check, behaviour review");
+
+    // The check parks first: the review still running is still named.
+    let failed = crate::ports::job_runner::JobState::Failed;
+    world
+        .store
+        .finish_job(check.id, failed, "log", None)
+        .unwrap();
+    append(
+        &world,
+        id,
+        &[Event::MemberParked {
+            member: "check".to_string(),
+            head: sha("a"),
+            park: ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: "the check job failed".to_string(),
+                logs: Vec::new(),
+            },
+        }],
+    );
+    says("behaviour review");
 }
