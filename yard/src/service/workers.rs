@@ -184,6 +184,9 @@ impl Listener {
                     },
                     Err(refusal) => {
                         let (named, configured) = match &message {
+                            Message::Register { scope, .. } if scope.review => {
+                                (format!("{peer} ({REVIEW_WORKER})"), true)
+                            }
                             Message::Register { host, .. } => (
                                 format!("{peer} ({host})"),
                                 self.config.get().hosts.contains_key(host),

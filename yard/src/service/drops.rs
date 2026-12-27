@@ -24,6 +24,7 @@ const KEPT: usize = 1024;
 /// The open windows, by peer and reason, and where the lines go.
 pub struct Drops {
     windows: Mutex<HashMap<(String, String), Window>>,
+    reported: Mutex<HashMap<(String, String), (Timestamp, u64)>>,
     now: Box<dyn Fn() -> Timestamp + Send + Sync>,
     /// Every line written, for a test to read.
     #[cfg(test)]
@@ -60,6 +61,7 @@ impl Drops {
     pub fn with_clock(now: impl Fn() -> Timestamp + Send + Sync + 'static) -> Drops {
         Drops {
             windows: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
             now: Box::new(now),
             #[cfg(test)]
             lines: Mutex::new(Vec::new()),
@@ -91,34 +93,46 @@ impl Drops {
                 .to_string(),
         );
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        reported.retain(|_, (start, _)| now.0.saturating_sub(start.0) < WINDOW.as_millis() as i64);
         let mut expired: Vec<_> = windows
             .iter()
             .filter(|(_, open)| now.0.saturating_sub(open.start.0) >= WINDOW.as_millis() as i64)
             .map(|(key, open)| (open.order, key.clone()))
             .collect();
         expired.sort_unstable();
-        let mut current_reported = false;
         for (_, old_key) in expired {
             if let Some(old) = windows.remove(&old_key) {
                 self.report(&old);
-                current_reported |= old_key == key;
+                let order = self
+                    .next_order
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                reported.insert(old_key, (now, order));
             }
         }
         if let Some(open) = windows.get_mut(&key) {
             open.more += 1;
             return;
         }
-        if windows.len() == KEPT
-            && let Some(oldest) = windows
+        let previous = reported.remove(&key);
+        if windows.len() + reported.len() >= KEPT {
+            if let Some(oldest) = reported
+                .iter()
+                .min_by_key(|(_, (_, order))| order)
+                .map(|(key, _)| key.clone())
+            {
+                reported.remove(&oldest);
+            } else if let Some(oldest) = windows
                 .iter()
                 .min_by_key(|(_, open)| open.order)
                 .map(|(key, _)| key.clone())
-            && let Some(old) = windows.remove(&oldest)
-        {
-            self.report(&old);
+                && let Some(old) = windows.remove(&oldest)
+            {
+                self.report(&old);
+            }
         }
         let open = Window {
-            start: now,
+            start: previous.as_ref().map_or(now, |(start, _)| *start),
             more: 0,
             peer: peer.to_string(),
             reason: reason.to_string(),
@@ -126,7 +140,7 @@ impl Drops {
                 .next_order
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
-        if !current_reported {
+        if previous.is_none() {
             self.write_line(format!("yardd: dropped {peer}: {reason}"));
         }
         windows.insert(key, open);
@@ -227,6 +241,7 @@ mod tests {
         at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
         drops.note("trigger", "reason");
         assert_eq!(drops.windows.lock().unwrap().len(), 1);
+        assert!(drops.windows.lock().unwrap().len() + drops.reported.lock().unwrap().len() <= KEPT);
         assert_eq!(
             drops
                 .lines()
