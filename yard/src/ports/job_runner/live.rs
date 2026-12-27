@@ -41,7 +41,7 @@
 //!
 //! [`supervise`]: super::supervise
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -1026,6 +1026,7 @@ pub struct LiveJobRunner {
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    base_runs: BaseRuns,
     /// Original output directories, shared by this worker's live runners.
     output_roots: OutputRoots,
     /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
@@ -1052,6 +1053,9 @@ pub struct LiveJobRunner {
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
+/// The job dirs of the base runs this process started, in memory only: one
+/// under way that is not here was started before a restart.
+pub type BaseRuns = Arc<Mutex<HashSet<PathBuf>>>;
 /// Output policy and identities are never persisted in job-writable state.
 /// A present `None` records a helper that did not opt in.
 pub type OutputRoots = Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;

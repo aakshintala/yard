@@ -127,6 +127,8 @@ fn a_split_check_whose_post_exit_wait_fails_can_be_removed() {
     for job in [&parent, &test] {
         fs::create_dir_all(job).unwrap();
         fs::write(job.join("kind"), "check").unwrap();
+        let order = r#"{"kind":"check","worktree":"/","findings":[]}"#;
+        fs::write(job.join("order.json"), order).unwrap();
         fs::write(job.join("lock"), "1").unwrap();
         fs::write(job.join("base-wait"), "").unwrap();
     }

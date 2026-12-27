@@ -705,7 +705,8 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);
-        // A base run already started keeps going: it has its token.
+        self.drop_interrupted_base(key)?;
+        // A base run this runner started keeps going: it has its token.
         if !self.dir(&base).join("lock").exists() && self.token_missing(key)? {
             return Ok(Some(JobState::Failed));
         }

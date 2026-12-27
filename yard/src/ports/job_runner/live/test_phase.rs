@@ -188,12 +188,14 @@ impl LiveJobRunner {
             .try_for_each(|key| remove_if_present(&self.dir(key).join(TOKEN_LOST)))
     }
 
-    /// Whether the check `key` recorded an order this build cannot read, as
-    /// one another build of yard wrote may be: what its exit means is not
-    /// known, so it counts as lost and runs again (t-2330).
+    /// Whether this build cannot read the order of the check `key`, as one
+    /// another build of yard wrote may be, or one that is gone: what its exit
+    /// means is not known, so it counts as lost and runs again (t-2330). A
+    /// check stopped before it started never had one to read.
     pub(super) fn order_unread(&self, key: &str) -> bool {
-        read(&self.dir(key).join(ORDER))
-            .is_ok_and(|text| text.is_some_and(|t| serde_json::from_str::<Order>(&t).is_err()))
+        !matches!(self.recorded_order(key), Ok(Some(_)))
+            && !read(&self.dir(key).join("lock"))
+                .is_ok_and(|lock| lock.is_some_and(|lock| lock.trim() == STOPPED))
     }
 
     /// Whether the check `key` runs its build alone.

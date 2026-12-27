@@ -165,6 +165,7 @@ pub struct Runner {
     watching: Mutex<HashSet<String>>,
     /// The lane tokens of launched checks, in memory only, for their base runs.
     tokens: Tokens,
+    base_runs: crate::ports::job_runner::live::BaseRuns,
     output_roots: crate::ports::job_runner::live::OutputRoots,
     /// Set by [`Runner::stop`]: `serve` takes no more connections.
     stopping: AtomicBool,
@@ -191,6 +192,7 @@ impl Runner {
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
             tokens: Tokens::default(),
+            base_runs: Default::default(),
             output_roots: Default::default(),
             stopping: AtomicBool::new(false),
             confined: false,
@@ -532,6 +534,7 @@ impl Runner {
             None => config,
         })
         .with_tokens(self.tokens.clone())
+        .with_base_runs(self.base_runs.clone())
         .with_output_roots(self.output_roots.clone())
     }
 
@@ -835,6 +838,7 @@ impl Runner {
             order.tools = self.pick_tools(key, &order)?;
             let started = LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
+                .with_base_runs(self.base_runs.clone())
                 .with_output_roots(self.output_roots.clone())
                 .launch(key, &order)?;
             if held.is_some() {
