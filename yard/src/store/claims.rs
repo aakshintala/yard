@@ -59,12 +59,18 @@ impl Store {
                     WHERE c.ticket_id = t.id AND c.gen = ?2 AND c.expires_at > ?3))
                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
                     AND e.seq > ?4 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
-                        'job.started', 'push.done', 'head.adopted', 'ticket.closed'))) ",
+                        'job.started', 'push.done', 'head.adopted', 'ticket.closed',
+                        'ticket.placed', 'review.asked_again', 'wait_ci.rerun',
+                        'wait_ci.merged_main', 'wait_ci.merged_main_before_rerun',
+                        'second_review.due', 'close.requested', 'merge.repair_started',
+                        'worktree.moved'))) ",
             params![waiter.ticket.0, waiter.claim_gen, now.0, waiter.event_seq],
             |row| row.get(0),
         )?;
         Ok(valid
             && !self.is_held_at(waiter.ticket, now)?
+            && self.merge_hold(waiter.ticket)?.is_none()
+            && self.open_blockers(waiter.ticket)?.is_empty()
             && !self.stopped_by_owner(waiter.ticket)?)
     }
 
@@ -781,14 +787,25 @@ mod tests {
         let holder = ticket(&store, "holder", &[]).id;
         let held = ticket(&store, "held", &[]).id;
         let lost = ticket(&store, "lost", &[]).id;
+        let merge_held = ticket(&store, "merge held", &[]).id;
+        let blocked = ticket(&store, "blocked", &[]).id;
+        let blocker = ticket(&store, "blocker", &[]).id;
         let next = ticket(&store, "next", &[]).id;
         let repo = "example/widgets";
         store.claim(lost, "lost-lane", LEASE).unwrap();
+        store.claim(merge_held, "merge-held-lane", LEASE).unwrap();
+        store.claim(blocked, "blocked-lane", LEASE).unwrap();
         assert_eq!(
             store.take_merge_lock(repo, holder, "a", LEASE).unwrap(),
             None
         );
-        for (ticket, lane) in [(held, "b"), (lost, "lost-lane"), (next, "d")] {
+        for (ticket, lane) in [
+            (held, "b"),
+            (lost, "lost-lane"),
+            (merge_held, "merge-held-lane"),
+            (blocked, "blocked-lane"),
+            (next, "d"),
+        ] {
             assert_eq!(
                 store.take_merge_lock(repo, ticket, lane, LEASE).unwrap(),
                 Some(holder)
@@ -796,8 +813,51 @@ mod tests {
         }
         store.hold(held, &Hold::Sighting).unwrap();
         store.release_claim(lost, "lost-lane").unwrap();
+        store
+            .set_merge_hold(merge_held, true, "flywheel", Some("wait for approval"))
+            .unwrap();
+        store.block(blocked, blocker).unwrap();
         store.release_merge_lock(repo, holder, "a").unwrap();
         assert_eq!(store.take_merge_lock(repo, next, "d", LEASE).unwrap(), None);
+    }
+
+    #[test]
+    fn a_waiter_sent_away_from_merge_does_not_block_the_next_ticket() {
+        for event in [
+            "ticket.placed",
+            "review.asked_again",
+            "wait_ci.rerun",
+            "wait_ci.merged_main",
+            "wait_ci.merged_main_before_rerun",
+            "second_review.due",
+            "close.requested",
+            "merge.repair_started",
+            "worktree.moved",
+        ] {
+            let (store, _) = store();
+            let holder = ticket(&store, "holder", &[]).id;
+            let oldest = ticket(&store, "oldest", &[]).id;
+            let next = ticket(&store, "next", &[]).id;
+            let repo = "example/widgets";
+            store.claim(oldest, "b", LEASE).unwrap();
+            assert_eq!(
+                store.take_merge_lock(repo, holder, "a", LEASE).unwrap(),
+                None
+            );
+            assert_eq!(
+                store.take_merge_lock(repo, oldest, "b", LEASE).unwrap(),
+                Some(holder)
+            );
+            store
+                .append_event(oldest, event, &serde_json::json!({}))
+                .unwrap();
+            store.release_merge_lock(repo, holder, "a").unwrap();
+            assert_eq!(
+                store.take_merge_lock(repo, next, "c", LEASE).unwrap(),
+                None,
+                "{event}"
+            );
+        }
     }
 
     #[test]
