@@ -1,25 +1,24 @@
 //! A channel's Settings (app.md, "A channel's Settings"): the New channel form filled with the
-//! channel's name, scope and keeper, opened from its ⋯ menu. Save is off until something changed,
-//! and sends `POST /api/works/{slug}` with only that (`client::works`). A refusal shows the
-//! console's words in the sheet. After a send that got no answer the nav is read: a channel that
-//! already holds the change closes the sheet. The slug never changes and is not shown.
+//! channel's name and scope, opened from its ⋯ menu. Save is off until something changed, and
+//! sends `POST /api/works/{slug}` with only that, as a session write (`client::works`). A refusal
+//! shows the console's words in the sheet. After a send that got no answer the nav is read: a
+//! channel that already holds the change closes the sheet. The slug never changes and is not shown.
 
 use std::sync::Arc;
 
-use rune::{LiveRegion, TextEdit, Tx};
+use rune::TextEdit;
 
 use super::{NewChannel, find, one_line};
 use crate::client::picture::WriteError;
-use crate::client::works::{self, Change, Saved};
+use crate::client::works::{self, Change};
 use crate::client::{Fetch, nav};
-use crate::ui::{Screen, State, channel, home, places, rail};
+use crate::ui::{Screen, State, channel, home, places};
 
 /// The channel edited, as it was when the sheet opened.
 pub(super) struct Edit {
     slug: String,
     name: String,
     scope: String,
-    keeper: Option<String>,
 }
 
 /// Opens the Settings of the channel `slug` over the screen drawn, from the newest nav that has
@@ -33,31 +32,13 @@ pub(in crate::ui) fn open(st: &mut State, slug: &str) {
         })
     });
     let Some(work) = work else { return };
-    let mut roles = home::role_names(st);
-    // A keeper the nav no longer names is still the channel's, and is shown as picked.
-    if let Some(keeper) = work.keeper.as_ref().filter(|k| !roles.contains(k)) {
-        roles.push(keeper.clone());
-    }
     let sheet = NewChannel {
         name: TextEdit::new(work.name.clone()),
         scope: TextEdit::new(work.scope.clone()),
-        roles: roles
-            .into_iter()
-            .map(|r| {
-                let name = home::name(&r);
-                (r, name)
-            })
-            .collect(),
-        keeper: work.keeper.clone(),
         busy: false,
         line: None,
         unanswered: None,
-        edit: Some(Edit {
-            slug: work.slug,
-            name: work.name,
-            scope: work.scope,
-            keeper: work.keeper,
-        }),
+        edit: Some(Edit { slug: work.slug, name: work.name, scope: work.scope }),
     };
     crate::ui::push(st, Screen::NewChannel(sheet));
 }
@@ -68,34 +49,24 @@ pub(super) fn change(s: &NewChannel, of: &Edit) -> Change {
         let now = edit.text.trim();
         (now != was.trim()).then(|| now.to_owned())
     };
-    Change {
-        name: typed(&s.name, &of.name),
-        scope: typed(&s.scope, &of.scope),
-        keeper: (s.keeper != of.keeper).then(|| s.keeper.clone()),
-    }
+    Change { name: typed(&s.name, &of.name), scope: typed(&s.scope, &of.scope) }
 }
 
 /// What a save came to.
 enum Outcome {
-    Saved(Saved),
+    Saved,
     Failed(WriteError),
     /// The write got no answer and the read after it got none either.
     Maybe,
 }
 
 /// The write, and after one that got no answer a read of the channel to tell whether it arrived.
-fn send(
-    fetch: &dyn Fetch,
-    passkey: &dyn crate::platform::Passkey,
-    origin: &str,
-    slug: &str,
-    change: &Change,
-) -> Outcome {
-    match works::edit(fetch, passkey, origin, slug, change) {
-        Ok(saved) => Outcome::Saved(saved),
+fn send(fetch: &dyn Fetch, origin: &str, slug: &str, change: &Change) -> Outcome {
+    match works::edit(fetch, origin, slug, change) {
+        Ok(()) => Outcome::Saved,
         Err(WriteError::NoAnswer) => match nav::get(fetch, origin) {
             Ok(nav) => match nav.works.iter().find(|w| w.slug == slug) {
-                Some(w) if change.is_in(w) => Outcome::Saved(Saved::default()),
+                Some(w) if change.is_in(w) => Outcome::Saved,
                 _ => Outcome::Failed(WriteError::NoAnswer),
             },
             Err(_) => Outcome::Maybe,
@@ -108,21 +79,11 @@ fn send(
 struct Sent {
     slug: String,
     change: Change,
-    /// The channel's or role's page the sheet closes to, if it closes to one.
-    page: Option<u64>,
-}
-
-/// The channel's or role's page under the sheet `id`, alone or with threads and the like beside it.
-fn page_under(st: &State, id: u64) -> Option<u64> {
-    let under = st.nav.entries().iter().rev().skip_while(|i| **i != id);
-    let page = under.skip(1).find(|i| !rail(st.screen(**i)))?;
-    matches!(st.screen(*page), Screen::Channel(_)).then_some(*page)
 }
 
 /// Save: New channel's own checks of the fields that changed, then the write.
 pub(super) fn save(st: &mut State) {
     let id = *st.nav.top();
-    let page = page_under(st, id);
     let Some(s) = find(st, id).filter(|s| !s.busy) else {
         return;
     };
@@ -141,7 +102,7 @@ pub(super) fn save(st: &mut State) {
     }
     s.busy = true;
     s.line = Some("Sending".into());
-    dispatch(st, id, Arc::new(Sent { slug, change, page }), false);
+    dispatch(st, id, Arc::new(Sent { slug, change }), false);
 }
 
 /// Sends `sent`, and once more after a sign-in when the console asks for one.
@@ -155,12 +116,11 @@ fn dispatch(st: &mut State, id: u64, sent: Arc<Sent>, again: bool) {
     let Some(origin) = st.kept() else {
         return no_answer(st);
     };
-    let passkey = st.passkey.clone();
     let held = Arc::clone(&sent);
     let started = crate::ui::run(
         st,
-        move |f| send(f, &*passkey, &origin, &held.slug, &held.change),
-        move |st, outcome, tx| {
+        move |f| send(f, &origin, &held.slug, &held.change),
+        move |st, outcome, _tx| {
             // As New channel: only the sheet that sent it, open and on top, may ask for a sign-in.
             let asking = *st.nav.top() == id && find(st, id).is_some();
             match outcome {
@@ -175,7 +135,7 @@ fn dispatch(st: &mut State, id: u64, sent: Arc<Sent>, again: bool) {
                     });
                     crate::ui::signin::refused(st, then);
                 }
-                outcome => landed(st, id, &sent, outcome, tx),
+                outcome => landed(st, id, &sent, outcome),
             }
         },
     );
@@ -184,13 +144,11 @@ fn dispatch(st: &mut State, id: u64, sent: Arc<Sent>, again: bool) {
     }
 }
 
-/// A saved change closes the sheet and shows on the channel's page, in the sidebar and at the
-/// top; where tickets stay in the channel, the line of the page the sheet closes to says so, and
-/// nothing does where that page has no such line (D-1563-1).
-fn landed(st: &mut State, id: u64, sent: &Sent, outcome: Outcome, tx: &mut Tx) {
+/// A saved change closes the sheet and shows on the channel's page, in the sidebar and at the top.
+fn landed(st: &mut State, id: u64, sent: &Sent, outcome: Outcome) {
     let line = match outcome {
-        Outcome::Saved(saved) => {
-            let Sent { slug, change, page } = sent;
+        Outcome::Saved => {
+            let Sent { slug, change } = sent;
             home::edit_work(st, slug, change);
             channel::edited(st, slug, change);
             if let Some(name) = &change.name {
@@ -206,13 +164,7 @@ fn landed(st: &mut State, id: u64, sent: &Sent, outcome: Outcome, tx: &mut Tx) {
                 if let Some(of) = &mut s.edit {
                     of.name = change.name.clone().unwrap_or_else(|| of.name.clone());
                     of.scope = change.scope.clone().unwrap_or_else(|| of.scope.clone());
-                    of.keeper = change.keeper.clone().unwrap_or_else(|| of.keeper.clone());
                 }
-            }
-            // A thread drawn over the page is what the sheet closed to, not the page.
-            let page = page.filter(|_| saved.staying > 0 && !crate::ui::rail_covers(st));
-            if page.is_some_and(|page| channel::quiet(st, page, &saved.text)) {
-                tx.announce(saved.text, LiveRegion::Polite);
             }
             return;
         }
