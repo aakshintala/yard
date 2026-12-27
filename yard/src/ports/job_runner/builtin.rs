@@ -134,6 +134,26 @@ fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// Fiber fails a silent model call after 300 s and retries it, but its limit
+/// starts at the request, after yard's window has begun, so yard stops the
+/// job first. A Fiber job's silence window is this much longer than
+/// `idle_secs` (t-2562, P-16505).
+const FIBER_IDLE_EXTRA_SECS: u64 = 60;
+
+/// The silence window of a job's harness: `idle_secs`, plus the Fiber extra
+/// on Fiber.
+fn idle_window(driver: harness::Driver, idle_secs: u64) -> u64 {
+    match driver {
+        harness::Driver::Fiber => idle_secs + FIBER_IDLE_EXTRA_SECS,
+        _ => idle_secs,
+    }
+}
+
+/// The stderr line of an idle stop, naming the window that ended the job.
+fn idle_stop_note(window: u64) -> String {
+    format!("\nyard: the harness gave no output for {window} s and was stopped\n")
+}
+
 /// Forward a pin without leaking the supervisor's PATH to unpinned jobs.
 /// Fiber keeps its initial environment across resumes, so its session link
 /// points through the current job's tools link, not directly to a version.
@@ -307,7 +327,7 @@ pub fn run(
             env
         },
         resume,
-        idle: Duration::from_secs(picked.idle_secs),
+        idle: Duration::from_secs(idle_window(driver, picked.idle_secs)),
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
         grace: GRACE,
@@ -568,10 +588,7 @@ pub fn run(
             over_limit.map(|(used, limit)| format!("\n{}\n", limit_note(used, limit)))
         }
         Ended::Stopped => Some("\nyard: the job was stopped\n".to_string()),
-        Ended::Idle => Some(format!(
-            "\nyard: the harness gave no output for {} s and was stopped\n",
-            picked.idle_secs
-        )),
+        Ended::Idle => Some(idle_stop_note(idle_window(driver, picked.idle_secs))),
         Ended::ToolIdle => Some(format!(
             "\nyard: a tool gave no output for {} s and the harness was stopped\n",
             picked.tool_idle_secs
@@ -1392,6 +1409,23 @@ fn job_deadline(start: Instant, limit: Duration, dir: &Path) -> harness::Deadlin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// t-2562: at the default 300 s, a Fiber job waits 360 s of silence and
+    /// the stop names that window; another harness keeps 300 s.
+    #[test]
+    fn a_fiber_job_waits_a_minute_longer_before_an_idle_stop_and_says_so() {
+        assert_eq!(idle_window(harness::Driver::Fiber, 300), 360);
+        assert_eq!(idle_window(harness::Driver::Claude, 300), 300);
+        assert_eq!(idle_window(harness::Driver::Grok, 300), 300);
+        assert_eq!(
+            idle_stop_note(idle_window(harness::Driver::Fiber, 300)),
+            "\nyard: the harness gave no output for 360 s and was stopped\n"
+        );
+        assert_eq!(
+            idle_stop_note(idle_window(harness::Driver::Claude, 300)),
+            "\nyard: the harness gave no output for 300 s and was stopped\n"
+        );
+    }
 
     #[test]
     fn pinned_tools_are_forwarded_and_follow_resumes_and_retools() {
