@@ -104,6 +104,37 @@ impl Store {
         Ok(by_post)
     }
 
+    /// The pick-ups of each of `posts`, by post and ordered as
+    /// [`Store::pickups_in`] gives them, in one query.
+    pub fn pickups_of(&self, posts: &[i64]) -> Result<HashMap<i64, Vec<Pickup>>, StoreError> {
+        let mut by_post: HashMap<i64, Vec<Pickup>> = HashMap::new();
+        if posts.is_empty() {
+            return Ok(by_post);
+        }
+        let list = posts
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT post, role, at FROM post_pickups WHERE post IN ({list}) ORDER BY at, role"
+        ))?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                Pickup {
+                    role: row.get(1)?,
+                    at: Timestamp(row.get(2)?),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (post, pickup) = row?;
+            by_post.entry(post).or_default().push(pickup);
+        }
+        Ok(by_post)
+    }
+
     /// `role`'s pick-ups, oldest first: `(post, at)`.
     pub fn pickups_by(&self, role: &str) -> Result<Vec<(i64, Timestamp)>, StoreError> {
         let mut statement = self

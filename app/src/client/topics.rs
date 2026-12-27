@@ -131,6 +131,12 @@ pub struct Row {
     pub root_text: String,
     #[serde(default)]
     pub root_more: bool,
+    /// On the owner's root, each role that has picked it up (console-api.md,
+    /// `topics[].root_picked_up`); none from a server without the field.
+    #[serde(default)]
+    pub root_picked_up: Option<Vec<super::thread::PickedUp>>,
+    #[serde(default)]
+    pub root_picked_up_by_all: bool,
     /// The root has been edited (console-api.md, `topics[].root_edited`).
     #[serde(default)]
     pub root_edited: bool,

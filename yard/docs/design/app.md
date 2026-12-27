@@ -499,6 +499,8 @@ A device that holds both the installed page and the app would be sent each notif
 
 ## Direct
 
+The owner's own posts carry their tick here and in a channel as in the open thread (console-api.md, Whether the role has it; t-1906): a channel's entry for a root the owner wrote, General included, and each of the owner's messages on a Direct page. One implementation draws all three (`app/src/ui/thread/tick.rs`). A long press on the tick shows its words and not the post's menu.
+
 A role's page is one conversation of ordinary threads (console-api.md, Direct; P-13101, which replaces D-998-1). Each message is a thread, drawn as an entry with its root, its fold and its own thread screen, as on a channel, at its root's start time (D-844-1). The composer opens a new thread, and Reply answers in the message's own. Rename, Move, Subscribe and Mark unread are in its menu as in any thread's.
 
 The installed app does all this with no change, since it already draws a split thread so and `GET /api/direct/{role}` now answers `standing: null` and `threads: []`. What it holds for a standing topic, below and under Inbox rows, is how it draws an older server; against this one nothing reaches it. A later ticket removes it from the app and from here (t-844):

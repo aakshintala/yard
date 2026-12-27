@@ -60,7 +60,8 @@ mark-owner "" 317 468 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 476 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 468 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 472 28 12 bg=#e0e0e0 ink=#808080
-- "Nothing has merged since noon. What's stuck?" 355 492 720 22 bg=#e0e0e0 ink=#202020
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 492 720 22 bg=#e0e0e0 ink=#202020
+tick-70 "" 671 500 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 523 16 16 bg=#e0e0e0 ink=#202020
 - "Y" 413 525 8 12 bg=#e0e0e0 ink=#202020
 - "1 reply" 431 525 34 12 bg=#e0e0e0 ink=#2080e0

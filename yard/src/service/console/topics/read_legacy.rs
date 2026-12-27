@@ -69,7 +69,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
             open_rows.push((
                 thread.last().at,
                 thread.topic.root.id,
-                thread_summary(store, roles, &thread)?,
+                topic_rows(store, roles, std::slice::from_ref(&thread), None)?.remove(0),
             ));
         } else {
             listed.push(thread);
@@ -104,10 +104,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
     let topics = if query.state == State::Open && !query.started {
         open_rows.into_iter().map(|(_, _, row)| row).collect()
     } else {
-        listed
-            .iter()
-            .map(|thread| thread_summary(store, roles, thread))
-            .collect::<Result<Vec<_>, _>>()?
+        topic_rows(store, roles, &listed, None)?
     };
     let mut value = json!({ "topics": topics, "next_before": next_before });
     if has_unread {
@@ -163,10 +160,7 @@ pub fn direct(
         .filter(|_| more)
         .map(|thread| thread.topic.root.id);
     listed.reverse();
-    let topics = listed
-        .iter()
-        .map(|thread| thread_summary(store, roles, thread))
-        .collect::<Result<Vec<_>, _>>()?;
+    let topics = topic_rows(store, roles, &listed, None)?;
     Ok(Some(json!({
         "role": role,
         "standing": null,

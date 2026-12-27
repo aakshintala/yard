@@ -39,8 +39,13 @@
       "headline": "Can t-55 go before t-56? It is the smaller change.",
       "id": 100,
       "kind": "post",
-      "picked_up": [],
-      "picked_up_by_all": false,
+      "picked_up": [
+        {
+          "at": 1796212000000,
+          "role": "flywheel"
+        }
+      ],
+      "picked_up_by_all": true,
       "question": null,
       "quote": null,
       "reactions": [],
