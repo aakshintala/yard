@@ -175,6 +175,23 @@ pub struct Ended {
     pub manifest: Option<crate::ports::job_runner::live::outputs::Manifest>,
 }
 
+impl Ended {
+    /// The end of a check whose result cannot be read.
+    pub fn lost_check() -> Ended {
+        Ended {
+            state: JobState::Failed,
+            exit: crate::ports::job_runner::supervise::LOST.to_string(),
+            log: "stdout".to_string(),
+            tokens: None,
+            usage: Usage::default(),
+            output: JobOutput::lost_check(),
+            cut: false,
+            files: Vec::new(),
+            manifest: None,
+        }
+    }
+}
+
 /// The reply to `fetch`: up to `max` bytes from `offset`, base64, and
 /// whether they reach the end of the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

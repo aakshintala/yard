@@ -1081,6 +1081,16 @@ impl Runner {
                 self.watch_again(key);
                 value(serde_json::Value::Null)
             }
+            TestCall::NeedsToken => value(self.live(key).needs_token(&handle).into()),
+            TestCall::GiveToken { token } => {
+                self.locked(ticket, || self.live(key).give_token(&handle, token))??;
+                // One whose build awaits its test job is watched from that
+                // job's start: a wait now would end with the build again.
+                if !self.live(key).awaits_test(&handle) {
+                    self.watch_again(key);
+                }
+                value(serde_json::Value::Null)
+            }
         }
     }
 

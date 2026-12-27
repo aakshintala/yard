@@ -883,8 +883,17 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// Remove the file at `path`, if it is there.
+fn remove_if_present(path: &Path) -> Result<(), PortError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_failed(path)(error)),
+        _ => Ok(()),
+    }
+}
+
 /// An empty file in a check's job dir: the check ran with a lane token this
-/// runner lost in a restart, so it got no base run (D-497-1).
+/// runner lost in a restart, and its rerun or base run waits for a new one
+/// ([`JobRunner::give_token`], t-2330).
 const TOKEN_LOST: &str = "token-lost";
 
 /// A base run's start on its own thread: git may wait on the clone lock, so

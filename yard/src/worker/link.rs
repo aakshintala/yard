@@ -208,15 +208,12 @@ pub(super) fn ask_yardd(
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run
-/// (`<check key>-base`) and rerun (`<check key>-rerun`) are stopped with
-/// their check, which owns them. A key
+/// (`<check key>-base`), rerun (`<check key>-rerun`) and test job
+/// (`<check key>-test`) are stopped with their check, which owns them. A key
 /// that names no job kind was never launched by a worker: logged, and
 /// nothing to stop.
 pub(super) fn stop_named(link: &Link, key: &str) -> Result<(), PortError> {
-    let owner = key
-        .strip_suffix("-base")
-        .or_else(|| key.strip_suffix("-rerun"))
-        .unwrap_or(key);
+    let owner = crate::ports::job_runner::split::check_of(key);
     match key_kind(owner) {
         Some(kind) => {
             let key = owner.to_string();

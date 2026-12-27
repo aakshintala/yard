@@ -1,5 +1,6 @@
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::JobKind;
 use crate::store::testing::store;
 use crate::store::{Caps, DeployStep, NewToken, PostFilter};
 use crate::testing::TempDir;
@@ -56,6 +57,28 @@ fn rig(name: &str) -> Rig {
         deploy,
         install,
     }
+}
+
+/// The drain waits for a started build and not for a started check, which
+/// runs on through the restart (worker.md section 9a, t-2330).
+#[test]
+fn a_drain_does_not_wait_for_a_running_check() {
+    let rig = rig("drain-checks");
+    let text = crate::config::testing::full("yard.db");
+    let config = crate::config::Config::parse(&text, &rig._dir).unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    let id = crate::store::testing::ticket(&rig.store, "work", &[]).id;
+    let run = rig.store.start_run(id, &host).unwrap();
+    let mut keys = Vec::new();
+    for kind in [JobKind::Build, JobKind::Check] {
+        let job = rig.store.new_job(run, id, kind).unwrap();
+        rig.store.set_job_handle(job.id, &job.key).unwrap();
+        keys.push(job.key);
+    }
+    let shared = crate::service::Shared::new(1);
+    let waits = super::run::running_jobs(&rig.store, &config, &shared, &rig.deploy).unwrap();
+    let waits: Vec<_> = waits.into_iter().map(|(_, job)| job.key).collect();
+    assert_eq!(waits, keys[..1]);
 }
 
 /// A result of `action` for request `id`, in the updater's own form.

@@ -461,6 +461,13 @@ impl LiveJobRunner {
     /// Stop a job and, for a check, its base run and the base checkout.
     pub(super) fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
         self.stop_run(key)?;
+        // The wait on a check that wanted a token has ended, so nothing else
+        // would clear what says that it goes on.
+        let marker = self.dir(key).join(TOKEN_LOST);
+        if marker.exists() {
+            remove_if_present(&self.dir(key).join(BASE_WAIT))?;
+            remove_if_present(&marker)?;
+        }
         // The dir went while it was stopped, or under the read of its kind:
         // nothing is left to stop.
         if self.kind_if_present(key)? != Some(JobKind::Check) {
@@ -580,6 +587,22 @@ impl LiveJobRunner {
         Ok(JobState::Failed)
     }
 
+    /// Whether the check `key` cannot start its next run because this runner
+    /// lost its token in a restart: a run with none would fail to
+    /// authenticate. Marks it [`TOKEN_LOST`]: its wait ends there, and goes
+    /// on once the gate gives it a new token ([`JobRunner::give_token`]).
+    /// One the gate gives none ends as failed with `token_lost`, and the
+    /// conductor runs it again as a new job (D-497-1).
+    fn token_missing(&self, key: &str) -> Result<bool, PortError> {
+        let marker = self.dir(key).join(TOKEN_LOST);
+        if !self.lost_token(key) {
+            remove_if_present(&marker)?;
+            return Ok(false);
+        }
+        fs::write(&marker, "").map_err(io_failed(&marker))?;
+        Ok(true)
+    }
+
     /// Wait for a check. A check that failed as a run (see [`CheckEnd`]) is
     /// run again once on the same head first (D-424-1): a rerun that passes
     /// makes the check succeed, its failed tests flaky. Of a rerun that
@@ -607,6 +630,10 @@ impl LiveJobRunner {
         let Some(ended) = self.supervised(key, timeout)? else {
             return Ok(None);
         };
+        // Not a pass or a failure: its result reads as lost.
+        if self.order_unread(key) {
+            return Ok(Some(JobState::Failed));
+        }
         if check_state(&ended) == JobState::Succeeded {
             return Ok(Some(JobState::Succeeded));
         }
@@ -616,6 +643,9 @@ impl LiveJobRunner {
         let failed = if end == CheckEnd::Failed && !self.builds_alone(key) {
             let rerun = rerun_key(key);
             if !self.dir(&rerun).join("lock").exists() {
+                if self.token_missing(key)? {
+                    return Ok(Some(JobState::Failed));
+                }
                 self.start_rerun(key, &rerun)?;
             }
             let left = timeout.saturating_sub(begun.elapsed());
@@ -675,15 +705,8 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);
-        // A check whose token this runner lost in a restart gets no base
-        // run: one with no token would fail to authenticate. The check
-        // fails marked `token_lost`, and the conductor runs it again as a
-        // new job with a fresh token (D-497-1). A base run already started
-        // keeps going.
-        if !self.dir(&base).join("lock").exists() && self.lost_token(key) {
-            let marker = self.dir(key).join(TOKEN_LOST);
-            fs::write(&marker, "").map_err(io_failed(&marker))?;
-            self.stop_base(key)?;
+        // A base run already started keeps going: it has its token.
+        if !self.dir(&base).join("lock").exists() && self.token_missing(key)? {
             return Ok(Some(JobState::Failed));
         }
         let left = timeout.saturating_sub(begun.elapsed());

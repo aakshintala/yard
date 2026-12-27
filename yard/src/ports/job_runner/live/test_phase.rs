@@ -47,7 +47,7 @@ impl LiveJobRunner {
     /// Where the archive of the split check that `key` belongs to is kept,
     /// from its build to the end of its test job.
     pub(super) fn archive_dir(&self, key: &str) -> PathBuf {
-        split::archive_dir(&self.config.check_tmp, check_of(key))
+        split::archive_dir(&self.config.check_tmp, split::check_of(key))
     }
 
     /// Whether the check `key` ran its build alone and it exited 0, with no
@@ -69,14 +69,17 @@ impl LiveJobRunner {
     pub(super) fn running_test_slot(&self, key: &str) -> Option<u32> {
         let test = self.started_test(key)?;
         // The slot's checkout is in use until the test job's rerun and base
-        // run have ended too, not only the first run.
+        // run have ended too, not only the first run. Between them, as while
+        // the check waits for a new token after a restart, its `base-wait`
+        // says the wait is not over.
         let running = |key: String| {
             let dir = self.dir(&key);
             dir.join("lock").exists() && !dir.join("exit").exists()
         };
         let busy = [test.clone(), rerun_key(&test), base_key(&test)]
             .into_iter()
-            .any(running);
+            .any(running)
+            || self.dir(&test).join(BASE_WAIT).exists();
         if !busy {
             return None;
         }
@@ -86,8 +89,9 @@ impl LiveJobRunner {
     /// Start the test job of the check `key`, whose build passed, in test
     /// slot `slot`: its order is the check's, marked [`CheckPhase::Test`],
     /// with the check's token. A check whose token this runner lost in a
-    /// restart gets a stopped test job, so the check fails as one that lost
-    /// it would. Started once.
+    /// restart starts none until it is given a new one
+    /// ([`JobRunner::give_token`]), and nothing is written before. Started
+    /// once.
     pub(super) fn start_test_job(
         &self,
         key: &str,
@@ -98,6 +102,11 @@ impl LiveJobRunner {
         let dir = self.dir(&test);
         if dir.join("lock").exists() {
             return Ok(());
+        }
+        if self.lost_token(key) {
+            return Err(failed(format!(
+                "check {key} has no lane token since the runner restarted: its tests wait for one"
+            )));
         }
         let mut order = self
             .recorded_order(key)?
@@ -113,9 +122,6 @@ impl LiveJobRunner {
         order.token = token.clone();
         if !dir.exists() {
             self.write_order(&test, &order)?;
-        }
-        if self.lost_token(key) {
-            return self.stop_run(&test);
         }
         if let Some(token) = &token {
             let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
@@ -147,15 +153,49 @@ impl LiveJobRunner {
     }
 }
 
-/// The check a run's key belongs to: `key` without a rerun's, a base run's
-/// or a test job's suffix.
-pub(super) fn check_of(key: &str) -> &str {
-    let key = key.strip_suffix(RERUN_SUFFIX).unwrap_or(key);
-    let key = key.strip_suffix(BASE_SUFFIX).unwrap_or(key);
-    key.strip_suffix(split::TEST_SUFFIX).unwrap_or(key)
-}
-
 impl LiveJobRunner {
+    /// Whether the check `key` stands still for want of a lane token: the
+    /// one it was launched with went with an earlier runner, and its next
+    /// run, a rerun, a base run or its test job, has not started.
+    pub(super) fn wants_token(&self, key: &str) -> bool {
+        self.marked_token_lost(key) || (self.build_awaits_test(key) && self.lost_token(key))
+    }
+
+    /// Whether the wait on the check `key` ended early for want of a token:
+    /// its dir or its test job's holds [`TOKEN_LOST`].
+    pub(super) fn marked_token_lost(&self, key: &str) -> bool {
+        [key.to_string(), split::test_key(key)]
+            .iter()
+            .any(|key| self.dir(key).join(TOKEN_LOST).exists())
+    }
+
+    /// Hold `token` for the check `key` and its test job, in memory only, and
+    /// take back their [`TOKEN_LOST`]: the next wait goes on from where the
+    /// last one stopped.
+    pub(super) fn take_token(&self, key: &str, token: LaneToken) -> Result<(), PortError> {
+        let test = split::test_key(key);
+        let mut keys = vec![key.to_string()];
+        if self.dir(&test).is_dir() {
+            keys.push(test);
+        }
+        {
+            let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+            for key in &keys {
+                tokens.insert(key.clone(), token.clone());
+            }
+        }
+        keys.iter()
+            .try_for_each(|key| remove_if_present(&self.dir(key).join(TOKEN_LOST)))
+    }
+
+    /// Whether the check `key` recorded an order this build cannot read, as
+    /// one another build of yard wrote may be: what its exit means is not
+    /// known, so it counts as lost and runs again (t-2330).
+    pub(super) fn order_unread(&self, key: &str) -> bool {
+        read(&self.dir(key).join(ORDER))
+            .is_ok_and(|text| text.is_some_and(|t| serde_json::from_str::<Order>(&t).is_err()))
+    }
+
     /// Whether the check `key` runs its build alone.
     pub(super) fn builds_alone(&self, key: &str) -> bool {
         self.recorded_check_order(key)

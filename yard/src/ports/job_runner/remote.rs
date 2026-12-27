@@ -474,12 +474,20 @@ impl Connection {
     /// How the job ended, asked of its worker now: the files it has now,
     /// not those its `finished` listed.
     fn asked_ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
+        let check = key_kind(key) == Some(JobKind::Check);
         let key = key.to_string();
         match self.call(|id| Message::Result { id, key })? {
             Message::Reply { ok, .. } if ok.is_null() => Ok(None),
-            Message::Reply { ok, .. } => serde_json::from_value(ok)
-                .map(Some)
-                .map_err(|e| failed(format!("a result: {e}"))),
+            Message::Reply { ok, .. } => match serde_json::from_value(ok) {
+                Ok(ended) => Ok(Some(ended)),
+                // Another build's worker may answer what this one cannot
+                // read: a check then counts as lost and runs again (t-2330).
+                Err(error) if check => {
+                    eprintln!("yardd: a check's result from {}: {error}", self.host);
+                    Ok(Some(Ended::lost_check()))
+                }
+                Err(error) => Err(failed(format!("a result: {error}"))),
+            },
             other => Err(failed(format!("unexpected reply to result: {other:?}"))),
         }
     }
@@ -1069,6 +1077,14 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).start_test(job, slot, threads)
     }
 
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).needs_token(job)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.by_key(&job.0).give_token(job, token)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.by_kind(Some(spec.kind)).pick(spec)
     }
@@ -1312,6 +1328,14 @@ impl RemoteJobRunner {
             other => Err(failed(format!("unexpected reply to test: {other:?}"))),
         }
     }
+
+    /// Forget the `finished` this side took in for `job`, which goes on.
+    fn goes_on(&self, job: &JobHandle) -> Result<(), PortError> {
+        let connection = self.connection()?;
+        connection.lock_finished().remove(&job.0);
+        connection.changed.notify_all();
+        Ok(())
+    }
 }
 
 impl JobRunner for RemoteJobRunner {
@@ -1511,10 +1535,22 @@ impl JobRunner for RemoteJobRunner {
         threads: Option<u32>,
     ) -> Result<(), PortError> {
         self.test_call(job, TestCall::Start { slot, threads })?;
-        let connection = self.connection()?;
-        connection.lock_finished().remove(&job.0);
-        connection.changed.notify_all();
-        Ok(())
+        self.goes_on(job)
+    }
+
+    /// A worker that predates the call says no: its check ends failed with
+    /// `token_lost`, and runs again as a new job.
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.test_call(job, TestCall::NeedsToken)
+            .ok()
+            .and_then(|ok| ok.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// The worker waits on the check again, as after [`Self::start_test`].
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.test_call(job, TestCall::GiveToken { token })?;
+        self.goes_on(job)
     }
 
     /// The worker writes the message to the job's supervisor and answers

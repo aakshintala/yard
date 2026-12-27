@@ -526,8 +526,6 @@ impl LiveJobRunner {
     ) -> Result<Command, PortError> {
         let tmp = temp_dir(&self.config.check_tmp, key);
         let mut command = self.supervisor(dir);
-        // The supervisor ends the check once this process is not its parent.
-        command.arg("--runner").arg(std::process::id().to_string());
         command
             .arg("--cwd")
             .arg(cwd)
@@ -1161,12 +1159,13 @@ impl LiveJobRunner {
         if dir.join("lock").exists() {
             return Ok(());
         }
-        // The check ran with a token this runner lost in a restart (tokens
-        // are never on disk): a rerun with none would fail to authenticate.
-        // It is stopped before it starts and the failure stands, so the
-        // check's own failed-check path goes on as it would with no rerun.
+        // `wait_check` starts no rerun for a check whose token this runner
+        // lost in a restart, as one with none would fail to authenticate;
+        // refuse one here all the same.
         if self.lost_token(key) {
-            return self.stop_run(rerun);
+            return Err(failed(format!(
+                "check {key} has no lane token since the runner restarted: its rerun waits for one"
+            )));
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
