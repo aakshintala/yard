@@ -210,7 +210,9 @@ pub struct WakeModels {
     pub reminder: Option<Step>,
     pub alert: Option<Step>,
     pub status: Option<Step>,
+    pub status_prep: Option<Step>,
     pub post: Option<Step>,
+    pub topic: Option<Step>,
     pub wake_on: Option<Step>,
     /// By park reason.
     pub park: BTreeMap<String, Step>,
@@ -224,7 +226,9 @@ impl WakeModels {
             ("reminder", &self.reminder),
             ("alert", &self.alert),
             ("status", &self.status),
+            ("status_prep", &self.status_prep),
             ("post", &self.post),
+            ("topic", &self.topic),
             ("wake_on", &self.wake_on),
         ]
         .into_iter()
@@ -245,6 +249,8 @@ pub struct OwnerThreads {
     pub start: String,
     pub haiku: Option<Step>,
     pub sonnet: Option<Step>,
+    /// Cache lifetime for covered owner threads, independent of wake cache.
+    pub prompt_cache: Option<String>,
 }
 
 impl OwnerThreads {
@@ -556,6 +562,13 @@ impl Role {
                 .map_err(|error| format!("[roles.{name}] {error}"))?;
         }
         if let Some(owner) = &self.owner_threads {
+            if let Some(value) = &owner.prompt_cache
+                && !PROMPT_CACHE_VALUES.contains(&value.as_str())
+            {
+                return Err(format!(
+                    "[roles.{name}] owner_threads.prompt_cache is {value:?}: it is \"5m\" or \"1h\""
+                ));
+            }
             if owner.start != "opus" && !owner.entries().any(|(key, _)| key == owner.start) {
                 return Err(format!(
                     "[roles.{name}] owner_threads.start {:?} has no entry",

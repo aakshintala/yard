@@ -1,7 +1,14 @@
 //! The subject entries and the ask of one part of the shared role sweep: its
-//! reminders and alerts, each as its own kind's sweep lists it.
+//! stopped tickets, reminders and alerts, the last two as their own kind's
+//! sweep lists them.
 use super::*;
 use crate::store::SweepItem;
+
+/// The newest ticket events a stopped ticket's entry lists: a part holds
+/// several, so fewer than a run of its own shows.
+const STOP_EVENTS: usize = 8;
+/// The most of a stop's payload its entry shows.
+const STOP_MAX: usize = 2000;
 
 pub(super) fn lead(store: &Store, batch: i64) -> Result<String, BriefError> {
     let handed = match store.handed_why(batch)? {
@@ -12,7 +19,7 @@ pub(super) fn lead(store: &Store, batch: i64) -> Result<String, BriefError> {
         None => String::new(),
     };
     Ok(format!(
-        "Reminders and alerts waiting for you, sweep batch {batch}.\n{handed}\n"
+        "Stopped tickets, reminders and alerts waiting for you, sweep batch {batch}.\n{handed}\n"
     ))
 }
 
@@ -56,7 +63,38 @@ fn entry(store: &Store, item: &SweepItem) -> Result<String, BriefError> {
         }
         SweepItem::Fire(post, one) => Ok(reminders::entry(store, one)? + &matched(store, *post)?),
         SweepItem::Alert(post) => alerts::entry(store, *post),
+        SweepItem::Stop { seq, ticket, .. } => stop(store, *seq, *ticket),
     }
+}
+
+fn stop(store: &Store, seq: i64, ticket: TicketId) -> Result<String, BriefError> {
+    let event = store.stop_event(seq)?.ok_or(StoreError::NoParkEvent(seq))?;
+    let ticket = store.ticket(ticket)?;
+    let done_when: Vec<&str> = ticket
+        .body
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- ["))
+        .collect();
+    let done_when = match done_when.is_empty() {
+        true => "(none listed)".to_string(),
+        false => done_when.join("\n"),
+    };
+    let last: String = store
+        .last_events(ticket.id, STOP_EVENTS)?
+        .iter()
+        .map(event_line)
+        .collect();
+    Ok(format!(
+        "### Stopped ticket {} ({}): {}\n\nDone when:\n{}\n\nPark E-{seq}, {}:\n{}\n\n\
+         Its last events; `yard events {}` lists all:\n{last}\n",
+        ticket.id,
+        ticket.repo,
+        cut(&ticket.title, TITLE_MAX),
+        plain(&done_when),
+        when(event.at),
+        cut(&event.payload.to_string(), STOP_MAX),
+        ticket.id,
+    ))
 }
 
 fn matched(store: &Store, post: i64) -> Result<String, BriefError> {
@@ -68,4 +106,4 @@ fn matched(store: &Store, post: i64) -> Result<String, BriefError> {
     ))
 }
 
-pub(super) const ASK: &str = "Handle each listed item on its own, and write what you decided about a ticket on that ticket. A reminder: do what it asks, then `yard commitment done C-<n>`, or `yard commitment drop C-<n> --why <reason>` when it no longer applies; a repeating one stays open, so drop it only to end it. An alert: act on it in its own thread with `yard post --reply-to <alert post id>`; only that reply answers it. A reply does not resolve it: once its cause ends, run `yard resolve <alert post id> --by <role>` on one a role resolves. Stop after the listed items. Told you are on a cheaper model, `yard activation hand-up --only C-<n>` or `P-<n>` (an alert, or one match of a repeating reminder) with `--why <s>` hands up that item alone; do the rest. One left open comes back with a later sweep, at most once after a clean run.";
+pub(super) const ASK: &str = "Handle each listed item on its own, and write what you decided about a ticket on that ticket. A stopped ticket: act on its stop as you would in a run of its own: answer, settle or unpark it, move it or close it, or write on the ticket why it stays stopped. A reminder: do what it asks, then `yard commitment done C-<n>`, or `yard commitment drop C-<n> --why <reason>` when it no longer applies; a repeating one stays open, so drop it only to end it. An alert: act on it in its own thread with `yard post --reply-to <alert post id>`; only that reply answers it. A reply does not resolve it: once its cause ends, run `yard resolve <alert post id> --by <role>` on one a role resolves. Stop after the listed items. Told you are on a cheaper model, `yard activation hand-up --only C-<n>`, `t-<n>` (a stopped ticket) or `P-<n>` (an alert, or one match of a repeating reminder) with `--why <s>` hands up that item alone; do the rest. One left open comes back with a later sweep, at most once after a clean run.";
