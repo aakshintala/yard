@@ -597,7 +597,7 @@ impl Ended {
 /// It says whether the id was recorded; when it was not, the group is killed
 /// and gone, the slot is freed and the run is an error: a group nobody
 /// recorded could outlive a guard that dies, and its slot be given away.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(crate) fn guard(
     command: &mut Process,
     timeout: Option<Duration>,

@@ -2017,6 +2017,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_of_the_settings_keeps_the_last_read_in_force() {
+        let (store, _) = store();
+        let file = file(POOL);
+        set(
+            &file,
+            &store,
+            "jobs.job_timeout_secs",
+            Some("7200"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        in_force(&file, &store).unwrap();
+        crate::store::testing::break_settings(&store);
+        let kept = in_force(&file, &store).unwrap();
+        assert_eq!(kept.jobs.job_timeout_secs, 7200);
+    }
+
+    #[test]
+    fn a_failed_read_with_no_read_before_it_reaches_the_caller() {
+        let (store, _) = store();
+        crate::store::testing::break_settings(&store);
+        assert!(in_force(&file(POOL), &store).is_err());
+    }
+
+    #[test]
     fn a_stored_value_whose_key_the_file_lost_is_listed_with_its_reason() {
         let (store, _) = store();
         let with = file("");

@@ -363,6 +363,7 @@ fn cpu_pressure() -> Option<u32> {
 /// `MemTotal` and `MemAvailable` from `/proc/meminfo`: available, not free,
 /// memory, since a host that caches files shows little free while builds
 /// still fit.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_meminfo(text: &str) -> Option<Memory> {
     let field = |name: &str| -> Option<u64> {
         let line = text.lines().find(|line| line.starts_with(name))?;
@@ -410,16 +411,19 @@ pub(crate) fn parse_vm_stat(text: &str) -> Option<u64> {
 
 /// The `some` line's `avg60` from `/proc/pressure/memory`, rounded up: the
 /// ceiling is a whole number, and an average over it is over it.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_pressure(text: &str) -> Option<u32> {
     some_average(text, "avg60=")
 }
 
 /// The `some` line's `avg10` from `/proc/pressure/cpu`, rounded up: the
 /// 10-second average follows a build start within the start spacing.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_cpu_pressure(text: &str) -> Option<u32> {
     some_average(text, "avg10=")
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn some_average(text: &str, field: &str) -> Option<u32> {
     let line = text.lines().find(|line| line.starts_with("some "))?;
     let avg = line

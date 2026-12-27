@@ -930,6 +930,11 @@ pub(crate) mod testing {
             .unwrap();
     }
 
+    /// Makes every later read of the stored settings fail.
+    pub(crate) fn break_settings(store: &Store) {
+        store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+
     /// Makes every later read of a piece of work fail with a database error.
     pub(crate) fn break_works(store: &Store) {
         store.conn.execute_batch("DROP TABLE works").unwrap();
