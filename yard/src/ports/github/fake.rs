@@ -7,10 +7,10 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog,
-    FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable,
-    NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
-    RunAttempt, RunJob, Squash, WorkflowRun,
+    ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, ExternalIssue,
+    FailedLog, FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite,
+    Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
+    ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -93,6 +93,9 @@ pub struct FakeCodeHost {
     required: RefCell<Vec<String>>,
     issues: RefCell<Vec<Issue>>,
     issue_comments: RefCell<Vec<(IssueNumber, IssueComment)>>,
+    /// Other repos' issues, and every read of one as `(as_repo, name)`.
+    externals: RefCell<Vec<(String, ExternalIssue)>>,
+    external_reads: RefCell<Vec<(String, String)>>,
     issue_states: RefCell<Vec<(IssueNumber, IssueState)>>,
     /// Who closed an issue, as GitHub names them.
     closers: RefCell<Vec<(IssueNumber, String)>>,
@@ -222,6 +225,8 @@ impl FakeCodeHost {
             required: RefCell::new(Vec::new()),
             issues: RefCell::new(Vec::new()),
             issue_comments: RefCell::new(Vec::new()),
+            externals: RefCell::new(Vec::new()),
+            external_reads: RefCell::new(Vec::new()),
             issue_states: RefCell::new(Vec::new()),
             closers: RefCell::new(Vec::new()),
             updated: RefCell::new(Vec::new()),
@@ -483,6 +488,20 @@ impl FakeCodeHost {
     pub fn add_comment(&self, issue: IssueNumber, comment: IssueComment) {
         self.issue_comments.borrow_mut().push((issue, comment));
         self.touch(issue);
+    }
+
+    /// What `external_issue` answers for `name` (`owner/repo#n`); one never
+    /// set cannot be read.
+    pub fn set_external(&self, name: &str, found: ExternalIssue) {
+        self.externals
+            .borrow_mut()
+            .retain(|(known, _)| known != name);
+        self.externals.borrow_mut().push((name.to_string(), found));
+    }
+
+    /// Every `external_issue` call so far, as `(as_repo, name)`.
+    pub fn external_reads(&self) -> Vec<(String, String)> {
+        self.external_reads.borrow().clone()
     }
 
     /// The state `issue_state` reads for `issue`. An issue set closed leaves
@@ -1819,6 +1838,24 @@ impl GitHub for FakeCodeHost {
     }
 
     /// As if the list were 100 a page.
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        let name = format!("{repo}#{number}");
+        self.external_reads
+            .borrow_mut()
+            .push((as_repo.to_string(), name.clone()));
+        self.externals
+            .borrow()
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, found)| found.clone())
+            .ok_or_else(|| failed(format!("{name}: GitHub answered 404")))
+    }
+
     fn repo_comments(
         &self,
         _repo: &str,

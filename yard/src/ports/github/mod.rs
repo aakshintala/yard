@@ -491,6 +491,42 @@ pub struct Issue {
     pub author: String,
 }
 
+/// What an external hold knows of an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalState {
+    Open,
+    Closed,
+    /// A merged pull request.
+    Merged,
+}
+
+impl ExternalState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExternalState::Open => "open",
+            ExternalState::Closed => "closed",
+            ExternalState::Merged => "merged",
+        }
+    }
+
+    /// The state [`ExternalState::word`] names; the store holds no other.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "open" => ExternalState::Open,
+            "merged" => ExternalState::Merged,
+            _ => ExternalState::Closed,
+        }
+    }
+}
+
+/// [`GitHub::external_issue`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIssue {
+    pub state: ExternalState,
+    pub newest_comment: Option<IssueComment>,
+}
+
 /// A comment on an issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueComment {
@@ -811,6 +847,17 @@ pub trait GitHub {
         _repo: &str,
         _issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// `repo`'s issue or pull request `number`, for a hold by a ticket of
+    /// `as_repo`, whose token reads it: its state and newest comment.
+    fn external_issue(
+        &self,
+        _as_repo: &str,
+        _repo: &str,
+        _number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
         Err(reads_no_issues())
     }
 
@@ -1352,6 +1399,15 @@ impl GitHub for ForTicket<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
         self.scoped(|github| github.issue_comments(repo, issue))
+    }
+
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        self.scoped(|github| github.external_issue(as_repo, repo, number))
     }
 
     fn repo_comments(

@@ -395,6 +395,7 @@ Why: the full list was 721 KB and up to 3.7 s, nearly all of it closed tickets w
 | `tickets[].pr` | integer or null | The open pull request's number; `null` once closed or before one is opened | `open_pr.done`.pr |
 | `tickets[].hold_until` | integer (ms) or null | When its date hold ends; `null` with none | holds.until |
 | `tickets[].blocked_by` | string array | Its open blockers, `t-<n>`; `[]` with none | deps (`blocked_by`) |
+| `tickets[].external` | object array | The other repos' issues and pull requests it is held on (move.md, section 3): `{url, name, state, checked_at}`, `name` as `<owner>/<repo>#<n>`, `state` one of `open`, `closed`, `merged` (a merged pull request), `checked_at` the time in ms of the last read that worked, an unchanged one included. None is ever `null`; a failed read changes neither `state` nor `checked_at`. `[]` with none, and for a closed ticket | external_holds |
 | `tickets[].created_at` | integer (ms) | When it was filed, for a row's age | tickets.created_at |
 | `tickets[].host` | string or null | The host of its newest run while `state` is `running`; `null` otherwise | runs.host |
 | `tickets[].park` | object or null | While `state` is `parked`: `{taker, reason, cause, since}`, the role or owner that takes it, the reason in words, the park alert's Cause and when it parked; `null` otherwise or with no open park | parks |
@@ -501,6 +502,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `waiting.detail` | string or null | The refusal's own words | ticket_waits.detail |
 | `waiting.since` | ms | When the row opened | ticket_waits.started_at |
 | `merge_hold` | object or null | The ticket's merge hold (move.md, section 3), `{by, why, since}` with `since` in ms; `null` with none. The page does not draw it yet | merge_holds |
+| `external` | object array | As `tickets[].external` of the list. While it is not empty the held text reads `waiting on <owner>/<repo>#<n>`, parked or not | external_holds |
 
 ### GET /api/roles
 
