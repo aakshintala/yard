@@ -1,7 +1,6 @@
 //! Portable stand-in tests for the Mac account installer.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 macro_rules! installer_tests {
     ($($name:ident),+ $(,)?) => {

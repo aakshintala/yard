@@ -21,8 +21,7 @@ use harness::muse::{Parser, compactions};
 use harness::{Event, Outcome, Usage, status};
 use std::path::{Path, PathBuf};
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 fn streams() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/streams")

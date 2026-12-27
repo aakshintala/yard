@@ -13,10 +13,11 @@ home-tickets "" 0 556 390 36 bg=#202020 ink=#e0e0e0 label="Tickets"
 home-system "" 0 592 390 36 bg=#202020 ink=#e0e0e0 label="System"
 home-new "" 322 718 52 52 bg=#202020 ink=#e0a0a0 label="New thread"
 home-bar "" 0 778 390 66 bg=#202020 ink=#202020
-bar-home "" 16 786 90 44 bg=#202020 ink=#202020 label="Home"
-bar-inbox "" 106 786 90 44 bg=#202020 ink=#202020 label="Inbox, 4 need you"
-bar-tickets "" 195 786 90 44 bg=#202020 ink=#202020 label="Tickets"
-bar-search "" 285 786 90 44 bg=#202020 ink=#202020 label="Search"
+bar-home "" 16 786 72 44 bg=#202020 ink=#202020 label="Home"
+bar-inbox "" 88 786 72 44 bg=#202020 ink=#202020 label="Inbox, 4 need you"
+bar-recent "" 159 786 72 44 bg=#202020 ink=#202020 label="Recent"
+bar-tickets "" 231 786 72 44 bg=#202020 ink=#202020 label="Tickets"
+bar-search "" 302 786 72 44 bg=#202020 ink=#202020 label="Search"
 glance-panel "" 16 96 358 703 bg=#202020 ink=#e0e0e0 label="System"
 - "System" 32 96 50 21 bg=#202020 ink=#e0e0e0
 panel-word "running" 90 96 47 20 bg=#202020 ink=#e0e0e0

@@ -100,6 +100,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, Step::MergeMain, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
