@@ -91,12 +91,10 @@ pub mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
-mod migrate_copy;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
-pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
 pub(crate) mod pace;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
@@ -181,8 +179,8 @@ mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
 #[cfg(test)]
-pub(crate) use standing_migration::legacy_standing_topic;
-mod standing_migration;
+#[cfg(test)]
+pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
 mod stop_notice;
@@ -245,6 +243,7 @@ pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use check_sightings::CheckSighting;
+pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -338,7 +337,9 @@ pub use review_trust::{
     Receipt, ReceiptAnswer, ReviewAnswer, Trust, is_review_note, is_review_record,
     may_write_review_record, record_actor,
 };
-pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
+pub use reviews::{
+    Cause, Causes, FINDING_DEFERRED, Finding, FindingState, NewFindings, ReviewKind, Verdict,
+};
 pub use role_names::{Labels, ROLE_NAME_CLEARED, ROLE_NAME_MAX, ROLE_NAME_SET};
 pub use roles::{RoleState, RoleStatus};
 pub use rounds::{ParkStat, RoundsReport};
