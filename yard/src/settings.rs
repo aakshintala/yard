@@ -2707,6 +2707,36 @@ mod tests {
     }
 
     #[test]
+    fn chief_can_change_its_own_setting() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.roles
+            .as_mut()
+            .unwrap()
+            .get_mut("flywheel")
+            .unwrap()
+            .chief = true;
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn chief_values_are_held_from_all_roles_and_preserve_events() {
         let (store, _) = store();
         let mut file = file("");
@@ -2727,15 +2757,47 @@ mod tests {
         .unwrap();
         let rows = store.settings().unwrap();
         let events = store.setting_events().unwrap();
-        for actor in ["flywheel", "another-role"] {
-            for value in [Some("30"), None] {
-                let why = refusal(set(&file, &store, "waits.ci_minutes", value, actor, "w"));
-                assert!(why.contains("set by flywheel"), "{why}");
-                assert_eq!(store.settings().unwrap(), rows);
-                assert_eq!(store.setting_events().unwrap().len(), events.len());
-            }
+        for value in [Some("30"), None] {
+            let why = refusal(set(
+                &file,
+                &store,
+                "waits.ci_minutes",
+                value,
+                "another-role",
+                "w",
+            ));
+            assert!(why.contains("set by flywheel"), "{why}");
+            assert_eq!(store.settings().unwrap(), rows);
+            assert_eq!(store.setting_events().unwrap(), events);
         }
-        set(&file, &store, "waits.ci_minutes", None, ADMIN, "w").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        assert_eq!(store.settings().unwrap()[0].by, "flywheel");
+        let rows = store.settings().unwrap();
+        let events = store.setting_events().unwrap();
+        for value in [Some("45"), None] {
+            let why = refusal(set(
+                &file,
+                &store,
+                "waits.ci_minutes",
+                value,
+                "another-role",
+                "w",
+            ));
+            assert!(why.contains("set by flywheel"), "{why}");
+            assert_eq!(store.settings().unwrap(), rows);
+            assert_eq!(store.setting_events().unwrap(), events);
+        }
+        set(&file, &store, "waits.ci_minutes", None, "flywheel", "w").unwrap();
+        assert!(store.settings().unwrap().is_empty());
+        assert_eq!(store.setting_events().unwrap().len(), events.len() + 1);
         set(
             &file,
             &store,
@@ -2745,6 +2807,76 @@ mod tests {
             "w",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn chief_model_overlap_respects_each_holder() {
+        let mut file = file_with_pool();
+        file.roles
+            .as_mut()
+            .unwrap()
+            .get_mut("flywheel")
+            .unwrap()
+            .chief = true;
+        for holder in [ADMIN, crate::store::OWNER] {
+            for (held, requested) in [
+                ("models.review", "models.review"),
+                ("models.review", "models.review.deep"),
+                ("models.review.deep", "models.review"),
+            ] {
+                let (store, _) = store();
+                set(&file, &store, held, Some("[\"claude-x\"]"), holder, "w").unwrap();
+                for value in [Some("[\"model-b\"]"), None] {
+                    let why = refusal(set(&file, &store, requested, value, "flywheel", "w"));
+                    assert!(why.contains(&format!("set by {holder}")), "{why}");
+                }
+            }
+            // A chief row sorted before the protected row must not mask it.
+            let (store, _) = store();
+            set(
+                &file,
+                &store,
+                "models.review",
+                Some("[\"claude-x\"]"),
+                "flywheel",
+                "w",
+            )
+            .unwrap();
+            set(
+                &file,
+                &store,
+                "models.review.deep",
+                Some("[\"model-b\"]"),
+                holder,
+                "w",
+            )
+            .unwrap();
+            let why = refusal(set(
+                &file,
+                &store,
+                "models.review",
+                Some("[\"model-b\"]"),
+                "flywheel",
+                "w",
+            ));
+            assert!(why.contains(&format!("set by {holder}")), "{why}");
+        }
+        for (held, requested) in [
+            ("models.review", "models.review.deep"),
+            ("models.review.deep", "models.review"),
+        ] {
+            let (store, _) = store();
+            set(&file, &store, held, Some("[\"claude-x\"]"), "flywheel", "w").unwrap();
+            set(
+                &file,
+                &store,
+                requested,
+                Some("[\"model-b\"]"),
+                "flywheel",
+                "w",
+            )
+            .unwrap();
+        }
     }
 
     #[test]
