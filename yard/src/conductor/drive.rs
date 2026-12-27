@@ -58,6 +58,11 @@ use serde_json::json;
 /// The current build's baseline, bounded by a new revision, placement, a
 /// completed build, or a nothing-built park (whose release starts a new build).
 fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
+    build_start_head(events, "build.baseline")
+}
+
+/// Read a head recorded within the current build's scope.
+fn build_start_head(events: &[EventRow], name: &str) -> Option<CommitSha> {
     for row in events.iter().rev() {
         if matches!(
             row.name.as_str(),
@@ -70,7 +75,7 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
         {
             return None;
         }
-        if row.name == "build.baseline" {
+        if row.name == name {
             return row.payload["head"]
                 .as_str()
                 .map(|head| CommitSha(head.to_string()));

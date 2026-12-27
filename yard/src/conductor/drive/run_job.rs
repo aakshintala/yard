@@ -31,7 +31,27 @@ impl Conductor<'_> {
             && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
         {
             let worktree = self.worktree_of(spec.ticket)?;
-            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            let events = self.store.events(spec.ticket)?;
+            let question_start = build_start_head(&events, "questions.start_head");
+            let question_job = events
+                .iter()
+                .rev()
+                .find(|row| row.name == "questions.done")
+                .and_then(|row| row.payload["job"].as_i64());
+            let saved_work = question_start.as_ref().is_some_and(|head| {
+                question_job.is_some()
+                    && events.iter().any(|row| {
+                        row.name == WIP_SAVED
+                            && row.payload["after_job"].as_i64() == question_job
+                            && row.payload["commit"]
+                                .as_str()
+                                .is_some_and(|saved| saved != head.0)
+                    })
+            });
+            let head = match (saved_work, question_start) {
+                (true, Some(head)) => head,
+                _ => self.git.current_head(need(&worktree, "a worktree")?)?,
+            };
             self.append(
                 spec.ticket,
                 &Event::Other {
