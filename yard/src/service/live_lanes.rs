@@ -156,6 +156,15 @@ impl Lanes for LiveLanes {
         )?)
     }
 
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.code_host.workflow_run(repo, run)?)
+    }
+
     fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
         match live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens) {
             Ok(live) => live.code_host.main_reading(repo),
