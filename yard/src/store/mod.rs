@@ -89,12 +89,10 @@ pub mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
-mod migrate_copy;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
-pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
 pub(crate) mod pace;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
@@ -179,8 +177,8 @@ mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
 #[cfg(test)]
-pub(crate) use standing_migration::legacy_standing_topic;
-mod standing_migration;
+#[cfg(test)]
+pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
 mod stop_notice;
@@ -243,6 +241,7 @@ pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use check_sightings::CheckSighting;
+pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -454,7 +453,7 @@ pub struct Store {
     tools_repo: Option<String>,
     /// The config in force as of the last read of the stored settings that
     /// succeeded, kept for a read that fails after it (settings.md).
-    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
+    pub(crate) last_settings: std::cell::RefCell<Option<Arc<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -646,6 +645,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
+        crate::dispatcher::counts::store_opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
@@ -877,6 +877,11 @@ pub(crate) mod testing {
     }
 
     pub(crate) use super::work::count_operation;
+
+    /// Replace the clock on an in-memory fixture.
+    pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
+        store.clock = clock;
+    }
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]

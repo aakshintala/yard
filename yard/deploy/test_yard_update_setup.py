@@ -306,6 +306,23 @@ class InstallerTests(unittest.TestCase):
                 self.run_script()
                 self.assertEqual(self.config.read_text(), kept)
 
+    def test_a_second_run_adds_enabled_role_runners_and_gates_them(self):
+        self.host("yardd").run_script()
+        template = self.units / "yard-role-runner@.service"
+        template.write_bytes(b"")
+        wants = self.units / "multi-user.target.wants"
+        wants.mkdir()
+        (wants / "yard-role-runner@fiber.service").symlink_to(template)
+        # A name that cannot be a role must not become shell words or units.
+        (wants / "yard-role-runner@bad name.service").symlink_to(template)
+        self.run_script()
+        name = "yard-role-runner@fiber.service"
+        self.assertEqual(json.loads(self.config.read_text())["services"], SERVICES["yardd"] + [name])
+        self.gated([name])
+        before = self.config.read_text()
+        self.run_script()
+        self.assertEqual(self.config.read_text(), before)
+
     def test_it_says_when_the_helper_would_not_accept_the_host(self):
         self.host("lane")
         output = self.run_script(code=1, FAKE_REFUSES="check")
