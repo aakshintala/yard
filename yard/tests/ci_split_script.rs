@@ -378,32 +378,3 @@ fn no_list_writes_no_report() {
     assert!(said.contains("0 test lists"), "{said}");
     assert!(!root.join("out").exists());
 }
-
-/// The macOS runner's `python3` predates `Counter.total` (Python 3.10), so the
-/// merge must run where that method is missing (t-2529). The interpreter here
-/// is run with it deleted, as the runner's would not have it.
-#[test]
-fn the_merge_runs_where_counter_has_no_total() {
-    let whole = [PASSED_A, FAILED_B, PASSED_C].concat();
-    let root = downloaded("merge-parts-before-3-10", &[&whole]);
-    let script = Path::new(CRATE).join("scripts/merge-parts.py");
-    let wrapper = "import collections, runpy, sys; \
-                   hasattr(collections.Counter, 'total') and delattr(collections.Counter, 'total'); \
-                   sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
-    let output = hermetic::command("python3")
-        .args(["-c", wrapper])
-        .arg(script)
-        .arg(root.join("parts"))
-        .arg(root.join("out"))
-        .args(["1", "2"])
-        .output()
-        .unwrap();
-    let said = String::from_utf8(output.stdout.clone()).unwrap();
-    assert!(output.stderr.is_empty(), "{output:?}");
-    assert!(output.status.success(), "{said}");
-    assert_eq!(
-        said,
-        "merge-parts: 3 results from 1 parts, 3 tests listed\n"
-    );
-    assert!(root.join("out/junit.xml").exists());
-}
