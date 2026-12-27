@@ -223,6 +223,9 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When the output retention sweep last succeeded.
     last_output_delete: Option<Duration>,
+    /// The last successful saved-ref cutoff and deletions to retry.
+    saves_before: Option<Timestamp>,
+    saves_failed: BTreeSet<TicketId>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
     /// For each job log stored from this host, the next line to store and the
@@ -316,6 +319,8 @@ impl Dispatcher {
             next_backup: None,
             last_span_delete: None,
             last_output_delete: None,
+            saves_before: None,
+            saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
             last_pr_refresh: None,
