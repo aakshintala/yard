@@ -542,9 +542,9 @@ mod workflow_edit {
                 "check.done c1 pass",
                 "review.done c1 approved code",
                 "review.done c1 approved behaviour",
-                // A clean merge keeps the reviews and is checked again.
+                // A clean workflow merge carries the check.
                 "wait_ci.merged_main m1",
-                "check.done m1 pass",
+                "workflow_merge.check_carried m1",
                 "push.done m1",
             ]
         );
@@ -597,9 +597,9 @@ mod workflow_edit {
                 "check.done c1 pass",
                 "review.done c1 approved code",
                 "review.done c1 approved behaviour",
-                // A clean merge keeps the reviews and is checked again.
+                // A clean workflow merge carries the check.
                 "wait_ci.merged_main m1",
-                "check.done m1 pass",
+                "workflow_merge.check_carried m1",
                 "push.done m1",
             ]
         );

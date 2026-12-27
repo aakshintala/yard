@@ -654,7 +654,10 @@ impl Conductor<'_> {
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket.id, worktree, head, &commit, |commit| {
-                    Event::MainMerged { commit }
+                    Event::WorkflowCheckCarried {
+                        before: head.clone(),
+                        commit,
+                    }
                 })?;
                 Ok(true)
             }

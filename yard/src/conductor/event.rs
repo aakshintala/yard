@@ -604,6 +604,13 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// A clean first-push workflow merge carries a passed local check from
+    /// `before` to `commit`; CI still checks the resulting PR head.
+    #[serde(rename = "workflow_merge.check_carried")]
+    WorkflowCheckCarried {
+        before: CommitSha,
+        commit: CommitSha,
+    },
     /// Merging main commit `main` into the branch conflicted in `files` at the
     /// CI wait, the merge step or before a rerun after a failed check. The
     /// merge is left in progress in the worktree and a fix job is sent to
