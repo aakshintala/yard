@@ -3,8 +3,7 @@
 //! one that builds there. It must read the checkout cargo names when it runs,
 //! not the one it was compiled in, which may be gone by then.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 

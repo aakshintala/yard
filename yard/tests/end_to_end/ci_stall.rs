@@ -161,6 +161,58 @@ fn a_head_whose_pending_checks_are_all_queued_stalls_at_45_minutes() {
 }
 
 #[test]
+fn a_pending_yard_verdict_does_not_hide_a_queued_heads_stall() {
+    use yard::ports::github::{Check, CommitRun, RunAttempt};
+
+    let mut waiting = Waiting::new();
+    waiting.checks(&[("shards", CheckState::Pending, true), REQUIRED]);
+    waiting.world.code_host.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "yard".to_string(),
+            run: RunAttempt { run: 1, attempt: 1 },
+            event: "pull_request".to_string(),
+            status: "queued".to_string(),
+            conclusion: None,
+        },
+    );
+    super::ci_verdict::verdict_conductor(&waiting.world)
+        .run(waiting.ticket)
+        .unwrap();
+    assert!(
+        waiting
+            .world
+            .code_host
+            .ci_statuses()
+            .iter()
+            .any(|(_, state, _)| state == "pending")
+    );
+    // A raw PR read echoes yardd's posted commit status. Commit statuses
+    // carry no run and no queued bit, unlike the still-queued Actions jobs.
+    let mut snapshot = waiting.world.code_host.fetch_pr(REPO, PrNumber(1)).unwrap();
+    snapshot.checks.push(Check {
+        name: "yard/ci".to_string(),
+        state: CheckState::Pending,
+        run: None,
+        queued: false,
+        platform: None,
+        conclusion: None,
+    });
+    waiting
+        .world
+        .code_host
+        .set_pr(PrNumber(1), snapshot)
+        .unwrap();
+    for minute in [1, 10, 30, 44, 45, 50] {
+        waiting.at(minute);
+        let mut conductor = super::ci_verdict::verdict_conductor(&waiting.world);
+        conductor.config_mut().waits.ci_minutes = 60;
+        conductor.run(waiting.ticket).unwrap();
+        assert_eq!(waiting.stalled(), minute >= 45, "minute {minute}");
+    }
+}
+
+#[test]
 fn a_check_still_running_past_ci_minutes_is_alerted_by_ci_and_then_stalls() {
     let mut waiting = Waiting::new();
     let repo = waiting.world.store.ticket(waiting.ticket).unwrap().repo;

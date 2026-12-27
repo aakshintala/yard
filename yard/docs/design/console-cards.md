@@ -63,7 +63,7 @@ The door stays open. Every field type here has one A2UI component it maps to, so
 |---|---|
 | `note` | `Text` |
 | `text` | `TextField`, `shortText` or `longText` |
-| `number` | `Slider` with both bounds, else `TextField`, `number` |
+| `number` | `Slider` with both bounds, else `TextField`, `number`. A slider with a step sends the selected grid point calculated from the card's original bounds and step, not the drawing toolkit's single-precision approximation |
 | `date` | `DateTimeInput` |
 | `check` | `CheckBox` |
 | `pick` | `ChoicePicker`, `mutuallyExclusive` or `multipleSelection` |
@@ -148,7 +148,7 @@ and its `card_answer` is `{"source": "go", "values": {"day": "2026-12-10", "host
 
 ### What roles are told
 
-The activation preamble gains a short section, and `briefs/` one file of three worked cards (a pick with a note, several values, a date with a number), `briefs/cards.md`. The cards are not in the brief: the section names the file by its path, which `yardd` fills in where the preamble says `{{cards}}`, from the briefs directory it read the preamble from, and the role reads it when it writes a card. Part 1's budget rises to 7,700 bytes for the section and that path (roles.md, Brief layout and budgets). A test runs `yard card check` on each worked card. Rejected: the three cards inside the preamble, about 1,500 bytes more read by every activation, most of which ask nothing of the owner.
+`briefs/` holds one file of three worked cards (a pick with a note, several values, a date with a number), `briefs/cards.md`. The cards are in no brief: `yard guide question` prints them with the rules below, and the activation preamble names that guide. The improve preamble names the file by its path, which `yardd` fills in where it says `{{cards}}`. A test runs `yard card check` on each worked card. Rejected: the three cards inside the preamble, read by every activation, most of which ask nothing of the owner.
 
 - Use a card when the answer is more than one of a few options: several values, a pick plus a reason, a date or a number.
 - Use the question's options when a few labelled choices with their arguments are the whole answer. Use plain text when the owner should think aloud.

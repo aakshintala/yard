@@ -25,6 +25,7 @@ End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSO
 
 - `environment` when the host or a tool stopped you, not the change (a command killed for memory, a full disk). `details`: the failed command and its last error line.
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (exact), `cwd` and `refused` (the refusal line, word for word).
+  A command is needed when the ticket names it, or when without it you cannot make the change or prove it. When a refused command is not needed, such as tidying, carry on without it and end as you otherwise would. Never reword, split or wrap a refused command, or reach the same effect another way. A skipped test or check is never "not needed": a job that cannot prove its change still ends `denied`.
 - `other` for anything else, with `details` saying what stops you.
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".

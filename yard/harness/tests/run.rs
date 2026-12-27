@@ -5,20 +5,12 @@
 //! (the boundaries are unit tests in `process.rs`); one test uses real time
 //! and asserts only that its window fires eventually.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::serial;
 
 use harness::{Clock, Driver, Ended, Handle, Spec, Usage};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-/// One test at a time. A stand-in script is written and then run: another
-/// test's spawn, forking in between, can carry the script's write handle
-/// into its child and make the exec fail with "text file busy".
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// A scratch directory with a stand-in harness. Attempt N prints
 /// `N.stdout`, writes its argv to `N.argv`, the first line of its stdin
@@ -88,6 +80,34 @@ fn stream(name: &str) -> String {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/streams/{name}.stdout")),
     )
     .unwrap()
+}
+
+#[test]
+fn an_exited_harness_finishes_despite_a_noisy_descendant() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    // Finite noise keeps failure bounded and leaves no persistent process.
+    std::fs::write(
+        dir.join("1.sh"),
+        "(i=0; while [ $i -lt 80 ]; do echo noise >&2; sleep 0.05; i=$((i+1)); done) &\nexit 0\n",
+    )
+    .unwrap();
+    let mut s = spec(&dir);
+    s.deadline = Some((Instant::now() + Duration::from_millis(500)).into());
+    s.grace = Duration::from_millis(100);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let done = harness::run(&s, &Handle::default(), &mut |_| {});
+        tx.send(done).unwrap();
+    });
+    let completed = rx.recv_timeout(Duration::from_secs(2));
+    worker.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        completed.is_ok(),
+        "exited harness still waiting after deadline: {completed:?}"
+    );
 }
 
 #[test]

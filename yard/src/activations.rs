@@ -297,6 +297,8 @@ fn read_cut(
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
         owner_unread: result.usage.owner_unread,
+        failure: result.usage.failure,
+        repeated_error_at: result.usage.repeated_error_at,
     };
     Ok(((ended, seen), result.cut))
 }
@@ -1093,7 +1095,17 @@ fn start(
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
     let reason = wake_model::run_reason(store, row, subject)?;
-    let prompt_cache = prompt_cache_of(config, &role, &name, &reason);
+    let owner_cache = choice.thread.and_then(|_| {
+        role.owner_threads
+            .as_ref()
+            .and_then(|owner| owner.prompt_cache.as_ref())
+    });
+    let prompt_cache = if let Some(cache) = owner_cache {
+        (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
+            .then(|| cache.clone())
+    } else {
+        prompt_cache_of(config, &role, &name, &reason)
+    };
     // Without the hooks that put state back, a session is never compacted
     // on purpose: one whose last turn read more than half the window starts
     // fresh, and so does one whose last turn's size is not known, since a
@@ -1136,7 +1148,10 @@ fn start(
             aged.as_ref(),
             before.ended_at,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
@@ -1145,7 +1160,10 @@ fn start(
             Some(aged),
             None,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
         )?),
         _ => None,

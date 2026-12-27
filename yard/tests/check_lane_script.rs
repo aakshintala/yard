@@ -6,8 +6,7 @@
 //! tool are stand-ins too: the check must run as the lane user, require a live
 //! reply, and skip only a refused Fiber. The live run is the owner's.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

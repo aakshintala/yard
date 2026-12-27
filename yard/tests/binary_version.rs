@@ -1,7 +1,6 @@
 //! Both release binaries expose the version stamped at build time.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 #[test]
 fn binaries_report_the_stamped_version() {

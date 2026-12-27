@@ -15,6 +15,12 @@ Write machines, paths and people so that nothing private is committed: a machine
 
 A ticket that states the behaviour is built with its design document updated in the same pull request, so the repo holds the reason. Only a ticket whose own text says its design must be agreed first waits for a document to merge.
 
+A wording change skips the ticket and the lane: when a change touches only the words of documents or briefs, and the exact text is known, the role opens the pull request itself. CI runs on it. Another role reads the diff and approves that exact head in a post on yard's message board; the author then merges it once CI is green. A later commit, other than a merge of main, needs a new approval. This does not cover:
+
+- code, tests, settings or workflow files: they go through a ticket;
+- text that decides something not yet agreed: the decision comes first;
+- a file only the owner may change, such as a charter's duties: the owner's yes comes first.
+
 ## Owning docs
 
 Each rule has one owning doc. Read it before changing what it decides; where a mock or the code disagrees with it, the doc wins. In any doc, OPEN marks an undecided point and UNVERIFIED a claim nobody has checked. When a doc you change ends with "Where this shows elsewhere", update the docs it names in the same PR.
@@ -45,6 +51,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Anything the console or app reads, writes or shows: `yard/docs/design/console-api.md`, then `console-cards.md` for cards and `app.md` for the app.
 - The look of a screen: `yard/docs/design/mocks/README.md`.
 - Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
+- What to test, how thoroughly and with which kind of test, or deleting tests: `yard/docs/journeys.md`.
 - Splitting yard into a coordination layer and a factory (paper only): `yard/docs/design/workos.md`.
 
 - App Cargo commands must run from inside `app/`; see `app/AGENTS.md` for the reason and slot command.
