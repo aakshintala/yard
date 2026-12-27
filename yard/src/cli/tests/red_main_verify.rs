@@ -164,43 +164,35 @@ fn form_verify_world(name: &str) -> World {
 /// t-683, through the real verify path: a verify form's new entry marked
 /// `blocks_main` gets a fix round of its own.
 #[test]
-fn a_verify_form_marking_a_new_finding_blocks_main_gets_a_fix_round() {
-    let world = form_verify_world("red-main-form-marked");
-    let new =
-        json!([{"text": "src/b.rs:10: main's test still fails another way", "blocks_main": true}]);
-    let done = drive_form_verify(&world, new);
-    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let fixes = world
-        .jobs
-        .started()
-        .into_iter()
-        .filter(|spec| spec.kind == JobKind::Fix)
-        .count();
-    assert_eq!(fixes, 2);
-    let findings = world.store.findings(TicketId(1)).unwrap();
-    assert!(findings[2].blocks_main);
-    assert_eq!(findings[2].follow_up, None);
-    assert_ne!(findings[2].state, crate::store::FindingState::Deferred);
-}
-
-/// The same form without the mark: the new finding is deferred, no second
-/// fix round.
-#[test]
-fn a_verify_form_without_blocks_main_defers_a_new_finding() {
-    let world = form_verify_world("red-main-form-unmarked");
-    let new = json!(["src/b.rs:10: main's test still fails another way"]);
-    let done = drive_form_verify(&world, new);
-    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let fixes = world
-        .jobs
-        .started()
-        .into_iter()
-        .filter(|spec| spec.kind == JobKind::Fix)
-        .count();
-    assert_eq!(fixes, 1);
-    let findings = world.store.findings(TicketId(1)).unwrap();
-    assert!(!findings[2].blocks_main);
-    assert_eq!(findings[2].state, crate::store::FindingState::Deferred);
+fn a_verify_forms_new_finding_gets_a_fix_round_only_if_marked_blocks_main() {
+    let text = "src/b.rs:10: main's test still fails another way";
+    for (name, new, marked, rounds) in [
+        (
+            "red-main-form-marked",
+            json!([{"text": text, "blocks_main": true}]),
+            true,
+            2,
+        ),
+        ("red-main-form-unmarked", json!([text]), false, 1),
+    ] {
+        let world = form_verify_world(name);
+        let done = drive_form_verify(&world, new);
+        assert_eq!(done.code, EXIT_DONE, "{name}: {}", done.text);
+        let fixes = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .count();
+        assert_eq!(fixes, rounds, "{name}");
+        let finding = &world.store.findings(TicketId(1)).unwrap()[2];
+        assert_eq!(finding.blocks_main, marked, "{name}");
+        let deferred = finding.state == crate::store::FindingState::Deferred;
+        assert_eq!(deferred, !marked, "{name}");
+        if marked {
+            assert_eq!(finding.follow_up, None, "{name}");
+        }
+    }
 }
 
 /// A job runner that settles the first `settles` findings a verify was sent
@@ -270,21 +262,17 @@ impl JobRunner for SettledVerify<'_> {
 }
 
 /// t-1529: findings settled while their verify runs leave it able to record
-/// its result.
+/// its result. In the last case the pass that takes the job up reads only the
+/// finding still open.
 #[test]
-fn a_verify_whose_findings_are_settled_mid_run_records_its_result() {
-    drive_settled_verify("verify-settled-mid-run", 2, false);
-}
-
-#[test]
-fn a_verify_with_one_finding_settled_mid_run_records_its_result() {
-    drive_settled_verify("verify-part-settled-mid-run", 1, false);
-}
-
-/// The pass that takes the job up reads only the finding still open.
-#[test]
-fn a_verify_taken_up_after_a_settle_is_read_against_what_it_was_sent() {
-    drive_settled_verify("verify-part-settled-taken-up", 1, true);
+fn a_verify_with_findings_settled_mid_run_records_its_result() {
+    for (name, settles, dies) in [
+        ("verify-settled-mid-run", 2, false),
+        ("verify-part-settled-mid-run", 1, false),
+        ("verify-part-settled-taken-up", 1, true),
+    ] {
+        drive_settled_verify(name, settles, dies);
+    }
 }
 
 /// A failed start can leave no supervisor, whether or not the runner wrote

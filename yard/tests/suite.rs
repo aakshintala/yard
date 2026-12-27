@@ -27,6 +27,7 @@ mod check_direct_migration_script;
 mod check_lane_script;
 mod check_select_script;
 mod check_tests_script;
+mod ci_split_script;
 mod commitment_time;
 mod console_contract;
 mod copy_role_conversations;
