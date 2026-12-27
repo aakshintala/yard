@@ -19,12 +19,13 @@ fn hub(home: &Path) {
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
     let home = home.to_path_buf();
     thread::spawn(move || {
-        let mut env = Vec::new();
+        let env = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         for turn in 1.. {
             let Ok((conn, _)) = listener.accept() else {
                 return;
             };
-            serve(conn, &home, turn, &mut env);
+            let (home, env) = (home.clone(), env.clone());
+            thread::spawn(move || serve(conn, &home, turn, &env));
         }
     });
 }
@@ -80,7 +81,7 @@ impl Drop for Detached {
     }
 }
 
-fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String)>) {
+fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(String, String)>>) {
     let mut out = conn.try_clone().unwrap();
     let mut seq = 0;
     let mut send = |mut line: Value| {
@@ -101,7 +102,7 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String
         let result = match command["command"].as_str().unwrap() {
             "start" => {
                 started = true;
-                *env = args["env"]
+                *env.lock().unwrap() = args["env"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -121,8 +122,9 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String
                 send(json!({"kind": "session_started", "payload": {"supervised": true}}));
             }
             "prompt" => {
+                let env = env.lock().unwrap().clone();
                 if home.join("spawn-detached").exists() {
-                    let pid = spawn_detached(env);
+                    let pid = spawn_detached(&env);
                     supervise::write_atomic(&home.join(format!("child-{turn}")), &pid).unwrap();
                 }
                 let ran = crate::testing::command("sh")
@@ -141,6 +143,12 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String
                 while home.join("hold").exists() {
                     thread::sleep(Duration::from_millis(10));
                 }
+                if home.join("test-generation").exists() {
+                    if !home.join("closed").exists() {
+                        fs::write(home.join("late-write"), "late").unwrap();
+                    }
+                    continue;
+                }
                 send(
                     json!({"kind": "turn_started", "turn_id": "t_1", "payload": {"input": [
                     {"command_id": command["id"], "source": "driver", "type": "message",
@@ -153,8 +161,13 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String
                 send(json!({"kind": "turn_completed", "turn_id": "t_1",
                     "payload": {"outcome": "completed"}}));
             }
-            "close" => send(json!({"kind": "fiber_exited", "payload": {
-                "exit_code": 0, "final_action_id": "a_1", "text": "STATUS: DONE"}})),
+            "close" => {
+                if home.join("test-generation").exists() {
+                    fs::write(home.join("closed"), "").unwrap();
+                }
+                send(json!({"kind": "fiber_exited", "payload": {
+                    "exit_code": 0, "final_action_id": "a_1", "text": "STATUS: DONE"}}))
+            }
             _ => {}
         }
     }
@@ -206,6 +219,10 @@ fn ends_the_detached_command(
     let other = Detached::marked(&setup.job_dir(&key(8)));
     let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
     let tool = Detached::of_turn(&home, 1);
+    let path = setup.job_dir(&key(9)).join(ORDER);
+    let mut order: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    order["env"] = json!([["FIBER_HOME", p(&home)]]);
+    fs::write(path, order.to_string()).unwrap();
     end(&setup, &runner);
     let state = runner.wait(&job).unwrap();
     let _ = fs::remove_file(home.join("hold"));
@@ -251,6 +268,34 @@ fn a_dead_supervisors_detached_fiber_tool_ends_with_the_job() {
     ends_the_detached_command("fiber-mark-dead", None, |setup, _| {
         kill_supervisor(setup, &key(9));
     });
+}
+
+/// Recovery closes a generating session before publishing a lost result.
+#[test]
+fn a_dead_supervisors_generating_session_is_closed_before_lost() {
+    let setup = Setup::new("fiber-generation-dead");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(home.join("hold"), "").unwrap();
+    fs::write(home.join("test-generation"), "").unwrap();
+    let runner = runner(&setup, &home);
+    let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&home.join("turn-1"));
+    let dir = setup.job_dir(&key(9));
+    wait_for_file(&dir.join("session"));
+    let path = dir.join(ORDER);
+    let mut order: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    order["env"] = json!([["FIBER_HOME", p(&home)]]);
+    fs::write(path, order.to_string()).unwrap();
+    kill_supervisor(&setup, &key(9));
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    assert!(
+        home.join("closed").exists(),
+        "session must close before lost"
+    );
+    fs::remove_file(home.join("hold")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert!(!home.join("late-write").exists());
 }
 
 /// Stopping the session a lost hub left behind ends its commands too.
@@ -302,6 +347,11 @@ fn a_fiber_end_that_cannot_look_is_named_in_the_jobs_log() {
                 assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
             }
             "dead" => {
+                let path = dir.join(ORDER);
+                let mut order: Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                order["env"] = json!([["FIBER_HOME", p(&home)]]);
+                fs::write(path, order.to_string()).unwrap();
                 spoil();
                 kill_supervisor(&setup, &key(9));
                 assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);

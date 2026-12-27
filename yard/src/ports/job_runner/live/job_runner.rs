@@ -209,6 +209,11 @@ impl JobRunner for LiveJobRunner {
             Some(Ok(record)) => Some(record),
         };
         let Some(record) = ended else {
+            // A recorded exit means execution ended; only cleanup is pending.
+            // Its deadline must not turn the already recorded outcome into a timeout.
+            if read(&self.dir(key).join("exit"))?.is_some() {
+                return Ok(None);
+            }
             return match self.time_left(key)? {
                 Some(Duration::ZERO) => self.time_out(key).map(Some),
                 _ => Ok(None),

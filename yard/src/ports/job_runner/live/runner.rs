@@ -828,6 +828,24 @@ impl LiveJobRunner {
         {
             let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
         }
+        // A dead Fiber supervisor may have left the hub generating without
+        // any process to sweep. Close its recorded session before recording
+        // the job lost, and retry recovery if the hub cannot confirm it.
+        if ended == "lost"
+            && model
+            && !session_stopped
+            && read(&exit)?.is_none()
+            && ordered_harness(&dir).is_some_and(|h| h.name == "fiber")
+            && let Some(session) = builtin::session(&dir)
+        {
+            let order =
+                read(&dir.join(ORDER))?.ok_or_else(|| failed(format!("no order for job {key}")))?;
+            let order: Order = serde_json::from_str(&order)
+                .map_err(|e| failed(format!("job {key}: order: {e}")))?;
+            if !harness::fiber::stop::stop(&order.env, &session, CTL_STOP_WAIT).stopped {
+                return Err(failed(format!("job {key}: Fiber session could not be closed")).into());
+            }
+        }
         // A Fiber session's commands go by its mark, which a job that resumed
         // the session shares: a job that recorded its end already ended its
         // own, and a late stop of it must not end the later job's.
