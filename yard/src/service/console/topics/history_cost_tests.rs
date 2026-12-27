@@ -9,7 +9,7 @@ use super::inbox::inbox;
 use super::needs_you;
 use crate::conductor::Event;
 use crate::ports::git::Worktree;
-use crate::store::testing::{count_work, merge_search_index, ticket};
+use crate::store::testing::{count_work, execute, merge_search_index, ticket};
 use crate::store::{NewPost, OWNER, PostKind, ReviewKind, Store, YARDD, measured_post_reads};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, ReviewId, TicketId};
 
@@ -101,6 +101,184 @@ fn search_statements_and_loaded_threads_ignore_closed_history_that_matches() {
     assert!(many <= 21 * 2 + 1, "{many} posts loaded for a page of 20");
 }
 
+/// Seed unrelated Direct threads, with each root immediately followed by its
+/// reply as it would be when written through the board.
+fn history_direct(store: &Store, after: i64, count: usize) {
+    store.atomically(|| {
+        execute(store,
+            "WITH RECURSIVE n(i) AS (SELECT 0 WHERE ?1 > 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?1),
+             base(id) AS (SELECT coalesce(max(id), 0) FROM posts),
+             rows(id, sender, addressee, reply_to, topic, body) AS (
+                 SELECT base.id + 2*i + 1, 'owner', 'flywheel', NULL, NULL, 'quiet ' || i FROM n, base
+                 UNION ALL
+                 SELECT base.id + 2*i + 2, 'flywheel', 'owner', base.id + 2*i + 1, base.id + 2*i + 1, 'quiet ' || i FROM n, base)
+             INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body)
+             SELECT id, ?2, sender, addressee, 'post', reply_to, topic, body FROM rows ORDER BY id",
+            rusqlite::params![count as i64, store.now().0]);
+        execute(store,
+            "INSERT INTO topic_roots (root) SELECT id FROM posts WHERE id > ?1 AND sender = 'owner' AND topic IS NULL",
+            [after]);
+        // The subscription and split triggers each recompute page keys per
+        // root. For this fixture, materialize the same rows once in bulk.
+        crate::store::testing::without_triggers(store, || {
+            execute(store,
+                "INSERT INTO subscriptions (topic, name, since)
+                 SELECT root, name, ?2 FROM topic_roots, (SELECT 'owner' AS name UNION ALL SELECT 'flywheel') WHERE root > ?1",
+                rusqlite::params![after, store.now().0]);
+            execute(store,
+                "INSERT INTO direct_splits (root, role) SELECT root, 'flywheel' FROM topic_roots WHERE root > ?1",
+                [after]);
+            execute(store, "UPDATE topic_last SET owner_sub=1, direct_role='flywheel' WHERE root > ?1", [after]);
+            execute(store, "INSERT OR IGNORE INTO live_roots SELECT root FROM topic_roots WHERE root > ?1", [after]);
+            execute(store, "DELETE FROM topic_page_keys WHERE root > ?1", [after]);
+            execute(store, "DELETE FROM between_keys WHERE root > ?1", [after]);
+            execute(store, "INSERT INTO topic_page_keys SELECT * FROM topic_page_keys_now WHERE root > ?1", [after]);
+            execute(store, "INSERT OR IGNORE INTO role_thread_totals (member, total) VALUES ('owner', 0), ('flywheel', 0)", []);
+            execute(store, "UPDATE role_thread_totals SET total = total + ?1 WHERE member IN ('owner', 'flywheel')", [count as i64]);
+            execute(store, "INSERT OR REPLACE INTO recent_keys SELECT * FROM recent_keys_now WHERE root > ?1", [after]);
+        });
+        execute(store,
+            "INSERT OR IGNORE INTO post_recipients (post, name)
+             SELECT p.id, s.name FROM posts p JOIN subscriptions s ON s.topic = coalesce(p.topic, p.id) WHERE p.id > ?1",
+            [after]);
+        Ok::<_, crate::store::StoreError>(())
+    }).unwrap();
+}
+
+#[test]
+fn bulk_history_direct_matches_real_posts() {
+    let (real, _) = crate::store::testing::store();
+    let (bulk, _) = crate::store::testing::store();
+    let real_note = say(&real, OWNER, "flywheel", None, "An old zebra");
+    say(&real, "flywheel", "", Some(real_note), "quiet");
+    let bulk_note = say(&bulk, OWNER, "flywheel", None, "An old zebra");
+    say(&bulk, "flywheel", "", Some(bulk_note), "quiet");
+    real.atomically(|| {
+        for n in 0..3 {
+            let root = say(&real, OWNER, "flywheel", None, &format!("quiet {n}"));
+            say(&real, "flywheel", "", Some(root), &format!("quiet {n}"));
+        }
+        Ok::<_, crate::store::StoreError>(())
+    })
+    .unwrap();
+    history_direct(&bulk, bulk_note, 3);
+    // A real write after the bulk fixture also verifies trigger restoration.
+    say(&real, OWNER, "flywheel", None, "after bulk");
+    say(&bulk, OWNER, "flywheel", None, "after bulk");
+    for store in [&real, &bulk] {
+        // Normalize FTS segment allocation, which depends on statement count.
+        execute(
+            store,
+            "INSERT INTO board_text (board_text) VALUES ('rebuild')",
+            [],
+        );
+        execute(
+            store,
+            "INSERT INTO search_text (search_text) VALUES ('rebuild')",
+            [],
+        );
+    }
+    assert_eq!(
+        crate::store::testing::dump(&real),
+        crate::store::testing::dump(&bulk)
+    );
+}
+
+/// Append plain replies to an existing Direct thread, including the derived
+/// recipient and ticket-name rows normally written by `new_post`.
+fn history_replies(store: &Store, root: i64, count: usize, prefix: &str, named: Option<TicketId>) {
+    store.atomically(|| {
+        execute(store,
+            "WITH RECURSIVE n(i) AS (SELECT 0 WHERE ?1 > 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?1)
+             INSERT INTO posts (at, sender, addressee, kind, reply_to, topic, body)
+             SELECT ?2, 'switchyard', 'owner', 'post', ?3, ?3, ?4 || i FROM n",
+            rusqlite::params![count as i64, store.now().0, root, prefix]);
+        execute(store,
+            "INSERT OR IGNORE INTO post_recipients (post, name)
+             SELECT p.id, s.name FROM posts p JOIN subscriptions s ON s.topic = p.topic
+             WHERE p.topic = ?1 AND p.sender = 'switchyard' AND p.body LIKE ?2 || '%'",
+            rusqlite::params![root, prefix]);
+        if let Some(id) = named {
+            execute(store,
+                "INSERT OR IGNORE INTO post_names (ticket, root, post)
+                 SELECT ?1, ?2, id FROM posts WHERE topic = ?2 AND sender = 'switchyard' AND body LIKE ?3 || '%'",
+                rusqlite::params![id.0, root, prefix]);
+        }
+        Ok::<_, crate::store::StoreError>(())
+    }).unwrap();
+}
+
+#[test]
+fn bulk_history_replies_match_real_posts() {
+    let (real, _) = crate::store::testing::store();
+    let (bulk, _) = crate::store::testing::store();
+    let real_id = ticket(&real, "named", &[]).id;
+    let bulk_id = ticket(&bulk, "named", &[]).id;
+    let real_root = say(&real, OWNER, "switchyard", None, "root");
+    let bulk_root = say(&bulk, OWNER, "switchyard", None, "root");
+    let prefix = format!("{real_id}: ");
+    real.atomically(|| {
+        for n in 0..3 {
+            say(
+                &real,
+                "switchyard",
+                "",
+                Some(real_root),
+                &format!("{prefix}{n}"),
+            );
+        }
+        Ok::<_, crate::store::StoreError>(())
+    })
+    .unwrap();
+    history_replies(&bulk, bulk_root, 3, &prefix, Some(bulk_id));
+    for store in [&real, &bulk] {
+        // Normalize FTS segment allocation, which depends on statement count.
+        execute(
+            store,
+            "INSERT INTO board_text (board_text) VALUES ('rebuild')",
+            [],
+        );
+        execute(
+            store,
+            "INSERT INTO search_text (search_text) VALUES ('rebuild')",
+            [],
+        );
+    }
+    assert_eq!(
+        crate::store::testing::dump(&real),
+        crate::store::testing::dump(&bulk)
+    );
+}
+
+/// Write the unrelated events with the same payload and timestamp as append_event.
+fn history_events(store: &Store, id: TicketId, count: usize) {
+    store.atomically(|| {
+        execute(store,
+            "WITH RECURSIVE n(i) AS (SELECT 0 WHERE ?1 > 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?1)
+             INSERT INTO events (ticket_id, name, payload, at)
+             SELECT ?2, 'history.noted', json_object('n', i), ?3 FROM n",
+            rusqlite::params![count as i64, id.0, store.now().0]);
+        Ok::<_, crate::store::StoreError>(())
+    }).unwrap();
+}
+
+#[test]
+fn bulk_history_events_match_real_appends() {
+    let (real, _) = crate::store::testing::store();
+    let (bulk, _) = crate::store::testing::store();
+    let real_id = ticket(&real, "An old zebra", &[]).id;
+    let bulk_id = ticket(&bulk, "An old zebra", &[]).id;
+    for n in 0..3 {
+        real.append_event(real_id, "history.noted", &serde_json::json!({"n": n}))
+            .unwrap();
+    }
+    history_events(&bulk, bulk_id, 3);
+    assert_eq!(
+        crate::store::testing::dump(&real),
+        crate::store::testing::dump(&bulk)
+    );
+}
+
 /// More than a page of matches, then an older match, off the page, whose
 /// own history holds `old` entries
 /// without the word.
@@ -125,24 +303,16 @@ fn search_cost_ignores_the_history_of_a_match_off_the_page() {
     let histories: [(&str, Old); 3] = [
         ("replies in a thread", |store, old| {
             let root = say(store, OWNER, "switchyard", None, "An old zebra");
-            for n in 0..old {
-                say(store, "switchyard", "", Some(root), &format!("quiet {n}"));
-            }
+            history_replies(store, root, old, "quiet ", None);
         }),
         ("other Direct threads", |store, old| {
             let note = say(store, OWNER, "flywheel", None, "An old zebra");
             say(store, "flywheel", "", Some(note), "quiet");
-            for n in 0..old {
-                let other = say(store, OWNER, "flywheel", None, &format!("quiet {n}"));
-                say(store, "flywheel", "", Some(other), &format!("quiet {n}"));
-            }
+            history_direct(store, note, old);
         }),
         ("events on a ticket", |store, old| {
             let id = ticket(store, "An old zebra", &[]).id;
-            for n in 0..old {
-                let noted = serde_json::json!({ "n": n });
-                store.append_event(id, "history.noted", &noted).unwrap();
-            }
+            history_events(store, id, old);
         }),
     ];
     for (name, add) in histories {
@@ -152,62 +322,173 @@ fn search_cost_ignores_the_history_of_a_match_off_the_page() {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TicketHistory {
+    Prefixes,
+    Actions,
+    Alerts,
+    Replies,
+}
+
+fn ticket_history_real(store: &Store, id: TicketId, root: i64, count: usize, kind: TicketHistory) {
+    for n in 0..count {
+        match kind {
+            TicketHistory::Prefixes => {
+                let other = say(
+                    store,
+                    OWNER,
+                    "switchyard",
+                    None,
+                    &format!("About {id}{n:03}."),
+                );
+                store.resolve_topic(other, YARDD, None).unwrap();
+            }
+            TicketHistory::Actions => {
+                store
+                    .action_post(OWNER, None, &format!("Stopped {id}"))
+                    .unwrap();
+            }
+            TicketHistory::Alerts => {
+                store
+                    .insert_old_post(&NewPost {
+                        sender: "flywheel".into(),
+                        addressee: Some("switchyard".into()),
+                        kind: PostKind::Alert,
+                        ticket: None,
+                        reply_to: None,
+                        body: format!("{id} is late"),
+                    })
+                    .unwrap();
+            }
+            TicketHistory::Replies => {
+                say(store, "switchyard", "", Some(root), &format!("{id}: {n}"));
+            }
+        }
+    }
+}
+
+fn ticket_history_bulk(store: &Store, id: TicketId, root: i64, count: usize, kind: TicketHistory) {
+    if matches!(kind, TicketHistory::Replies) {
+        history_replies(store, root, count, &format!("{id}: "), Some(id));
+        return;
+    }
+    store.atomically(|| {
+        let now = store.now().0;
+        match kind {
+            TicketHistory::Prefixes => {
+                let prefix = format!("About {id}");
+                execute(store,
+                    "WITH RECURSIVE n(i) AS (SELECT 0 WHERE ?1 > 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?1),
+                     base(id) AS (SELECT coalesce(max(id), 0) FROM posts),
+                     rows(id, sender, addressee, kind, reply_to, topic, body, detail) AS (
+                         SELECT base.id+2*i+1, 'owner', 'switchyard', 'post', NULL, NULL, ?3 || printf('%03d.', i), NULL FROM n, base
+                         UNION ALL
+                         SELECT base.id+2*i+2, 'yardd', 'all', 'event', base.id+2*i+1, base.id+2*i+1, 'Resolved', 'card resolved' FROM n, base)
+                     INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body, detail)
+                     SELECT id, ?2, sender, addressee, kind, reply_to, topic, body, detail FROM rows ORDER BY id",
+                    rusqlite::params![count as i64, now, prefix]);
+                let pattern = format!("{prefix}[0-9][0-9][0-9].");
+                execute(store, "INSERT INTO topic_roots SELECT id FROM posts WHERE id > ?1 AND body GLOB ?2 AND sender = 'owner'", rusqlite::params![root, pattern]);
+                execute(store, "INSERT INTO subscriptions SELECT r.root, names.name, ?3 FROM topic_roots r JOIN posts p ON p.id=r.root, (SELECT 'owner' AS name UNION ALL SELECT 'switchyard') names WHERE r.root > ?1 AND p.body GLOB ?2", rusqlite::params![root, pattern, now]);
+                // In normal writes each resolution removes its root after
+                // subscriptions are added. Here the resolutions came first.
+                execute(store, "DELETE FROM live_roots WHERE root IN (SELECT id FROM posts WHERE id > ?1 AND body GLOB ?2 AND sender='owner')", rusqlite::params![root, pattern]);
+                execute(store, "INSERT INTO direct_splits SELECT r.root, 'switchyard' FROM topic_roots r JOIN posts p ON p.id=r.root WHERE r.root > ?1 AND p.body GLOB ?2", rusqlite::params![root, pattern]);
+                execute(store, "INSERT INTO post_names SELECT CAST(substr(p.body, 9, length(p.body)-9) AS INTEGER), p.id, p.id FROM posts p WHERE p.id > ?1 AND p.body GLOB ?2 AND p.sender='owner'", rusqlite::params![root, pattern]);
+                execute(store, "INSERT OR IGNORE INTO post_recipients SELECT p.id, s.name FROM posts p JOIN posts r ON r.id=coalesce(p.topic,p.id) JOIN subscriptions s ON s.topic=r.id WHERE r.id > ?1 AND r.body GLOB ?2", rusqlite::params![root, pattern]);
+            }
+            TicketHistory::Actions | TicketHistory::Alerts => {
+                let (sender, to, post_kind, body) = match kind {
+                    TicketHistory::Actions => (OWNER, "all", "post", format!("Stopped {id}")),
+                    _ => ("flywheel", "switchyard", "alert", format!("{id} is late")),
+                };
+                execute(store, "WITH RECURSIVE n(i) AS (SELECT 0 WHERE ?1 > 0 UNION ALL SELECT i+1 FROM n WHERE i+1 < ?1) INSERT INTO posts (at,sender,addressee,kind,body) SELECT ?2,?3,?4,?5,?6 FROM n", rusqlite::params![count as i64, now, sender, to, post_kind, body]);
+                if matches!(kind, TicketHistory::Actions) {
+                    execute(store, "INSERT OR IGNORE INTO post_recipients SELECT p.id, names.name FROM posts p, (SELECT 'owner' AS name UNION ALL SELECT 'flywheel' UNION ALL SELECT 'switchyard' UNION ALL SELECT 'surveyor') names WHERE p.id > ?1 AND p.body = ?2 AND p.sender='owner' AND p.topic IS NULL", rusqlite::params![root, body]);
+                }
+            }
+            TicketHistory::Replies => unreachable!(),
+        }
+        Ok::<_, crate::store::StoreError>(())
+    }).unwrap();
+}
+
+#[test]
+fn bulk_ticket_histories_match_real_writes() {
+    for kind in [
+        TicketHistory::Prefixes,
+        TicketHistory::Actions,
+        TicketHistory::Alerts,
+        TicketHistory::Replies,
+    ] {
+        let (real, _) = crate::store::testing::store();
+        let (bulk, _) = crate::store::testing::store();
+        let a = ticket(&real, "named", &[]).id;
+        let b = ticket(&bulk, "named", &[]).id;
+        let ar = say(&real, OWNER, "switchyard", None, &format!("About {a}: 0."));
+        let br = say(&bulk, OWNER, "switchyard", None, &format!("About {b}: 0."));
+        assert_eq!(
+            crate::store::testing::dump(&real),
+            crate::store::testing::dump(&crate::store::testing::copy_store(&real))
+        );
+        real.atomically(|| {
+            ticket_history_real(&real, a, ar, 3, kind);
+            Ok::<_, crate::store::StoreError>(())
+        })
+        .unwrap();
+        ticket_history_bulk(&bulk, b, br, 3, kind);
+        for store in [&real, &bulk] {
+            execute(
+                store,
+                "INSERT INTO board_text (board_text) VALUES ('rebuild')",
+                [],
+            );
+            execute(
+                store,
+                "INSERT INTO search_text (search_text) VALUES ('rebuild')",
+                [],
+            );
+        }
+        assert_eq!(
+            crate::store::testing::dump(&real),
+            crate::store::testing::dump(&bulk)
+        );
+    }
+}
+
 #[test]
 fn ticket_threads_cost_ignores_closed_history() {
-    /// Adds the `n`th piece of old history to a store with ticket `id`,
-    /// named in thread `root`.
-    type Old = fn(&Store, TicketId, i64, usize);
-    fn work(closed: usize, old: Old) -> ((usize, usize), usize) {
-        let mut store = store(closed);
+    fn work(base: &Store, count: usize, old: TicketHistory) -> ((usize, usize), usize) {
+        let mut store = crate::store::testing::copy_store(base);
         let id = ticket(&store, "named", &[]).id;
         let named = [0, 1, 2].map(|n| {
             let body = format!("About {id}: {n}.");
             say(&store, OWNER, "switchyard", None, &body)
         });
-        for n in 0..closed {
-            old(&store, id, named[0], n);
-        }
+        ticket_history_bulk(&store, id, named[0], count, old);
         store.resolve_topic(named[0], YARDD, None).unwrap();
         let counted = count_work(&mut store);
         let threads = crate::service::console::tickets::threads(&store, id).unwrap();
         (counted.taken(), threads.len())
     }
-    let histories: [(&str, Old); 4] = [
+    let histories = [
         (
             "tickets whose ids start with this one's",
-            |store, id, _, n| {
-                let body = format!("About {id}{n:03}.");
-                let root = say(store, OWNER, "switchyard", None, &body);
-                store.resolve_topic(root, YARDD, None).unwrap();
-            },
+            TicketHistory::Prefixes,
         ),
-        ("actions naming it", |store, id, _, _| {
-            let body = format!("Stopped {id}");
-            store.action_post(OWNER, None, &body).unwrap();
-        }),
+        ("actions naming it", TicketHistory::Actions),
         (
             "alerts to a role naming it, in no thread",
-            |store, id, _, _| {
-                let alert = NewPost {
-                    sender: "flywheel".to_string(),
-                    addressee: Some("switchyard".to_string()),
-                    kind: PostKind::Alert,
-                    ticket: None,
-                    reply_to: None,
-                    body: format!("{id} is late"),
-                };
-                store.insert_old_post(&alert).unwrap();
-            },
+            TicketHistory::Alerts,
         ),
         (
             "replies naming it in a listed thread",
-            |store, id, root, n| {
-                say(store, "switchyard", "", Some(root), &format!("{id}: {n}"));
-            },
+            TicketHistory::Replies,
         ),
     ];
+    let (small_base, big_base) = (store(40), store(400));
     for (name, old) in histories {
-        let ((small, first), (big, last)) = (work(40, old), work(400, old));
+        let ((small, first), (big, last)) = (work(&small_base, 40, old), work(&big_base, 400, old));
         assert_eq!((first, last), (3, 3), "{name}");
         bounded(name, small, big, true);
     }
