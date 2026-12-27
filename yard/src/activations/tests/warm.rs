@@ -52,6 +52,13 @@ fn a_quiet_role_is_warmed_with_its_sessions_fixed_part() {
     let settings: serde_json::Value =
         serde_json::from_str(&warm.auto_mode_settings.unwrap()).unwrap();
     assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
+    // The hook itself blocks: Claude Code runs no tool on a status of 2.
+    let command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str();
+    let status = std::process::Command::new("sh")
+        .args(["-c", command.unwrap()])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
 
     // It is no activation, and its cost is kept apart.
     assert_eq!(h.rows().len(), 1);
@@ -64,6 +71,46 @@ fn a_quiet_role_is_warmed_with_its_sessions_fixed_part() {
     // The next one waits for another quiet spell.
     assert_eq!(after(&h, 1), 1);
     assert_eq!(after(&h, 4), 2);
+}
+
+#[test]
+fn a_model_only_the_owners_threads_name_is_warmed() {
+    let mut h = harness(WARM);
+    let text = "start = \"sonnet\"\n\
+                sonnet = { model = \"claude-sonnet-t\", family = \"anthropic\" }\n";
+    let role = h.config.roles.as_mut().unwrap().get_mut(ROLE).unwrap();
+    role.owner_threads = Some(toml::from_str(text).unwrap());
+    h.jobs.hold(true);
+    h.post(crate::store::OWNER, ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let ran = h.row(id).model.unwrap();
+    assert!(ran.starts_with("claude-sonnet-t"), "{ran}");
+    let real = h.jobs.started().pop().unwrap().activation.unwrap();
+    h.store
+        .declare_activation_end(id, &crate::store::Declare::Settled, "Nothing owed.")
+        .unwrap();
+    let exit = Exit::Job { succeeded: true };
+    h.store.end_activation(id, exit, &Ended::default()).unwrap();
+    assert_eq!(after(&h, 5), 1);
+    let [warm] = warm_ups(&h).try_into().unwrap();
+    assert_eq!(warm.activation.unwrap().model, real.model);
+}
+
+#[test]
+fn a_running_session_uses_the_cache_only_when_it_makes_a_request() {
+    let h = harness(WARM);
+    h.jobs.hold(true);
+    h.park(ticket(&h.store, "one", &[]).id);
+    let [id] = h.tick().try_into().unwrap();
+    assert_eq!(after(&h, 4), 0, "started under four and a half minutes ago");
+    let request = serde_json::json!({"kind": "usage", "at": h.store.now().0, "text": ""});
+    h.store
+        .log_append(&h.row(id).job_key(), 0, &[request])
+        .unwrap();
+    assert_eq!(after(&h, 4), 0, "a request four minutes ago");
+    // A long command: the session still runs and asks the model nothing.
+    assert_eq!(after(&h, 1), 1);
+    assert_eq!(h.row(id).end_reason, None);
 }
 
 #[test]

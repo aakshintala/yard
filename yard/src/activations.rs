@@ -31,6 +31,8 @@ mod helpers;
 mod start_failure;
 mod wake_model;
 mod warm;
+#[cfg(test)]
+pub(crate) use warm::deny_every_tool;
 
 pub use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,

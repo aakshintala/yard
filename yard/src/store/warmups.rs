@@ -33,8 +33,9 @@ pub struct WarmupEnd {
 pub struct RecentSession {
     pub model: String,
     pub prompt_cache: Option<String>,
-    /// `None` while it runs.
-    pub ended_at: Option<Timestamp>,
+    /// Its last model request its log holds; with none, when it ended, or
+    /// started while it runs.
+    pub used_at: Timestamp,
 }
 
 /// A role's warm-ups of one day.
@@ -62,7 +63,12 @@ impl Store {
         since: Timestamp,
     ) -> Result<Vec<RecentSession>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT model, prompt_cache, ended_at FROM activations
+            "SELECT model, prompt_cache, COALESCE(
+                 (SELECT MAX(e.at) FROM session_events e
+                  JOIN session_runs r ON r.id = e.run
+                  WHERE r.job = activations.key AND e.kind IN ('usage', 'call1_usage')),
+                 ended_at, started_at, queued_at)
+             FROM activations
              WHERE role = ?1 AND model IS NOT NULL
                AND subject_kind NOT IN ('improve', 'status')
                AND (state = 'running' OR (state = 'ended' AND ended_at >= ?2))",
@@ -71,7 +77,7 @@ impl Store {
             Ok(RecentSession {
                 model: row.get(0)?,
                 prompt_cache: row.get(1)?,
-                ended_at: row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                used_at: Timestamp(row.get(2)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

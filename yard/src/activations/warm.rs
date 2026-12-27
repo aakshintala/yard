@@ -102,10 +102,10 @@ fn send_due(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
         };
         let since = ago(Duration::from_secs(minutes.saturating_mul(60)));
         // By model: whether a session of it ran on the five-minute cache,
-        // and when one last used it.
+        // and when one last made a model request.
         let mut models: BTreeMap<String, (bool, Timestamp)> = BTreeMap::new();
         for session in store.recent_role_sessions(name, since).map_err(failed)? {
-            let used = session.ended_at.unwrap_or(now);
+            let used = session.used_at;
             let seen = models.entry(session.model).or_insert((false, used));
             seen.0 |= session.prompt_cache.as_deref() == Some("5m");
             seen.1 = seen.1.max(used);
@@ -138,9 +138,13 @@ fn send_due(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
 }
 
 fn entry_of<'a>(role: &'a Role, model: &str) -> Option<&'a Model> {
+    // `model_steps` holds no owner-thread entry (roles.md section 10).
+    let threads = role.owner_threads.iter().flat_map(|own| own.entries());
     role.model_steps()
         .into_iter()
-        .flat_map(|(_, step)| [Tier::Small, Tier::Normal, Tier::Deep].map(|tier| step.get(tier)))
+        .map(|(_, step)| step)
+        .chain(threads.map(|(_, step)| step))
+        .flat_map(|step| [Tier::Small, Tier::Normal, Tier::Deep].map(|tier| step.get(tier)))
         .flatten()
         .find(|entry| entry.recorded() == model)
 }
@@ -212,7 +216,7 @@ fn send(
 
 /// `settings` with a `PreToolUse` hook that refuses every call. A hook is no
 /// part of the request, so the cached prefix stays the session's.
-fn deny_every_tool(settings: &str) -> Result<String, String> {
+pub(crate) fn deny_every_tool(settings: &str) -> Result<String, String> {
     let mut value: serde_json::Value =
         serde_json::from_str(settings).map_err(|error| error.to_string())?;
     let object = value.as_object_mut().ok_or("the settings are no object")?;
