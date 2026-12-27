@@ -958,6 +958,9 @@ pub enum Event {
         /// it toward `finding_stuck` (D-819-1). Absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refused: Vec<FindingId>,
+        /// Of `open`, findings another review raised that this verify was not sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -1500,10 +1503,6 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pushed: Option<String>,
     },
-    /// The input IDs read from a verify's job, provided only to the in-memory
-    /// fold immediately before that verify. Never written as an event.
-    #[serde(skip)]
-    VerifyInputs { job: JobId, sent: Vec<FindingId> },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
     Other { name: String, payload: Value },
@@ -1958,15 +1957,26 @@ mod tests {
             warning: None,
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");
         assert_eq!(payload["outcome"], "approved");
+        assert!(payload.get("unsent").is_none());
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), verify);
         // One with no node is the first review node's, as before.
         let old = row("verify.done", json!({"job": 5, "commit": "c2", "open": []}));
         let event = Event::from_row(&old).unwrap();
         assert_eq!(event.mark().unwrap().node, "code_review");
+        assert!(matches!(event, Event::Verified { unsent, .. } if unsent.is_empty()));
+        let mut scoped = verify;
+        if let Event::Verified { open, unsent, .. } = &mut scoped {
+            open.push(FindingId(9));
+            unsent.push(FindingId(9));
+        }
+        let (name, payload) = scoped.to_record().unwrap();
+        assert_eq!(payload["unsent"], json!([9]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), scoped);
     }
 
     #[test]

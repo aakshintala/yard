@@ -65,9 +65,7 @@ fn set_read(settings: &Settings<'_>, facts: &Facts, mut snapshot: PrSnapshot) ->
 
 fn record(store: &Store, ticket: &Ticket) -> Result<Facts, StoreError> {
     let events = crate::conductor::event_read::lenient(&store.events(ticket.id)?);
-    Ok(Facts::fold(&crate::conductor::with_verify_inputs(
-        store, events,
-    )?))
+    Ok(Facts::fold(&events))
 }
 
 /// Whether yard is in its CI wait for the ticket: not parked or held, and

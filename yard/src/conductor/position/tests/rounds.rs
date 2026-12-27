@@ -60,15 +60,29 @@ fn an_older_verify_preserves_a_new_reviews_unsent_finding() {
         branch: &[],
     };
     store
-        .record_verify(held, verdict, |open, _, _| {
-            if let Event::Verified { open: recorded, .. } = &mut original_verify {
+        .record_verify(held, verdict, |open, _, _, unsent| {
+            assert_eq!(unsent, [FindingId(2)]);
+            if let Event::Verified {
+                open: recorded,
+                unsent: omitted,
+                ..
+            } = &mut original_verify
+            {
                 *recorded = open.to_vec();
+                *omitted = unsent.to_vec();
             }
             original_verify.to_record()
         })
         .unwrap();
-    events.push(original_verify);
+    let row = store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    events.push(Event::from_row(&row).unwrap());
     assert_eq!(Facts::fold(&events).open_findings, [FindingId(2)]);
+    assert_eq!(Facts::fold(&events).left_open, [(FindingId(2), 0)]);
     let green = pr_read("f1", PrState::Open, &[CheckState::Passed]);
     assert_ne!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
@@ -85,11 +99,7 @@ fn an_unsent_review_finding_is_not_counted_by_an_older_verify() {
         *commit = sha("f1");
     }
     events.push(later_review);
-    events.push(Event::VerifyInputs {
-        job: JobId(5),
-        sent: vec![FindingId(1)],
-    });
-    events.push(verified_unquoted(1, &[2], &[]));
+    events.push(with_unsent(verified_unquoted(1, &[2], &[]), &[2]));
     let facts = Facts::fold(&events);
     assert_eq!(facts.open_findings, [FindingId(2)]);
     assert_eq!(facts.left_open, [(FindingId(2), 0)]);
@@ -102,10 +112,6 @@ fn an_unsent_review_finding_is_not_counted_by_an_older_verify() {
     }
     let verify = next.pop().unwrap();
     events.extend(next);
-    events.push(Event::VerifyInputs {
-        job: JobId(8),
-        sent: vec![FindingId(2)],
-    });
     events.push(verify);
     let facts = Facts::fold(&events);
     assert_eq!(facts.left_open, [(FindingId(2), 1)]);
@@ -124,58 +130,26 @@ fn an_unsent_finding_is_not_counted_during_an_unquoted_verify_retry() {
         *commit = sha("f1");
     }
     events.push(later_review);
-    events.push(Event::VerifyInputs {
-        job: JobId(5),
-        sent: vec![FindingId(1)],
-    });
-    events.push(verified_unquoted(1, &[1, 2], &[1]));
+    events.push(with_unsent(verified_unquoted(1, &[1, 2], &[1]), &[2]));
     let facts = Facts::fold(&events);
     assert_eq!(facts.left_open, [(FindingId(1), 0), (FindingId(2), 0)]);
     assert_eq!(at(&events, None), Position::Run(Step::Verify));
-    events.push(Event::VerifyInputs {
-        job: JobId(5),
-        sent: vec![FindingId(1)],
-    });
-    events.push(verified_unquoted(1, &[2], &[]));
+    events.push(with_unsent(verified_unquoted(1, &[2], &[]), &[2]));
     let facts = Facts::fold(&events);
     assert_eq!(facts.left_open, [(FindingId(2), 0)]);
     assert!(facts.stuck().is_empty());
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
+    events.extend(round_open(2, &[2], &[]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(2), 1)]);
+    assert!(facts.stuck().is_empty());
 }
 
-#[test]
-fn verify_inputs_are_read_from_jobs_without_changing_the_event_record() {
-    let (store, _) = crate::store::testing::store();
-    let ticket = crate::store::testing::ticket(&store, "work", &[]).id;
-    let run = store.start_run(ticket, "test-host").unwrap();
-    let job = store.new_job(run, ticket, JobKind::Verify).unwrap();
-    store.set_job_sent(job.id, &[FindingId(1)]).unwrap();
-    let mut verify = verified_unquoted(1, &[2], &[]);
-    if let Event::Verified { job: id, .. } = &mut verify {
-        *id = job.id;
+fn with_unsent(mut event: Event, ids: &[i64]) -> Event {
+    if let Event::Verified { unsent, .. } = &mut event {
+        *unsent = ids.iter().copied().map(FindingId).collect();
     }
-    let record = verify.to_record().unwrap();
-    let annotated = super::super::with_verify_inputs(&store, vec![verify.clone()]).unwrap();
-    assert_eq!(
-        annotated,
-        [
-            Event::VerifyInputs {
-                job: job.id,
-                sent: vec![FindingId(1)]
-            },
-            verify
-        ]
-    );
-    assert_eq!(annotated[1].to_record().unwrap(), record);
-    assert!(annotated[0].to_record().is_err());
-    let mut missing = verified_unquoted(1, &[2], &[]);
-    if let Event::Verified { job: id, .. } = &mut missing {
-        *id = JobId(999999);
-    }
-    assert_eq!(
-        super::super::with_verify_inputs(&store, vec![missing.clone()]).unwrap(),
-        [missing]
-    );
+    event
 }
 
 #[test]
@@ -187,10 +161,6 @@ fn a_scoped_verify_counts_its_own_new_finding() {
         causes.insert(FindingId(2), Cause::Regression);
     }
     events.extend(round);
-    events.push(Event::VerifyInputs {
-        job: JobId(5),
-        sent: vec![FindingId(1)],
-    });
     events.push(verify);
     assert_eq!(Facts::fold(&events).left_open, [(FindingId(2), 1)]);
 }
@@ -227,6 +197,7 @@ fn a_finding_is_fixed_shipped_again_and_verified_before_merge() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -465,6 +436,7 @@ fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         causes: causes.iter().map(|(id, c)| (FindingId(*id), *c)).collect(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     }
 }
 
@@ -758,6 +730,7 @@ fn verified_unquoted(round: u32, open: &[i64], unquoted: &[i64]) -> Event {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     }
 }
 
@@ -1172,6 +1145,7 @@ fn verified_at_c1(job: i64, open: &[i64]) -> Event {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     }
 }
 

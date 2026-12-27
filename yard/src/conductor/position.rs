@@ -21,24 +21,6 @@ mod fold;
 
 pub use facts::*;
 
-/// Add job input lists as transient fold annotations; they never become
-/// stored events. A legacy or missing job keeps the old counting rule.
-pub(crate) fn with_verify_inputs(
-    store: &crate::store::Store,
-    events: Vec<Event>,
-) -> Result<Vec<Event>, crate::store::StoreError> {
-    let mut annotated = Vec::with_capacity(events.len());
-    for event in events {
-        if let Event::Verified { job, .. } = &event
-            && let Some(sent) = store.job_sent_if_present(*job)?
-        {
-            annotated.push(Event::VerifyInputs { job: *job, sent });
-        }
-        annotated.push(event);
-    }
-    Ok(annotated)
-}
-
 /// What the conductor does next with a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Position {

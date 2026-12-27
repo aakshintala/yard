@@ -339,8 +339,8 @@ impl Store {
     /// `regression`, and one per entry of `branch` with the cause `branch`;
     /// file one ticket per `elsewhere` text no record has
     /// filed yet, appending `sighting.filed`; and append the event `event`
-    /// builds from the open ids (new ones last), the surveyor ids and every
-    /// cause this verify set.
+    /// builds from the open ids (new ones last), the surveyor ids, every
+    /// cause this verify set, and the still-open ids not sent to it.
     pub fn record_verify(
         &self,
         held: Held<'_>,
@@ -349,6 +349,7 @@ impl Store {
             &[FindingId],
             &[FindingId],
             &Causes,
+            &[FindingId],
         ) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<Vec<FindingId>, StoreError> {
         let state = text(&FindingState::Closed)?;
@@ -470,14 +471,14 @@ impl Store {
             // The verdict can close only findings it was sent. A review may
             // have raised other findings while this verify was in flight; the
             // event is the complete open set, not just the verdict's scope.
-            kept.extend(
-                still
-                    .iter()
-                    .map(|finding| finding.id)
-                    .filter(|id| !sent.contains(id)),
-            );
+            let unsent: Vec<_> = still
+                .iter()
+                .map(|finding| finding.id)
+                .filter(|id| !sent.contains(id))
+                .collect();
+            kept.extend_from_slice(&unsent);
             kept.extend_from_slice(&ids);
-            let (name, payload) = event(&kept, &surveyor, &causes)?;
+            let (name, payload) = event(&kept, &surveyor, &causes, &unsent)?;
             self.append_event(held.ticket, &name, &payload)?;
             Ok(ids)
         })
@@ -1259,8 +1260,12 @@ mod tests {
         open: &[FindingId],
         surveyor: &[FindingId],
         causes: &Causes,
+        unsent: &[FindingId],
     ) -> serde_json::Result<(String, Value)> {
         let mut payload = json!({"open": open, "surveyor": surveyor});
+        if !unsent.is_empty() {
+            payload["unsent"] = json!(unsent);
+        }
         if !causes.is_empty() {
             payload["causes"] = json!(causes);
         }
@@ -1399,6 +1404,49 @@ mod tests {
                 .iter()
                 .any(|e| e.name == "finding.filed")
         );
+    }
+
+    #[test]
+    fn verify_records_unsent_review_findings_but_not_new_regressions() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(
+                held(id),
+                ReviewKind::Code,
+                &commit,
+                job,
+                &causeless(&["first", "later"]),
+                reviewed,
+            )
+            .unwrap();
+        let new = ["regression".to_string()];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings[..1],
+            open: &[],
+            surveyor: &[],
+            blocks_main: &[],
+            new: &new,
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
+            branch: &[],
+        };
+        let added = store.record_verify(held(id), verdict, verified).unwrap();
+        let events = store.events(id).unwrap();
+        let payload = &events
+            .iter()
+            .find(|event| event.name == "verify.done")
+            .unwrap()
+            .payload;
+        assert_eq!(payload["unsent"], json!([findings[1]]));
+        assert_eq!(payload["open"], json!([findings[1], added[0]]));
     }
 
     /// A verify that names a finding both open and pre-existing keeps it

@@ -78,10 +78,7 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             })
         })
         .collect();
-    let facts = Facts::fold(&crate::conductor::with_verify_inputs(
-        store,
-        events.clone(),
-    )?);
+    let facts = Facts::fold(&events);
     // The history keeps a close a reopen undid: only a closed ticket has one.
     let closed_at = rows
         .iter()
@@ -1444,7 +1441,6 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
-        | Event::VerifyInputs { .. }
         | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
@@ -1583,6 +1579,7 @@ mod tests {
             warning: warning.map(str::to_string),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(
