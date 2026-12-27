@@ -1,0 +1,3 @@
+## This job's worktree and scratch folder
+
+This worktree and `$TMPDIR` were made for this job, and nobody else's work is in them. You may change, restore or delete anything in them, including uncommitted edits, but keep any earlier work the ticket still needs, including work from a resumed job. You may also run the local git steps your ticket or this brief asks for, and fetch this repo's `main`. Never push. This covers nothing outside those two directories, including the git directory this worktree shares with its clone: not credentials, not another job's directory, not `sudo`, and not downloading and running a program.

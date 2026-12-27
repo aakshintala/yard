@@ -167,6 +167,21 @@ impl CheckCommand {
     }
 }
 
+/// What a brief says in place of [`check_log_line`] when the job cannot be
+/// given the failed check's log.
+pub const NO_CHECK_LOG: &str = "The full log is not available.";
+
+/// What the prompt `yardd` sends another host says for a log it sends beside
+/// it, until that host writes the log and names it. A worker too old to do
+/// so leaves it, and it is true.
+pub const UNSENT_CHECK_LOG: &str =
+    "The full log of the failed check is not available on this host.";
+
+/// The sentence of a brief that names the failed check's full log.
+pub fn check_log_line(path: &str) -> String {
+    format!("The full log is at `{path}`.")
+}
+
 /// What a job is started with. A job gets this and nothing else: never an
 /// earlier job's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +219,10 @@ pub struct JobSpec {
     /// For a build or fix job started again to repair the local check that
     /// failed on its commit: what failed. `None` for every other job.
     pub repair: Option<CheckFailure>,
+    /// The failed check's log, on `yardd`'s host, that `brief` names by
+    /// [`check_log_line`]: a job on another host is sent its contents.
+    /// `repair.log` needs none.
+    pub check_log: Option<String>,
     /// For a fix job sent a merge of main that conflicts: the main commit
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.

@@ -279,6 +279,7 @@ impl FakeYardd {
 fn check_order(lane: &Path) -> Order {
     Order {
         warm_up: false,
+        check_log: None,
         outputs: None,
         edit: false,
         kind: JobKind::Check,

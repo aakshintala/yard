@@ -40,6 +40,7 @@ mod standup;
 mod standup_console;
 mod starts;
 mod status;
+mod stop_sweeps;
 mod sweeps;
 mod ticket_wait;
 mod triggers;

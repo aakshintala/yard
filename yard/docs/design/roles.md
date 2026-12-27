@@ -499,7 +499,7 @@ How "applied" is recorded: when an activation moves to `running`, in the same tr
 | Part | Holds | Order | Over budget |
 |---|---|---|---|
 | 3, stable | Live `always` lessons | By kind (`command`, `quirk`, `fact`), by id within each | Cannot happen through `add`. If `lessons_always_max_bytes` is lowered below the live set, whole lessons are kept in that order to the budget, then the line "<n> always lessons left out; `yard lesson list --role <r>`" |
-| 5, variable | Live lessons, other than `always`, whose scope matches the subject | `last_applied_at` newest first; never-applied ones after, newest added first; then by id | Whole lessons are kept in that order to `lessons_matched_max_bytes`, then the line "<n> matched lessons left out; `yard lesson list --role <r> --subject <kind>:<id>`" |
+| 5, variable | Live lessons, other than `always`, whose scope matches the subject | `last_applied_at` newest first; never-applied ones after, newest added first; then by id | Each lesson is cut to 300 characters, then a line names `yard lesson list --role <r> --subject <kind>:<id>` for the full text. Cut lessons are kept in that order to `lessons_matched_max_bytes`, then the line "<n> matched lessons left out; `yard lesson list --role <r> --subject <kind>:<id>`" |
 
 A lesson cut every time is never applied, so it stays at the bottom of the order. The self-improvement run sees each lesson left out and how often (section 4), and narrows its scope or retires it.
 
@@ -562,7 +562,7 @@ runs on depends on what woke it, when the role sets `wake_models` (section 10,
 |---|---|---|---|
 | `topic` | Another name posts in a thread the role is subscribed to (a thread opened to the role, a post in one it is in, or a tag: console-api.md, Who gets a post), unless the post's `--fyi` names the role. A post by a configured role starts the role only when it concerns it: it names it (the root's addressee, an `--ask` or `--to`, or a root to `all`), it is a `--reply-to` of the role's question or decision, or of a post of the role's that names the writer, or the role's newest ended run that had the thread as its subject or posted in it ended with a declared wait on the writer (console-api.md, Who gets a post; t-1465) | Root post id | The topic's ticket |
 | `post` | A `post` from `owner`, or an `alert` (except batched yardd alerts, below) or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
-| `park` | A ticket parks with a reason in the role's `parks`; a role's own stop starts no run of it (parks.md section 2, A role's own stop). A stop's `--until` trigger unparks with no run, and one that can no longer fire starts the taker (parks.md section 2, A stop can say when to unpark) | The `parked` event's seq | The ticket |
+| `park` | A ticket parks with a reason in the role's `parks`, and the stop does not wait for the shared sweep (below), whose run is a `due` one; a role's own stop starts no run of it (parks.md section 2, A role's own stop). A stop's `--until` trigger unparks with no run, and one that can no longer fire starts the taker (parks.md section 2, A stop can say when to unpark) | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id (an event reminder, or `--on-time`), a reminder batch written `due:R-<batch id>` (the other timed ones), a part of the shared sweep written `due:S-<part id>` (The shared sweep, below), or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and goes to a sweep) | The trigger's ticket; none for a batch |
 | `alerts` | With the shared sweep off, the fixed 10-minute sweep finds pending yardd alerts for the role (below) | Batch id | None; each member names its ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
@@ -676,25 +676,34 @@ trigger's ticket.
 
 Commitments open before this followed the new rules without being added again.
 
-### The shared sweep (t-2202, slice 1 of t-2194; P-14338)
+### The shared sweep (t-2202 and t-2203, slices 1 and 2 of t-2194; P-14338)
 
-One session handles the reminders and alerts that wait for a role, so ten small
-matters do not cost ten starts. Two keys of `[roles]` set it:
+One session handles the stopped tickets, reminders and alerts that wait for a
+role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), and an event reminder starts when it fires |
+| `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), an event reminder starts when it fires, and a stopped ticket when it stops |
 | `sweep_max_members` | `10` | Members of one session at most |
 
+The app and `yard status` do not yet show that a stop waits for the sweep, or
+its time (point 5 of P-14338): slice 3, t-2204, builds that (not built).
+
 **What waits.** Timed reminders, event reminders (each match of a repeating one
-is a member of its own) and the alerts that Alert sweeps batches.
+is a member of its own), the alerts that Alert sweeps batches, and stopped
+tickets (parks) whose taker is the role, from the stop or from the move that gave
+it to the role. A ticket waits once: a newer stop takes the older one's place and
+keeps the time it began waiting.
 
 **What starts at once.** The owner's posts, answers and decisions, and a reminder
 one of them fires; a decision to ratify; a reminder added with `--on-time`; the
 alert of a red main (`main:`), of a red release run (`release:<repo>`) and of a
 failed listed workflow (`workflow:`); and an alert for a merge waiting on the
-role's second review, with its reminder. Parks, posts from roles, `wake_on`
-matches, status notes and `improve` start as they did.
+role's second review, with its reminder. Of stops: one of an urgent ticket, one
+with the reason `denied`, one that an owner's post brings, and one whose `--until`
+can no longer fire. A ticket made urgent while its stop waits, for a boundary or
+in a part not yet started, starts that stop's own run then, and the stop leaves
+the sweep. Posts from roles, `wake_on` matches, status notes and `improve` start as they did.
 
 **A boundary.** `yardd` freezes what began waiting at or before it, the longest
 waiting first, in parts of at most `sweep_max_members`, and queues one `due`
@@ -703,8 +712,9 @@ comes later, or while a part is queued or running, waits for the next.
 
 **Just before a part starts:**
 
-1. Members closed, answered or cleared since leave it. With none left, no
-   session starts.
+1. Members closed, answered or cleared since leave it: for a stop, one whose
+   ticket was unparked or closed, moved to another taker, or stopped again for
+   another reason. With none left, no session starts.
 2. Members that do not fit `subject_max_bytes` whole leave for a further part of
    the same boundary, queued at once. At least one member always stays.
 3. The model is chosen from the members that stay (section 10, "The model of a
@@ -715,7 +725,8 @@ Reminder sweeps leaves what does not fit to the next boundary; here that would
 be 15 minutes more for each full brief.
 
 **The run** treats each member on its own: a reminder is closed with `done` or
-`drop`, an alert is answered with `--reply-to`, and what it decides about a
+`drop`, an alert is answered with `--reply-to`, a stopped ticket is unparked,
+answered, moved or closed, or left with the reason written on it, and what it decides about a
 ticket is written on that ticket. A session is never resumed or restarted. After
 a compaction the part is put back whole.
 
@@ -723,10 +734,12 @@ a compaction the part is put back whole.
 to the next boundary. After a clean run, a member still open returns once; a
 second clean run that leaves it starts nothing more. An alert then stays open and
 follows its own time to the owner; a reminder stays `fired`, for the 24-hour
-missed rule. A repeating reminder's fire is delivered by the first clean run.
+missed rule; a stopped ticket stays parked and follows the stale and 24-hour rules
+(parks.md section 4). The two runs are counted for each stop event and role, so a
+new stop, or a move to another role, waits for a sweep again. A repeating reminder's fire is delivered by the first clean run.
 
 **One member that needs `model`.** `yard activation hand-up --only <item> --why
-<line>` (`C-<n>` or `P-<n>`, repeatable) moves the named members of a cheaper run
+<line>` (`C-<n>`, `P-<n>` or `t-<n>`, repeatable) moves the named members of a cheaper run
 to a further part on `model`, at once, with the line; the run keeps the others.
 `C-<n>` of a repeating reminder names all its matches in the run; one match is
 named by the `P-<n>` of its "What matched".
@@ -735,15 +748,16 @@ is a plain hand-up.
 
 **The record.** `role_batches` keeps each part's role, boundary, number, whether
 it is for `model`, its member count at launch and how it ended;
-`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches waiting. The cost of a
+`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches
+waiting and `stop_waits` the stopped tickets waiting. The cost of a
 part is the sum of its runs' `activations.cost_usd`, and `yard activation show`
 prints it with the member count. A run's tokens count in equal shares to the
 budgets of the members it was launched with; one that left before the launch
-takes none. The run's `wake_reason` is `reminder` or `alert` when all its
-members are one kind and `sweep` when they are mixed; `sweep` has no `wake_cache`
+takes none. The run's `wake_reason` is `reminder`, `alert` or `park.<reason>` when
+all its members have that one key and `sweep` when they are mixed; `sweep` has no `wake_cache`
 key and uses `prompt_cache`.
 
-Turning the sweep off starts each waiting match at once and gives the waiting
+Turning the sweep off starts each waiting match and stop at once and gives the waiting
 reminders and alerts to their own sweeps. Parts already queued still run.
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
@@ -772,11 +786,11 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
 1. `briefs/activation.md`: how an activation works, which commands it uses, what it posts and does not post, and when to stop. Same for every role.
 2. The charter, standing rules included.
 3. The live `always` lessons (section 2c).
-4. The open and fired commitments, and the `met` ones not yet listed (section 2a). A fired one, and one on the subject's ticket or topic, is given whole. Every other open one is one line: its id, trigger, ticket and the first 80 characters of its text. When a line cut a text short, the part ends with `yard commitment list --role <role>` for the full text (t-1472).
-5. The live lessons whose scope matches the subject (section 2c).
+4. The open and fired commitments, and the `met` ones not yet listed (section 2a). A fired one, and one on the subject's ticket or topic, is given whole. Every other open one is one line: its id, trigger, ticket and the first 80 characters of its text. When a line cut a text short, the part ends with `yard commitment list --role <role>` for the full text (t-1472). A focused brief (below) gives only the fired ones, those on its ticket or thread and the `met` lines, then "<n> commitments not about this subject left out; `yard commitment list --role <role>`".
+5. The live lessons whose scope matches the subject (section 2c), each cut to 300 characters; when one was cut, the part ends "Full text: `yard lesson list --role <role> --subject <kind>:<id>`". The same cut applies to a lesson in a resumed prompt's changes, which then name `yard lesson list --role <role> --history`, since a retired lesson is only listed there.
 6. The subject: a topic's posts in order, where an owner post sent as its own message has only its id and "Given below, in the owner's own message" (section 10, "The owner's words"); a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject". The full brief of a Direct thread also holds the conversation's recent posts (section 10, "Direct threads with the owner").
 7. Decisions (newest first by time; two entries of one time order a `decisions` row ahead of a post, then the later record first): first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
-8. The factory now, one line each. For a subject with no ticket, and for a status note's pack, the whole list: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it. For a subject with a ticket, only what bears on it (t-1472, D-1472-1):
+8. The factory now, one line each. For a subject with no ticket, for a triage note or an alert post whatever its ticket, and for a status note's pack, the whole list: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it. For any other subject with a ticket, only what bears on it (t-1472, D-1472-1):
    - the ticket's own running or parked line, and its open blockers;
    - each open wait condition about the ticket, its repo, or a host it is on or marked for;
    - its repo's main line, only while main is red or merges are held;
@@ -784,6 +798,8 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
    - of the role's last 10 activations, those on this ticket;
    - one line of counts for the rest (running, parked and waiting tickets, hosts connected of all, open conditions elsewhere), ending "yard status for the rest". With nothing else, the part is this line.
 9. The ask: what settles this subject.
+
+**What a brief is focused on** (t-2199). A `park`, `post` or `topic` subject is focused: it gets the commitments of part 4 and the journal lines (section 10) that touch it, and a count of the rest with the command that lists them. A journal line touches the subject when it was written on its ticket, thread or session, or names its ticket. A triage note, and a post or thread that is an `alert`, keeps every commitment, journal line and factory line, within the budgets. Other subjects are as before. Help-page use before and after is measured with `eval/help_use.py` (eval/README.md).
 
 **For your information** (t-1464, D-1464-1) comes just before part 7a, when there is something to list. It holds reaction inbox items (console-api.md, Reactions), as well as the posts in threads that reached the role without starting it, because the post's `--fyi` names it (console-api.md, Informing a role) or another role wrote it and it does not concern this one (the `topic` row above), and that no run of the role has been shown; section 10 says when one has been. The status note's brief and the self-improvement run's have no such list and mark nothing in it shown, so the posts wait for the role's next other run. In a park's thread, which starts its taker only and nobody once settled, another role's post is listed for every other subscriber too, named or not. Another role's post that does not concern this one is listed even when the role has no daily budget or a live session is attached to the thread. A post that does concern it, and that only one of those two kept from starting it, is not listed, nor is any post in a stand-up's topic, `--fyi` or not.
 
@@ -845,7 +861,7 @@ Runs of alert batches, of timed reminders and of the shared sweep are outside th
 - The daily cap. `max_tokens_per_day` counts a calendar day in the zone of `[console] time_zone` (absent: the host's zone), midnight to midnight, so a day the clocks change is 23 or 25 hours; the same day names a cost, a role's usage, a miss and the cap's alert. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 in the cap, and the activation's end record, the `activations` row that `yard activation show` prints, carries `usage: "unknown"` with `tokens` null, never 0; the end writes no ticket event, since an activation may have no ticket. A job the chief runs with `yard job run` outside any activation counts against the chief's cap too; with no cap set it is uncapped and still counted. The owner token's jobs are uncapped and counted under `owner` (harness.md, t-1211).
 - A start the cap blocks stays `queued` and starts when the day turns, in the order queued. One alert per role per day is posted at the first blocked start, with the tokens used and the cap, to the role `[alerts] token_cap` names; console-api.md (Alerts a role acts on) says when the owner gets it. A start from a post the owner wrote is never blocked by the cap. This includes a reply in an ordinary thread, a note closing a question, and a hand-over or follow-up caused by an owner post that arrived while the preceding run was active. A later post by a role does not inherit the exemption from an earlier owner post.
 - `yard activation stop` ends an activation with reason `stopped`, and stops its kept helpers too. It starts no restart and posts no alert; the next event on the subject starts an activation as usual. `timeout` means only that `activation_max_minutes` passed.
-- A park starts one activation, kind `park`, from its notice to the taker. A park opens no thread (console-api.md, A stop's notice).
+- A park starts one activation, kind `park`, from its notice to the taker, or waits for the taker's shared sweep (above). A park opens no thread (console-api.md, A stop's notice).
 - A `wake_on` match with no commitment behind it ends `settled` on a clean exit, as a repeating commitment's fire does.
 
 ### The status note
@@ -1344,7 +1360,7 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 | A fired commitment, timed or on an event, not marked `--normal-model`; a reminder batch with none marked | `reminder` |
 | A `wake_on` match with no commitment | `wake_on` |
 | An alert batch | `alert` |
-| A part of the shared sweep | each member's own, `reminder` or `alert`: see below |
+| A part of the shared sweep | each member's own, `reminder`, `alert` or `park.<reason>`: see below |
 | A status note | `status` |
 | A park | `park.<reason>` |
 | Any other `post` or `topic` wake | `post` |
@@ -1517,7 +1533,7 @@ The journal is what a session writes down, as it goes, for the role's other sess
 | When | During the work, at the moments `briefs/activation.md` and `yard guide commands` name: the session rejects an option it was handed; it goes against another role's recommendation; it leaves something open and waits on someone; it finds a trap in a procedure. There is no automatic entry at the end of an activation or at a compaction |
 | Closing | A line that held something open is closed by a later line with `--closes`. The close is the column `closed_by`, the closing line's id, set in the transaction that inserts the closing line; it is NULL while the line is open. `--closes` is refused, and no line is written, when it names a line that does not exist, a line of another role, or a line already closed. A closing line is an ordinary line and stays open until another line closes it. A closed line leaves every brief and stays searchable. Something held that has a trigger or a time is a commitment (section 2a), not a journal line |
 | Read | `yard journal list [--role <r>] [--ticket <id>] [--session <id>] [--since <n>h|d] [--all]` prints open lines; `--all` adds closed lines, each marked `closed by J-<id>`. `yard journal show <id>` prints any line, open or closed, and names the line that closed it. `yard search` (below) finds both. A role reads only its own journal; the owner reads any |
-| In a full brief | The newest lines of the role, whole, to `journal_max_bytes` (default 4,000), each with its age; then the newest lines written on this session that are not already shown, to `journal_session_max_bytes` (default 2,000). Then "<n> lines left out; `yard journal list --role <r>`" |
+| In a full brief | The newest lines of the role, whole, to `journal_max_bytes` (default 4,000), each with its age; then the newest lines written on this session that are not already shown, to `journal_session_max_bytes` (default 2,000). Then "<n> lines left out; `yard journal list --role <r>`". A focused brief (section 3) lists only the lines that touch its subject, and counts the others as left out |
 | Lifetime | Nothing is deleted and no session tidies it. A line leaves the brief when newer lines fill the budget. It stays searchable |
 | Promotion | The self-improvement run reads the period's lines (section 4) and turns what recurs into a lesson or a commitment |
 

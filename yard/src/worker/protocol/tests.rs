@@ -269,6 +269,7 @@ fn launch_round_trips() {
     let order = Order {
         warm_up: false,
         outputs: None,
+        check_log: None,
         edit: false,
         kind: JobKind::Check,
         ticket: Some(TicketId(1)),
