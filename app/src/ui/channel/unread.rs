@@ -134,6 +134,7 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
         && !c.unread_marks.contains(&oldest)
         && c.standing != Some(oldest)
     {
+        c.clear_seek();
         c.seek = Some(oldest);
         tx.scroll_into_view("channel-top");
         seek(st, tx);
@@ -169,9 +170,18 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
     if !drawn(st) {
         return false;
     }
+    let now = st.clock;
     let Some(c) = find(st) else {
         return false;
     };
+    if let Some(due) = c.seek_due.filter(|_| !c.seek_scrolled()) {
+        if now < due {
+            tx.wake_at(due);
+            return false;
+        } else {
+            c.seek_due = None;
+        }
+    }
     if let Some(post) = c.goto {
         if !matches!(c.read, Read::Ready) || c.laid < 2 {
             return false;
@@ -187,7 +197,7 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
     };
     let id = oldest;
     if c.rects.contains_key(&id) {
-        c.seek = None;
+        c.clear_seek();
         c.stepped = Some(id);
         tx.scroll_into_view(format!("entry-{id}"));
         return true;
@@ -198,7 +208,7 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
     }
     match c.next_before {
         // Not on any page: the next press goes by the threads that are loaded.
-        None => c.seek = None,
+        None => c.clear_seek(),
         Some(_) => top_shown(st),
     }
     false
@@ -208,7 +218,7 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
 const DWELL: f64 = 1.0;
 
 /// The channel is drawn: on top, or beside the thread or role's sheet in the rail.
-fn drawn(st: &State) -> bool {
+pub(super) fn drawn(st: &State) -> bool {
     let beside = matches!(st.top(), Screen::Thread(_) | Screen::Sheet(_));
     matches!(st.top(), Screen::Channel(_)) || (beside && !crate::ui::rail_covers(st))
 }
@@ -410,7 +420,8 @@ pub(super) fn read_all(st: &mut State) {
     for r in c.rows.iter_mut() {
         r.unread = false;
     }
-    (c.count, c.oldest, c.seek, c.line) = (0, None, None, None);
+    c.clear_seek();
+    (c.count, c.oldest, c.line) = (0, None, None);
     c.all = Some(All { sent, beyond, floor, bound, older: Vec::new(), known: false });
     let took = home::unread_mut(st, &place).map(std::mem::take).unwrap_or(0);
     let within = place.within();

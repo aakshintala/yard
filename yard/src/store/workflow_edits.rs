@@ -40,8 +40,7 @@ pub const CLOSE_HELD: &str = "close.held";
 
 /// What `yardd` writes when it closes a `permissions:` question because the
 /// ticket's next push holds no `permissions:` change.
-const WITHDRAWN: &str = "The ticket's next push holds no `permissions:` change: the change was \
-                         withdrawn, and nothing is left to approve.";
+const WITHDRAWN: &str = "This permissions change was withdrawn or superseded by a newer push.";
 
 use super::workflow_question::APPROVE;
 
@@ -80,7 +79,10 @@ impl Store {
             let question = match (asked, edits.permissions.is_empty()) {
                 (Some(asked), _) => Some(asked),
                 (None, true) => None,
-                (None, false) => Some(self.ask_owner(held.ticket, edits)?),
+                (None, false) => {
+                    self.withdraw_permissions(held.ticket)?;
+                    Some(self.ask_owner(held.ticket, edits)?)
+                }
             };
             if edits.permissions.is_empty() {
                 self.withdraw_permissions(held.ticket)?;
@@ -374,14 +376,14 @@ impl Store {
     /// decision, ratified or not, is no owner answer and never counts.
     fn owner_approved(&self, ticket: TicketId, question: i64) -> Result<bool, StoreError> {
         let approve = format!("{APPROVE}. ");
-        let console = self.owner_answers(YARDD)?.iter().any(|answer| {
-            answer.post.reply_to == Some(question)
+        for answer in self.owner_answers(YARDD)? {
+            if answer.post.reply_to == Some(question)
                 && answer.approves
-                && answer.holds
                 && answer.post.body.starts_with(&approve)
-        });
-        if console {
-            return Ok(true);
+                && (answer.holds || self.workflow_approval_holds(ticket, &answer.post)?)
+            {
+                return Ok(true);
+            }
         }
         self.approves(
             super::AnswerSubject::Ticket(ticket),
