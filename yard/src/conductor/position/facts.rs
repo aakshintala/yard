@@ -28,8 +28,8 @@ pub struct CancelledRun {
 
 impl CancelledRun {
     /// A failed check of `run` with `conclusion` gives no verdict: an
-    /// attempt before the one cancelled is still showing, or the attempt
-    /// cancelled or a later one ended `cancelled`. A later attempt that
+    /// attempt before or at the one cancelled is still showing, or a later
+    /// attempt ended `cancelled`. A later attempt that
     /// failed on its own is a real failure.
     pub fn hides(&self, run: RunAttempt, conclusion: Option<&str>) -> bool {
         if run.run != self.run {
@@ -37,7 +37,7 @@ impl CancelledRun {
         }
         let cancelled = conclusion == Some("cancelled");
         match self.attempt {
-            Some(attempt) => run.attempt < attempt || cancelled,
+            Some(attempt) => run.attempt <= attempt || cancelled,
             None => cancelled,
         }
     }
@@ -142,6 +142,8 @@ pub struct Facts {
     /// build, a fix, a pass of CI, and a merge of main by wait_ci that names
     /// no failure. A repaired merge that names no failure keeps it (t-1587).
     pub ci_merged_failure: Option<(CommitSha, Vec<String>)>,
+    /// The head made by an ordinary merge of main, if it is still the head.
+    pub main_merged_head: Option<CommitSha>,
     /// The merge of main a failed local check made, with what failed in
     /// that check on the head merged onto
     /// (`wait_ci.merged_main_before_rerun`'s `check_failed`): a local check
@@ -516,6 +518,8 @@ pub struct CiFailure {
     pub new: Vec<String>,
     /// The entries of `new` that name a job and no test.
     pub jobs: Vec<String>,
+    /// Test identities excluded from flake counts because their build failed.
+    pub build_failed: Vec<String>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge

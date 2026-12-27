@@ -30,7 +30,8 @@ fn run_capped(answers: impl Fn(u32) -> (Duration, CliError)) -> (Result<Output, 
         None,
         &mut ask,
         &|| base + at.get(),
-        &|_| {},
+        &|_, _| {},
+        None,
     );
     (result, asks)
 }

@@ -273,7 +273,7 @@ impl LiveJobRunner {
     }
 
     pub(super) fn write_order(&self, key: &str, order: &Order) -> Result<(), PortError> {
-        self.write_dir(key, |temp| fill_inputs(temp, order))
+        self.write_dir(key, |temp| fill_inputs(temp, &self.dir(key), order))
     }
 
     /// Write a job dir once: `fill` writes its files into a new temp dir
@@ -392,6 +392,11 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        // An activation's limit counts all of its time (D-2137-1).
+        match kind {
+            JobKind::Activation => command.env_remove(slot_waits::ENV),
+            _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
+        };
         if self.config.sender_uid.is_some() {
             command.env("YARD_URL", super::SOCKET_URL);
         }
@@ -711,6 +716,10 @@ impl LiveJobRunner {
     fn remove_left(&self, key: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
         builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
+        // It leads to a dir with no token now: a failure is only logged.
+        if let Err(error) = fiber_env::release(&dir) {
+            eprintln!("yard: {key}: could not remove the Fiber session's path: {error}");
+        }
         let check_tmp = &self.config.check_tmp;
         match self.kind(key)? {
             JobKind::Check => {
@@ -1039,7 +1048,29 @@ impl LiveJobRunner {
         if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok(own_log(first, Vec::new()));
         }
-        let (flaky, still) = self.passed_in(&rerun, passed, first)?;
+        let (flaky, mut still) = self.passed_in(&rerun, passed, first)?;
+        // A test whose first attempt could not build its program has not
+        // demonstrated a flaky test. Keep that failure for repair instead.
+        let build_failed = match self.report(key) {
+            Some(report) => report.build_failed(),
+            None => {
+                let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+                if crate::ports::job_runner::test_report::build_failed_output(&log) {
+                    self.check_failed(key)?
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        let mut actual_flaky = Vec::new();
+        for test in flaky {
+            if build_failed.contains(&test) {
+                still.push(test);
+            } else {
+                actual_flaky.push(test);
+            }
+        }
+        let flaky = actual_flaky;
         if passed || !still.is_empty() {
             return Ok(own_log(still, flaky));
         }
@@ -1094,12 +1125,17 @@ impl LiveJobRunner {
     }
 
     /// The tests a failed check's rerun runs by name, or `None` when it runs
-    /// the whole check: when the check's recorded order has no `check_tests`
-    /// or its log names no failed test.
+    /// the whole check: when the check's recorded order has no `check_tests`,
+    /// its log names no failed test, or a scan failed alongside the tests.
+    /// A test-only rerun cannot establish whether that scan still fails.
     pub(super) fn rerun_names(&self, key: &str) -> Result<Option<Vec<String>>, PortError> {
         let names = self.check_failed(key)?;
+        let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
         let tests = self.recorded_check_order(key)?.check_tests;
-        Ok((tests.is_some() && !names.is_empty()).then_some(names))
+        Ok(
+            (tests.is_some() && !names.is_empty() && failed_scans(&log).is_empty())
+                .then_some(names),
+        )
     }
 
     /// The check settings the order of `key` recorded; this runner's own when

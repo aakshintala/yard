@@ -374,6 +374,7 @@ impl Config {
                 .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
                 .collect(),
             standup: self.standup.clone(),
+            sweep: self.sweep,
         }
     }
 
@@ -732,10 +733,12 @@ impl Config {
         // `[roles]` holds settings beside the roles' tables: read them out
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
-        let as_written = sets.is_empty() && !authority_given;
+        let (sweep, sweep_given) = sweep::take(&mut table)?;
+        let as_written = sets.is_empty() && !authority_given && !sweep_given;
         let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
+        config.sweep = sweep;
         config.authority = authority;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
@@ -771,6 +774,8 @@ impl Config {
             crate::config::HostCheck::check_all(&repo.host_checks).map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.host_checks] {error}"))
             })?;
+            repo.check_ci_test_parts()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             if repo.ci_verdict.is_some() {
                 repo.check_ci_verdict().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -799,6 +804,13 @@ impl Config {
                 patterns.compile_for("fix_first_pattern").map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
+            }
+            if let Some(patterns) = &repo.local_fix_first_pattern {
+                patterns
+                    .compile_for("local_fix_first_pattern")
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
             }
             if let Some(pattern) = &repo.running_test_pattern {
                 crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
@@ -1041,6 +1053,13 @@ impl Config {
         let planned = config.pipelines.plan_family_refusals(&config.models);
         if !planned.is_empty() {
             return Err(serde::de::Error::custom(planned.join("\n")));
+        }
+        if let Some(row) = config.models.pool.iter().find(|entry| entry.equal) {
+            return Err(serde::de::Error::custom(format!(
+                "[[models.pool]] marks model {:?} equal: a pool row has no entry before it, \
+                 so mark it on the list",
+                row.model
+            )));
         }
         let mut pooled = BTreeSet::new();
         if let Some(twice) = config

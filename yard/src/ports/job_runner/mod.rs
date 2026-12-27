@@ -6,6 +6,7 @@ pub mod build_tree;
 pub mod builtin;
 pub mod compactions;
 pub mod fake;
+mod fiber_env;
 pub mod format;
 pub mod live;
 pub mod peak_mem;
@@ -15,6 +16,7 @@ pub mod reading;
 pub mod remote;
 pub mod role;
 pub mod scans;
+pub mod slot_waits;
 pub mod slots;
 pub mod split;
 pub mod supervise;
@@ -100,6 +102,10 @@ pub struct ActivationJob {
     /// The role's `compact_window_tokens`, set in the job's environment as
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
     pub compact_window_tokens: u64,
+    /// The role's `command_output_max_chars`, set in the job's environment
+    /// as `BASH_MAX_OUTPUT_LENGTH` (roles.md section 1). None leaves
+    /// Claude Code's own limit.
+    pub command_output_max_chars: Option<u64>,
     /// The role's prompt cache lifetime on Claude Code, `5m` or `1h`: `5m`
     /// sets `FORCE_PROMPT_CACHING_5M` in the job's environment (roles.md
     /// section 1). `None` on another harness.
@@ -157,6 +163,21 @@ impl CheckCommand {
     }
 }
 
+/// What a brief says in place of [`check_log_line`] when the job cannot be
+/// given the failed check's log.
+pub const NO_CHECK_LOG: &str = "The full log is not available.";
+
+/// What the prompt `yardd` sends another host says for a log it sends beside
+/// it, until that host writes the log and names it. A worker too old to do
+/// so leaves it, and it is true.
+pub const UNSENT_CHECK_LOG: &str =
+    "The full log of the failed check is not available on this host.";
+
+/// The sentence of a brief that names the failed check's full log.
+pub fn check_log_line(path: &str) -> String {
+    format!("The full log is at `{path}`.")
+}
+
 /// What a job is started with. A job gets this and nothing else: never an
 /// earlier job's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +215,10 @@ pub struct JobSpec {
     /// For a build or fix job started again to repair the local check that
     /// failed on its commit: what failed. `None` for every other job.
     pub repair: Option<CheckFailure>,
+    /// The failed check's log, on `yardd`'s host, that `brief` names by
+    /// [`check_log_line`]: a job on another host is sent its contents.
+    /// `repair.log` needs none.
+    pub check_log: Option<String>,
     /// For a fix job sent a merge of main that conflicts: the main commit
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.
@@ -317,6 +342,11 @@ pub struct QuotaView {
     /// The readings known to have room (`healthy`, `warning` or
     /// `critical`): their entries are tried before those with no reading.
     pub known: std::collections::BTreeSet<String>,
+    /// The pace of each reading that has one, in hundredths (110 is 1.1): a
+    /// limit's percent left over the percent of its period still to run,
+    /// and for a provider the lowest of its limits'. Read among a list's
+    /// equal entries only (models.md, section 3).
+    pub paces: std::collections::BTreeMap<String, i64>,
     /// The entries (`<model>[:<effort>]`) this logical job has already
     /// started on in the pass, each of which failed on a limit: a quota
     /// retry never takes one again, so the retries are bounded by the
@@ -367,6 +397,11 @@ impl QuotaView {
     /// Whether the entry's reading is known to have room.
     pub fn is_known(&self, provider: &str, quota_key: Option<&str>) -> bool {
         self.known.contains(&Self::key(provider, quota_key))
+    }
+
+    /// The pace of the entry's reading, in hundredths, when it has one.
+    pub fn pace(&self, provider: &str, quota_key: Option<&str>) -> Option<i64> {
+        self.paces.get(&Self::key(provider, quota_key)).copied()
     }
 
     /// The view for launching a ticket, or for its first job: a `critical`
@@ -484,6 +519,9 @@ impl JobModel {
 pub struct Pick {
     pub chosen: Option<JobModel>,
     pub skipped: Vec<(String, String)>,
+    /// The usable equal entries whose paces the pick compared, each with
+    /// its pace in hundredths, in list order. Empty when it compared none.
+    pub paces: Vec<(String, i64)>,
     /// The `(model, provider)` of every entry of the list the pick walked,
     /// effort left out, so a later reader knows which list the job used.
     /// Empty from a runner that keeps no list.
@@ -648,6 +686,10 @@ pub struct Usage {
     /// 1). `None` from a harness that takes one message.
     #[serde(default)]
     pub owner_unread: Option<u32>,
+    /// Whether one shell command failed twice in the run with the same
+    /// error text (`docs/design/roles.md`, section 10).
+    #[serde(default)]
+    pub repeated_error_at: Option<i64>,
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,

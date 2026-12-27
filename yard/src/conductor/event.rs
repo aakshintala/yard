@@ -362,6 +362,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         token_lost: bool,
     },
+    /// A qualifying local-only failure on a clean merge of main may send the
+    /// last author back once, even though the merge itself made the head.
+    #[serde(rename = "check.merge_repair_granted")]
+    CheckMergeRepairGranted { commit: CommitSha },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
@@ -525,6 +529,10 @@ pub enum Event {
         /// (t-1720).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<String>,
+        /// Test identities whose captured output reports a failed build;
+        /// retained in `new` or `tests` for the fix, but never counted as flakes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        build_failed: Vec<String>,
         /// For a repo without `ci_verdict`: each test the logs of the failed
         /// `checks` name, each match of `fix_first_pattern` in them, and
         /// `job:<workflow>/<job>` for a check whose log names none. Only the failure groups read it (t-1213); `new` is
@@ -596,6 +604,13 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// A clean first-push workflow merge carries a passed local check from
+    /// `before` to `commit`; CI still checks the resulting PR head.
+    #[serde(rename = "workflow_merge.check_carried")]
+    WorkflowCheckCarried {
+        before: CommitSha,
+        commit: CommitSha,
+    },
     /// Merging main commit `main` into the branch conflicted in `files` at the
     /// CI wait, the merge step or before a rerun after a failed check. The
     /// merge is left in progress in the worktree and a fix job is sent to
@@ -789,6 +804,18 @@ pub enum Event {
         finding: FindingId,
         ticket: TicketId,
     },
+    /// The verify job `job` on `commit` waits for a build slot, so it has
+    /// no `verify.done` and runs again; `findings` are the new and branch
+    /// findings it raised, open and sent to that next verify. `node` is the
+    /// `review` node the verify is the job of.
+    #[serde(rename = "verify.findings_kept")]
+    VerifyFindingsKept {
+        job: JobId,
+        commit: CommitSha,
+        findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// A verify saw the defect `text` in code the fix did not touch, and
     /// `ticket` was filed for it. Filed once per `text` across every record; it
     /// joins no round.
@@ -902,7 +929,8 @@ pub enum Event {
         why: String,
     },
     /// The verify job `job` judged the open findings on `commit`. `open` are
-    /// the finding ids still open, including any the verify added. `surveyor`
+    /// all finding ids still open, including findings not sent to this verify
+    /// and any the verify added. `surveyor`
     /// are those of `open` held `UNDECIDED` for surveyor, whose proposed doc
     /// line changes what a user sees; empty when absent. `causes` maps finding
     /// id to cause for every finding whose cause the verify set: each it
@@ -953,6 +981,9 @@ pub enum Event {
         /// it toward `finding_stuck` (D-819-1). Absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refused: Vec<FindingId>,
+        /// Of `open`, findings another review raised that this verify was not sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -1267,6 +1298,12 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The usable entries marked equal whose paces the pick compared,
+        /// the one taken included, in list order (models.md, section 3).
+        /// Absent when it compared none. An entry both here and in `skipped`
+        /// was passed over on its pace alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paces: Vec<Paced>,
         /// The session the job runs in (`docs/design/pipeline.md`, section
         /// 4): `resumed`, the lane's author session; `new`, a new author
         /// session; `fresh`, one that ends with the job. Absent from a
@@ -1506,6 +1543,14 @@ pub struct Listed {
     pub provider: String,
 }
 
+/// An entry a pick compared with its equals: the entry as `<model>[:<effort>]`
+/// and its subscription's pace in hundredths, so 110 is 1.1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paced {
+    pub model: String,
+    pub pace_pct: i64,
+}
+
 /// Why an overlap wait ended (`merge.overlap_done`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1690,11 +1735,13 @@ impl Event {
                         | "diagnose.done"
                         | "build.done"
                         | "check.repaired"
+                        | "check.fixed"
                         | "fix.done"
                         | "plan.done"
                         | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
+                        | "verify.findings_kept"
                         | "command.done"
                         | "command.failed"
                         | "ticket.placed"
@@ -1771,10 +1818,10 @@ pub const TICKET_EVICTED: &str = "ticket.evicted";
 /// (t-913, D-913-1). An event without `attempt` makes any attempt of the run
 /// that ended `cancelled` no verdict.
 pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
-/// A run cancelled for a fix, started again: `{run, attempt, for}`. The
-/// ticket's own pass asked GitHub to run it again once the fix's queued checks
-/// had started or the fix closed or stopped being one. Not folded into the
-/// position.
+/// A run cancelled for a fix, either started again or no longer owed:
+/// `{run, attempt, for, reason?}`. `reason` says why no rerun was asked
+/// when the run is no longer on the PR head or the cancel was refused. A
+/// refused cancel removes no-verdict protection for that attempt.
 pub const CI_REQUEUED: &str = "ci.requeued";
 
 /// Whether `name` is one of yardd's notes on a red main's fix going first.
@@ -1840,6 +1887,7 @@ mod tests {
             rerun_failed: true,
             new: vec!["t::a".to_string()],
             jobs: Vec::new(),
+            build_failed: Vec::new(),
             tests: Vec::new(),
         };
         let (name, payload) = failed.to_row().unwrap();
@@ -1855,6 +1903,7 @@ mod tests {
             rerun_failed: false,
             new: Vec::new(),
             jobs: Vec::new(),
+            build_failed: Vec::new(),
             tests: vec!["t::a".to_string(), "job:ci/lint".to_string()],
         };
         let (_, payload) = logged.to_row().unwrap();
@@ -1933,15 +1982,26 @@ mod tests {
             warning: None,
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");
         assert_eq!(payload["outcome"], "approved");
+        assert!(payload.get("unsent").is_none());
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), verify);
         // One with no node is the first review node's, as before.
         let old = row("verify.done", json!({"job": 5, "commit": "c2", "open": []}));
         let event = Event::from_row(&old).unwrap();
         assert_eq!(event.mark().unwrap().node, "code_review");
+        assert!(matches!(event, Event::Verified { unsent, .. } if unsent.is_empty()));
+        let mut scoped = verify;
+        if let Event::Verified { open, unsent, .. } = &mut scoped {
+            open.push(FindingId(9));
+            unsent.push(FindingId(9));
+        }
+        let (name, payload) = scoped.to_record().unwrap();
+        assert_eq!(payload["unsent"], json!([9]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), scoped);
     }
 
     #[test]

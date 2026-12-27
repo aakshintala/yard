@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::describe;
-use super::event::{Event, Listed, Skipped};
+use super::event::{Event, Listed, Paced, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;
@@ -44,9 +44,9 @@ use crate::store::LaneSession;
 use crate::store::MergeStop;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
-    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, TicketState,
-    Verdict, WIP_FAILED, WIP_SAVED, command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings, NewPost,
+    NewTicket, OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind,
+    TicketState, Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,

@@ -2,7 +2,7 @@
 
 List the questions this ticket leaves open that no doc, ADR or amendment in the repo answers. You only answer: do not edit any file, commit, push or comment. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
-A question counts only when two builders could meet the ticket's "Done when" list with different things, or the answer changes what a user sees. What happens after this ticket's work ends is out of scope. Give each its options in a sentence or two. Most tickets have none: expect an empty list.
+A question counts only when a builder must not decide it: the ticket contradicts itself or a design document; the answer would weaken a permission, check or review rule, or lose unrecoverable data; or it changes what a user sees and no doc or feature favours one reading. What happens after this ticket's work ends is out of scope. Give each its options in a sentence or two. Most tickets have none: expect an empty list.
 
 One more check, on every ticket: Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`. A missing part is never a question.
 
@@ -25,6 +25,7 @@ End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSO
 
 - `environment` when the host or a tool stopped you, not the change (a command killed for memory, a full disk). `details`: the failed command and its last error line.
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (exact), `cwd` and `refused` (the refusal line, word for word).
+  A command is needed when the ticket names it, or when without it you cannot make the change or prove it. When a refused command is not needed, such as tidying, carry on without it and end as you otherwise would. Never reword, split or wrap a refused command, or reach the same effect another way. A skipped test or check is never "not needed": a job that cannot prove its change still ends `denied`.
 - `other` for anything else, with `details` saying what stops you.
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".

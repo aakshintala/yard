@@ -217,6 +217,31 @@ impl GitHub for LiveGitHub {
     /// Three calls: the PR, then the check runs and the commit statuses on
     /// its head, plus one more for each further page of 100. The REST API has
     /// no one call that returns all three.
+    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<PrState, PortError> {
+        #[derive(Deserialize)]
+        struct State {
+            state: String,
+            merged_at: Option<String>,
+        }
+        let what = format!("read #{pr}'s state");
+        let pull: State = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(match (pull.state.as_str(), pull.merged_at.is_some()) {
+            (_, true) => PrState::Merged,
+            ("open", false) => PrState::Open,
+            _ => PrState::Closed,
+        })
+    }
+
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         let what = format!("read #{pr}");
         let pull: Pull = self
@@ -665,39 +690,33 @@ impl GitHub for LiveGitHub {
         })
     }
 
-    /// Lists the Actions runs on `commit`, every page, and reads the log of
-    /// each failed job of each failed run's latest attempt.
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Vec<RunAttempt>, PortError> {
+        let listed = self.ci_runs(repo, commit)?;
+        let ended = |asked: &RunAttempt| {
+            listed.iter().any(|run| {
+                run.id == asked.run
+                    && run.run_attempt >= asked.attempt
+                    && finished(&run.status, run.conclusion.as_deref())
+            })
+        };
+        Ok(runs.iter().copied().filter(ended).collect())
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
-        let mut logs = Vec::new();
-        for run in self.ci_runs(repo, commit)? {
-            if !failed_conclusion(&run.status, run.conclusion.as_deref()) {
-                continue;
-            }
-            for job in self.jobs(repo, run.id, run.run_attempt)? {
-                if !job.failed(true) {
-                    continue;
-                }
-                let answer = self.call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
-                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
-                    None,
-                )?;
-                let log = match answer.ok() {
-                    true => answer.body,
-                    false => String::new(),
-                };
-                logs.push(FailedLog {
-                    run: run.id,
-                    workflow: run.name.clone(),
-                    job: job.name,
-                    log,
-                });
-            }
-        }
-        Ok(logs)
+        self.job_logs(repo, commit, true)
+    }
+
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.job_logs(repo, commit, false)
     }
 
     fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
@@ -939,6 +958,10 @@ impl GitHub for LiveGitHub {
             |runs: BaseRuns| runs.workflow_runs,
         )?;
         Ok(commits_finished_since(&runs, since))
+    }
+
+    fn main_reading(&self, repo: &str) -> super::super::MainReading {
+        self.read_main_reading(repo)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

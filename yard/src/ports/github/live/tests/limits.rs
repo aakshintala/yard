@@ -3,6 +3,55 @@
 use super::*;
 
 #[test]
+fn rate_headers_and_authentication_are_kept_for_each_answer() {
+    let script = vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls/7",
+            200,
+            &pull(7, "open", "null", "c1"),
+        )
+        .header("x-ratelimit-limit", "5000")
+        .header("x-ratelimit-reset", "3601")
+        .header("x-ratelimit-resource", "core"),
+        reply(
+            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1",
+            200,
+            &check_runs(&[]),
+        ),
+        reply(
+            "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1",
+            200,
+            &statuses(&[]),
+        ),
+    ];
+    let stub = Stub::start(script);
+    let h = harness(&stub, "rate-headers");
+    h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    let call = &calls[2].1;
+    assert_eq!(
+        (
+            call.rate_limit,
+            call.rate_reset,
+            call.rate_resource.as_deref(),
+            call.installation_token
+        ),
+        (Some(5000), Some(3601), Some("core"), Some(true))
+    );
+    assert_eq!(
+        (
+            calls[0].1.rate_limit,
+            calls[0].1.rate_reset,
+            calls[0].1.rate_resource.as_deref(),
+            calls[0].1.installation_token
+        ),
+        (None, None, None, Some(false))
+    );
+}
+
+#[test]
 fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
     let get = "GET /repos/example/widgets/pulls/7";
     let mut script = vec![

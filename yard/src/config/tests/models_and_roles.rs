@@ -295,6 +295,47 @@ fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
     Config::parse(&with("model-a"), Path::new("")).unwrap();
 }
 
+/// `equal` is of an entry's place on a list: it loads on any entry but a
+/// list's first, and a pool row, which has no place, is refused.
+#[test]
+fn an_equal_mark_loads_after_the_first_entry_and_nowhere_else() {
+    let questions = |first: &str, second: &str| {
+        with_models(&format!(
+            "[models]\n{REVIEWS}\
+             diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             build = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             questions = [{{ model = \"q1\", family = \"family-a\"{first} }}, \
+                          {{ model = \"q2\", family = \"family-c\"{second} }}]\n"
+        ))
+    };
+    let config = Config::parse(&questions("", ", equal = true"), Path::new("")).unwrap();
+    let marks: Vec<bool> = config
+        .models
+        .questions
+        .get(Tier::Normal)
+        .iter()
+        .map(|entry| entry.equal)
+        .collect();
+    assert_eq!(marks, [false, true]);
+
+    let error = Config::parse(&questions(", equal = true", ""), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("the first entry of a model list, \"q1\", is marked equal"),
+        "{error}"
+    );
+    let pool = "\n[[models.pool]]\nmodel = \"q1\"\nfamily = \"family-a\"\nequal = true\n";
+    let error = Config::parse(&(questions("", "") + pool), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[[models.pool]] marks model \"q1\" equal"),
+        "{error}"
+    );
+}
+
 /// A harness is one yard drives: any other name fails the load, and
 /// a `via` key is no longer read.
 #[test]
@@ -509,6 +550,35 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
         error.to_string().contains("compact_window_tokens is 99999"),
         "{error}"
     );
+}
+
+/// `command_output_max_chars` is unset by default, and when set it must be
+/// 4000 to 150000: the range Claude Code's output setting takes.
+#[test]
+fn a_command_output_cap_is_unset_by_default_and_bounded_when_set() {
+    let full = testing::full("yard.db");
+    assert_eq!(Role::default().command_output_max_chars, None);
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+    let config =
+        crate::config::testing::parse(&table("command_output_max_chars = 8000\n"), Path::new(""))
+            .unwrap();
+    assert_eq!(
+        config.role("flywheel").command_output_max_chars,
+        Some(8_000)
+    );
+    for bad in ["3999", "150001"] {
+        let error = crate::config::testing::parse(
+            &table(&format!("command_output_max_chars = {bad}\n")),
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("command_output_max_chars is {bad}")),
+            "{error}"
+        );
+    }
 }
 
 /// `prompt_cache` is `"5m"` or `"1h"`, unset meaning `1h`, on a role with a
@@ -726,10 +796,12 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     let mut unset = config.harness["claude"].clone();
     unset.cache_ttl_minutes = None;
     assert_eq!(unset.cache_ttl("claude"), min(60));
-    assert_eq!(unset.cache_ttl("codex"), min(30));
-    assert_eq!(unset.cache_ttl("pi"), min(5));
+    assert_eq!(unset.cache_ttl("fiber"), min(30));
+    assert_eq!(unset.cache_ttl("muse"), min(30));
+    assert_eq!(unset.cache_ttl("grok"), min(30));
+    assert_eq!(unset.cache_ttl("antigravity"), min(5));
     unset.cache_ttl_minutes = Some(7);
-    assert_eq!(unset.cache_ttl("codex"), min(7));
+    assert_eq!(unset.cache_ttl("fiber"), min(7));
 
     let text = testing::full("yard.db");
     let omitted: String = text
@@ -817,7 +889,9 @@ fn a_wake_models_entry_is_refused_where_a_model_would_be() {
         "reminder",
         "alert",
         "status",
+        "status_prep",
         "post",
+        "topic",
         "wake_on",
         "park.job_failed",
     ] {

@@ -16,6 +16,7 @@ pub mod needs_you;
 pub mod picture;
 pub mod push;
 pub mod reactions;
+pub mod recent;
 pub mod reports;
 pub mod roles;
 pub mod rounds;

@@ -58,6 +58,7 @@ impl JobRunner for Held {
             harness: None,
         });
         Some(Pick {
+            paces: Vec::new(),
             chosen,
             skipped: Vec::new(),
             list: Vec::new(),
@@ -139,6 +140,7 @@ fn spec(kind: JobKind) -> JobSpec {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

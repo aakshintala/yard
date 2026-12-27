@@ -5,9 +5,9 @@ use super::*;
 
 impl Conductor<'_> {
     /// Recheck the recorded host on each pass. The ticket goes on when a
-    /// slot is free or has changed hands since the wait began, for it has no
-    /// place in the slot queue until its job runs. Neither resets the
-    /// consecutive count: a command must claim a slot.
+    /// slot is free or has changed hands since the wait began, for it asks
+    /// for none until its job runs; its place in the slot order is kept for
+    /// then. Neither resets the consecutive count: a command must claim a slot.
     pub(super) fn continue_slot_wait(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
         let Some(wait) = self.store.slot_wait(spec.ticket)? else {
             return Ok(());
@@ -77,6 +77,20 @@ impl Conductor<'_> {
         job: JobId,
         _log: &str,
     ) -> Result<Option<Halt>, Halt> {
+        let Some(host) = self.recorded_slot_wait(ticket, job)? else {
+            return Ok(None);
+        };
+        self.store.begin_slot_wait(self.held(ticket))?;
+        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+    }
+
+    /// The host of the slot wait yardd recorded for `job`, when its cause
+    /// is one a ticket waits out.
+    pub(super) fn recorded_slot_wait(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<Option<String>, Halt> {
         let Some(wait) = self.store.slot_wait(ticket)? else {
             return Ok(None);
         };
@@ -87,12 +101,18 @@ impl Conductor<'_> {
         if wait.job != row.key
             || !matches!(
                 wait.cause.as_str(),
-                "full" | "spacing" | "queued" | "repo_full" | "main_fix" | "marked" | "restoring"
+                "full"
+                    | "spacing"
+                    | "queued"
+                    | "repo_full"
+                    | "main_fix"
+                    | "marked"
+                    | "restoring"
+                    | "prepare"
             )
         {
             return Ok(None);
         }
-        self.store.begin_slot_wait(self.held(ticket))?;
-        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+        Ok(Some(host))
     }
 }

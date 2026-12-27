@@ -167,6 +167,7 @@ pub(crate) fn models(
         provider: model.provider(),
         quota_key: model.quota_key.clone(),
         harness: model.harness.clone(),
+        equal: model.equal,
     };
     let steps = [
         (JobKind::Diagnose, &models.diagnose),

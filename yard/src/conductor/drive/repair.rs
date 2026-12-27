@@ -128,6 +128,7 @@ impl Conductor<'_> {
             family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, Step::Check, kind)?,
+            check_log: None,
             repair: Some(CheckFailure {
                 tests: failure.tests.clone(),
                 running: failure.running.clone(),
@@ -360,6 +361,7 @@ impl Conductor<'_> {
                     builder: None,
                     tier: self.tier(ticket.id, Step::MergeMain, JobKind::Fix)?,
                     repair: None,
+                    check_log: None,
                     conflict: Some(MergeConflict {
                         main: main.clone(),
                         files: text.clone(),
@@ -653,7 +655,7 @@ impl Conductor<'_> {
     /// The newest job from before the ticket's last placement, `JobId(0)` with
     /// none. A placement recorded without its `after_job` counts the jobs
     /// started up to its time.
-    fn placed_after(&self, ticket: TicketId, facts: &Facts) -> Result<JobId, Halt> {
+    pub(super) fn placed_after(&self, ticket: TicketId, facts: &Facts) -> Result<JobId, Halt> {
         if let Some(job) = facts.placed_after {
             return Ok(job);
         }

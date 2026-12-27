@@ -249,6 +249,7 @@ fn the_runners_events_flag_a_trailing_partial_event() {
     let dir = temp_dir("job-dirs-partial");
     let runner = super::runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
     let job = ended_job(&dir.join("worker-jobs"), "t-1-build-1000-1", "build", true);
+    fs::remove_file(job.join("exit")).unwrap();
     let ask = || {
         let Ok(super::runner::Answer::Value(value)) = runner.events("t-1-build-1000-1", 2, 1000)
         else {
@@ -262,6 +263,28 @@ fn the_runners_events_flag_a_trailing_partial_event() {
     fs::write(job.join("events.jsonl"), log).unwrap();
     let lines = ask();
     assert!(lines.lines.is_empty() && lines.partial);
+}
+
+#[test]
+fn an_ended_workers_torn_final_event_is_shipped_and_completed() {
+    let dir = temp_dir("job-dirs-ended-tail");
+    let runner = super::runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let key = "t-1-build-1000-1";
+    let job = ended_job(&dir.join("worker-jobs"), key, "build", true);
+    let mut log = fs::read(job.join("events.jsonl")).unwrap();
+    log.extend_from_slice(b"{\"kind\":\"sa");
+    fs::write(job.join("events.jsonl"), log).unwrap();
+    let super::runner::Answer::Value(value) = runner.events(key, 2, 1000).unwrap() else {
+        panic!("events failed");
+    };
+    let lines: protocol::EventLines = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        lines.lines.len(),
+        1,
+        "ended job must ship its torn final event: {lines:?}"
+    );
+    assert_eq!(lines.lines[0]["kind"], "unreadable");
+    assert!(!lines.partial, "an ended log can no longer be partial");
 }
 
 /// yardd's `log.next` says whether the job's ticket is closed: a parked

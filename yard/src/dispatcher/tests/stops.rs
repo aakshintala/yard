@@ -89,6 +89,7 @@ impl Lanes for Stoppable {
 
     fn pick(&self, _: TicketId, _: &str, _: JobKind, _: Tier, quota: &QuotaView) -> Option<Pick> {
         Some(Pick {
+            paces: Vec::new(),
             chosen: quota
                 .stopped
                 .is_empty()

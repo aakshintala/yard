@@ -95,15 +95,17 @@ pick-18-without "" 74 1940 171 22 bg=#e0e0e0 ink=#202020 label="Carry on without
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 2342 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 166 2343 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 136 2369 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 2342 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 36 2369 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 88 2342 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 139 2343 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 109 2369 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 159 2342 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
+- "Recent" 177 2369 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 231 2342 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 248 2369 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 302 2342 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 320 2369 37 12 bg=#e0e0e0 ink=#606060
 - "https://example.invalid/x.png" 90 -480 192 23 empty label="https://example.invalid/x.png"
 - "run it" 62 -343 34 23 empty label="run it"
 - "open it" 117 -343 45 23 empty label="open it"

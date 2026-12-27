@@ -181,13 +181,15 @@ impl JobRunner for LiveJobRunner {
                 self.forget_token(key);
                 self.forget_token(&super::super::split::test_key(key));
                 self.drop_archive(key);
-                // The wait is over: its base run has ended, or none is due.
-                let wait = self.dir(key).join(BASE_WAIT);
-                match fs::remove_file(&wait) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                        return Err(io_failed(&wait)(error));
+                // The wait covers both halves of a split check and any base run.
+                for key in [key.to_string(), super::super::split::test_key(key)] {
+                    let wait = self.dir(&key).join(BASE_WAIT);
+                    match fs::remove_file(&wait) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                            return Err(io_failed(&wait)(error));
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
             return Ok(state);

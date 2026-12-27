@@ -18,6 +18,11 @@ use super::{COLUMNS, HELD, Store, StoreError, Ticket, TicketState, ticket_from};
 use crate::types::{Priority, TicketId, Timestamp};
 
 #[cfg(test)]
+thread_local! {
+    static AFTER_PRIORITY_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
 static READY_READS: std::sync::Mutex<Option<BTreeMap<String, usize>>> = std::sync::Mutex::new(None);
 
 /// A ticket's priority as the ready list reads it (`docs/design/order.md`,
@@ -43,6 +48,12 @@ pub struct Effective {
 impl Store {
     /// The [`Effective`] priority of every open ticket.
     pub fn effective_priorities(&self) -> Result<BTreeMap<TicketId, Effective>, StoreError> {
+        self.reading(|| self.effective_priorities_in_snapshot())
+    }
+
+    fn effective_priorities_in_snapshot(
+        &self,
+    ) -> Result<BTreeMap<TicketId, Effective>, StoreError> {
         let open = text(&TicketState::Open)?;
         // A red release run holds as a red main does: a marked ticket is
         // urgent while either is on (order.md, Amendment 2026-12-09).
@@ -83,6 +94,12 @@ impl Store {
                 }
             }
         }
+        #[cfg(test)]
+        AFTER_PRIORITY_READ.with(|hook| {
+            if let Some(action) = hook.borrow_mut().take() {
+                action();
+            }
+        });
         let blocks = self.open_dependents()?;
         let mut effective = BTreeMap::new();
         for (&id, &(level, at)) in &own {
@@ -315,6 +332,10 @@ impl Store {
     /// `low`; then id. The ranks are read from `milestones` at each call, so
     /// a new rank applies at the next tick.
     pub fn ready_ordered(&self) -> Result<Vec<(Ticket, Effective)>, StoreError> {
+        self.reading(|| self.ready_ordered_in_snapshot())
+    }
+
+    fn ready_ordered_in_snapshot(&self) -> Result<Vec<(Ticket, Effective)>, StoreError> {
         let effective = self.effective_priorities()?;
         let positions = self.effective_milestones()?;
         let started = self.started()?;
@@ -369,7 +390,9 @@ impl Store {
                    JOIN tickets blocker ON blocker.id = deps.blocked_by
                    WHERE deps.ticket_id = tickets.id AND blocker.state = ?1)
                    OR EXISTS (SELECT 1 FROM events WHERE ticket_id = tickets.id
-                              AND name IN ('push.done', 'head.adopted')))
+                              AND name IN ('push.done', 'head.adopted')
+                              AND seq > COALESCE((SELECT MAX(seq) FROM events r
+                                  WHERE r.ticket_id = tickets.id AND r.name = 'ticket.reopened'), 0)))
                AND NOT EXISTS (
                    SELECT 1 FROM claims
                    WHERE claims.ticket_id = tickets.id AND claims.expires_at > :now)
@@ -465,5 +488,31 @@ impl Store {
             self.note_ticket_action(ticket, &format!("unblocked from {by}"))?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use crate::ports::clock::SystemClock;
+    use crate::store::testing::{new_ticket, ticket};
+    use std::sync::Arc;
+
+    #[test]
+    fn filing_a_dependent_during_priority_read_does_not_panic() {
+        let dir = crate::testing::TempDir::new("order", "snapshot");
+        let path = dir.path().join("yard.db");
+        let reader = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let blocker = ticket(&reader, "blocker", &[]).id;
+        let writer = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        AFTER_PRIORITY_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                writer
+                    .new_ticket(&new_ticket("dependent", &[blocker]))
+                    .unwrap();
+            }))
+        });
+        let ready = reader.ready_ordered().unwrap();
+        assert!(ready.iter().any(|(ticket, _)| ticket.id == blocker));
     }
 }

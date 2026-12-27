@@ -24,8 +24,9 @@ use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
-    CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF, MERGE_BRIEF,
-    MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF, TASK_QUESTIONS_BRIEF,
+    CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF,
+    JOB_WORKTREE_BRIEF, MERGE_BRIEF, MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF,
+    RESUMED_BRIEF, TASK_QUESTIONS_BRIEF, TESTS_BRIEF,
 };
 
 /// One thing checked and what is wrong with it, if anything.
@@ -97,12 +98,15 @@ pub fn brief_files() -> Vec<String> {
             ENDING_BRIEF,
             EVERY_JOB_BRIEF,
             HOST_CPU_BRIEF,
+            JOB_WORKTREE_BRIEF,
             CODE_REVIEW_BRIEF,
             FIX_AGAIN_BRIEF,
+            TESTS_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
+            "guides.md",
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,
             crate::briefs::HAND_OVER_MESSAGE_FILE,
@@ -110,6 +114,8 @@ pub fn brief_files() -> Vec<String> {
             crate::briefs::HANDED_UP_WHY_FILE,
             crate::briefs::HANDED_UP_MESSAGES_FILE,
             crate::briefs::HANDED_UP_OWNER_FILE,
+            crate::briefs::OWNER_THREAD_RUN_FILE,
+            crate::briefs::THREAD_MOVED_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::status_note::PREAMBLE_FILE,

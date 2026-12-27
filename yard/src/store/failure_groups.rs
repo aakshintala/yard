@@ -1,7 +1,9 @@
 //! One CI failure on many tickets (pipeline.md, "One failure on many
 //! tickets"): the same test failing on two or more of a repo's tickets
 //! within the repo's `failure_group_hours` raises one alert to the repo's
-//! role, once per test per window. A failure known only by its job's name is
+//! role, once per test per window. Tests reaching the threshold on the same
+//! tickets in one pass share a post and retain one grouping event apiece. A
+//! failure known only by its job's name is
 //! in no group: the name shows no shared cause (t-1720).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,7 +63,7 @@ impl Store {
         Ok(())
     }
 
-    /// Alert `repo`'s role once about each test that failed on two or more
+    /// Alert `repo`'s role about tests that failed on two or more
     /// of the repo's tickets since `window_ms` ago and has had no alert in
     /// that time. A failure is a `flake.seen` (a pass on rerun included) or
     /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
@@ -77,24 +79,46 @@ impl Store {
         // Read once, so a test already told of costs neither a read nor the
         // write lock on each tick.
         let told = self.grouped_tests(repo, since)?;
+        let mut groups: BTreeMap<BTreeSet<TicketId>, Vec<String>> = BTreeMap::new();
         for (test, tickets) in self.failed_tests(repo, since)? {
+            if tickets.len() >= GROUP_TICKETS && !told.contains(&test) {
+                groups.entry(tickets).or_default().push(test);
+            }
+        }
+        for (tickets, tests) in groups {
             let Some(&newest) = tickets.iter().next_back() else {
                 continue;
             };
-            if tickets.len() < GROUP_TICKETS || told.contains(&test) {
-                continue;
-            }
             let post = self.atomically(|| {
-                // Again under the write lock: another may have told meanwhile.
-                if self.grouped_tests(repo, since)?.contains(&test) {
+                // Another pass may have alerted on some tests meanwhile.
+                let told = self.grouped_tests(repo, since)?;
+                let tests: Vec<_> = tests
+                    .iter()
+                    .filter(|test| !told.contains(*test))
+                    .cloned()
+                    .collect();
+                if tests.is_empty() {
                     return Ok(None);
                 }
-                self.alert_group(repo, &test, &tickets, newest, window_ms)
+                self.alert_group(repo, &tests, &tickets, newest, window_ms)
                     .map(Some)
             })?;
             posts.extend(post);
         }
         Ok(posts)
+    }
+
+    /// The test names recorded for a shared failure-group alert.
+    pub fn failure_group_tests(&self, post: i64) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT json_extract(e.payload, '$.test') FROM events e INDEXED BY events_failures \
+             WHERE {FAILURE_EVENTS} AND e.name = 'ci.failure_grouped' \
+             AND json_extract(e.payload, '$.post') = ?1 ORDER BY e.seq",
+        ))?;
+        let tests = statement
+            .query_map([post], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(tests)
     }
 
     /// Each test that failed on a ticket of `repo` since `since`, with the
@@ -117,12 +141,14 @@ impl Store {
              WHERE {FAILURE_EVENTS} AND e.name = 'wait_ci.failed'
                AND e.at >= ?1 AND t.repo = ?2
                AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))
+               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.build_failed'))
              UNION ALL
              SELECT n.value, e.ticket_id
              {from} CROSS JOIN json_each(e.payload, '$.tests') n
              WHERE {FAILURE_EVENTS} AND e.name IN ('wait_ci.failed', 'ci.tests_failed')
                AND e.at >= ?1 AND t.repo = ?2
-               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))"
+               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))
+               AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.build_failed'))"
         ))?;
         let rows = statement
             .query_map(params![since.0, repo], |row| {
@@ -170,13 +196,16 @@ impl Store {
     fn alert_group(
         &self,
         repo: &str,
-        test: &str,
+        tests: &[String],
         tickets: &BTreeSet<TicketId>,
         newest: TicketId,
         window_ms: i64,
     ) -> Result<Post, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
-        let covered = self.covering(repo, test, since)?;
+        let covered: Vec<_> = tests
+            .iter()
+            .map(|test| self.covering(repo, test, since))
+            .collect::<Result<_, _>>()?;
         let names = tickets
             .iter()
             .map(TicketId::to_string)
@@ -185,31 +214,55 @@ impl Store {
         let hours = window_ms / (60 * 60 * 1000);
         // One post template (console-api.md): a short headline, the test
         // and tickets on lines of their own.
-        let mut body = format!(
-            "One test failed on {} tickets in {hours} hours\n\n\
-             Test: {test}\nTickets of {repo}: {names}\n",
-            tickets.len()
-        );
-        body.push_str(&match &covered {
-            Some((ticket, why)) => format!("{ticket} covers it: {why}."),
-            None => "No open ticket covers it.".to_string(),
-        });
+        let mut body = if tests.len() == 1 {
+            format!(
+                "One test failed on {} tickets in {hours} hours\n\nTest: {}\nTickets of {repo}: {names}\n",
+                tickets.len(),
+                tests[0]
+            )
+        } else {
+            format!(
+                "{} tests failed on {} tickets in {hours} hours\n\nTests: {}\nTickets of {repo}: {names}\n",
+                tests.len(),
+                tickets.len(),
+                tests.join(", ")
+            )
+        };
+        if tests.len() == 1 {
+            body.push_str(&match &covered[0] {
+                Some((ticket, why)) => format!("{ticket} covers it: {why}."),
+                None => "No open ticket covers it.".to_string(),
+            });
+        } else {
+            for (test, cover) in tests.iter().zip(&covered) {
+                body.push_str(&match cover {
+                    Some((ticket, why)) => format!("{test}: {ticket} covers it: {why}.\n"),
+                    None => format!("{test}: No open ticket covers it.\n"),
+                });
+            }
+        }
         let role = self.repo_role(repo);
         let post = self.new_post(&NewPost {
             sender: super::YARDD.to_string(),
             addressee: Some(role),
             kind: PostKind::Alert,
-            ticket: covered.as_ref().map(|(ticket, _)| *ticket),
+            ticket: if tests.len() == 1 {
+                covered[0].as_ref().map(|(ticket, _)| *ticket)
+            } else {
+                None
+            },
             reply_to: None,
             body,
         })?;
-        let payload = json!({
-            "test": test,
-            "tickets": tickets,
-            "post": post.id,
-            "covered": covered.map(|(ticket, _)| ticket),
-        });
-        self.append_event(newest, FAILURE_GROUPED, &payload)?;
+        for (test, covered) in tests.iter().zip(covered) {
+            let payload = json!({
+                "test": test,
+                "tickets": tickets,
+                "post": post.id,
+                "covered": covered.map(|(ticket, _)| ticket),
+            });
+            self.append_event(newest, FAILURE_GROUPED, &payload)?;
+        }
         Ok(post)
     }
 
@@ -326,6 +379,101 @@ mod tests {
             .filter(|event| event.name == FAILURE_GROUPED)
             .map(|event| event.payload)
             .collect()
+    }
+
+    #[test]
+    fn shared_failures_on_same_tickets_raise_one_alert() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        failed(&store, a, &["test_one", "test_two"]);
+        failed(&store, b, &["test_one", "test_two"]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].body.contains("test_one"));
+        assert!(posts[0].body.contains("test_two"));
+        let events = grouped(&store, b);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event["post"] == posts[0].id));
+        store
+            .resolve_topic(
+                posts[0].id,
+                &posts[0].addressee,
+                Some("the tests share one cause"),
+            )
+            .unwrap();
+        assert!(!store.topic(posts[0].id).unwrap().open);
+        assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
+    }
+
+    #[test]
+    fn build_caused_failures_are_not_grouped_but_other_tests_are() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        for ticket in [a, b] {
+            store
+                .append_event(
+                    ticket,
+                    "wait_ci.failed",
+                    &json!({
+                        "commit": "c1", "new": ["builds_program", "real_failure"],
+                        "build_failed": ["builds_program"]
+                    }),
+                )
+                .unwrap();
+        }
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].body.contains("real_failure"));
+        assert!(!posts[0].body.contains("builds_program"));
+    }
+
+    #[test]
+    fn build_failed_names_in_tests_are_excluded_from_grouping() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        for id in [a, b] {
+            store
+                .append_event(
+                    id,
+                    "wait_ci.failed",
+                    &json!({
+                        "tests": ["builds_program", "real_failure"],
+                        "build_failed": ["builds_program"]
+                    }),
+                )
+                .unwrap();
+        }
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].body.contains("real_failure"));
+        assert!(!posts[0].body.contains("builds_program"));
+    }
+
+    #[test]
+    fn thirteen_tests_on_two_tickets_share_an_alert() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let tests: Vec<_> = (0..13).map(|n| format!("test_{n}")).collect();
+        let names: Vec<_> = tests.iter().map(String::as_str).collect();
+        failed(&store, a, &names);
+        failed(&store, b, &names);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        let visible = format!(
+            "{}\n{}",
+            posts[0].body,
+            posts[0].detail.as_deref().unwrap_or("")
+        );
+        for name in &tests {
+            assert!(visible.contains(name), "{name}: {visible}");
+        }
+        let events = grouped(&store, b);
+        assert_eq!(events.len(), 13);
+        assert!(events.iter().all(|event| event["post"] == posts[0].id));
     }
 
     #[test]

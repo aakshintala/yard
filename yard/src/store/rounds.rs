@@ -289,8 +289,7 @@ impl Store {
                     .find(|e| {
                         e.name == "job.model_picked" && e.payload["job"].as_i64() == Some(job)
                     })
-                    .and_then(|e| e.payload["skipped"].as_array())
-                    .is_some_and(|skipped| !skipped.is_empty())
+                    .is_some_and(|e| super::quota::is_fallback(&e.payload))
             };
             let mut fixes = 0;
             for event in &events {

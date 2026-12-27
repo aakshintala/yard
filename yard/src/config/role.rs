@@ -123,6 +123,13 @@ pub struct Role {
     /// [`MIN_COMPACT_WINDOW_TOKENS`], so config load refuses less.
     #[serde(default = "default_compact_window_tokens")]
     pub compact_window_tokens: u64,
+    /// The characters of one command's output a role session reads inline
+    /// (roles.md section 1), set on each activation job as
+    /// `BASH_MAX_OUTPUT_LENGTH`. None leaves Claude Code's own limit. Config
+    /// load refuses a value outside [`MIN_COMMAND_OUTPUT_CHARS`] to
+    /// [`MAX_COMMAND_OUTPUT_CHARS`].
+    #[serde(default)]
+    pub command_output_max_chars: Option<u64>,
     /// Whether the harness runs `yard activation compact-note` and
     /// `restore` at a compaction. Without them a session whose last turn
     /// read more than half the window is not resumed (section 10).
@@ -203,7 +210,9 @@ pub struct WakeModels {
     pub reminder: Option<Step>,
     pub alert: Option<Step>,
     pub status: Option<Step>,
+    pub status_prep: Option<Step>,
     pub post: Option<Step>,
+    pub topic: Option<Step>,
     pub wake_on: Option<Step>,
     /// By park reason.
     pub park: BTreeMap<String, Step>,
@@ -217,7 +226,9 @@ impl WakeModels {
             ("reminder", &self.reminder),
             ("alert", &self.alert),
             ("status", &self.status),
+            ("status_prep", &self.status_prep),
             ("post", &self.post),
+            ("topic", &self.topic),
             ("wake_on", &self.wake_on),
         ]
         .into_iter()
@@ -238,6 +249,8 @@ pub struct OwnerThreads {
     pub start: String,
     pub haiku: Option<Step>,
     pub sonnet: Option<Step>,
+    /// Cache lifetime for covered owner threads, independent of wake cache.
+    pub prompt_cache: Option<String>,
 }
 
 impl OwnerThreads {
@@ -250,6 +263,16 @@ impl OwnerThreads {
 
 /// The values `prompt_cache` takes (roles.md section 1).
 pub const PROMPT_CACHE_VALUES: [&str; 2] = ["5m", "1h"];
+
+/// The smallest `command_output_max_chars`. Claude Code's `bashOutputMaxChars`
+/// setting is documented as clamped to 4000 through 128000; the env var's
+/// floor is not documented, so this one follows the setting (unverified
+/// against a run).
+pub const MIN_COMMAND_OUTPUT_CHARS: u64 = 4_000;
+
+/// The largest `command_output_max_chars`: `BASH_MAX_OUTPUT_LENGTH`'s
+/// documented maximum (Claude Code's environment variables reference).
+pub const MAX_COMMAND_OUTPUT_CHARS: u64 = 150_000;
 
 /// The smallest `compact_window_tokens` Claude Code accepts.
 pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
@@ -324,6 +347,7 @@ impl Default for Role {
             improve_every_hours: default_improve_every_hours(),
             improve_brief_max_bytes: default_improve_brief_max_bytes(),
             compact_window_tokens: default_compact_window_tokens(),
+            command_output_max_chars: None,
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
             tools: None,
@@ -389,8 +413,9 @@ impl<'de> Deserialize<'de> for Grant {
 /// question a keep-list action needs first (t-1452), and to 10,300 for the
 /// role names part, 1,000 bytes (`briefs::ROLE_NAMES_MAX_BYTES`, console-api.md,
 /// Display names). The subject's default fell by the last three rises, to
-/// 26,000, so the default budgets stay 4 bytes under `brief_max_bytes`.
-pub const PREAMBLE_MAX_BYTES: usize = 10300;
+/// 26,000. t-2198 then moved guidance to `yard guide` and cut part 1 to
+/// 3,500, so that it, the authority file and a charter stay under 10,000.
+pub const PREAMBLE_MAX_BYTES: usize = 3500;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -537,6 +562,13 @@ impl Role {
                 .map_err(|error| format!("[roles.{name}] {error}"))?;
         }
         if let Some(owner) = &self.owner_threads {
+            if let Some(value) = &owner.prompt_cache
+                && !PROMPT_CACHE_VALUES.contains(&value.as_str())
+            {
+                return Err(format!(
+                    "[roles.{name}] owner_threads.prompt_cache is {value:?}: it is \"5m\" or \"1h\""
+                ));
+            }
             if owner.start != "opus" && !owner.entries().any(|(key, _)| key == owner.start) {
                 return Err(format!(
                     "[roles.{name}] owner_threads.start {:?} has no entry",
@@ -604,6 +636,14 @@ impl Role {
                 "[roles.{name}] compact_window_tokens is {}, less than the \
                  {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
                 self.compact_window_tokens
+            ));
+        }
+        if let Some(chars) = self.command_output_max_chars
+            && !(MIN_COMMAND_OUTPUT_CHARS..=MAX_COMMAND_OUTPUT_CHARS).contains(&chars)
+        {
+            return Err(format!(
+                "[roles.{name}] command_output_max_chars is {chars}: it is \
+                 {MIN_COMMAND_OUTPUT_CHARS} to {MAX_COMMAND_OUTPUT_CHARS}"
             ));
         }
         if self.tools.as_ref().is_some_and(|tools| {

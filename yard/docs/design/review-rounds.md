@@ -106,7 +106,7 @@ On a browser the host cannot start (t-662, D-662-1), it goes on:
 
 > A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check only when you have established that the pull request's CI runs it: read the workflow in `.github/workflows` and any quarantine or skip list, and name the step. A browser test CI does not run, or skips, is not CI's: its claim stays unverified here. Leave the browser part of a claim to CI and judge the rest here, running every test of the claim that needs no browser; those must still pass. A browser that will not start is not the cause `environment`: do not give it for that. Say so in that finding's `quotes`. A finding you close takes one quote: `file` and `line` the browser test's file and its `fn` line, and `why` that its browser part is left to CI because the browser does not start on this host, with the CI step. A finding that stays open keeps the quote of the remaining defect from the rule above, and its `why` adds that the browser part is left to CI; never replace that quote with the browser test's.
 
-A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. The `cargo nextest run` step runs it with the rest of the suite. If its entry file in `scripts/quarantine/` skips it as a flake, a step of its own must run it by name, and the entry file and that step go together. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
+A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job (on a pull request, its `tests` jobs) runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. The `cargo nextest run` step runs it with the rest of the suite. If its entry file in `scripts/quarantine/` skips it as a flake, a step of its own must run it by name, and the entry file and that step go together. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
 
 On new findings it says:
 
@@ -259,7 +259,7 @@ The store closes the findings in `Store::record_review`; the position fold reads
 
 The reviewer gives each finding a severity, beside its cause:
 
-- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has no test for a claim;
+- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has a claim for which no test at any layer would fail if the claim were false;
 - `note`: anything else (naming, structure, style, a better way).
 
 A finding with no severity counts as blocking. Only blocking findings become fix work and hold the merge. A note goes on the PR and never into a fix round: it is kept in the store with the ticket for the retro pass to find patterns in.
@@ -384,17 +384,23 @@ The predictors from Evidence, and where each is answered:
 | New behaviour the area's document does not cover | The question pass names the owning document for the build, below |
 | A fix mixed with the check that proves it | The question pass, below |
 
-A new file `briefs/questions-task.md`, added by `prepare` to the question brief of a `task` ticket only, just before its `## How to end`, so it stays in the static text ahead of the ticket (t-1079):
+A new file `briefs/questions-task.md`, added by `prepare` to the question brief of a `task` ticket only, just before its `## How to end`, so it stays in the static text ahead of the ticket (t-1079). It holds the stop rules, which every question brief shares in short form in `briefs/questions.md`:
 
-> ## Two more checks for a task
+> ### When a question may stop this ticket
 >
-> Also ask a question when either holds:
-> - The ticket leaves the behaviour itself open, or contradicts a design document. Name the choice left open, or quote the line it contradicts.
-> - The ticket fixes a defect and also changes the check that would prove the fix: a test helper, a fake, the CI workflow or a lint rule. Ask whether to split them.
+> A question here stops the ticket until a role answers it, so ask only what the builder must not decide. List a question only when one of these holds:
+> - The ticket contradicts itself or a design document, and following one side would break what the other promises. Quote both lines.
+> - The answer would weaken a permission, a security check or a review rule, or could lose data that can't be recovered.
+> - The answer changes what a user sees, two readings are equally likely, and no doc, decision or similar feature in the repo favours one.
+> - The ticket says its design must be agreed first. Quote that line.
+>
+> Leave out every other question, even if two builders could do it differently. The builder takes the reading that fits the docs and the existing code, or else the smaller change, and says so in the pull request, where the review checks it. In particular, never ask: which document owns the behaviour, whether a document must describe it first, or whether the design needs its own ticket; whether to split a fix from the test, fake, helper or check it changes; or how to test something, what an internal name, format or log looks like, or how wide a "Done when" item is meant when its words allow a sensible reading.
+>
+> When the ticket states a behaviour, name the behaviour and its owning document in the form's `state` for the build.
 
-The pass still stops when the ticket leaves the behaviour open, contradicts a design document, or says its design must be agreed first. Otherwise, when the ticket states new behaviour, it names the behaviour and owning document in its form's `state`; the build updates that document in the same pull request, rather than waiting for a separate design. A fresh author session receives that handoff (pipeline.md section 3), and a resumed session retains it.
+The stop rules replace the earlier "two builders could meet the Done when list differently" test: a question stops the ticket only when a builder must not decide it. A stated behaviour is not a question: its owning document is named in the form's `state`, and the build updates that document in the same pull request, rather than waiting for a separate design. The one exception is a ticket whose own text says its design must be agreed first, which still stops. The build brief (`briefs/build.md`) tells the builder to take the reading that fits the docs and the code, or else the smaller change, and to name that choice in the pull request. A fresh author session receives that handoff (pipeline.md section 3), and a resumed session retains it.
 
-The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it is under 450 words around the ticket; for a `bug` or `sweep` ticket it is under 220. The question pass runs on every ticket, so every word is paid on every claim. The test `the_question_brief_is_short` builds the brief as `prepare` does for each kind and counts the words around the ticket. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
+The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it is under 600 words around the ticket; for a `bug` or `sweep` ticket it is under 250. The question pass runs on every ticket, so every word is paid on every claim. The test `the_question_brief_is_short` builds the brief as `prepare` does for each kind and counts the words around the ticket. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
 
 ### 2e. A diagnosis that writes its reproduction
 
@@ -491,7 +497,7 @@ Brief sizes are measured from `briefs/*.md`, at about 1.3 tokens per word. UNVER
 | `(<cause>)` on each finding sent to a fix | Each fix | 3 per finding | None |
 | Diagnosis verdict in `diagnose.md` | Each `bug` ticket | About 160 | About 60 |
 | Reproduction lines in the build brief | Each `bug` ticket | About 50 | None |
-| `questions-task.md` | Each `task` ticket | About 95 | Only when it asks |
+| `questions-task.md` | Each `task` ticket | About 400 | Only when it asks |
 | `spec_gap` park | Each ticket that has one | One role activation, at most about 20k tokens of brief (roles.md section 6) | The ruling |
 | `diagnose.again` | Each one a role chooses | One more diagnose job on a larger model | |
 

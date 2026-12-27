@@ -1,4 +1,8 @@
 {
+  "github": [
+    {"app": "agents", "allowance": {"remaining": 900, "limit": 5000, "reset": 1796203600}, "routes": [{"app": "agents", "method": "GET", "route": "/repos/{repo}/pulls", "count": 42}]},
+    {"app": "reviewer", "allowance": null, "routes": []}
+  ],
   "host": "mac",
   "paused": false,
   "red": [],

@@ -234,6 +234,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Waits(_)
         | Command::Stats { .. }
         | Command::Flake { .. }
+        | Command::Guide { .. }
         | Command::Check { .. } => None,
     }
 }

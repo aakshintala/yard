@@ -414,7 +414,7 @@ pub fn reserve_unfinished(
             .map(|hold| hold.slot)
     };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
-    for job in store.unfinished_jobs_on(host)? {
+    for job in store.unfinished_jobs_placed_on(host)? {
         // A job sent to the review worker is its, not this host's: the pass
         // that waits on it finds it there. One started here before trust is
         // recovered here, and the pass discards it.
@@ -541,7 +541,7 @@ fn end_lost_jobs(
     listed: &[JobEntry],
 ) -> Result<Vec<String>, StoreError> {
     let mut ended = Vec::new();
-    for job in store.unfinished_jobs_on(host)? {
+    for job in store.unfinished_jobs_placed_on(host)? {
         if job.to_review_worker || listed.iter().any(|entry| entry.key == job.key) {
             continue;
         }

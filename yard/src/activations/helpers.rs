@@ -420,6 +420,7 @@ fn launch_with_token(
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -439,6 +440,9 @@ fn launch_with_token(
             token: String::new(),
             // Nor does it compact: its environment carries no window.
             compact_window_tokens: 0,
+            // Nor does it cap its command output: its environment carries
+            // no limit.
+            command_output_max_chars: None,
             prompt_cache: None,
             // Nor does it ratify: no auto-mode rules.
             role_tools: None,

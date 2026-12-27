@@ -441,6 +441,7 @@ fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -546,6 +547,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -677,6 +679,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -869,6 +872,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
         quota_key: None,
+        equal: false,
     };
     config
         .models
@@ -912,6 +916,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

@@ -60,6 +60,17 @@ fn every_kind(d: &mut Value) {
 }
 
 #[test]
+fn an_open_finding_is_not_labelled_resolved() {
+    let rt = activity(PHONE, |d| {
+        every_kind(d);
+        d["phases"][0]["steps"][3]["finding"]["resolution"] = "Open".into();
+    });
+    let words = texts(&rt);
+    assert!(words.iter().any(|s| s == "Open"), "{words:?}");
+    assert!(!words.iter().any(|s| s == "Resolved: Open"), "{words:?}");
+}
+
+#[test]
 fn every_time_stands_at_one_right_edge_and_every_step_starts_under_the_phases_name() {
     for size in [PHONE, MAC] {
         let rt = activity(size, every_kind);

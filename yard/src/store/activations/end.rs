@@ -121,6 +121,11 @@ pub struct Ended {
     /// How many of its owner messages, counted from the last, the session
     /// was not seen to take; None when the job did not say.
     pub owner_unread: Option<u32>,
+    /// How the job's harness ended when not well, as `Usage::failure` says.
+    pub failure: Option<String>,
+    /// When one shell command first failed twice with the same error text,
+    /// in milliseconds since the epoch.
+    pub repeated_error_at: Option<i64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -131,6 +136,36 @@ impl Store {
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
     pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, false)
+    }
+
+    /// [`Store::hand_up_activation`] for an earlier answer the owner said
+    /// was wrong (`--corrected`).
+    pub fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, true)
+    }
+
+    fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        let why = self.check_hand_up(id, why)?;
+        self.conn.execute(
+            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
+            params![id, why],
+        )?;
+        // In an owner's thread this is the move, unless one is recorded
+        // already: the first sign stored stands.
+        let sign = match corrected {
+            true => "corrected",
+            false => "asked",
+        };
+        self.record_run_move(id, sign)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The reason of a hand-up by run `id`, refused from one that may make
+    /// none.
+    pub(in crate::store) fn check_hand_up(&self, id: i64, why: &str) -> Result<String, StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         let why = why.trim();
         if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
@@ -138,7 +173,6 @@ impl Store {
                 "--why is one line of 1 to {DECLARED_WHY_MAX} bytes"
             ));
         }
-        let tx = self.transaction()?;
         if self.activation(id)?.state != ActivationState::Running {
             return refused(format!("A-{id} is not running"));
         }
@@ -147,12 +181,7 @@ impl Store {
                 "A-{id} is on your role's normal model: decide it here"
             ));
         }
-        self.conn.execute(
-            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
-            params![id, why],
-        )?;
-        tx.commit()?;
-        Ok(())
+        Ok(why.to_string())
     }
 
     /// `yard activation end` (section 3; D-1156-1): running activation `id`
@@ -297,6 +326,22 @@ impl Store {
                 _ => None,
             },
             SubjectKind::Due => {
+                if subject.wake == Some(Wake::Sweep) {
+                    let open: Vec<String> = self
+                        .current_sweep_items(id)?
+                        .iter()
+                        .filter(|item| item.needs_answer())
+                        .map(crate::store::SweepItem::name)
+                        .collect();
+                    return Ok((!open.is_empty()).then(|| {
+                        format!(
+                            "still open: {}: unpark, answer or close each stopped ticket, \
+                             reply to each alert, and mark each reminder done or drop it \
+                             with yard commitment",
+                            open.join(", ")
+                        )
+                    }));
+                }
                 // A plain due subject is the commitment itself; a repeating
                 // trigger's fire is its due post, which opens with the
                 // commitment's name.
@@ -473,8 +518,11 @@ impl Store {
             }
             _ => None,
         };
-        // A run that handed up, or was sent what needs the normal model, is
-        // followed by one run on it, in place of any restart or resume.
+        // A run that handed up, was sent what needs the normal model, or
+        // showed trouble in an owner's thread is followed by one run on it,
+        // in place of any restart or resume.
+        self.record_move_of_ended_run(id, ended.repeated_error_at)?;
+        self.move_on_trouble(&row, reason, ended)?;
         let hand = self.hand_over(id)?;
         if hand.moves() {
             self.move_session_to_normal(id)?;
@@ -624,6 +672,42 @@ impl Store {
         Ok(row)
     }
 
+    /// Move `row`'s owner thread up when its run on a cheaper model showed
+    /// trouble (roles.md section 10, "Owner threads"): a repeated command
+    /// failure, or an end `failed`, `timeout` or `unsettled` that neither
+    /// the harness nor the host caused.
+    fn move_on_trouble(
+        &self,
+        row: &Activation,
+        reason: EndReason,
+        ended: &Ended,
+    ) -> Result<(), StoreError> {
+        let id = row.id;
+        if reason == EndReason::Stopped
+            || !self.hand_over(id)?.wake_model
+            || self.owner_thread_of(id)?.is_none()
+        {
+            return Ok(());
+        }
+        // A usage limit, a harness process that died, a lost lease, or a
+        // launch that used nothing is not the model's doing.
+        let interrupted = matches!(ended.failure.as_deref(), Some("limit" | "cut" | "lost"))
+            || (reason == EndReason::Failed && ended.tokens == Some(0));
+        let failed = !interrupted
+            && matches!(
+                reason,
+                EndReason::Failed | EndReason::Timeout | EndReason::Unsettled
+            );
+        let sign = match (ended.repeated_error_at.is_some(), failed) {
+            (true, _) => "repeated_error",
+            (false, true) => "run_failed",
+            (false, false) => return Ok(()),
+        };
+        self.conn
+            .execute("UPDATE activations SET to_normal = 1 WHERE id = ?1", [id])?;
+        self.record_run_move(id, sign)
+    }
+
     /// `row` ended badly twice: raise its role's failed-twice alert, or add
     /// its work to the one open (console-api.md, Alerts a role acts on).
     fn failed_twice(
@@ -722,13 +806,19 @@ impl Store {
         subject: Subject,
     ) -> Result<bool, StoreError> {
         if subject.kind == SubjectKind::Due
-            && subject.wake.is_none()
+            && matches!(subject.wake, None | Some(Wake::Fire))
             && let Some(id) = subject.id
         {
-            return Ok(matches!(
-                self.commitment(id)?.state,
-                CommitmentState::Done | CommitmentState::Dropped
-            ));
+            let commitment = match subject.wake {
+                Some(Wake::Fire) => self.fire_commitment(id)?,
+                _ => Some(self.commitment(id)?),
+            };
+            if let Some(commitment) = commitment {
+                return Ok(matches!(
+                    commitment.state,
+                    CommitmentState::Done | CommitmentState::Dropped
+                ));
+            }
         }
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
@@ -746,12 +836,26 @@ impl Store {
                     && post.kind == PostKind::Alert
                     && post.sender == YARDD
                     && post.addressee == row.role;
-                self.refuse_settled(root).is_err()
+                // An ordinary run on a stand-up answers the owner's new
+                // request; the stand-up's earlier close does not answer it.
+                let ordinary_standup =
+                    row.standup.is_none() && self.standup_of_topic(root)?.is_some();
+                let cutoff = if subject.kind == SubjectKind::Topic {
+                    self.conn.query_row(
+                        "SELECT COALESCE(MAX(id), ?1) FROM posts
+                         WHERE (id = ?1 OR topic = ?1) AND sender != ?2 AND at <= ?3",
+                        params![root, row.role, row.queued_at.0],
+                        |row| row.get::<_, i64>(0),
+                    )?
+                } else {
+                    id
+                };
+                (!ordinary_standup && self.refuse_settled(root).is_err())
                     || (!yardd_alert
                         && self.conn.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?3
                                         AND (reply_to = ?2 OR topic = ?2))",
-                            params![row.role, id],
+                            params![row.role, id, cutoff],
                             |row| row.get(0),
                         )?)
             }
@@ -829,7 +933,7 @@ impl Store {
                 false => EndReason::Failed,
             });
         }
-        let reminders = subject.wake == Some(Wake::Reminders);
+        let reminders = matches!(subject.wake, Some(Wake::Reminders | Wake::Sweep));
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some() && !reminders;
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
@@ -914,6 +1018,10 @@ impl Store {
                 }
                 !parked
             }
+            SubjectKind::Due if subject.wake == Some(Wake::Sweep) => !self
+                .current_sweep_items(id)?
+                .iter()
+                .any(crate::store::SweepItem::needs_answer),
             SubjectKind::Due if reminders => {
                 self.current_reminders(id)?.iter().all(|one| one.repeat)
             }
@@ -1010,7 +1118,9 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Open | CommitmentState::Fired
             ),
-            SubjectKind::Due if subject.wake == Some(Wake::Reminders) => false,
+            SubjectKind::Due if matches!(subject.wake, Some(Wake::Reminders | Wake::Sweep)) => {
+                false
+            }
             SubjectKind::Due => true,
             SubjectKind::Alerts
             | SubjectKind::Improve
@@ -1058,7 +1168,7 @@ impl Store {
                  SELECT at, id AS post FROM posts p
                  WHERE activation = ?1 AND sender = ?2
                    AND (ticket IS NULL OR ticket IS ?3)
-                   AND (addressee NOT IN (?2, 'all')
+                   AND (addressee NOT IN (?2, 'all', '')
                         OR (addressee = 'all' AND ?3 IS NOT NULL AND ticket = ?3
                             AND EXISTS (SELECT 1 FROM post_recipients r
                                         WHERE r.post = p.id

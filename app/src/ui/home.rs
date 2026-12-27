@@ -541,6 +541,7 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         },
         Screen::System(_) => "system".to_owned(),
         Screen::Needs(_) => "inbox".to_owned(),
+        Screen::Recent(_) => "recent".to_owned(),
         Screen::Tickets(_) => "tickets".to_owned(),
         _ => return,
     };
@@ -592,6 +593,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     };
     match kept.as_str() {
         "system" => super::system::open(st),
+        "recent" => super::recent::open(st),
         "inbox" if lists.needs.is_some() => open_needs(st),
         // Its read failed: show General for now, and keep Inbox as the place to open next time.
         "inbox" => {
@@ -1134,6 +1136,8 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
+                .child(press_row("recent".into(), "Recent".into(), super::recent::open)
+                    .child(text("Recent").font(k.ty.ui).color(k.c.text_base)))
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))

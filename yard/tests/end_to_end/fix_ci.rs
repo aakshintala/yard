@@ -64,6 +64,147 @@ fn named_times(record: &[String], name: &str) -> usize {
 }
 
 #[test]
+fn a_fix_ci_job_receives_the_failed_job_log_before_its_run_ends() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "test widgets::count ... FAILED");
+
+    world.run(ticket);
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("test widgets::count ... FAILED"), "{brief}");
+}
+
+#[test]
+fn an_unlisted_failed_job_waits_for_its_log_or_its_run_to_end() {
+    for becomes_readable in [true, false] {
+        let world = World::new();
+        let ticket = failed_after_rerun(&world);
+        world.code_host.set_run_going(&sha("c1"), 1);
+        assert_eq!(
+            world.run(ticket).outcome,
+            Outcome::Wait {
+                step: Step::Fix,
+                on: Wait::FailedRunNotDone,
+            }
+        );
+        assert!(jobs_of(&world, JobKind::Fix).is_empty());
+        if becomes_readable {
+            world
+                .code_host
+                .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "failure details");
+        } else {
+            world.code_host.end_run(&sha("c1"), 1);
+        }
+        world.run(ticket);
+        let fixes = jobs_of(&world, JobKind::Fix);
+        assert_eq!(fixes.len(), 1);
+        let expected = if becomes_readable {
+            "failure details"
+        } else {
+            "GitHub gave no log"
+        };
+        assert!(fixes[0].brief.contains(expected), "{}", fixes[0].brief);
+    }
+}
+
+#[test]
+fn an_unlisted_failed_job_waits_even_when_another_log_is_readable() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci", "lint"], 2))
+        .unwrap();
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "ci failed");
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "lint", "lint failed");
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("ci failed"));
+    assert!(fixes[0].brief.contains("lint failed"));
+}
+
+#[test]
+fn whitespace_only_log_waits_until_the_run_ends() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", " \n ");
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world.code_host.end_run(&sha("c1"), 1);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("GitHub no longer has this log"));
+}
+
+#[test]
+fn an_unreadable_log_waits_until_it_is_readable() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "");
+
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world
+        .code_host
+        .set_failed_log(&sha("c1"), "ci", "failure details");
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("failure details"));
+}
+
+#[test]
+fn an_unreadable_log_on_a_finished_run_is_named_missing() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world
+        .code_host
+        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "");
+    world.run(ticket);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    world.code_host.end_run(&sha("c1"), 1);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("GitHub no longer has this log"));
+}
+
+#[test]
 fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -123,6 +264,75 @@ fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
 
 /// A test that fails its rerun too, with a closed flake ticket of its own,
 /// opens that ticket again as the fix job starts (t-1213, D-1213-1).
+#[test]
+fn build_failed_log_does_not_reopen_or_group_the_test() {
+    let world = World::new();
+    let flake = world
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Flaky test: widgets::count".to_string(),
+            body: String::new(),
+            kind: TicketKind::Bug,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({"pr":42,"commit":"fix-commit"}),
+        )
+        .unwrap();
+    world.store.close_ticket(flake).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    world.code_host.add_failed_log(
+        &sha("c1"),
+        "test",
+        "error: could not compile widget\ntest widgets::count ... FAILED",
+    );
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["test"], 2))
+        .unwrap();
+    world.run(ticket);
+    let failures = payloads(&world, ticket, "wait_ci.failed");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        failures[0]["build_failed"],
+        serde_json::json!(["widgets::count"])
+    );
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(payloads(&world, flake, "flake.sighted").is_empty());
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .append_event(other, "wait_ci.failed", &failures[0])
+        .unwrap();
+    assert!(
+        world
+            .store
+            .group_failures(REPO, 24 * 60 * 60 * 1000)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
     let world = World::new();
@@ -249,6 +459,44 @@ fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     // The blocked round counts.
     let report = world.store.rounds_report(Timestamp(0)).unwrap();
     assert_eq!(report.fix_ci_rounds, 1);
+}
+
+#[test]
+fn repeated_fix_ci_suspicions_keep_the_build_failed_exclusion() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 1))
+        .unwrap();
+    world.code_host.add_failed_log(
+        &sha("c1"),
+        "ci",
+        "error: could not compile widget\ntest widgets::count ... FAILED",
+    );
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 2))
+        .unwrap();
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
+        .unwrap();
+    world.run(ticket);
+    let failures = payloads(&world, ticket, "wait_ci.failed");
+    assert!(failures.len() >= 3, "{failures:?}");
+    for failure in failures {
+        assert_eq!(
+            failure["build_failed"],
+            serde_json::json!(["widgets::count"])
+        );
+    }
 }
 
 #[test]
@@ -888,6 +1136,39 @@ fn a_repeat_of_the_last_heads_ci_failure_goes_to_the_fix_without_merging_main_ag
     assert_eq!(payloads(&world, ticket, "fix.done")[0]["node"], "fix_ci");
     assert!(!world.git.pushed().contains(&sha("m2")));
     assert!(world.code_host.reruns().is_empty(), "a repeat is no flake");
+}
+
+#[test]
+fn a_repeated_build_failure_after_main_merge_goes_to_the_fix() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    let log = "error: could not compile widget\ntest widgets::count ... FAILED";
+    world.code_host.add_failed_log(&sha("c1"), "test", log);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.run(ticket);
+    let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
+    assert_eq!(merges.len(), 1);
+    assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("m1", &["test"], 1))
+        .unwrap();
+    world.code_host.add_failed_log(&sha("m1"), "test", log);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.run(ticket);
+    assert_eq!(
+        payloads(&world, ticket, "wait_ci.merged_main_before_rerun").len(),
+        1
+    );
+    assert_eq!(payloads(&world, ticket, "fix.done")[0]["node"], "fix_ci");
+    assert!(!world.git.pushed().contains(&sha("m2")));
+    assert!(world.code_host.reruns().is_empty());
 }
 
 /// A failure on the merged head that names none of the tests the head before

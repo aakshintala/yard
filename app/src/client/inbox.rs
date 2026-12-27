@@ -39,6 +39,9 @@ pub struct Unread {
     pub place: String,
     #[serde(default)]
     pub root_text: String,
+    /// Time of the newest post, in milliseconds.
+    #[serde(default)]
+    pub last_at: i64,
     pub last: Last,
     /// The newest post's id.
     #[serde(default)]

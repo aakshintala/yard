@@ -52,7 +52,7 @@ pub struct SightingHeld {
 }
 
 impl Store {
-    /// The merged fix of this test's current flake-ticket run, if any.
+    /// The merged fix of this test's flake ticket, if applicable to its current run.
     pub fn merged_fix(
         &self,
         repo: &str,
@@ -73,10 +73,21 @@ impl Store {
         if last_close_reason(run).as_deref() == Some(QUIET) {
             return Ok(None);
         }
-        Ok(run
-            .iter()
-            .rev()
-            .find(|event| event.name == "merge.done")
+        let current = run.iter().rev().find(|event| event.name == "merge.done");
+        let closing = self.ticket(ticket)?.state == TicketState::Closed
+            || (run.iter().any(|event| event.name == "close.requested")
+                && self.close_requested()?.contains(&ticket));
+        let merged = current.or_else(|| {
+            closing
+                .then(|| {
+                    events[..start]
+                        .iter()
+                        .rev()
+                        .find(|event| event.name == "merge.done")
+                })
+                .flatten()
+        });
+        Ok(merged
             .and_then(|event| event.payload.get("commit").and_then(Value::as_str))
             .map(|commit| (ticket, CommitSha(commit.to_string()))))
     }
@@ -260,6 +271,49 @@ impl Store {
                 return Ok(false);
             }
             self.reopen(ticket, &json!({ "by": by }))?;
+            Ok(true)
+        })
+    }
+
+    /// Reopen a merge-closed ticket on a newly imported GitHub sighting.
+    /// The issue's reopening is the sighting producer's indication that its
+    /// failing head contains the fix.
+    pub fn reopen_merged_sighting(
+        &self,
+        ticket: TicketId,
+        at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            if self.ticket(ticket)?.state != TicketState::Closed {
+                return Ok(false);
+            }
+            let events = self.events(ticket)?;
+            let run = events
+                .rsplit(|event| event.name == TICKET_REOPENED)
+                .next()
+                .unwrap_or(&[]);
+            if !run
+                .iter()
+                .any(|event| event.name == "after_merge.issue_closed")
+            {
+                return Ok(false);
+            }
+            let Some((merge_position, merge)) = run
+                .iter()
+                .enumerate()
+                .find(|(_, event)| event.name == "merge.done")
+            else {
+                return Ok(false);
+            };
+            if at <= merge.at
+                || run
+                    .iter()
+                    .position(|event| event.name == "close.requested")
+                    .is_some_and(|close| close < merge_position)
+            {
+                return Ok(false);
+            }
+            self.reopen(ticket, &json!({ "by": super::commitments::YARDD }))?;
             Ok(true)
         })
     }

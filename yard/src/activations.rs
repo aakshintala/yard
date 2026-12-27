@@ -79,8 +79,7 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
         eprintln!("yardd: commitments on kept helper jobs: {error}");
     }
     // Ended batches release unanswered members before this boundary's sweep.
-    store.sweep_alerts()?;
-    store.sweep_reminders()?;
+    store.sweep_roles()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         // A previous launch in this same batch may have tripped the hold.
@@ -298,6 +297,8 @@ fn read_cut(
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
         owner_unread: result.usage.owner_unread,
+        failure: result.usage.failure,
+        repeated_error_at: result.usage.repeated_error_at,
     };
     Ok(((ended, seen), result.cut))
 }
@@ -440,7 +441,18 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
         .hand_over(id)
         .map_err(|error| error.to_string())?
         .wake_model;
-    let text = note_cheaper(config, text, cheaper)?;
+    // Which note a cheaper run has: an owner's thread adds to the plain one.
+    let wake_key = match (
+        cheaper,
+        store
+            .owner_thread_of(id)
+            .map_err(|error| error.to_string())?,
+    ) {
+        (false, _) => wake_model::NORMAL,
+        (true, Some(_)) => wake_model::OWNER_THREAD,
+        (true, None) => "post",
+    };
+    let text = note_cheaper(config, text, wake_key)?;
     Ok((text, shown_seq, brief.fixed_record()))
 }
 
@@ -547,7 +559,7 @@ fn session_age(
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
     let next = serving(Some(name));
     let ttl = next.map_or(
-        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+        Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
         |(harness, table)| table.cache_ttl(harness),
     );
     let size = match session {
@@ -683,19 +695,19 @@ fn start_brief(
 }
 
 /// The prompt of a run started fresh: the brief, its handoff, that it is on a
-/// cheaper model when it is, then the owner's words that follow it.
+/// cheaper model when `wake_key` says it is, then the owner's words that follow it.
 fn start_text(
     config: &Config,
     brief: &crate::brief::Brief,
     handoff: &str,
-    cheaper: bool,
+    wake_key: &str,
 ) -> Result<String, String> {
     let text = brief.framed();
     let text = match handoff.is_empty() {
         true => text,
         false => format!("{}\n\n{handoff}", text.trim_end()),
     };
-    Ok(brief.owners.close(note_cheaper(config, text, cheaper)?))
+    Ok(brief.owners.close(note_cheaper(config, text, wake_key)?))
 }
 
 /// Record run `id` as running on `brief`, woken for `reason`, on a cheaper
@@ -725,13 +737,41 @@ fn mark_started(
     Ok(())
 }
 
-/// `text`, saying that the run is on a cheaper model when it is.
-fn note_cheaper(config: &Config, text: String, cheaper: bool) -> Result<String, String> {
-    if !cheaper {
+/// `text`, saying that the run is on a cheaper model when it is, and in an
+/// owner's thread how it hands up a correction.
+fn note_cheaper(config: &Config, text: String, wake_key: &str) -> Result<String, String> {
+    if wake_key == wake_model::NORMAL {
         return Ok(text);
     }
-    let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
+    let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
+    let mut note = read(crate::briefs::CHEAPER_RUN_FILE)?;
+    if wake_key.starts_with(wake_model::OWNER_THREAD) {
+        note = format!("{note}\n\n{}", read(crate::briefs::OWNER_THREAD_RUN_FILE)?);
+    }
     Ok(format!("{}\n\n{note}", text.trim_end()))
+}
+
+/// What a run on the normal model, in the owner's thread of `root`, is told
+/// of what cheaper runs posted there: empty with nothing to tell.
+fn moved_thread(
+    store: &Store,
+    config: &Config,
+    role: &str,
+    root: i64,
+    taking_over: bool,
+) -> Result<String, String> {
+    let answers = store
+        .earlier_thread_answers(role, root, taking_over)
+        .map_err(|error| error.to_string())?;
+    if answers.is_empty() {
+        return Ok(String::new());
+    }
+    let posts: Vec<String> = answers
+        .iter()
+        .map(|(id, body)| format!("P-{id}:\n{body}"))
+        .collect();
+    let part = crate::briefs::shared(&config.jobs.briefs, crate::briefs::THREAD_MOVED_FILE)?;
+    Ok(part.replace("{{posts}}", &posts.join("\n\n")))
 }
 
 /// What a run is told of the run `from` it takes over from (D-1777-1 point
@@ -805,6 +845,7 @@ fn activation_spec(worktree: PathBuf, brief: String, activation: ActivationJob) 
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -880,6 +921,23 @@ fn leave_over_reminders(store: &Store, role: &Role, subject: Subject) -> Result<
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Settle what a part of the shared sweep runs with, just before it starts:
+/// those its brief has no room for go to a further part of the same boundary,
+/// and the members that need the role's own model leave a cheaper run. Room
+/// comes first: what leaves for it can be all that kept the models apart.
+fn split_part(store: &Store, role: &Role, subject: Subject, normal: &Model) -> Result<(), String> {
+    let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) else {
+        return Ok(());
+    };
+    let failed = |error: crate::store::StoreError| error.to_string();
+    let over = crate::brief::sweep_over(store, role, batch).map_err(|error| error.to_string())?;
+    store.split_part(batch, &over, false).map_err(failed)?;
+    if let Some((_, marked)) = wake_model::part_choice(store, role, batch, normal)? {
+        store.split_part(batch, &marked, true).map_err(failed)?;
+    }
+    store.record_part_members(batch).map_err(failed)
 }
 
 /// What a launched run's prompt leaves in its session.
@@ -1027,6 +1085,7 @@ fn start(
     // A batch's run is counted as having delivered each of its reminders, so
     // those its brief has no room for leave the batch before it is built.
     leave_over_reminders(store, &role, subject)?;
+    split_part(store, &role, subject, normal)?;
     // The model, by what woke the run and what its session holds. A restart
     // whose session is new goes by the one it follows.
     let sessions = [
@@ -1037,7 +1096,17 @@ fn start(
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
     let reason = wake_model::run_reason(store, row, subject)?;
-    let prompt_cache = prompt_cache_of(config, &role, &name, &reason);
+    let owner_cache = choice.thread.and_then(|_| {
+        role.owner_threads
+            .as_ref()
+            .and_then(|owner| owner.prompt_cache.as_ref())
+    });
+    let prompt_cache = if let Some(cache) = owner_cache {
+        (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
+            .then(|| cache.clone())
+    } else {
+        prompt_cache_of(config, &role, &name, &reason)
+    };
     // Without the hooks that put state back, a session is never compacted
     // on purpose: one whose last turn read more than half the window starts
     // fresh, and so does one whose last turn's size is not known, since a
@@ -1080,7 +1149,10 @@ fn start(
             aged.as_ref(),
             before.ended_at,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
@@ -1089,7 +1161,10 @@ fn start(
             Some(aged),
             None,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
         )?),
         _ => None,
@@ -1129,27 +1204,35 @@ fn start(
         }
         _ => false,
     };
-    let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
-        let session = match (&unsettled, &session) {
-            (Some(_), _) if earlier_reset || words_unread => return None,
-            (Some(_), _) => None,
-            (None, Some(session)) if session.job.is_some() => Some(session),
-            (None, _) => return None,
-        };
-        let ended_well = unsettled.is_some()
-            || stopped.is_some()
-            || matches!(
-                before.end_reason,
-                Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
-            );
-        let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well
-            && age == Some(Verdict::Resume)
-            && before.model.as_deref() == Some(name.as_str())
-            && jobs.same_harness(&handle, &name)
-            && jobs.can_resume(&handle))
-        .then_some((before, session, handle))
-    });
+    let unseen = config
+        .harness_for(&name)
+        .and_then(|(name, _)| harness::Driver::named(name))
+        .is_some_and(|driver| driver.role_capabilities().compaction == harness::Compaction::Unseen);
+    // Held messages are resumed within the same job by the supervisor.
+    let resume = before
+        .as_ref()
+        .filter(|_| !past_half && (!unseen || row.retry_of.is_some()))
+        .and_then(|before| {
+            let session = match (&unsettled, &session) {
+                (Some(_), _) if earlier_reset || words_unread => return None,
+                (Some(_), _) => None,
+                (None, Some(session)) if session.job.is_some() => Some(session),
+                (None, _) => return None,
+            };
+            let ended_well = unsettled.is_some()
+                || stopped.is_some()
+                || matches!(
+                    before.end_reason,
+                    Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
+                );
+            let handle = before.handle.clone().map(JobHandle)?;
+            (ended_well
+                && age == Some(Verdict::Resume)
+                && before.model.as_deref() == Some(name.as_str())
+                && jobs.same_harness(&handle, &name)
+                && jobs.can_resume(&handle))
+            .then_some((before, session, handle))
+        });
     // A stand-up turn whose topic session has no conversation yet, and none
     // reset (`yard session reset` and an unrestored compaction both stamp
     // `reset_at`: each asks for a fresh start), goes on from the role's
@@ -1158,7 +1241,8 @@ fn start(
     // adopts that conversation as its job (section 4).
     let adopt = match (&resume, row.standup, &session) {
         (None, Some(standup), Some(session))
-            if subject.kind == SubjectKind::Topic
+            if !unseen
+                && subject.kind == SubjectKind::Topic
                 && session.job.is_none()
                 && session.reset_at.is_none() =>
         {
@@ -1189,7 +1273,23 @@ fn start(
     {
         return Ok(false);
     }
-    let text = start_text(config, &brief, &handoff, wake_key != wake_model::NORMAL)?;
+    let mut handoff = handoff;
+    if let Some(root) = choice.thread {
+        let normal_name = normal.recorded();
+        if wake_key == wake_model::NORMAL {
+            let part = moved_thread(store, config, &row.role, root, handed_from.is_some())?;
+            handoff = format!("{handoff}\n\n{part}").trim().to_string();
+        }
+        if choice.required {
+            store
+                .record_required_move(&row.role, root, row.id, &normal_name)
+                .map_err(|error| error.to_string())?;
+        }
+        store
+            .set_owner_thread(row.id, root, &normal_name)
+            .map_err(|error| error.to_string())?;
+    }
+    let text = start_text(config, &brief, &handoff, &wake_key)?;
     let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
@@ -1263,6 +1363,7 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
+            command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
             role_tools: role.tools.clone(),
             auto_mode_settings: Some(auto_mode_settings),
@@ -1300,9 +1401,9 @@ fn start(
     };
     // A resume prompt, saying as a brief does that its run is on a cheaper
     // model, then ending on the owner's words that follow it.
-    let cheaper = wake_key != wake_model::NORMAL;
+    let noted = wake_key.clone();
     let close = |owners: &Owners, text: String| -> Result<String, String> {
-        Ok(owners.close(note_cheaper(config, text, cheaper)?))
+        Ok(owners.close(note_cheaper(config, text, &noted)?))
     };
     let mut attempt = match resume {
         Some((before, session, from)) => {
@@ -1450,8 +1551,10 @@ fn start(
         },
     };
     // The owner's words move a run to the role's `model` when its prompt
-    // gives one for the first time, judged now that the prompt is built.
+    // gives one for the first time, judged now that the prompt is built. In
+    // an owner's thread they are what the cheaper model is there for.
     if wake_key != wake_model::NORMAL
+        && !wake_key.starts_with(wake_model::OWNER_THREAD)
         && move_up_on_owner_words(
             store,
             config,
@@ -1598,14 +1701,12 @@ fn start(
 }
 
 /// How long the prompt cache of the harness serving `model` keeps a
-/// session after its last turn: the driver's own, half an hour when no
-/// harness serves the model (section 4).
+/// session after its last turn, including any configured override.
 fn cache_ttl(config: &Config, model: &str) -> Duration {
-    let secs = config
-        .harness_for(model)
-        .and_then(|(name, _)| harness::Driver::named(name))
-        .map_or(30 * 60, harness::Driver::cache_ttl_secs);
-    Duration::from_secs(secs)
+    config.harness_for(model).map_or_else(
+        || Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
+        |(name, table)| table.cache_ttl(name),
+    )
 }
 
 /// The `improve` run of stand-up `standup` whose conversation `name`'s

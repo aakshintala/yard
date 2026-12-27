@@ -18,21 +18,40 @@ impl Store {
     /// after it (a ticket reopened after a `quiet` close has one before),
     /// blocked, parked or not. The close's own park (`after_merge`) or the
     /// owner's Stop after it ends the request; another park does not (t-895).
+    /// The exception is a `workflow_edit` park at `after_merge` (the close's
+    /// save holds a workflow change): it keeps the ticket out only while it
+    /// is open, and its unpark leaves the close standing (parks.md 3b). Any
+    /// other `after_merge` park, or a Stop, ends the request even once
+    /// unparked, and so does a later one.
     pub fn close_requested(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id FROM tickets
              WHERE state = ?1
-               AND EXISTS (SELECT 1 FROM events
-                   WHERE ticket_id = tickets.id AND name = 'close.requested')
+               AND EXISTS (SELECT 1 FROM events c
+                   WHERE c.ticket_id = tickets.id AND c.name = 'close.requested'
+                     AND c.seq > COALESCE((SELECT MAX(seq) FROM events r
+                         WHERE r.ticket_id = tickets.id AND r.name = 'ticket.reopened'), 0))
                AND NOT EXISTS (SELECT 1 FROM events d
                    WHERE d.ticket_id = tickets.id AND d.name = 'after_merge.done'
                      AND d.seq > (SELECT MAX(seq) FROM events
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
                AND NOT EXISTS (SELECT 1 FROM events p
                    WHERE p.ticket_id = tickets.id AND p.name = 'parked'
-                     AND (json_extract(p.payload, '$.step') = 'after_merge' OR json_extract(p.payload, '$.reason') = 'stopped')
+                     AND (
+                       (json_extract(p.payload, '$.step') = 'after_merge'
+                           AND json_extract(p.payload, '$.reason') IS NOT 'workflow_edit')
+                       OR json_extract(p.payload, '$.reason') = 'stopped')
                      AND p.seq > (SELECT MAX(seq) FROM events
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
+               AND NOT EXISTS (SELECT 1 FROM events p
+                   WHERE p.ticket_id = tickets.id AND p.name = 'parked'
+                     AND json_extract(p.payload, '$.step') = 'after_merge'
+                     AND json_extract(p.payload, '$.reason') = 'workflow_edit'
+                     AND p.seq > (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'close.requested')
+                     AND NOT EXISTS (SELECT 1 FROM events u
+                         WHERE u.ticket_id = tickets.id AND u.name = 'unparked'
+                           AND u.seq > p.seq))
              ORDER BY id",
         )?;
         let ids = statement
@@ -132,7 +151,9 @@ impl Store {
         // `question`). A ticket that merged but was left open by an unfinished
         // after-merge step keeps them, as a merged close does.
         let merged = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done')",
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done'
+             AND seq > COALESCE((SELECT MAX(seq) FROM events
+                 WHERE ticket_id = ?1 AND name = 'ticket.reopened'), 0))",
             params![id.0],
             |row| row.get::<_, bool>(0),
         )?;
@@ -158,7 +179,16 @@ impl Store {
             .find(|row| row.name == "close.requested")
             .and_then(|row| row.payload["reason"].as_str().map(str::to_string));
         let unblocked = self.close(id)?;
-        self.withdraw_questions(id, &super::super::withdrawn_line(id, reason.as_deref()))?;
+        let merged: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done'
+             AND seq > COALESCE((SELECT MAX(seq) FROM events
+                 WHERE ticket_id = ?1 AND name = 'ticket.reopened'), 0))",
+            [id.0],
+            |row| row.get(0),
+        )?;
+        if !merged {
+            self.withdraw_questions(id, &super::super::withdrawn_line(id, reason.as_deref()))?;
+        }
         self.fire_on_close(id, true)?;
         self.append_event(
             id,

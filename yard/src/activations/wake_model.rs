@@ -10,16 +10,26 @@
 
 use crate::brief::Owners;
 use crate::config::{Model, Role};
-use crate::store::{Activation, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
+use crate::store::{
+    Activation, PostKind, Store, StoreError, Subject, SubjectKind, SweepItem, Wake,
+};
 use crate::types::Tier;
 
 /// The key a session holds once it is on the role's `model`.
 pub(super) const NORMAL: &str = "normal";
 
+/// What starts the key of a session on a `[roles.<name>.owner_threads]`
+/// entry.
+pub(super) const OWNER_THREAD: &str = "owner.";
+
 /// The model a run starts on and the key its session holds from then on.
 pub(super) struct Choice<'a> {
     pub model: &'a Model,
     pub key: String,
+    /// The root of the owner's thread, when its rules picked the model.
+    pub thread: Option<i64>,
+    /// Those rules picked the normal model for work that needs it.
+    pub required: bool,
 }
 
 /// The choice for `row`. Its session's key is that of the first of
@@ -36,6 +46,8 @@ pub(super) fn choose<'a>(
     let on_normal = || Choice {
         model: normal,
         key: NORMAL.to_string(),
+        thread: None,
+        required: false,
     };
     let session_key = session_key(store, sessions)?;
     let session_key = session_key.as_deref();
@@ -44,22 +56,130 @@ pub(super) fn choose<'a>(
         .hand_over(row.id)
         .map_err(|error| error.to_string())?
         .handed_from;
+    let on_thread_entry = session_key.is_some_and(|key| key.starts_with(OWNER_THREAD));
+    if (role.owner_threads.is_some() || on_thread_entry)
+        && let Some(root) = thread_of(store, row, subject)?
+    {
+        let required = handed.is_none() && needs_normal(store, row, subject)?;
+        let entry = match handed.is_some() || required {
+            true => None,
+            false => thread_entry(store, role, row, root, session_key, normal)?,
+        };
+        let choice = match entry {
+            Some((model, key)) => Choice {
+                model,
+                key,
+                ..on_normal()
+            },
+            None => on_normal(),
+        };
+        return Ok(Choice {
+            thread: Some(root),
+            required,
+            ..choice
+        });
+    }
+    if on_thread_entry {
+        return Ok(on_normal());
+    }
     if role.wake_models.entries().is_empty() || session_key == Some(NORMAL) || handed.is_some() {
         return Ok(on_normal());
     }
     // A wake with no entry, or one naming the normal model, needs it.
-    let Some(wake) = wake_key(store, row, subject)? else {
+    let Some(wake) = wake_key(store, role, row, subject)? else {
         return Ok(on_normal());
     };
+    // A part of the shared sweep goes by all its members' keys.
+    if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
+        return Ok(match part_choice(store, role, batch, normal)? {
+            Some((model, _)) => Choice {
+                model,
+                key: wake,
+                ..on_normal()
+            },
+            None => on_normal(),
+        });
+    }
     if cheaper(role, &wake, normal).is_none() {
         return Ok(on_normal());
     }
     // A session keeps the model its first wake gave it.
     let key = session_key.map_or(wake, str::to_string);
     Ok(match cheaper(role, &key, normal) {
-        Some(model) => Choice { model, key },
+        Some(model) => Choice {
+            model,
+            key,
+            ..on_normal()
+        },
         None => on_normal(),
     })
+}
+
+/// The root of the owner's thread `row` runs in, when it is in one.
+fn thread_of(store: &Store, row: &Activation, subject: Subject) -> Result<Option<i64>, String> {
+    let in_thread = matches!(subject.kind, SubjectKind::Post | SubjectKind::Topic);
+    match subject.id {
+        Some(id) if in_thread && row.ticket.is_none() && row.standup.is_none() => store
+            .owner_thread_root(id)
+            .map_err(|error| error.to_string()),
+        _ => Ok(None),
+    }
+}
+
+/// Whether `row`, a run in an owner's thread, is work for the normal model:
+/// the owner's answer or decision, a decision to ratify or a second review.
+fn needs_normal(store: &Store, row: &Activation, subject: Subject) -> Result<bool, String> {
+    let failed = |error: StoreError| error.to_string();
+    let Some(id) = subject.id else {
+        return Ok(false);
+    };
+    Ok(
+        (subject.kind == SubjectKind::Post && store.is_owner_ruling(id).map_err(failed)?)
+            || store
+                .post_needs_normal_model(id, &row.role)
+                .map_err(failed)?,
+    )
+}
+
+/// The cheaper model and session key of `row`, in the owner's thread of
+/// `root`: none when the thread is on the normal model. A thread new to the
+/// role takes the entry `start` names; a session keeps the entry it took.
+fn thread_entry<'a>(
+    store: &Store,
+    role: &'a Role,
+    row: &Activation,
+    root: i64,
+    session_key: Option<&str>,
+    normal: &Model,
+) -> Result<Option<(&'a Model, String)>, String> {
+    let failed = |error: StoreError| error.to_string();
+    let Some(setting) = &role.owner_threads else {
+        return Ok(None);
+    };
+    if store.thread_moved(&row.role, root).map_err(failed)? {
+        return Ok(None);
+    }
+    let entry = match session_key {
+        Some(key) => key.strip_prefix(OWNER_THREAD),
+        None => {
+            let existing = match row.session_id {
+                Some(session) => store
+                    .session_predates_owner_threads(session, row.id)
+                    .map_err(failed)?,
+                None => false,
+            };
+            (!existing).then_some(setting.start.as_str())
+        }
+    };
+    Ok(entry.and_then(|name| {
+        setting
+            .entries()
+            .into_iter()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, step)| step.get(Tier::Normal).first())
+            .filter(|model| model.recorded() != normal.recorded())
+            .map(|model| (model, format!("{OWNER_THREAD}{name}")))
+    }))
 }
 
 /// The model of the entry `key`, when it is set and is not `normal`.
@@ -70,6 +190,36 @@ fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
         .find(|(entry, _)| entry == key)
         .and_then(|(_, step)| step.get(Tier::Normal).first())
         .filter(|model| model.recorded() != normal.recorded())
+}
+
+/// The cheaper model part `batch` of the shared sweep runs on, when the key
+/// of every member that may leave the role's model names the same one, and
+/// the members added with `--normal-model`, which leave the part for a run of
+/// their own on the role's model.
+pub(super) fn part_choice<'a>(
+    store: &Store,
+    role: &'a Role,
+    batch: i64,
+    normal: &Model,
+) -> Result<Option<(&'a Model, Vec<SweepItem>)>, String> {
+    let failed = |error: StoreError| error.to_string();
+    if store.part_is_normal(batch).map_err(failed)? {
+        return Ok(None);
+    }
+    let (marked, others): (Vec<_>, Vec<_>) = store
+        .current_sweep_items(batch)
+        .map_err(failed)?
+        .into_iter()
+        .partition(SweepItem::normal_model);
+    let mut models = others
+        .iter()
+        .map(|item| cheaper(role, &item.wake_key(), normal));
+    let Some(Some(first)) = models.next() else {
+        return Ok(None);
+    };
+    Ok(models
+        .all(|model| model.is_some_and(|model| model.recorded() == first.recorded()))
+        .then_some((first, marked)))
 }
 
 /// The reason of this run, independently of its model or cache settings.
@@ -113,6 +263,21 @@ pub(super) fn run_reason(
                 .unwrap_or_else(|| "unknown".into())
         }
         (SubjectKind::Due, _, Some(Wake::Post | Wake::Event | Wake::Ticket)) => "wake_on".into(),
+        // One of only alerts, only reminders or only stops with one reason is
+        // what it is without the shared sweep; a mixed one has its own.
+        (SubjectKind::Due, Some(batch), Some(Wake::Sweep)) => {
+            let mut keys = store
+                .current_sweep_items(batch)
+                .map_err(failed)?
+                .iter()
+                .map(SweepItem::wake_key)
+                .collect::<Vec<_>>();
+            keys.dedup();
+            match keys.as_slice() {
+                [one] => one.to_string(),
+                _ => "sweep".into(),
+            }
+        }
         (SubjectKind::Due, _, _) => "reminder".into(),
         _ => "unknown".into(),
     })
@@ -120,7 +285,12 @@ pub(super) fn run_reason(
 
 /// The `wake_models` key of the wake that queued `row`, or `None` for one
 /// that always runs on the role's `model`.
-fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<String>, String> {
+fn wake_key(
+    store: &Store,
+    role: &Role,
+    row: &Activation,
+    subject: Subject,
+) -> Result<Option<String>, String> {
     let failed = |error: StoreError| error.to_string();
     if row.standup.is_some()
         || subject.kind == SubjectKind::Improve
@@ -141,11 +311,20 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
     };
     let key = |key: &str| Some(key.to_string());
     Ok(match (subject.kind, subject.id) {
-        (SubjectKind::Improve | SubjectKind::StatusPrep, _) | (_, None) => None,
+        (SubjectKind::Improve, _) | (_, None) => None,
+        (SubjectKind::StatusPrep, Some(id))
+            if store.status_prep_has_denied(id).map_err(failed)? =>
+        {
+            None
+        }
+        (SubjectKind::StatusPrep, _) => key("status_prep"),
         (SubjectKind::Alerts, _) => key("alert"),
         (SubjectKind::Status, _) => key("status"),
         (SubjectKind::Post | SubjectKind::Topic, Some(id)) => match asks_more(id)? {
             true => None,
+            false if subject.kind == SubjectKind::Topic && role.wake_models.topic.is_some() => {
+                key("topic")
+            }
             false => key("post"),
         },
         (SubjectKind::Park, Some(seq)) => {
@@ -170,6 +349,12 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
                     false => key("reminder"),
                 }
             }
+            Some(Wake::Sweep) => store
+                .current_sweep_items(id)
+                .map_err(failed)?
+                .iter()
+                .find(|item| !item.normal_model())
+                .map(|item| item.wake_key().to_string()),
             Some(Wake::Post) => match asks_more(id)? {
                 true => None,
                 false => key("wake_on"),
