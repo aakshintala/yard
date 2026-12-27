@@ -1844,7 +1844,7 @@ fn a_pass_that_began_before_a_stop_cannot_start_a_job_or_write_after_it() {
     assert_eq!(code, "200", "{value}");
     let job = world
         .store
-        .reserve_job(held, run, crate::ports::job_runner::JobKind::Build);
+        .reserve_job(held, run, crate::ports::job_runner::JobKind::Build, true);
     assert!(
         matches!(job, Err(crate::store::StoreError::ClaimLost { .. })),
         "{job:?}"

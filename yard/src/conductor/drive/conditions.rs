@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The wait of a ticket the open blockers `by` keep from starting a job.
+pub(super) fn blockers_wait(by: &[TicketId]) -> Wait {
+    let by: Vec<String> = by.iter().map(ToString::to_string).collect();
+    Wait::Blockers(format!("waiting for {}", by.join(", ")))
+}
+
 impl Conductor<'_> {
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
     /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
@@ -662,11 +668,7 @@ impl Conductor<'_> {
         {
             return Ok(None);
         }
-        let by: Vec<String> = by.iter().map(ToString::to_string).collect();
-        Ok(Some(Wait::Blockers(format!(
-            "waiting for {}",
-            by.join(", ")
-        ))))
+        Ok(Some(blockers_wait(&by)))
     }
 
     pub(super) fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
