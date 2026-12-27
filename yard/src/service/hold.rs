@@ -389,6 +389,13 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.base_finished_run(repo)
     }
 
+    fn last_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::ports::github::FinishedMainRun>>, PortError> {
+        self.code_host.last_finished_run(repo)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.code_host.base_failed(repo)
     }

@@ -99,7 +99,7 @@ impl Conductor<'_> {
         // blocked on it rather than fix what is main's. The ticket marked to
         // fix main is not.
         let red = match recovered.is_none() && !ticket.fixes_main {
-            true => self.red_main(ticket)?,
+            true => self.local_main_read(ticket)?.0,
             false => None,
         };
         let brief = match &red {
@@ -636,6 +636,56 @@ impl Conductor<'_> {
     /// with none, `None`.
     pub(super) fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         Ok(self.main_read(ticket)?.0)
+    }
+
+    /// The newest finished push runs of main that failed a counted check,
+    /// with those checks only: what a local check is compared with in a repo
+    /// where a red main holds no merge, since merges go on there and the head
+    /// seldom finishes its runs (order.md, "Which run decides main"). The
+    /// dispatcher's read is reused. `None` where a red main holds merges, or
+    /// none has been read yet: the head decides.
+    pub(super) fn finished_red(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        let settings = self.settings();
+        if settings.red_main_holds_merges() {
+            return Ok(None);
+        }
+        let github = self.code_host.for_ticket(ticket.id);
+        let Some(mut runs) = github.last_finished_run(&ticket.repo)? else {
+            return Ok(None);
+        };
+        let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
+        let named = crate::ports::github::main_counted(&main_checks, &required_checks);
+        for run in &mut runs {
+            run.failed
+                .retain(|check| named.is_empty() || named.contains(&check.name));
+        }
+        runs.retain(|run| !run.failed.is_empty());
+        Ok(Some(runs))
+    }
+
+    /// [`Self::main_read`] as a local check's failure and its wait see main:
+    /// by [`Self::finished_red`] where that applies, else by the head.
+    pub(super) fn local_main_read(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<(Option<RedMain>, bool), PortError> {
+        let Some(runs) = self.finished_red(ticket)? else {
+            return self.main_read(ticket);
+        };
+        let mut failed: Vec<String> = Vec::new();
+        for check in runs.iter().flat_map(|run| &run.failed) {
+            if !failed.contains(&check.name) {
+                failed.push(check.name.clone());
+            }
+        }
+        let red = runs.first().map(|run| RedMain {
+            commit: Some(run.commit.clone()),
+            failed,
+        });
+        Ok((red, false))
     }
 
     /// Whether the ticket was placed at a job node a failed check's repair

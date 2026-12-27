@@ -43,6 +43,8 @@ pub(super) struct FinishedCache {
     scanned: Option<Duration>,
     workflows: HashMap<i64, ListedRun>,
     failed: HashMap<(i64, u32), Vec<Check>>,
+    /// The last `finished` of a main reading, for reads that ask for nothing.
+    last: Option<Vec<FinishedMainRun>>,
 }
 
 /// The workflow that is yard's full suite (`.github/workflows/yard.yml`):
@@ -118,6 +120,10 @@ impl LiveGitHub {
                 }
                 Ok(finished)
             });
+        if let Ok(finished) = &finished {
+            let key = (repo.to_string(), self.config.base_branch.clone());
+            self.caches().main_runs.entry(key).or_default().last = Some(finished.clone());
+        }
         MainReading {
             head: head
                 .as_ref()
@@ -127,6 +133,11 @@ impl LiveGitHub {
             failed,
             finished,
         }
+    }
+
+    pub(super) fn read_last_finished_run(&self, repo: &str) -> Option<Vec<FinishedMainRun>> {
+        let key = (repo.to_string(), self.config.base_branch.clone());
+        self.caches().main_runs.get(&key)?.last.clone()
     }
 
     /// Page one every read; older pages only on startup and hourly. Retain

@@ -8,9 +8,9 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog,
-    FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable,
-    NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
-    RunAttempt, RunJob, Squash, WorkflowRun,
+    FailedRuns, FinishedMainRun, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite,
+    Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
+    ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -86,6 +86,8 @@ pub struct FakeCodeHost {
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
     base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
+    /// What [`GitHub::last_finished_run`] answers.
+    last_finished: RefCell<Option<Vec<FinishedMainRun>>>,
     /// Heads [`GitHub::base_head`] answers first, one per call, before the
     /// one `set_main_red` gave.
     base_heads: RefCell<std::collections::VecDeque<Option<CommitSha>>>,
@@ -217,6 +219,7 @@ impl FakeCodeHost {
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
+            last_finished: RefCell::new(None),
             base_heads: RefCell::new(Default::default()),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
@@ -945,6 +948,24 @@ impl FakeCodeHost {
             conclusion: CheckState::Failed.conclusion(),
         });
         *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
+    }
+
+    /// Make main's last finished push run, run 9 at `commit`, one that
+    /// failed the checks named: none for a run that passed.
+    pub fn set_finished_main(&self, commit: &str, failed: &[&str]) {
+        let failed = failed.iter().map(|name| Check {
+            name: name.to_string(),
+            state: CheckState::Failed,
+            run: Some(RunAttempt { run: 9, attempt: 1 }),
+            queued: false,
+            platform: None,
+            conclusion: CheckState::Failed.conclusion(),
+        });
+        *self.last_finished.borrow_mut() = Some(vec![FinishedMainRun {
+            commit: CommitSha(commit.to_string()),
+            run: Some(9),
+            failed: failed.collect(),
+        }]);
     }
 
     /// Make `name` a required check, as the ruleset's list does: `merge`
@@ -1770,6 +1791,10 @@ impl GitHub for FakeCodeHost {
             .find(|(sha, _)| sha.0 == commit)
             .map(|(_, failed)| failed.clone())
             .unwrap_or_default())
+    }
+
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(self.last_finished.borrow().clone())
     }
 
     /// The failed checks [`FakeCodeHost::set_main_red`] gave.

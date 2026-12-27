@@ -929,6 +929,12 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
+    /// What [`Self::main_reading`] last read as `finished`, with no request
+    /// made: `None` when none has been read, or the adapter keeps none.
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(None)
+    }
+
     /// The failed checks on the head of the base branch, each with its run,
     /// for the alert a red main sends. An adapter that cannot say lists
     /// none.
@@ -1419,6 +1425,10 @@ impl GitHub for ForTicket<'_> {
 
     fn base_finished_run(&self, repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
         self.scoped(|github| github.base_finished_run(repo))
+    }
+
+    fn last_finished_run(&self, repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.scoped(|github| github.last_finished_run(repo))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

@@ -108,7 +108,10 @@ impl Conductor<'_> {
         }
         if main.mains {
             if !suspects(&output).is_empty()
-                && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+                && let Some(red) = self
+                    .local_main_read(ticket)?
+                    .0
+                    .filter(|red| !red.failed.is_empty())
             {
                 let event = Event::CheckMainRed {
                     job: failure.job,

@@ -332,7 +332,7 @@ impl Conductor<'_> {
             // running its checks has not shown the failure gone, and
             // one whose failed checks are all outside `main_checks`
             // is not red (repos.md section 4).
-            let (red, running) = self.main_read(ticket)?;
+            let (red, running) = self.local_main_read(ticket)?;
             if running || red.is_some() {
                 let what = red.map_or_else(
                     || "the checks still running on main".to_string(),

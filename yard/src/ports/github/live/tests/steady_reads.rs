@@ -18,12 +18,16 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
             return reply("", 200, r#"{"sha":"head","statuses":[]}"#);
         }
         if line.contains("/actions/runs?") {
-            let run = if line.contains("head_sha=") {
-                json!({"head_sha":"head","status":"in_progress","conclusion":null})
+            let runs = if line.contains("head_sha=") {
+                vec![json!({"head_sha":"head","status":"in_progress","conclusion":null})]
             } else {
-                json!({"id":200,"workflow_id":2,"head_sha":"head","status":"completed","conclusion":"failure","run_attempt":1})
+                // A newer cancelled run gives no result.
+                vec![
+                    json!({"id":201,"workflow_id":2,"head_sha":"later","status":"completed","conclusion":"cancelled","run_attempt":1}),
+                    json!({"id":200,"workflow_id":2,"head_sha":"head","status":"completed","conclusion":"failure","run_attempt":1}),
+                ]
             };
-            return reply("", 200, &json!({"workflow_runs":[run]}).to_string());
+            return reply("", 200, &json!({"workflow_runs":runs}).to_string());
         }
         if line.contains("/check-runs?") {
             let mut n = seen.lock().unwrap();
@@ -59,6 +63,10 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
         1,
         "the cached attempt retains its failure"
     );
+    let asked = stub.lines().len();
+    let kept = h.code_host.last_finished_run(REPO).unwrap().unwrap();
+    assert_eq!(kept[0].failed[0].name, "test");
+    assert_eq!(stub.lines().len(), asked, "the kept read asks for nothing");
 }
 
 #[test]

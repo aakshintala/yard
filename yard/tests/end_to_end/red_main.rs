@@ -1571,3 +1571,83 @@ fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
     );
     assert_eq!(world.code_host.statuses().len(), 2);
 }
+
+/// A repo where a red main holds no merge, whose newest main commit has not
+/// finished its runs while the last finished run failed `ci` (t-2532).
+fn unfinished_main_after_a_failed_run() -> World {
+    let world = World::new();
+    world.code_host.set_base(BaseCi::Pending);
+    world.code_host.set_finished_main("m-red", &["ci"]);
+    world
+}
+
+/// [`drive`] in a repo with `red_main_holds_merges = false`.
+fn drive_unholding(world: &World, ticket: TicketId) -> Outcome {
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().red_main_holds_merges = false;
+    drive_with(world, &conductor, ticket)
+}
+
+#[test]
+fn an_unholding_repo_waits_on_the_last_finished_run_until_a_later_one_passes() {
+    let world = unfinished_main_after_a_failed_run();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::on_main"], &["widgets::on_main"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    for _ in 0..2 {
+        let outcome = drive_unholding(&world, ticket);
+        assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    }
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+
+    // A later run passes, the head still unfinished: merged in and checked.
+    world.code_host.set_finished_main("m-fixed", &[]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert_eq!(drive_unholding(&world, ticket), Outcome::Done);
+    let record = world.record(ticket);
+    let waited = record.iter().position(|n| n == "check.main_red").unwrap();
+    assert_eq!(record[waited + 1], "wait_ci.merged_main_before_rerun");
+}
+
+#[test]
+fn an_unholding_repo_sends_a_failure_main_passes_to_a_fix_job_that_is_told_what_fails_on_main() {
+    let world = unfinished_main_after_a_failed_run();
+    world.code_host.add_failed_log_in(
+        &sha("m-red"),
+        "app",
+        9,
+        "ci",
+        "test widgets::on_main ... FAILED",
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        blocks_main: Vec::new(),
+        findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    let output = local_failure(
+        &["widgets::on_main", "widgets::mine"],
+        &["widgets::on_main"],
+    );
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Succeeded, JobOutput::None);
+
+    drive_unholding(&world, ticket);
+    assert!(!world.record(ticket).contains(&"check.main_red".to_string()));
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    assert!(
+        fixes[1].brief.contains("m-red: ci fail"),
+        "{}",
+        fixes[1].brief
+    );
+}
