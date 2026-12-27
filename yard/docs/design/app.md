@@ -242,6 +242,7 @@ This changes tables only. A code block that scrolls sideways, with its lines who
 - Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request and is a required check; it ends early only when nothing under `app/`, `yard/`, or its workflow changed, since its tests build the server from `yard/`.
+- App CI caches the dependencies of both workspaces, with a separate cache for the live tests' `app/target/yard-live` target. Only main saves the caches. The nextest setup builds under the live target's lock, and each live test checks the server's freshness under that lock before taking its own copy; a cache hit does not skip that check. CI reports the nextest duration and live target size so its cost can be compared with the 10 GB cache limit.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
 
 ## Platforms

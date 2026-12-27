@@ -67,9 +67,18 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
-          # New key makes main save target/quick; an exact cache match is never saved again.
+          # A new key makes main save target/quick; an exact cache match is never saved again.
           key: web-quick
           # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
+          save-if: ${{ github.event_name == 'push' }}
+      # Post actions run in reverse order: save yard-live before the app cache cleans
+      # its nested target with the app's dependency list. Restore it after the app cache.
+      - if: steps.scope.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: yard -> ../app/target/yard-live
+          key: app-live-v1
+          cache-bin: false
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.skip != 'true'
         run: python3 tests/test_web_build.py
@@ -93,7 +102,10 @@ jobs:
       # below. nextest runs no doc tests, and the app has none to run. Tests in
       # yard/scripts/quarantine/app/ are skipped, as in yard.yml.
       - if: steps.scope.outputs.skip != 'true'
-        run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"
+        run: |
+          start=$(date +%s)
+          trap 'echo "nextest: $(( $(date +%s) - start )) s; live target: $(du -sh target/yard-live 2>/dev/null | cut -f1)"' EXIT
+          cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"
       # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
       # knows which binaries had a test to run and can map a JUnit case to its binary
       # (t-858, D-858-1, t-950). Same profile and filter as the run above.
