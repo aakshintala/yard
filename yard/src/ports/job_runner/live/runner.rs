@@ -281,7 +281,7 @@ impl LiveJobRunner {
     }
 
     pub(super) fn write_order(&self, key: &str, order: &Order) -> Result<(), PortError> {
-        self.write_dir(key, |temp| fill_inputs(temp, order))
+        self.write_dir(key, |temp| fill_inputs(temp, &self.dir(key), order))
     }
 
     /// Write a job dir once: `fill` writes its files into a new temp dir
@@ -722,6 +722,10 @@ impl LiveJobRunner {
     fn remove_left(&self, key: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
         builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
+        // It leads to a dir with no token now: a failure is only logged.
+        if let Err(error) = fiber_env::release(&dir) {
+            eprintln!("yard: {key}: could not remove the Fiber session's path: {error}");
+        }
         let check_tmp = &self.config.check_tmp;
         match self.kind(key)? {
             JobKind::Check => {
