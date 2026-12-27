@@ -202,6 +202,16 @@ impl BuildSlots {
         }
     }
 
+    /// Nothing is about to start `ticket`'s job: a slot kept for it whose
+    /// job never started is free.
+    pub fn drop_unstarted(&self, ticket: TicketId) {
+        let mut taken = self.lock();
+        let unstarted = |kept: &mut Kept| kept.ticket == ticket && kept.job.is_none();
+        if taken.kept.take_if(unstarted).is_some() {
+            self.changed.notify_all();
+        }
+    }
+
     /// The waiting tickets a freed slot may be held for.
     pub fn seekers(&self) -> Vec<TicketId> {
         self.lock().seekers.keys().copied().collect()

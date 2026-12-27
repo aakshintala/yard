@@ -58,6 +58,11 @@ pub enum Refusal {
         id: TicketId,
         by: Vec<TicketId>,
     },
+    /// An urgent ticket's build slot could go to it over the lane cap, but
+    /// its job has no job slot.
+    JobCap {
+        host: String,
+    },
     LaneCap {
         host: String,
         lanes: u32,
@@ -136,6 +141,7 @@ impl fmt::Display for Refusal {
                     by.join(", ")
                 )
             }
+            Refusal::JobCap { host } => write!(f, "the job cap on {host} is full"),
             Refusal::LaneCap { host, lanes } => write!(f, "all {lanes} lanes on {host} are taken"),
             Refusal::Reserved { host, lanes, held } => write!(
                 f,
@@ -181,6 +187,7 @@ impl Refusal {
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. } => None,
+            Refusal::JobCap { .. } => Some(Reason::JobCap),
             Refusal::LaneCap { .. } | Refusal::Reserved { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
@@ -209,6 +216,7 @@ impl Refusal {
             | Refusal::HostNotInHosts(host)
             | Refusal::NotListed { host, .. }
             | Refusal::Marked { host, .. }
+            | Refusal::JobCap { host }
             | Refusal::LaneCap { host, .. }
             | Refusal::Reserved { host, .. }
             | Refusal::RepoLanes { host, .. }

@@ -99,6 +99,7 @@ mod serving;
 mod share;
 pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
+mod urgent;
 mod watch;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,

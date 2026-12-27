@@ -11,11 +11,14 @@ use crate::worker::protocol::Message;
 
 /// Each pass claims its ticket on the host it runs on, as the conductor's
 /// does, notes that host, and ends `Done`. A worktree removal is noted.
-struct Moves {
+pub(super) struct Moves {
     database: PathBuf,
     clock: Arc<FakeClock>,
     service: String,
     ran_on: Mutex<Vec<(TicketId, String)>>,
+    /// The ticket a build slot was kept for as each pass began, with the
+    /// pass's ticket.
+    pub(super) kept: Mutex<Vec<(TicketId, TicketId)>>,
     removed: Mutex<Vec<(String, TicketId)>>,
     /// Tickets whose pass takes a job slot on its host, or waits for one.
     job_cap: Mutex<Vec<TicketId>>,
@@ -28,6 +31,9 @@ impl Lanes for Moves {
         let host = shared.lock().on_host.get(&id).cloned();
         let host = host.unwrap_or_else(|| self.service.clone());
         self.ran_on.lock().unwrap().push((id, host.clone()));
+        if let Some((kept, _)) = shared.slots(&host).kept() {
+            self.kept.lock().unwrap().push((id, kept));
+        }
         let store = Store::open(&self.database, self.clock.clone()).unwrap();
         if !store.is_claimed(id).unwrap() {
             store
@@ -103,20 +109,20 @@ impl Lanes for Moves {
 
 const WAIT: u64 = 1800;
 
-struct Rig {
+pub(super) struct Rig {
     dispatcher: Dispatcher,
-    store: Store,
+    pub(super) store: Store,
     clock: Arc<FakeClock>,
-    shared: Arc<Shared>,
-    lanes: Arc<Moves>,
+    pub(super) shared: Arc<Shared>,
+    pub(super) lanes: Arc<Moves>,
     /// The host the waiting ticket is placed on, and the other one.
-    from: String,
+    pub(super) from: String,
     to: String,
     _dir: TempDir,
 }
 
 /// Two hosts of one lane each; `edit` changes the config first.
-fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir, from) = two_hosts(name);
     let mut config = one_build_entry(config, 1);
     let to = "fit-host".to_string();
@@ -129,6 +135,7 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
         clock: clock.clone(),
         service: config.service.host.clone(),
         ran_on: Mutex::new(Vec::new()),
+        kept: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
         job_cap: Mutex::new(Vec::new()),
         started: Mutex::new(Vec::new()),
@@ -148,7 +155,7 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
     }
@@ -158,7 +165,7 @@ impl Rig {
     }
 
     /// A ticket claimed on `host`, holding its lane.
-    fn filler(&self, host: &str) -> TicketId {
+    pub(super) fn filler(&self, host: &str) -> TicketId {
         let id = ticket(&self.store, "filler", &[]).id;
         self.store
             .claim(id, &holder(host), Duration::from_secs(3600))
@@ -208,7 +215,7 @@ impl Rig {
             .collect()
     }
 
-    fn ran_on(&self, id: TicketId) -> Vec<String> {
+    pub(super) fn ran_on(&self, id: TicketId) -> Vec<String> {
         let ran = self.lanes.ran_on.lock().unwrap();
         ran.iter()
             .filter(|(ran, _)| *ran == id)

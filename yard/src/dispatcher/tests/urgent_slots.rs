@@ -1,0 +1,163 @@
+//! An urgent ticket that waits for a build slot goes on over the lane cap
+//! once the slot is its to use (order.md section 4).
+
+use super::lane_wait_moves::{Rig, rig};
+use super::*;
+use crate::service::gate::{JobAsk, Need};
+use crate::store::{Caps, Held};
+use crate::types::Priority;
+
+/// A host whose worker takes `capacity` lanes and whose role cap is one,
+/// with `builds` build slots. A filler holds the one lane.
+fn full_host(name: &str, capacity: u32, builds: u32) -> Rig {
+    let rig = rig(name, |config| {
+        let host = config.service.host.clone();
+        let host = config.hosts.get_mut(&host).unwrap();
+        host.lanes = capacity;
+        host.builds = builds;
+    });
+    let caps = Caps { lanes: 1, builds };
+    rig.store.set_caps(&rig.from, caps).unwrap();
+    rig.shared.slots(&rig.from).set_cap(builds);
+    rig.filler(&rig.from);
+    rig
+}
+
+fn need(ticket: TicketId) -> Need {
+    Need {
+        ticket: Some(ticket),
+        retry_secs: 60,
+        ..Default::default()
+    }
+}
+
+impl Rig {
+    /// A ticket of `priority` whose job on the full host gave up its lane
+    /// for a build slot.
+    fn slot_waiter(&self, priority: Priority) -> TicketId {
+        let id = ticket(&self.store, "slot waiter", &[]).id;
+        if priority == Priority::Urgent {
+            self.urgent(id);
+        }
+        let host = json!({ "host": self.from });
+        self.store.append_event(id, "placed", &host).unwrap();
+        let who = holder(&self.from);
+        let lease = Duration::from_secs(3600);
+        self.store.claim(id, &who, lease).unwrap();
+        self.store.record_slot_wait(id, "job", "full").unwrap();
+        let held = Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        };
+        self.store.begin_slot_wait(held).unwrap();
+        id
+    }
+
+    fn urgent(&self, id: TicketId) {
+        self.store
+            .set_priority(id, Priority::Urgent, "chief", Some("blocks deploys"))
+            .unwrap();
+    }
+
+    /// Whether the build slot was kept for `id` as its pass began.
+    fn got_slot(&self, id: TicketId) -> bool {
+        self.lanes.kept.lock().unwrap().contains(&(id, id))
+    }
+
+    fn waits_for(&self, id: TicketId) -> String {
+        self.store.open_wait(id).unwrap().expect("a wait").reason
+    }
+}
+
+#[test]
+fn an_urgent_ticket_goes_over_the_cap_once_a_build_slot_is_its_own() {
+    let mut rig = full_host("urgent-over", 2, 1);
+    let slots = rig.shared.slots(&rig.from);
+    slots.reserve("x", None);
+    let urgent = rig.slot_waiter(Priority::Urgent);
+    rig.tick();
+    assert!(rig.ran_on(urgent).is_empty(), "no slot, so no lane");
+    assert_eq!(rig.waits_for(urgent), "lane_cap");
+
+    slots.free_key("x");
+    rig.tick();
+    assert_eq!(rig.ran_on(urgent), [rig.from.clone()]);
+    assert!(rig.got_slot(urgent));
+    // Its pass started no job, so the slot is not kept past it.
+    let next = slots.take("next", Duration::ZERO, &need(TicketId(99)));
+    assert_eq!(next, Ok(1));
+}
+
+#[test]
+fn a_normal_ticket_waits_for_a_lane() {
+    let mut rig = full_host("urgent-normal", 2, 1);
+    let normal = rig.slot_waiter(Priority::Normal);
+    rig.tick();
+    assert!(rig.ran_on(normal).is_empty());
+    assert_eq!(rig.waits_for(normal), "lane_cap");
+}
+
+#[test]
+fn an_inherited_urgency_goes_over_the_cap_too() {
+    let mut rig = full_host("urgent-inherited", 2, 1);
+    let waiter = rig.slot_waiter(Priority::Normal);
+    let blocked = ticket(&rig.store, "blocked", &[]).id;
+    rig.urgent(blocked);
+    rig.store.block(blocked, waiter).unwrap();
+    rig.tick();
+    assert_eq!(rig.ran_on(waiter), [rig.from.clone()]);
+    assert!(rig.got_slot(waiter));
+}
+
+#[test]
+fn at_the_workers_capacity_the_slot_goes_to_the_next_build() {
+    let mut rig = full_host("urgent-capacity", 1, 1);
+    let urgent = rig.slot_waiter(Priority::Urgent);
+    let slots = rig.shared.slots(&rig.from);
+    slots.reserve("x", None);
+    assert!(!slots.keep_for(urgent, &need(urgent)));
+    slots.end_pass(urgent);
+    slots.free_key("x");
+    rig.tick();
+    assert!(rig.ran_on(urgent).is_empty());
+    assert_eq!(rig.waits_for(urgent), "lane_cap");
+    let next = slots.take("next", Duration::ZERO, &need(TicketId(99)));
+    assert_eq!(next, Ok(1));
+}
+
+#[test]
+fn only_one_ticket_a_host_is_over_the_cap() {
+    let mut rig = full_host("urgent-one", 3, 2);
+    let first = rig.slot_waiter(Priority::Urgent);
+    let second = rig.slot_waiter(Priority::Urgent);
+    rig.tick();
+    assert_eq!(rig.ran_on(first), [rig.from.clone()]);
+    assert!(rig.ran_on(second).is_empty());
+
+    let held = Held {
+        ticket: first,
+        holder: &holder(&rig.from),
+        lease: Duration::from_secs(3600),
+    };
+    rig.store.resume_slot_wait(held).unwrap();
+    rig.tick();
+    assert!(rig.ran_on(second).is_empty());
+    assert_eq!(rig.waits_for(second), "lane_cap");
+}
+
+#[test]
+fn a_full_job_cap_holds_an_urgent_ticket() {
+    let mut rig = full_host("urgent-job-cap", 2, 1);
+    rig.store.set_job_cap(&rig.from, 1).unwrap();
+    let busy = JobAsk {
+        ticket: None,
+        repo: String::new(),
+        fix: false,
+    };
+    rig.shared.slots(&rig.from).reserve_job("busy", None, busy);
+    let urgent = rig.slot_waiter(Priority::Urgent);
+    rig.tick();
+    assert!(rig.ran_on(urgent).is_empty());
+    assert_eq!(rig.waits_for(urgent), "job_cap");
+}
