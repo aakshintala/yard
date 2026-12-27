@@ -583,7 +583,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 
 A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `yard status` with how long it has run and the step it is in, until it ends (D-1694-1). The figure is a constant, not a key: a wrong one costs one line of output. Nothing alerts. The line and its JSON field: `yard/docs/contracts.md`.
 
-A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
+A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. The line ends with three counts for that tick, of the dispatcher's thread only: model picks made, stores opened and merged configs built (settings.md). A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
 
 ## 8. The watch
 

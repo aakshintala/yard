@@ -48,6 +48,111 @@ fn live_host_fit_reuses_the_dispatchers_open_store() {
     );
 }
 
+/// The real picks of [`crate::service::LiveLanes`], with a green main and
+/// passes held until the test lets go of `.1`: what a pass opens as it ends
+/// is not the tick's.
+struct LivePicks(crate::service::LiveLanes, Arc<Mutex<()>>);
+
+impl Lanes for LivePicks {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        drop(self.1.lock());
+        Failing.pass(id, shared)
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn harness_gap(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+        host: &str,
+        kind: JobKind,
+        tier: crate::types::Tier,
+    ) -> Option<bool> {
+        self.0.harness_gap(store, ticket, host, kind, tier)
+    }
+
+    fn pick(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+        host: &str,
+        kind: JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.0.pick(store, ticket, host, kind, tier, quota)
+    }
+
+    fn fit_pick(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+        host: &str,
+        kind: JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.0.fit_pick(store, ticket, host, kind, tier, quota)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_tick_with_a_set_value_picks_with_no_new_store_and_one_config_build() {
+    use crate::dispatcher::counts;
+    let (config, _dir, _) = two_hosts("live-fit-tick");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    for title in ["a", "b", "c"] {
+        ticket(&store, title, &[]);
+    }
+    crate::settings::set(
+        &config,
+        &store,
+        "jobs.job_timeout_secs",
+        Some("7200"),
+        "flywheel",
+        "slow builds",
+    )
+    .unwrap();
+    let gate = Arc::new(Mutex::new(()));
+    let live = crate::service::LiveLanes {
+        config: config.clone().into(),
+        yard: PathBuf::from("yard"),
+        workers: Default::default(),
+        tokens: Default::default(),
+        lane_tokens: Default::default(),
+    };
+    let lanes = Arc::new(LivePicks(live, gate.clone()));
+    let shared = Arc::new(Shared::new(4));
+    let mut dispatcher = Dispatcher::new(config.clone(), clock, lanes, shared).unwrap();
+    // No copy of the store is due: its thread opens a store of its own.
+    dispatcher.next_backup = Some(Duration::MAX);
+    crate::store::open_counts::watch(&config.database);
+    let before = counts::now();
+    let _held = gate.lock().unwrap();
+
+    dispatcher.tick().unwrap();
+
+    let after = counts::now();
+    assert!(after.picks > before.picks, "the tick made no pick");
+    assert_eq!(crate::store::open_counts::count(&config.database), 0);
+    assert!(after.configs_built - before.configs_built <= 1);
+}
+
 /// D-164-1: a `host:<name>:harness` wait ends on the tick where its
 /// holder is no longer marked for that host, with no pass to follow.
 #[test]
@@ -95,6 +200,7 @@ impl Lanes for Gap {
 
     fn harness_gap(
         &self,
+        _: &Store,
         _: TicketId,
         _: &str,
         _: crate::ports::job_runner::JobKind,
@@ -135,6 +241,7 @@ impl Lanes for RefusesReview {
 
     fn harness_gap(
         &self,
+        _: &Store,
         _: TicketId,
         host: &str,
         kind: JobKind,
@@ -145,6 +252,7 @@ impl Lanes for RefusesReview {
 
     fn pick(
         &self,
+        _: &Store,
         _: TicketId,
         _: &str,
         _: JobKind,
@@ -331,6 +439,7 @@ impl Lanes for RefusesSteps {
 
     fn harness_gap(
         &self,
+        _: &Store,
         _: TicketId,
         host: &str,
         kind: JobKind,
@@ -341,6 +450,7 @@ impl Lanes for RefusesSteps {
 
     fn pick(
         &self,
+        _: &Store,
         _: TicketId,
         host: &str,
         kind: JobKind,
@@ -587,7 +697,14 @@ impl Lanes for ReplacesPark {
         Ok(BaseCi::Green)
     }
 
-    fn harness_gap(&self, _: TicketId, _: &str, _: JobKind, _: crate::types::Tier) -> Option<bool> {
+    fn harness_gap(
+        &self,
+        _: &Store,
+        _: TicketId,
+        _: &str,
+        _: JobKind,
+        _: crate::types::Tier,
+    ) -> Option<bool> {
         if !std::mem::replace(&mut *self.done.lock().unwrap(), true) {
             let store = self.store.lock().unwrap();
             store
@@ -706,6 +823,7 @@ impl Lanes for RefusesDeepDiagnosis {
 
     fn harness_gap(
         &self,
+        _: &Store,
         _: TicketId,
         _: &str,
         kind: JobKind,

@@ -267,7 +267,9 @@ impl Dispatcher {
             }
             // An entry is left by the marks: the host's refusals and the job's
             // own pick decide whether one may run.
-            let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+            let pick = self
+                .lanes
+                .pick(&self.store, ticket.id, host, kind, tier, quota)?;
             if pick.chosen.is_some() {
                 return None;
             }
