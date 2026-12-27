@@ -143,6 +143,40 @@ fn headlines_keep_what_other_sessions_did_on_the_subject_and_nothing_else() {
 }
 
 #[test]
+fn an_alert_session_reply_without_a_ticket_is_a_park_headline() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let root = write(&store, PostKind::Post, Some(t1), "Look.").id;
+    let parked = park(&store, t1);
+    let activation = running(&store, ROLE, "alerts", None);
+    let store = store.with_activation(activation, ROLE);
+    let reply = store
+        .write_post_seen(
+            &NewPost {
+                sender: ROLE.to_string(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(root),
+                body: "The reply belongs to the ticket discussion.".to_string(),
+            },
+            &[],
+            (None, None),
+            None,
+            Some(root),
+            &[],
+        )
+        .unwrap()
+        .id;
+    let built = brief(&store, &format!("park:{parked}"));
+    let headlines = part(&built, HEADLINES);
+    assert!(
+        headlines.contains(&format!("reply P-{reply}")),
+        "{headlines}"
+    );
+}
+
+#[test]
 fn an_action_whose_event_the_subject_leaves_out_keeps_its_headline() {
     let (store, _) = store();
     let t1 = ticket(&store, "subject", &[]).id;
