@@ -1343,7 +1343,7 @@ The host, GitHub, queued-check, token-cap and failed-activation cards go first t
 
 ### The `permissions:` question
 
-A push that changes a workflow's `permissions:` asks the owner (identities.md section 5). The card lets the owner answer from it.
+A held push asks the owner when any changed workflow at the head has a job with permissions beyond `contents: read`, the repository default, or permissions Yard cannot parse (identities.md section 5). The check uses each job's own block or the workflow's block and does not compare widening. If every job has an explicit block at most `contents: read`, no question is raised; the workflow grant holder still takes the park. The card lets the owner answer when a question is needed.
 
 | Part | Rule |
 |---|---|
@@ -1506,7 +1506,7 @@ Parks no job wrote:
 | `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling (yard unpark <id> --ruling <text>).` |
 | `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling <text>).` |
 | `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
-| `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
+| `workflow_edit` | `it edits <workflow path>` | `Next: the workflows grant holder follows the park's instructions, then unparks (yard unpark <id>).` |
 | `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
 | `merge_workflow` | The reason's headline in the Headlines table: `Merge this PR by hand: it changes a workflow file` | `Next: merge the PR by hand with --match-head-commit, as the detail says, then unpark (yard unpark <id>).` |
 | `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling <text>).` |

@@ -148,8 +148,8 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 // No lane or conductor token may push a workflow edit: the
-                // push is held for a role with the `workflows` grant, and a
-                // `permissions:` change asks the owner too.
+                // push is held for a role with the `workflows` grant; heads
+                // not provably limited to contents read ask the owner too.
                 let edits = super::super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
