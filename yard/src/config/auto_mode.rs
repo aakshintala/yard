@@ -37,10 +37,15 @@ pub fn rules(path: &Path) -> Result<Map<String, Value>, String> {
     Ok(rules.clone())
 }
 
-/// Why the rules do not hold, if they do not, when `activating` names a role
-/// that starts activations: the authority file or the rules file is unset,
-/// or the rules file is not rules. With no such role neither is needed.
-pub(super) fn check(authority: &Authority, activating: Option<&str>) -> Result<(), String> {
+/// Why the files do not hold, if they do not. `activating` names a role that
+/// starts activations, which needs the authority file; `on_claude` one of
+/// those that can reach Claude Code, which needs the rules file too, set and
+/// holding rules. With no such role the file is not needed.
+pub(super) fn check(
+    authority: &Authority,
+    activating: Option<&str>,
+    on_claude: Option<&str>,
+) -> Result<(), String> {
     let Some(role) = activating else {
         return Ok(());
     };
@@ -51,6 +56,9 @@ pub(super) fn check(authority: &Authority, activating: Option<&str>) -> Result<(
              section 1)"
         ));
     }
+    let Some(role) = on_claude else {
+        return Ok(());
+    };
     let Some(path) = &authority.auto_mode_rules else {
         return Err(format!(
             "[roles] auto_mode_rules is not set, and role {role} starts activations: every \
@@ -163,7 +171,7 @@ mod tests {
             auto_mode_rules: Some(dir.path().join("auto-mode.json")),
             ..Authority::default()
         };
-        let error = check(&authority, Some("coordinator")).unwrap_err();
+        let error = check(&authority, Some("coordinator"), None).unwrap_err();
         assert!(error.contains("[roles] authority is not set"), "{error}");
         assert!(error.contains("starts activations"), "{error}");
     }
@@ -181,7 +189,7 @@ mod tests {
         Config::parse(&testing::full("yard.db"), dir.path()).unwrap();
         // A chartered role with activations off, both keys absent.
         load(dir.path(), "", false).unwrap();
-        assert_eq!(check(&Authority::default(), None), Ok(()));
+        assert_eq!(check(&Authority::default(), None, None), Ok(()));
     }
 
     #[test]

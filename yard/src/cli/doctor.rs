@@ -1462,6 +1462,8 @@ fn report(
     let mut checks = all_checks(&config);
     checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
+    let lane = worker.as_ref().map(|worker| worker.runner.as_path());
+    checks.extend(role_tools::checks(&config, lane));
     // Builds run in this host's runner, as its user: cargo is asked of it.
     if let Some(worker) = &worker {
         checks.extend(runner_cargo_checks(&config, &worker.runner));
@@ -1500,6 +1502,7 @@ fn report(
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod role_tools;
 mod roles;
 mod sleep;
 #[cfg(test)]
