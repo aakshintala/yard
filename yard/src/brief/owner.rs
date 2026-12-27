@@ -42,9 +42,6 @@ pub struct Owners {
     pub below: Vec<OwnerMessage>,
     /// Given to the session before: not sent again.
     held: BTreeSet<i64>,
-    /// Older ones that stay in yard's text on first joining a long thread,
-    /// each with its revision.
-    older: Vec<(i64, i64)>,
 }
 
 impl Owners {
@@ -58,7 +55,6 @@ impl Owners {
     pub fn also(&mut self, store: &Store, name: &str, posts: &[i64]) -> Result<(), StoreError> {
         for &id in posts {
             if !self.is_below(id) {
-                self.older.retain(|(post, _)| *post != id);
                 self.below.push(message(store, name, &store.post(id)?)?);
             }
         }
@@ -97,17 +93,12 @@ impl Owners {
                 .iter()
                 .map(|post| message(store, name, post))
                 .collect::<Result<_, _>>()?;
-            Self {
-                below,
-                held,
-                older: Vec::new(),
-            }
+            Self { below, held }
         } else {
             Self::joining(store, name, new, held)?
         };
         for unread in Self::unread(store, name, session)?.below {
             if !owners.is_below(unread.post) {
-                owners.older.retain(|(post, _)| *post != unread.post);
                 owners.below.push(unread);
             }
         }
@@ -152,8 +143,6 @@ impl Owners {
             if at == 0 || to_own || !full {
                 used += size;
                 owners.below.push(message(store, name, post)?);
-            } else {
-                owners.older.push((post.id, post.revision));
             }
         }
         owners.below.reverse();
@@ -184,12 +173,12 @@ impl Owners {
         self.below.iter().map(|m| m.text.clone()).collect()
     }
 
-    /// Each post the session holds once it is given this, with its revision.
+    /// Revisions sent as separate messages. Older owner posts in yard's text
+    /// are acknowledged only by the rendered-post parser, after budgeting.
     pub fn revisions(&self) -> Vec<(i64, i64)> {
         self.below
             .iter()
             .map(|message| (message.post, message.revision))
-            .chain(self.older.iter().copied())
             .collect()
     }
 

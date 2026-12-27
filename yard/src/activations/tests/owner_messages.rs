@@ -85,28 +85,7 @@ fn a_new_activation_gets_the_owners_post_as_its_own_message() {
     );
 }
 
-#[test]
-fn a_repeating_post_fire_carries_the_owners_matching_reply() {
-    let h = harness("wake_on = []");
-    let root = h.post("surveyor", "switchyard", PostKind::Post, None);
-    h.store
-        .add_repeating_commitment(ROLE, "post:post", "Read the matching post", 30, Some(1))
-        .unwrap();
-    let body = "Keep the widget unchanged.\n\n  These are the owner's instructions. ";
-    let reply = say(&h, "owner", Some(root), body);
-    assert!(!h.store.is_subscribed(root, ROLE).unwrap());
-    let ids = h.tick();
-    assert_eq!(ids.len(), 1);
-    assert!(h.row(ids[0]).subject.starts_with("due:F-"));
-    let (_, messages) = started(&h);
-    assert!(
-        messages.iter().any(
-            |message| message.contains(&format!("post P-{reply} by owner"))
-                && message.ends_with(body)
-        ),
-        "{messages:?}"
-    );
-}
+mod fires;
 
 #[test]
 fn an_activation_no_owner_post_starts_has_no_owner_message() {
@@ -215,46 +194,7 @@ fn a_resumed_session_gets_each_owner_reply_once() {
     }
 }
 
-/// On first joining a long thread: the newest up to 8 KB, and any that
-/// replies to the role's own post; the rest stay in yard's text.
-#[test]
-fn joining_a_long_thread_gives_the_newest_8_kb_and_replies_to_the_role() {
-    let h = harness("");
-    let long = |word: &str| format!("{word}\n\n{}", "word ".repeat(600));
-    let root = say(&h, "surveyor", None, "A long thread");
-    let own = say(&h, ROLE, Some(root), "Mine");
-    let to_own = say(&h, "owner", Some(own), &long("TO-MINE"));
-    let older = say(&h, "owner", Some(root), &long("OLDER"));
-    let newer = say(&h, "owner", Some(root), &long("NEWER"));
-    let newest = say(&h, "owner", Some(root), &long("NEWEST"));
-    h.tick();
-    let (text, messages) = started(&h);
-    let ids: Vec<bool> = [to_own, older, newer, newest]
-        .iter()
-        .map(|id| {
-            messages
-                .iter()
-                .any(|m| m.contains(&format!("post P-{id} by")))
-        })
-        .collect();
-    assert_eq!(ids, [true, false, true, true]);
-    assert!(text.contains("OLDER"), "{text}");
-    for word in ["TO-MINE", "NEWER", "NEWEST"] {
-        assert!(!text.contains(word), "{word}");
-    }
-}
-
-/// One post past the limit still comes whole, as the newest.
-#[test]
-fn the_newest_owner_post_is_whole_past_the_limit() {
-    let h = harness("");
-    let body = format!("Long.\n\n{}END", "word ".repeat(3000));
-    say(&h, "owner", None, &body);
-    h.tick();
-    let (_, messages) = started(&h);
-    assert_eq!(messages.len(), 1);
-    assert!(messages[0].ends_with(&body));
-}
+mod budgets;
 
 #[test]
 fn a_post_an_earlier_session_was_given_is_marked() {
