@@ -30,7 +30,7 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
   - `not_a_defect`, for a refutation; `line` gives its evidence in one line.
   - `cannot`, for a finding you could not fix; `line` says why.
 - `evidence`: for each finding that asks for a measurement or an explanation and not a change (a cause, a count of runs), keyed `F-<id>`: what you ran or read and what it showed, at most 20 lines. yard records it on its finding, shows it to the verify beside the finding and lists it in the PR's description, whether or not you changed a file. It is your claim, not a verdict: the verify checks it.
-- Optional: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
+- Optional, each one string, never a list: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
 
 Before you claim `fixed`, read the finding again and check the code at the line you name: it must show the finding closed. A finding with no claim, or a claim other than `fixed`, is shown to the verify first.
 
