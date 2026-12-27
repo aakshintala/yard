@@ -131,6 +131,7 @@ pub fn poll(
         store.set_poll_since(repo, &cursor, label)?;
     }
     if let Some(import) = &import {
+        redact_imported(store, settings, github, repo, clean)?;
         store.end_import(repo, import)?;
     }
     if !go_on() {
@@ -144,6 +145,51 @@ pub fn poll(
     })?;
     polled.quiet = quiet_close(store, settings, github, repo)?;
     Ok(polled)
+}
+
+/// Write the redacted title and body to each issue that still reads as the
+/// import took it, where redaction changes that text (move.md, section 5).
+/// The listing leaves out an issue nobody touched, so this reads the
+/// tickets instead. An edited issue is left to the poll and publish.
+fn redact_imported(
+    store: &Store,
+    settings: &Repo,
+    github: &dyn GitHub,
+    repo: &str,
+    clean: Clean<'_>,
+) -> Result<(), SyncError> {
+    for ticket in store.list_tickets()? {
+        let Some(issue) = ticket.github_issue else {
+            continue;
+        };
+        if ticket.repo != repo || ticket.internal || returned(store, ticket.id)? {
+            continue;
+        }
+        let Some(before) = store.published(ticket.id)? else {
+            continue;
+        };
+        let (title, body) = (clean(&before.title), clean(&before.body));
+        if title == before.title && body == before.body {
+            continue;
+        }
+        let remote = github.polled_issue(repo, issue)?;
+        if skipped(settings, &remote.issue.labels) {
+            continue;
+        }
+        let remote = unmarked(github, repo, &remote)?.0.issue;
+        if !fenced(settings, &remote.labels) {
+            continue;
+        }
+        let write = IssueWrite {
+            title: (remote.title == before.title && title != before.title).then_some(title),
+            body: (remote.body == before.body && body != before.body).then_some(body),
+            ..IssueWrite::default()
+        };
+        if !write.is_empty() {
+            github.write_issue(repo, issue, &write)?;
+        }
+    }
+    Ok(())
 }
 
 /// The import already has all of `listed`: it was last updated before the
