@@ -15,7 +15,7 @@ End the job with `yard job end <outcome> --form -`, with the form, a JSON object
 `done`, with the plan:
 
 - `plan`: the whole plan, in Markdown.
-- Optional: `traps` (what misled you, for the build), `state`.
+- Optional, each one string, never a list: `traps` (what misled you, for the build), `state`.
 
 `question`, when you cannot plan without an answer no doc gives: `question` (the question, with what you would plan under each answer), `kind` (`design`, `process` or `tools`) and `checked` (what you read before asking).
 
