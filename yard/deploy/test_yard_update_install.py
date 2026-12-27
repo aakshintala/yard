@@ -385,10 +385,11 @@ class YarddHostTests(Case):
     def test_previous_is_an_install_that_can_be_undone(self):
         for end, commit, outcome in (("keep", OLD, "installed"), ("undo", NEW, "restored")):
             with self.subTest(end=end):
-                host = self.host()
+                host = self.host(names=[YARDD, "yard-role-runner@fiber.service", RUNNER, WORKER])
                 host.request(action="install", commit=NEW)
                 host.when_answering(action="keep")
                 host.run()
+                self.assertEqual(host.up["yard-role-runner@fiber.service"][1], NEW)
                 # The store the new yardd left is what an undo must bring back,
                 # and what the older yardd is started on.
                 taken = host.store()
@@ -404,6 +405,7 @@ class YarddHostTests(Case):
                     self.assertEqual(host.store(), taken)
                 self.assertEqual(host.state()["installed"], commit)
                 self.assertEqual(host.state()["previous"], NEW if end == "keep" else OLD)
+                self.assertEqual(host.up["yard-role-runner@fiber.service"][1], commit)
 
     def test_the_marker_pauses_the_two_minutes(self):
         host = self.host()
@@ -987,7 +989,7 @@ class GateTests(Case):
     def failed_undo(self):
         """A yardd's host rebooted halfway through an install, whose undo at
         boot fails: the saved build has lost a file."""
-        host = self.host()
+        host = self.host(names=[YARDD, "yard-role-runner@fiber.service", RUNNER, WORKER])
         host.mute.add(NEW)
         host.request(action="install", commit=NEW, id="deploy-1")
 

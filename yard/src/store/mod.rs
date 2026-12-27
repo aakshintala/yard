@@ -54,7 +54,9 @@ mod fact_triggers;
 mod factory;
 mod files;
 mod finding_causes;
+mod finds;
 pub use finding_causes::{CauseReason, CauseSet};
+pub use finds::{Find, FindSource, NewFind};
 mod failure_groups;
 pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
 mod filings;
@@ -199,8 +201,10 @@ mod triage;
 mod typed_answer;
 mod verdicts;
 mod wake_models;
+mod warmups;
 pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
+pub use warmups::{OpenWarmup, RecentSession, WarmupDay, WarmupEnd};
 mod waits;
 mod wal;
 mod work_edit;
@@ -876,7 +880,7 @@ pub(crate) mod testing {
         ).unwrap();
     }
 
-    pub(crate) use super::work::count_operation;
+    pub(crate) use super::work::{Taken, count_operation};
 
     /// Replace the clock on an in-memory fixture.
     pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {

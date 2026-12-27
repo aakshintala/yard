@@ -103,6 +103,7 @@ pub fn brief_files() -> Vec<String> {
             FIX_AGAIN_BRIEF,
             TESTS_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
+            crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
@@ -300,6 +301,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(roles::checks(config, Path::new("/etc/yard-update.json")));
     checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
@@ -1499,6 +1501,7 @@ fn report(
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod roles;
 mod sleep;
 #[cfg(test)]
 mod tests;

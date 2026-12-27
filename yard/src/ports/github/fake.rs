@@ -30,6 +30,7 @@ type RunActs = Vec<(&'static str, RunAttempt)>;
 /// check nobody requires may be red. Like the API, a moved head and an
 /// unmergeable PR are different errors.
 pub struct FakeCodeHost {
+    main_verdict_runs: super::main_run_cache::MainRunCache,
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
@@ -144,6 +145,8 @@ pub struct FakeCodeHost {
     ready_failures: RefCell<std::collections::VecDeque<ReadyFailure>>,
     /// The runs [`GitHub::commit_runs`] lists, by commit.
     commit_runs: RefCell<Vec<(String, CommitRun)>>,
+    /// Number of run-list reads per commit.
+    commit_run_reads: RefCell<std::collections::BTreeMap<String, usize>>,
     /// The artifacts [`GitHub::run_artifact`] answers, by run and name.
     artifacts: RefCell<Vec<(RunAttempt, String, ArtifactFiles)>>,
     /// How many artifacts were downloaded.
@@ -176,6 +179,7 @@ fn failed(message: String) -> PortError {
 impl FakeCodeHost {
     pub fn new() -> FakeCodeHost {
         FakeCodeHost {
+            main_verdict_runs: Default::default(),
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
@@ -251,6 +255,7 @@ impl FakeCodeHost {
             marked_ready: RefCell::new(Vec::new()),
             ready_failures: RefCell::new(Default::default()),
             commit_runs: RefCell::new(Vec::new()),
+            commit_run_reads: RefCell::new(Default::default()),
             artifacts: RefCell::new(Vec::new()),
             artifact_reads: Cell::new(0),
             ci_statuses: RefCell::new(Vec::new()),
@@ -264,6 +269,15 @@ impl FakeCodeHost {
         let mut pulls = self.open_pulls.borrow_mut();
         pulls.retain(|(_, listed)| listed.number != pull.number);
         pulls.push((base.to_string(), pull));
+    }
+
+    /// Number of times a commit's runs were listed.
+    pub fn commit_run_reads(&self, commit: &str) -> usize {
+        self.commit_run_reads
+            .borrow()
+            .get(commit)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Add a run on `commit`, or replace the one with its run id.
@@ -1025,6 +1039,9 @@ impl Default for FakeCodeHost {
 }
 
 impl GitHub for FakeCodeHost {
+    fn main_run_cache(&self) -> Option<&super::main_run_cache::MainRunCache> {
+        Some(&self.main_verdict_runs)
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(act) = self.before_open.take() {
             act();
@@ -1215,7 +1232,11 @@ impl GitHub for FakeCodeHost {
         let index = self.index(pr)?;
         let mut prs = self.prs.borrow_mut();
         let snapshot = &mut prs[index];
-        let timed_out = || failed(format!("merging #{pr} timed out after 30s"));
+        let unanswered = |message: String| PortError::Unknown {
+            port: "github",
+            message,
+        };
+        let timed_out = || unanswered(format!("merging #{pr} timed out after 30s"));
         match self.merge_times_out.get() {
             Some((PrState::Open, reads)) => {
                 self.merge_times_out.set(None);
@@ -1269,7 +1290,7 @@ impl GitHub for FakeCodeHost {
         snapshot.merge_commit = Some(commit.clone());
         self.squashes.borrow_mut().push((pr, squash.clone()));
         if self.die_after_merge.replace(false) {
-            return Err(failed(format!("the pass died after merging #{pr}")));
+            return Err(unanswered(format!("the pass died after merging #{pr}")));
         }
         if let Some((_, reads)) = self.merge_times_out.take() {
             self.read_failures.set(reads);
@@ -1634,6 +1655,11 @@ impl GitHub for FakeCodeHost {
     }
 
     fn commit_runs(&self, _repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
+        *self
+            .commit_run_reads
+            .borrow_mut()
+            .entry(commit.to_string())
+            .or_default() += 1;
         if self.fail_workflow_reads.get() {
             return Err(failed("GitHub did not answer".to_string()));
         }

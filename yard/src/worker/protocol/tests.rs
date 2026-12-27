@@ -268,6 +268,7 @@ fn refused_round_trips() {
 #[test]
 fn launch_round_trips() {
     let order = Order {
+        warm_up: false,
         outputs: None,
         check_log: None,
         edit: false,
@@ -470,6 +471,10 @@ fn test_calls_round_trip() {
         TestCall::Start {
             slot: 2,
             threads: Some(4),
+        },
+        TestCall::NeedsToken,
+        TestCall::GiveToken {
+            token: LaneToken("a-token".to_string()),
         },
     ] {
         let key = key.clone();
@@ -773,6 +778,10 @@ fn every_port_error_kind_survives_the_trip() {
             message: message.clone(),
         },
         PortError::WorkflowRefused {
+            port,
+            message: message.clone(),
+        },
+        PortError::Unknown {
             port,
             message: message.clone(),
         },

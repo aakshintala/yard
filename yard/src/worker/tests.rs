@@ -278,6 +278,7 @@ impl FakeYardd {
 /// A check order that marks its lane with `ran` and then sleeps.
 fn check_order(lane: &Path) -> Order {
     Order {
+        warm_up: false,
         check_log: None,
         outputs: None,
         edit: false,

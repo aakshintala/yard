@@ -349,6 +349,7 @@ pub fn run(
             None => None,
         };
         spec.startup = Some(harness::Startup {
+            one_shot: order.warm_up,
             tools: order.role_tools.clone(),
             system_file,
             settings_file,
