@@ -244,6 +244,16 @@ impl Parser {
         self.tools > 0
     }
 
+    pub fn in_flight(&self) -> crate::InFlight {
+        if let Some((_, name, _)) = self.calls.first() {
+            crate::InFlight::ToolCall { name: name.clone() }
+        } else if self.first_response && self.result.is_none() {
+            crate::InFlight::ModelRequest { after_tool: None }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
+
     /// The texts of the user messages replayed since the last call.
     pub fn take_given(&mut self) -> Vec<String> {
         std::mem::take(&mut self.given)
