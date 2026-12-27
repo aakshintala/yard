@@ -573,6 +573,7 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
+            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(!has(&rt, key), "{key}");
@@ -596,6 +597,7 @@ mod tests {
         ] {
             assert!(has(&rt, key), "{key}");
         }
+        assert!(!has(&rt, "thread-summarise"), "thread-summarise is removed");
     }
 
     #[test]
