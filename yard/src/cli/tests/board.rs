@@ -983,58 +983,24 @@ fn a_post_delivered_to_the_session_counts_as_seen() {
 /// A ticketless activation send answered `ended` was never delivered: the
 /// post stays unread (D-364-1, 2).
 #[test]
-fn a_ticketless_send_answered_ended_is_not_seen() {
+fn a_ticketless_delivery_counts_as_seen_only_when_sent_or_held() {
     use harness::Sent;
-    let mut world = World::new("seen-sent");
-    let (id, root, later) = unshown_thread(&mut world, None);
-    assert!(world.store.activation(id).unwrap().ticket.is_none());
-    let job = world.store.activation(id).unwrap().job_key();
-    let item = format!("P-{later}");
-    let send = world
-        .store
-        .queue_send(&job, None, Some(id), &item, "post", "also")
-        .unwrap()
-        .unwrap();
-    let reply = || {
-        world.yard_in(
-            id,
-            "flywheel",
-            &[
-                "post",
-                "--from",
-                "flywheel",
-                "--kind",
-                "post",
-                "--reply-to",
-                &root,
-                "--text",
-                "done",
-            ],
-        )
-    };
-    // Queued, not yet answered: unread.
-    assert_eq!(reply().unwrap().code, 3);
-    world.store.answer_send(send, Sent::Ended).unwrap();
-    assert_eq!(reply().unwrap().code, 3);
-}
-
-#[test]
-fn a_ticketless_sent_or_held_delivery_counts_as_seen() {
-    use harness::Sent;
-    for answer in [Sent::Sent, Sent::Held] {
-        let mut world = World::new("seen-sent-ok");
+    for (name, answer, code) in [
+        ("seen-sent-ended", Sent::Ended, 3),
+        ("seen-sent", Sent::Sent, 0),
+        ("seen-held", Sent::Held, 0),
+    ] {
+        let mut world = World::new(name);
         let (id, root, later) = unshown_thread(&mut world, None);
+        assert!(world.store.activation(id).unwrap().ticket.is_none());
         let job = world.store.activation(id).unwrap().job_key();
         let send = world
             .store
             .queue_send(&job, None, Some(id), &format!("P-{later}"), "post", "also")
             .unwrap()
             .unwrap();
-        world.store.answer_send(send, answer).unwrap();
-        let reply = world.yard_in(
-            id,
-            "flywheel",
-            &[
+        let reply = || {
+            let args = [
                 "post",
                 "--from",
                 "flywheel",
@@ -1044,9 +1010,13 @@ fn a_ticketless_sent_or_held_delivery_counts_as_seen() {
                 &root,
                 "--text",
                 "done",
-            ],
-        );
-        assert_eq!(reply.unwrap().code, 0);
+            ];
+            world.yard_in(id, "flywheel", &args).unwrap().code
+        };
+        // Queued, not yet answered: unread.
+        assert_eq!(reply(), 3, "{name}");
+        world.store.answer_send(send, answer).unwrap();
+        assert_eq!(reply(), code, "{name}");
     }
 }
 

@@ -1372,13 +1372,11 @@ fn diagnose_again_runs_only_on_another_list_than_the_first_job_used() {
         if let Some((normal, deep)) = after {
             world.config.models.diagnose = diagnose_step(&world, normal, deep);
         }
-        let again = diagnose_again(&world);
-        assert_eq!(
-            again.is_ok(),
-            runs,
-            "{name}: {:?}",
-            again.map(|out| out.text)
-        );
+        match diagnose_again(&world) {
+            Ok(out) if runs => assert_eq!(out.code, 0, "{name}: {}", out.text),
+            Err(_) if !runs => {}
+            got => panic!("{name}: {:?}", got.map(|out| (out.code, out.text))),
+        }
     }
 }
 
