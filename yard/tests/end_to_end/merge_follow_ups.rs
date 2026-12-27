@@ -258,6 +258,47 @@ fn a_parked_multi_merge_repair_placed_at_check_checks_the_saved_head() {
 }
 
 #[test]
+fn a_parked_repair_placed_at_check_does_not_replace_a_newer_head() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    world.git.set_head(sha("new-work"));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+
+    let _ = world.run(ticket);
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("new-work")
+    );
+    assert!(
+        !world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "worktree.moved" && event.payload["commit"] == "m2")
+    );
+}
+
+#[test]
 fn a_renumber_after_a_follow_up_lands_as_a_commit_on_top() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
