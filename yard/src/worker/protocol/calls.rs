@@ -11,7 +11,7 @@ use crate::types::CommitSha;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
     /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing`,
-    /// `merge_blocked`, `workflow_refused` or `no_tools`.
+    /// `merge_blocked`, `workflow_refused`, `unknown` or `no_tools`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -35,6 +35,7 @@ impl CallError {
             PortError::WorkflowRefused { message, .. } => {
                 ("workflow_refused", message.clone(), None)
             }
+            PortError::Unknown { message, .. } => ("unknown", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -57,6 +58,7 @@ impl CallError {
             "branch_missing" => PortError::BranchMissing { port, message },
             "merge_blocked" => PortError::MergeBlocked { port, message },
             "workflow_refused" => PortError::WorkflowRefused { port, message },
+            "unknown" => PortError::Unknown { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -255,6 +257,12 @@ pub enum GitCall {
         worktree: Worktree,
         from: CommitSha,
         to: CommitSha,
+    },
+    /// [`crate::ports::git::Git::push_empty`]: an empty commit pushed onto
+    /// `on`; the reply is a [`crate::ports::git::EmptyPush`].
+    PushEmpty {
+        worktree: Worktree,
+        on: CommitSha,
     },
     Parents {
         worktree: Worktree,
@@ -476,6 +484,7 @@ impl GitCall {
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
             | GitCall::MoveBranch { worktree, .. }
+            | GitCall::PushEmpty { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
             | GitCall::MergeBase { worktree, .. }

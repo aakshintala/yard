@@ -62,7 +62,7 @@ After a CI rerun, only an original failure absent from the head's latest verdict
 
 main's failing tests are read the way order.md section 4 reads main ("Which run decides main"), test by test from main's runs' JUnit reports, by the same identity. A test is on the list when it failed on main's newest decided head. When main's newest head is still running, the last decided head's list stands.
 
-The verdict is computed again at the merge, against main's list at that moment, from the reports yardd already stored. A PR whose failures were forgiven while main was red, and are not on main's list at the merge, does not merge: `wait_ci` merges main into the branch and waits on CI again, as it does when main moves. A forgiven failure that was main's goes away with the merge; one that was the PR's own then fails as new and goes to `fix_ci`.
+The verdict is computed again at the merge, against main's list with the run-list freshness in order.md section 4, from the reports yardd already stored. A PR whose failures were forgiven while main was red, and are not on main's list at the merge, does not merge: `wait_ci` merges main into the branch and waits on CI again, as it does when main moves. A forgiven failure that was main's goes away with the merge; one that was the PR's own then fails as new and goes to `fix_ci`.
 
 ### What a lane cannot change
 
@@ -137,7 +137,7 @@ The verdict's code is built and tested against fixture artifacts of that shape. 
 How yardd holds it (as built):
 
 - yardd decides on every pass that reads an open, mergeable PR of a `ci_verdict` repo, lays the verdict over the checks it read (a success passes the failed Actions jobs, no verdict while a run goes on holds them pending, a failure keeps them failed and adds a failed `yard/ci` when none failed), and posts `yard/ci` once the pass holds the claim, only when the state, its description or the head's runs changed. Each post records `verdict.posted`, with the failures it read and main's list, so a later pass on the same runs reads no artifact again.
-- Because every read decides again, the pass that would merge judges against main's list at that moment; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
+- Because every read decides again, the pass that would merge judges against main's list with the run-list freshness in order.md section 4; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
 - main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled.
 - The PRs no ticket owns are listed with `open_prs` (the open PRs against the base branch, each with its head, head branch and whether it is a fork); their verdicts go through the same decision as a ticket's, with no `fixes_main` targets, and record no event.
 - The two held files join the second review's paths (`check_paths`) for a repo with `ci_verdict`, so a push that changes either is held as the workflow files are.
