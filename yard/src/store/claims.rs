@@ -7,7 +7,7 @@
 //! Edit it for: Leases, sweep path claims.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -32,7 +32,10 @@ pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<Merge
         Some(path) if !path.is_empty() => path.to_string(),
         _ => format!("memory:{instance}"),
     };
-    let mut stores = STORES.get_or_init(Default::default).lock().unwrap();
+    let mut stores = STORES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     stores.retain(|_, state| state.strong_count() != 0);
     if let Some(state) = stores.get(&key).and_then(Weak::upgrade) {
         return state;
@@ -528,7 +531,10 @@ impl Store {
             tx.commit()?;
             return Ok(None);
         }
-        let mut waiters = self.merge_waiters.lock().unwrap();
+        let mut waiters = self
+            .merge_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let queue = waiters.0.entry(repo.to_string()).or_default();
         // Retain order while dropping tickets which have left this merge visit.
         let mut kept = VecDeque::new();
