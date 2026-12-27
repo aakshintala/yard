@@ -1531,9 +1531,7 @@ mod tests {
             assert!(!reports_status(kind, &token), "{kind:?}");
             assert!(reports_status(kind, &none), "{kind:?}");
         }
-        for kind in [JobKind::Helper, JobKind::Summarise] {
-            assert!(reports_status(kind, &token), "{kind:?}");
-        }
+        assert!(reports_status(JobKind::Helper, &token));
         // A role activation never does, with a token or without one.
         assert!(!reports_status(JobKind::Activation, &token));
         assert!(!reports_status(JobKind::Activation, &none));

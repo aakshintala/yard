@@ -1128,7 +1128,6 @@ impl Console {
                     let config = self.config.get();
                     let roles = config.role_names();
                     let triage = config.triage();
-                    let limits = config.summary_limits();
                     let owner = writes::By {
                         label: &by.label,
                         signed: by.signed(),
@@ -1159,7 +1158,7 @@ impl Console {
                                 .check_workflow_snapshot(*ticket, rows, &store.events(*ticket)?)
                                 .map_err(writes::not_parked)?;
                         }
-                        writes::run(&store, &roles, triage, target, body, owner, limits)
+                        writes::run(&store, &roles, triage, target, body, owner)
                     })
                 }),
         };

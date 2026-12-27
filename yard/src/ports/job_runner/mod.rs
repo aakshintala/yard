@@ -68,11 +68,6 @@ pub enum JobKind {
     /// the activation, its parent, and writes nothing to the store. A row
     /// in `jobs` with no run.
     Helper,
-    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for, its prompt the thread's
-    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
-    /// cap (D-340-1): it takes no job slot and no build slot.
-    Summarise,
 }
 
 /// Collection limits resolved by yardd, in MiB as for the jobs config.
@@ -275,8 +270,7 @@ pub struct JobSpec {
     /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
     pub lane: LaneJob,
     /// The most input plus output tokens the job may use: its supervisor
-    /// stops it once its turns reach this (a summary job's reserve,
-    /// `console-api.md`, Summarise). `None`: no limit.
+    /// stops it once its turns reach this. `None`: no limit.
     pub token_limit: Option<u64>,
     /// For a check the gate splits across two slots (ci-throughput.md
     /// section 5): run the repo's `check_build` alone and keep its archive,
