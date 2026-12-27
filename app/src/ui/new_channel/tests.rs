@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, selected, texts, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, texts, until};
 
 fn settled(st: &State) -> bool {
     !matches!(st.top(), Screen::NewChannel(s) if s.busy)
@@ -116,55 +116,42 @@ fn t1957_channel_sheets_offer_only_name_and_purpose() {
     assert!(exposed.is_empty(), "{}", exposed.join("; "));
 }
 
-#[test]
-fn on_the_phone_a_keeper_picked_goes_signed_and_the_new_channel_opens() {
-    let fake = Arc::new(Fake::console());
-    fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#);
-    let mut rt = home(&fake, PHONE);
-    click(&mut rt, "channels-new");
-    compare(&mut rt, "new-channel-phone");
-    type_in(&mut rt, "Flakes", "Flaky tests.");
-    click(&mut rt, "keeper-surveyor");
-    assert!(selected(&rt, "Surveyor"));
-    click(&mut rt, "new-channel-open");
-    assert_eq!(sent(&fake), [json!({"name": "Flakes", "scope": "Flaky tests.", "keeper": "surveyor"})]);
-    let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
-    assert_eq!(asked["path"], "/api/works");
-    until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
-    assert_eq!(open_channel(&mut rt).as_deref(), Some("flakes"));
-}
-
 /// Opens the Settings of the channel on top from its ⋯ menu; what the form is filled with.
-fn settings_filled(rt: &mut Runtime<State>) -> (String, String, Option<String>) {
+fn settings_filled(rt: &mut Runtime<State>) -> (String, String) {
     rt.frame(1.0 / 60.0);
     click(rt, "channel-more");
     click(rt, "channel-settings");
     read(rt, |st| match st.top() {
-        Screen::NewChannel(s) => (s.name.text.clone(), s.scope.text.clone(), s.keeper.clone()),
+        Screen::NewChannel(s) => (s.name.text.clone(), s.scope.text.clone()),
         _ => panic!("no Settings"),
     })
 }
 
 #[test]
-fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_can_remove_its_keeper() {
+fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_saves_a_session_write() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#);
     let mut rt = home(&fake, PHONE);
     click(&mut rt, "channels-new");
     type_in(&mut rt, "Flakes", "Flaky tests.");
-    click(&mut rt, "keeper-surveyor");
     // Every read of the nav from here fails: Settings has only what the sheet sent.
     fake.fail_reads("/api/nav", Some(500));
     click(&mut rt, "new-channel-open");
     on_a_channel(&mut rt);
     let filled = settings_filled(&mut rt);
-    assert_eq!(filled, ("Flakes".into(), "Flaky tests.".into(), Some("surveyor".into())));
-    click(&mut rt, "keeper-none");
+    assert_eq!(filled, ("Flakes".into(), "Flaky tests.".into()));
+    rt.update(|st, _| {
+        if let Screen::NewChannel(s) = st.top_mut() {
+            s.scope.text = "Flakes, one each.".into();
+        }
+    });
+    rt.frame(1.0 / 60.0);
     click(&mut rt, "channel-save");
     let written = fake.written();
     let (_, url, body) = written.last().unwrap();
     assert!(url.ends_with("/api/works/flakes"), "{url}");
-    assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"keeper": null}));
+    assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"scope": "Flakes, one each."}));
+    assert!(fake.challenges().is_empty(), "a session write asks for no passkey");
 }
 
 #[test]
@@ -177,11 +164,9 @@ fn settings_after_a_retry_holds_what_the_send_that_made_the_channel_sent() {
         let mut rt = sheet_ready(&fake);
         // A name no channel in the nav has.
         type_in(&mut rt, "Second cutover", "Again.");
-        click(&mut rt, "keeper-surveyor");
         click(&mut rt, "new-channel-open");
         on_the_sheet(&mut rt);
         type_in(&mut rt, "SECOND CUTOVER", "Edited.");
-        click(&mut rt, "keeper-none");
         if found {
             fake.fail_reads("/api/works/", None);
             fake.serve("/api/works/second-cutover/shelf", "{}");
@@ -192,9 +177,9 @@ fn settings_after_a_retry_holds_what_the_send_that_made_the_channel_sent() {
         click(&mut rt, "new-channel-open");
         on_a_channel(&mut rt);
         let holds = if found {
-            ("Second cutover".into(), "Again.".into(), Some("surveyor".into()))
+            ("Second cutover".into(), "Again.".into())
         } else {
-            ("SECOND CUTOVER".into(), "Edited.".into(), None)
+            ("SECOND CUTOVER".into(), "Edited.".into())
         };
         assert_eq!(settings_filled(&mut rt), holds, "found: {found}");
         fake.release_reads();
