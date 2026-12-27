@@ -3606,17 +3606,22 @@ fn a_date_hold_ends_at_midnight_in_the_owners_zone_and_an_older_one_shows_its_ti
     );
 }
 
-/// t-1964: the pass waiting on a check a placement superseded discards it
-/// and goes on to the fix.
+/// t-1964: the pass waiting on a check a placement superseded goes on to the
+/// fix. Its wait fails and the check will not stop, so it is not ended as if
+/// it had: it keeps its row, and so its slot.
 #[test]
 fn a_pass_goes_on_to_the_fix_when_a_placement_supersedes_its_check() {
     let world = World::new("place-fix-under-check");
     world.new_ticket("Work", &[]);
     let ticket = TicketId(1);
     let database = world.config.database.clone();
-    world.jobs.on_start(JobKind::Check, move |_| {
+    let open = move || {
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(2_000)));
-        let store = Store::open(&database, clock).unwrap();
+        Store::open(&database, clock).unwrap()
+    };
+    let place = open.clone();
+    world.jobs.on_start(JobKind::Check, move |_| {
+        let store = place();
         let by = Some("flywheel");
         let kind = crate::store::DecisionKind::Role;
         let decision = store
@@ -3627,22 +3632,27 @@ fn a_pass_goes_on_to_the_fix_when_a_placement_supersedes_its_check() {
             .place_ticket_ending_checks(ticket, "fix", "flywheel", &decision, true, |_| Ok(()))
             .unwrap();
     });
+    // The questions and the build are waited on, then the check's wait fails.
+    world.jobs.drop_host_after_waits(2);
+    world.jobs.fail_next_stop();
+    let unfinished = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = unfinished.clone();
+    world.jobs.on_start(JobKind::Fix, move |_| {
+        let jobs = open().unfinished_jobs(ticket).unwrap();
+        seen.lock().unwrap().extend(jobs.iter().map(|job| job.kind));
+    });
 
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     let ran = world.yard(&args).unwrap();
 
-    let kinds: Vec<JobKind> = world.jobs.started().iter().map(|spec| spec.kind).collect();
-    let checked = kinds
-        .iter()
-        .position(|kind| *kind == JobKind::Check)
-        .unwrap();
-    assert_eq!(kinds.get(checked + 1), Some(&JobKind::Fix), "{}", ran.text);
+    assert!(
+        unfinished.lock().unwrap().contains(&JobKind::Check),
+        "{}",
+        ran.text
+    );
     let record = world.store.events(ticket).unwrap();
     for name in ["parked", "job.retried", "check.failed"] {
-        assert!(
-            !record.iter().any(|event| event.name == name),
-            "{name}: {}",
-            ran.text
-        );
+        let found = record.iter().any(|event| event.name == name);
+        assert!(!found, "{name}: {}", ran.text);
     }
 }

@@ -372,7 +372,7 @@ impl Conductor<'_> {
                 // failure counts and the next pass starts a new job
                 // (D-857-1).
                 Err(error) => {
-                    self.check_superseded(spec.ticket, job, &key)?;
+                    self.check_superseded(spec.ticket, job, &key, false)?;
                     return Err(self.wait_failed(step, spec, job, &key, error));
                 }
             };
@@ -408,7 +408,7 @@ impl Conductor<'_> {
             }
         };
         // Before the result is read: the stop that ended it may have left none.
-        self.check_superseded(spec.ticket, job, &key)?;
+        self.check_superseded(spec.ticket, job, &key, true)?;
         let result =
             (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
         // An author's job that recorded its result with `yard job end` ends
@@ -1202,7 +1202,7 @@ impl Conductor<'_> {
         match self.start_or_resume(step, spec, job) {
             Ok(started) => Ok(started),
             Err(halt) => {
-                self.check_superseded(spec.ticket, job.id, &job.key)?;
+                self.check_superseded(spec.ticket, job.id, &job.key, false)?;
                 Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt))
             }
         }
@@ -1228,13 +1228,27 @@ impl Conductor<'_> {
     }
 
     /// Halt [`Halt::Superseded`] when a placement ended the check `job`:
-    /// nothing of its end is read. Its own frame, for the caller's stack.
+    /// nothing of its end is read. Unless it is known to have `ended`, it is
+    /// stopped first; one that will not stop stays unfinished, keeping its
+    /// slot. Its own frame, for the caller's stack.
     #[inline(never)]
-    fn check_superseded(&self, ticket: TicketId, job: JobId, key: &str) -> Result<(), Halt> {
+    fn check_superseded(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        key: &str,
+        ended: bool,
+    ) -> Result<(), Halt> {
         if !self.superseded(ticket, job)? {
             return Ok(());
         }
-        self.discard_superseded(ticket, job, key)?;
+        match ended {
+            true => self.discard_superseded(ticket, job, key)?,
+            false => match self.jobs.stop(key) {
+                Ok(()) => self.discard_superseded(ticket, job, key)?,
+                Err(error) => eprintln!("yardd: stopping {ticket}'s check {key}: {error}"),
+            },
+        }
         if let Err(error) = self.store.wait_end(ticket) {
             eprintln!("yardd: ending {ticket}'s wait: {error}");
         }

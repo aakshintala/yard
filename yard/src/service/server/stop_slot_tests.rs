@@ -91,15 +91,29 @@ fn place(world: &deploy_tests::World, ticket: TicketId, node: &str) {
         .unwrap();
 }
 
+/// The check's processes are stopped where they run. One that refuses keeps
+/// its row and slot until a stop gets through.
 #[test]
 fn placing_at_fix_gives_a_running_checks_slot_to_the_waiting_build() {
     let world = world("place-fix-running");
     for host in hosts(&world) {
         let (ticket, job, slots) = check_on(&world, &host);
+        let stop = format!("stop {}", job.key);
+        let asked = || world.asked_jobs().iter().filter(|a| **a == stop).count();
         std::thread::scope(|scope| {
             let next = scope.spawn(|| slots.take("next", Duration::from_secs(60), &need(None)));
             slots.until_queued(1);
+            world.answer_stop(Err(ConductorError::Port(PortError::Failed {
+                port: "job_runner",
+                message: "no answer".into(),
+            })));
             place(&world, ticket, "fix");
+            assert_eq!(asked(), 1, "{host}");
+            assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+            assert_eq!(slots.number(&job.key), Some(1), "{host}");
+
+            place(&world, ticket, "fix");
+            assert_eq!(asked(), 2, "{host}");
             assert_eq!(next.join().unwrap(), Ok(1), "{host}");
         });
         assert_freed(&world, &host, ticket, &job);
