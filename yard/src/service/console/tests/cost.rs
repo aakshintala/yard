@@ -341,6 +341,23 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
 }
 
 #[test]
+fn open_ticket_history_does_not_increase_console_read_cost() {
+    let mut small = Fixture::new("ticket-history-small", SMALL);
+    let mut history = SMALL;
+    history.events *= 10;
+    let mut large = Fixture::new("ticket-history-large", history);
+    let mut failures = Vec::new();
+    for route in [Route::System, Route::Status, Route::Tickets, Route::Ticket, Route::Topic] {
+        let a = small.measure(route, None);
+        let b = large.measure(route, None);
+        if b.steps * 5 > a.steps * 6 || b.event_rows * 5 > a.event_rows * 6 {
+            failures.push(format!("{}: 1x {a:?}; 10x {b:?}", route.name()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn every_get_is_bounded_on_every_history_axis() {
     let started = Instant::now();
     let mut small = Fixture::new("get-cost-small", SMALL);
