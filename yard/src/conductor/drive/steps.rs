@@ -1894,7 +1894,8 @@ impl Conductor<'_> {
         // A verify whose every failed command is a slot wait yardd recorded
         // for it is run again, whatever else is open (parks.md section 1).
         // Its verdict is not recorded, so nothing closes and no fix starts;
-        // its new and branch findings are kept for the next verify. Use the
+        // its new and branch findings are kept for the next verify and its
+        // `elsewhere` defects on main are filed. Use the
         // effective causes after refusing unsupported environment claims
         // and filing findings.
         let current = self.store.open_findings(ticket.id)?;
@@ -1932,6 +1933,7 @@ impl Conductor<'_> {
                     blocks_main: &blocks_main,
                     branch: &branch,
                 },
+                &elsewhere,
                 |findings| {
                     Event::VerifyFindingsKept {
                         job,
@@ -2019,10 +2021,16 @@ fn names_the_failure(text: &str) -> bool {
     })
 }
 
-/// Whether a verify's failed evidence is `yard slot run` giving up on a
-/// slot ([`crate::cli::slot_run::no_slot_line`]).
+/// Whether the error line of a verify's failed evidence, "`<command>`:
+/// <last error line>", is `yard slot run` giving up on a slot
+/// ([`crate::cli::slot_run::no_slot_line`]). The command is not read: it may
+/// quote that line and fail for another reason.
 fn is_slot_wait(text: &str) -> bool {
-    text.contains("no build slot")
+    text.rsplit_once("`:").is_some_and(|(_, error)| {
+        let error = error.trim_start();
+        let error = error.strip_prefix("yard: ").unwrap_or(error);
+        error.starts_with("no build slot")
+    })
 }
 
 /// The names of the failed checks on a ready read; none on any other.

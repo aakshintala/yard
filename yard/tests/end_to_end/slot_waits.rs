@@ -499,12 +499,28 @@ fn verify_waiting_for_a_slot_keeps_its_new_findings() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     occupy(&world);
-    let report = four_findings(&world, ticket, [NO_SLOT, NO_SLOT], &["A new defect"], &[]);
+    world.git.set_branch_adds(&["src/widget.rs:40"]);
+    let on_branch = "src/widget.rs:40: the new loop never ends";
+    let on_main = "src/widget.rs:4: crashes on an empty list";
+    let report = four_findings(
+        &world,
+        ticket,
+        [NO_SLOT, NO_SLOT],
+        &["A new defect"],
+        &[on_branch, on_main],
+    );
     assert_waits_without_a_second_fix(&world, &report);
     let open = world.store.open_findings(ticket).unwrap();
-    assert_eq!(open.len(), 5);
+    assert_eq!(open.len(), 6);
     assert_eq!(open[4].body, "A new defect");
     assert_eq!(open[4].cause, Cause::Regression);
+    assert_eq!(open[5].body, on_branch);
+    assert_eq!(open[5].cause, Cause::Branch);
+    let filed = world.store.list_tickets().unwrap();
+    assert!(
+        filed.iter().any(|t| t.body.starts_with(on_main)),
+        "{filed:?}"
+    );
 
     world.store.drop_slot_hold("holder.slot.1").unwrap();
     world.run(ticket);
@@ -516,19 +532,22 @@ fn verify_waiting_for_a_slot_keeps_its_new_findings() {
         .collect();
     assert_eq!(verifies.len(), 2);
     assert_eq!(verifies[1].head, verifies[0].head);
-    assert!(
-        verifies[1]
-            .findings
-            .iter()
-            .any(|f| f.body.starts_with("A new defect"))
-    );
+    for body in ["A new defect", on_branch] {
+        assert!(
+            verifies[1]
+                .findings
+                .iter()
+                .any(|f| f.body.starts_with(body))
+        );
+    }
 }
 
 #[test]
 fn verify_with_a_slot_wait_and_another_failure_parks() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    let other = "`cargo test`: No space left on device";
+    // The command quotes the slot line; its failure is the disk.
+    let other = "`cargo test 'no build slot'`: No space left on device";
     let report = four_findings(&world, ticket, [NO_SLOT, other], &[], &[]);
     assert!(
         matches!(&report.outcome, Outcome::Park(p) if p.reason == ParkReason::Environment),

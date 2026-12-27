@@ -460,14 +460,15 @@ impl Store {
         })
     }
 
-    /// Keep the new findings of a verify that waits for a build slot, whose
-    /// verdict is not recorded, and append `event` naming them, in one
-    /// transaction. Nothing is written when there are none, or when the
-    /// job's findings are already kept.
+    /// Keep what a verify that waits for a build slot, whose verdict is not
+    /// recorded, saw beyond its answers, in one transaction: file a ticket
+    /// per `elsewhere` text no record has, and keep its new findings,
+    /// appending `event` naming them. A job's findings are kept once.
     pub fn keep_verify_findings(
         &self,
         held: Held<'_>,
         findings: NewFindings<'_>,
+        elsewhere: &[(String, NewTicket)],
         event: impl FnOnce(&[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(), StoreError> {
         let kind = text(&ReviewKind::Verify)?;
@@ -480,6 +481,7 @@ impl Store {
             if kept {
                 return Ok(());
             }
+            self.file_each(held.ticket, "sighting.filed", "text", elsewhere)?;
             let ids = self.insert_verify_findings(held.ticket, findings)?;
             if !ids.is_empty() {
                 let (name, payload) = event(&ids)?;
