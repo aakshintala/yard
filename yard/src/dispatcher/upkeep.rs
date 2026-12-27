@@ -203,6 +203,9 @@ impl Dispatcher {
                 {
                     eprintln!("yardd: removing the job directory {key}: {error}");
                 }
+                if whole {
+                    self.log_read.borrow_mut().remove(&key);
+                }
             }
         }
         if let Err(error) = self
@@ -236,17 +239,38 @@ impl Dispatcher {
             return Ok(ended);
         }
         let mut next = self.store.log_next(key).map_err(|e| e.to_string())?;
+        // Where line `next` starts, when an earlier pass read up to it: the
+        // lines stored already are then not read again.
+        let length = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        let (mut at, mut skip) = match self.log_read.borrow().get(key) {
+            Some(&(line, at)) if line == next && at <= length => (at, 0),
+            _ => (0, next),
+        };
         loop {
-            let (lines, eof) =
-                crate::ports::job_runner::builtin::read_events(dir, next, crate::worker::LOG_BATCH)
-                    .map_err(|e| e.to_string())?;
+            let (lines, eof, end) = crate::ports::job_runner::builtin::read_events_at(
+                dir,
+                at,
+                skip,
+                crate::worker::LOG_BATCH,
+            )
+            .map_err(|e| e.to_string())?;
             if lines.is_empty() {
                 return Ok(ended);
             }
+            let expected = next + lines.len() as u64;
             next = self
                 .store
                 .log_append(key, next, &lines)
                 .map_err(|e| e.to_string())?;
+            if next != expected {
+                // Another writer stored lines meanwhile: the next pass finds
+                // its place by line.
+                return Ok(false);
+            }
+            (at, skip) = (end, 0);
+            self.log_read
+                .borrow_mut()
+                .insert(key.to_string(), (next, at));
             if eof {
                 return Ok(ended);
             }

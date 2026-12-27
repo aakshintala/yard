@@ -403,7 +403,8 @@ impl Conductor<'_> {
             (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
         // An author's job that recorded its result with `yard job end` ends
         // by that result: nothing is read from its text.
-        let (state, mut result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
+        let (state, mut result, handoff_park) =
+            *self.by_handoff_boxed(step, spec, job, state, result)?;
         self.read_no_questions(kind, state, &mut result);
         // An author's job whose turn the harness ended well, with no result
         // recorded through the tool, whatever its text says: it did not
@@ -736,6 +737,20 @@ impl Conductor<'_> {
         matches!(self.store.handoff(job), Ok(Some(handoff)) if handoff.outcome == "question")
     }
 
+    /// [`Self::by_handoff`], boxed to keep its tuple out of the frame of
+    /// `run_job_read`, which is at the stack limit.
+    pub(super) fn by_handoff_boxed(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        result: JobResult,
+    ) -> Result<Box<(JobState, JobResult, Option<ParkReport>)>, Halt> {
+        self.by_handoff(step, spec, job, state, result)
+            .map(Box::new)
+    }
+
     /// How an author's job ends by the result it recorded with `yard job
     /// end` (`docs/design/pipeline.md`, sections 2 and 3). `done`
     /// succeeds, whatever the runner read, so a job killed after it
@@ -748,7 +763,7 @@ impl Conductor<'_> {
     /// other fix parks as a failed job), and any other parks as a failed
     /// job. A job with no recorded result ends as
     /// the runner read it.
-    pub(super) fn by_handoff(
+    fn by_handoff(
         &self,
         step: Step,
         spec: &JobSpec,

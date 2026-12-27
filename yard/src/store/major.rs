@@ -604,19 +604,13 @@ mod tests {
     fn replacement_lookup_does_not_scan_unrelated_posts() {
         let (mut store, _) = store();
         store
-            .atomically(|| {
-                for _ in 0..2_000 {
-                    store.new_post(&NewPost {
-                        sender: "surveyor".into(),
-                        addressee: Some("flywheel".into()),
-                        kind: PostKind::Post,
-                        ticket: None,
-                        reply_to: None,
-                        body: "unrelated".into(),
-                    })?;
-                }
-                Ok::<_, StoreError>(())
-            })
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 2000)
+             INSERT INTO posts (at, sender, addressee, kind, body)
+             SELECT ?1, 'surveyor', 'flywheel', 'post', 'unrelated' FROM n",
+                [store.now().0],
+            )
             .unwrap();
         let work = crate::store::testing::count_work(&mut store);
         let before = work.taken().1;
