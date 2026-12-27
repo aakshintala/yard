@@ -27,12 +27,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The prefix a configured Muse model carries.
-pub const PREFIX: &str = "muse/";
+pub(crate) const PREFIX: &str = "muse/";
 
 /// Argv for a run, without the program. `session` is created when it does
 /// not exist and continued when it does. The prompt is in the file
 /// `prompt_file` names: a brief can be longer than one argument may be.
-pub fn argv(
+pub(crate) fn argv(
     model: &str,
     effort: Option<&str>,
     session: &str,
@@ -296,7 +296,7 @@ pub fn compactions(log: impl BufRead, run: &str) -> Vec<Event> {
 /// Where Muse keeps a session's log under its data directory `root`:
 /// `sessions/<year>/<month>/<day>/<session>/session.jsonl`, dated by the
 /// session's start.
-pub fn session_log(root: &Path, session: &str) -> Option<PathBuf> {
+pub(crate) fn session_log(root: &Path, session: &str) -> Option<PathBuf> {
     let dirs = |p: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(p)
             .into_iter()
@@ -331,7 +331,7 @@ fn data_dir(env: &[(String, String)]) -> Option<PathBuf> {
 
 /// The version number in `muse --version`'s line, e.g. `1.4.28` from
 /// `Muse Code 1.4.28 (1.4.28-R10562.1)`.
-pub fn version_number(line: &str) -> Option<String> {
+pub(crate) fn version_number(line: &str) -> Option<String> {
     line.split_whitespace()
         .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
         .map(String::from)

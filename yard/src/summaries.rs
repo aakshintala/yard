@@ -24,11 +24,11 @@ const BRIEF_MAX_BYTES: usize = 48 * 1024;
 
 /// Why a job whose stop was never confirmed failed once its machine was
 /// gone past its lease (console-api.md, Summarise).
-pub const MACHINE_GONE: &str = "the summary's machine stopped answering; press again";
+pub(crate) const MACHINE_GONE: &str = "the summary's machine stopped answering; press again";
 
 /// One pass over the queued and running summary jobs. A job that cannot be
 /// read is logged and left for the next tick.
-pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), StoreError> {
+pub(crate) fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), StoreError> {
     for job in store.live_summary_jobs()? {
         let done = match (job.running, &job.stopping) {
             (true, Some(why)) => stop_unlaunched(store, jobs, &job, why),
@@ -45,7 +45,7 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
 /// `[service] host` is not connected at `now`: once its lease has ended
 /// plus `yard host forget`'s 60 s, a stop never confirmed counts as
 /// confirmed, since the host's supervisors have stopped their jobs by then.
-pub fn host_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
+pub(crate) fn host_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
     let host = &config.service.host;
     let grace = crate::service::hosts::FORGET_GRACE_MS;
     if config.remote(host)
@@ -62,7 +62,7 @@ pub fn host_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
 /// `yard host forget` waits: its supervisor stopped the job when the lease
 /// ended, so it no longer runs. Each fails with [`MACHINE_GONE`], which
 /// releases its topic's fence.
-pub fn machine_gone(store: &Store) -> Result<(), StoreError> {
+pub(crate) fn machine_gone(store: &Store) -> Result<(), StoreError> {
     for job in store.live_summary_jobs()? {
         // A row marked running with no handle and no stopping mark is a
         // launch yardd was interrupted in: its reply is as lost as an errored one.
@@ -76,14 +76,14 @@ pub fn machine_gone(store: &Store) -> Result<(), StoreError> {
 /// The job's prompt: the thread's posts, oldest first, the root always and
 /// as many of the newest replies as fit in [`BRIEF_MAX_BYTES`], and the
 /// newest post the summary can say it read in full.
-pub struct Brief {
-    pub text: String,
+pub(crate) struct Brief {
+    pub(crate) text: String,
     /// `upto` when the newest post is in the brief whole; otherwise the
     /// root's id, so the summary is not taken for current.
-    pub covered: i64,
+    pub(crate) covered: i64,
 }
 
-pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<Brief, StoreError> {
+pub(crate) fn brief(store: &Store, topic: i64, upto: i64) -> Result<Brief, StoreError> {
     let topic = store.topic(topic)?;
     let entry = |post: &crate::store::Post| {
         let text = match post.kind {

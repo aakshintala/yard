@@ -17,7 +17,7 @@ const YARDD: &str = "yardd";
 
 /// One item of a part, as the launch recheck finds it.
 #[derive(Debug, Clone)]
-pub enum SweepItem {
+pub(crate) enum SweepItem {
     /// A timed reminder, or an event reminder that fires once.
     Reminder(Commitment),
     /// One match of a repeating event reminder, by its `due` post.
@@ -36,7 +36,7 @@ impl SweepItem {
     }
 
     /// As its run names it: `C-<id>`, or an alert's `P-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             SweepItem::Reminder(one) | SweepItem::Fire(_, one) => one.name(),
             SweepItem::Alert(post) => format!("P-{post}"),
@@ -45,7 +45,7 @@ impl SweepItem {
 
     /// Whether it stays open until its run answers or closes it: a repeating
     /// reminder's fire is met by the run's clean end.
-    pub fn needs_answer(&self) -> bool {
+    pub(crate) fn needs_answer(&self) -> bool {
         match self {
             SweepItem::Reminder(one) => !one.repeat,
             SweepItem::Fire(..) => false,
@@ -54,7 +54,7 @@ impl SweepItem {
     }
 
     /// The `[roles.<name>.wake_models]` key its run would read.
-    pub fn wake_key(&self) -> &'static str {
+    pub(crate) fn wake_key(&self) -> &'static str {
         match self {
             SweepItem::Alert(_) => "alert",
             _ => "reminder",
@@ -70,7 +70,7 @@ impl SweepItem {
     }
 
     /// Added with `--normal-model`.
-    pub fn normal_model(&self) -> bool {
+    pub(crate) fn normal_model(&self) -> bool {
         match self {
             SweepItem::Reminder(one) | SweepItem::Fire(_, one) => one.normal_model,
             SweepItem::Alert(_) => false,
@@ -80,10 +80,10 @@ impl SweepItem {
 
 /// What one part's runs cost.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SweepCost {
+pub(crate) struct SweepCost {
     /// How many members its run started with.
-    pub members: i64,
-    pub cost_usd: f64,
+    pub(crate) members: i64,
+    pub(crate) cost_usd: f64,
 }
 
 fn part_subject(batch: i64) -> Subject {
@@ -99,7 +99,7 @@ type Waiting = (String, String, i64, i64);
 impl Store {
     /// The sweeps of one tick. With the shared sweep off, alerts and timed
     /// reminders each keep their own.
-    pub fn sweep_roles(&self) -> Result<(), StoreError> {
+    pub(crate) fn sweep_roles(&self) -> Result<(), StoreError> {
         let minutes = self.routing.sweep.minutes;
         if minutes == 0 {
             self.start_waiting_fires()?;
@@ -265,13 +265,13 @@ impl Store {
     }
 
     /// Whether `batch` runs on the role's own model whatever its members.
-    pub fn part_is_normal(&self, batch: i64) -> Result<bool, StoreError> {
+    pub(crate) fn part_is_normal(&self, batch: i64) -> Result<bool, StoreError> {
         Ok(self.part_of(batch)?.2)
     }
 
     /// The members of part `batch` that are still open, in the order the
     /// sweep took them, without what its run handed on.
-    pub fn current_sweep_items(&self, batch: i64) -> Result<Vec<SweepItem>, StoreError> {
+    pub(crate) fn current_sweep_items(&self, batch: i64) -> Result<Vec<SweepItem>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT kind, item FROM role_batch_members WHERE batch = ?1 AND handed = 0
              ORDER BY rowid",
@@ -309,7 +309,7 @@ impl Store {
     /// Move `items` out of part `batch`, whose run has not started, to a
     /// further part of the same boundary with its own run, on the role's own
     /// model when `normal`.
-    pub fn split_part(
+    pub(crate) fn split_part(
         &self,
         batch: i64,
         items: &[SweepItem],
@@ -391,7 +391,12 @@ impl Store {
     /// `yard activation hand-up --only`: the members of running activation
     /// `id`'s part named in `names` go to the role's own model alone, at once;
     /// the run keeps the others.
-    pub fn hand_up_members(&self, id: i64, why: &str, names: &[String]) -> Result<(), StoreError> {
+    pub(crate) fn hand_up_members(
+        &self,
+        id: i64,
+        why: &str,
+        names: &[String],
+    ) -> Result<(), StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         self.joined(|| {
             let why = self.check_hand_up(id, why)?;
@@ -424,7 +429,7 @@ impl Store {
     }
 
     /// Why a cheaper run handed part `batch`'s members up, if one did.
-    pub fn handed_why(&self, batch: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn handed_why(&self, batch: i64) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT handed_why FROM role_batches WHERE id = ?1",
             [batch],
@@ -434,7 +439,10 @@ impl Store {
 
     /// The member count and cost of the part `row` ran, None for a run of
     /// anything else.
-    pub fn activation_sweep_cost(&self, row: &Activation) -> Result<Option<SweepCost>, StoreError> {
+    pub(crate) fn activation_sweep_cost(
+        &self,
+        row: &Activation,
+    ) -> Result<Option<SweepCost>, StoreError> {
         let subject = row.subject()?;
         match (subject.wake, subject.id) {
             (Some(Wake::Sweep), Some(batch)) => self.sweep_cost(batch),
@@ -444,7 +452,7 @@ impl Store {
 
     /// Part `batch`'s run starts with the members still open: they are marked
     /// as launched, whose budgets its tokens count in, and counted.
-    pub fn record_part_members(&self, batch: i64) -> Result<(), StoreError> {
+    pub(crate) fn record_part_members(&self, batch: i64) -> Result<(), StoreError> {
         self.joined(|| {
             let items = self.current_sweep_items(batch)?;
             for item in &items {
@@ -491,7 +499,7 @@ impl Store {
     }
 
     /// The member count and cost of part `batch`, None before its run starts.
-    pub fn sweep_cost(&self, batch: i64) -> Result<Option<SweepCost>, StoreError> {
+    pub(crate) fn sweep_cost(&self, batch: i64) -> Result<Option<SweepCost>, StoreError> {
         Ok(self
             .conn
             .query_row(

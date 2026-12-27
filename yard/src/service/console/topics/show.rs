@@ -275,7 +275,7 @@ pub(super) fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
 /// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
 /// null with none), `pending` while a job is queued or running, and the
 /// newest job's `error` when it failed.
-pub fn summary_json(view: &crate::store::SummaryView) -> Value {
+pub(crate) fn summary_json(view: &crate::store::SummaryView) -> Value {
     json!({
         "text": view.text,
         "upto": view.upto,

@@ -24,7 +24,6 @@ pub struct Activating {
     /// The role's `wake_on` triggers, as written.
     pub wake_on: Vec<String>,
     pub max_parallel: u32,
-    pub max_minutes: u64,
     pub max_tokens_per_day: Option<u64>,
     /// The self-improvement run's period in hours; 0 for none (section 4).
     pub improve_every_hours: u64,
@@ -51,7 +50,7 @@ pub const WAKE_ON_FORMS: &str = "ticket:*:new, ticket:<id|*>:closed, ticket:<id|
      ticket:<id|*>:parked, ticket:<id|*>:parked:<reason>, post:<kind>, post:<kind>:<ticket>";
 
 impl WakeOn {
-    pub fn parse(written: &str) -> Result<WakeOn, String> {
+    pub(crate) fn parse(written: &str) -> Result<WakeOn, String> {
         let bad = || format!("wake_on \"{written}\" is not one of: {WAKE_ON_FORMS}");
         if written == "ticket:*:new" {
             return Ok(WakeOn::NewTicket);
@@ -609,7 +608,7 @@ impl Store {
     /// (console-api.md, "A stop's notice"), so only a park of old has one.
     /// The same reason again keeps the topic it opened (parks.md), so the
     /// topic may be older than `event`.
-    pub fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
         let since = match crate::store::parks::stop_reason(&event.name, &event.payload) {
             Some(reason) => {
                 let events = self.events(event.ticket)?;
@@ -640,7 +639,10 @@ impl Store {
     }
 
     /// The ticket and text of the record a `wake_on` trigger matched.
-    pub fn woken_by(&self, subject: Subject) -> Result<(Option<TicketId>, String), StoreError> {
+    pub(crate) fn woken_by(
+        &self,
+        subject: Subject,
+    ) -> Result<(Option<TicketId>, String), StoreError> {
         let id = subject
             .id
             .ok_or_else(|| StoreError::BadSubject(subject.to_string()))?;
@@ -703,7 +705,7 @@ impl Store {
     }
 
     /// The ticket of `subject` (section 3's table).
-    pub fn subject_ticket(&self, subject: Subject) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn subject_ticket(&self, subject: Subject) -> Result<Option<TicketId>, StoreError> {
         let bad = || StoreError::BadSubject(subject.to_string());
         Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => self.topic(id)?.root.ticket,

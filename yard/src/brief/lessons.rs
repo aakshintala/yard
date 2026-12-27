@@ -227,7 +227,7 @@ pub(super) fn matched(
 
 /// What `yard lesson list --role <r> --subject <s>` shows: the lessons the
 /// brief of `role` for `subject` carries in part 5 and those its budget cuts.
-pub fn matched_lessons(
+pub(crate) fn matched_lessons(
     store: &Store,
     name: &str,
     role: &Role,

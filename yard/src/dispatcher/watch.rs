@@ -20,12 +20,12 @@ use super::*;
 use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
 /// Minutes with no activity before a running job or open PR is stalled.
-pub const STALL_MINUTES: i64 = 45;
+pub(crate) const STALL_MINUTES: i64 = 45;
 /// Minutes a ticket waits on a lane, and a lane stays free on a host it may
 /// take, before the host's capacity counts as idle.
-pub const IDLE_MINUTES: i64 = 10;
+pub(crate) const IDLE_MINUTES: i64 = 10;
 /// Main merges or repairs since the last green head that make churn.
-pub const CHURN_MERGES: usize = 3;
+pub(crate) const CHURN_MERGES: usize = 3;
 /// Seconds between two passes of the watch: a tick may come every few.
 const WATCH_SECS: u64 = 60;
 
@@ -33,7 +33,7 @@ const WATCH_SECS: u64 = 60;
 const KINDS: [&str; 4] = ["stall", "churn", "idle", "build-blockage"];
 
 /// Whether condition `name` is one of the watch's.
-pub fn watched(name: &str) -> bool {
+pub(crate) fn watched(name: &str) -> bool {
     name.split_once(':')
         .is_some_and(|(kind, _)| KINDS.contains(&kind))
 }

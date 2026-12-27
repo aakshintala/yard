@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod fake;
 #[cfg(test)]
-pub use fake::{Fake, Passkeys};
+pub(crate) use fake::{Fake, Passkeys};
 
 /// A file of the console's fixtures, `yard/console/fixtures/<path>`.
 macro_rules! fixture {
@@ -53,12 +53,12 @@ reads! {
 }
 
 /// The body the console gives for `path`, with its query; `None` when no fixture holds it.
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     SERVES.iter().find_map(|serve| serve(path))
 }
 
 /// The path of `url`, with its query.
-pub fn path(url: &str) -> String {
+pub(crate) fn path(url: &str) -> String {
     url.splitn(4, '/')
         .nth(3)
         .map(|p| format!("/{p}"))

@@ -13,7 +13,7 @@ use crate::types::{TicketId, Timestamp};
 
 /// How long a piece of work with no open thread stays current after a
 /// thread was last started in or placed into it.
-pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub(crate) const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
@@ -23,43 +23,43 @@ pub(super) const GENERAL: &str = "general";
 const INBOX: &str = "inbox";
 
 /// The most bytes a name or scope may have.
-pub const LINE_MAX_BYTES: usize = 140;
+pub(crate) const LINE_MAX_BYTES: usize = 140;
 
 /// A row of `works`, with what it holds now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Work {
-    pub id: i64,
+    pub(crate) id: i64,
     pub slug: String,
     pub name: String,
     /// One line saying what belongs in it.
-    pub scope: String,
-    pub opened_by: String,
+    pub(crate) scope: String,
+    pub(crate) opened_by: String,
     /// The channel's keeper role, if it has one.
-    pub keeper: Option<String>,
-    pub at: Timestamp,
+    pub(crate) keeper: Option<String>,
+    pub(crate) at: Timestamp,
     /// When a thread was last started in or placed into it; `at` until one
     /// is.
-    pub last_at: Timestamp,
+    pub(crate) last_at: Timestamp,
     /// Its open threads.
-    pub open: i64,
+    pub(crate) open: i64,
     /// A channel with a keeper always; any other while it holds an open thread or
     /// `last_at` is under 7 days old. Otherwise it is listed as finished.
-    pub current: bool,
+    pub(crate) current: bool,
     /// Its channel is hidden (console-api.md, Amendment 2026-12-06 (10)):
     /// out of the Channels list and every count, every read of it working
     /// as before.
-    pub hidden: bool,
+    pub(crate) hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewWork {
-    pub slug: String,
-    pub name: String,
-    pub scope: String,
+pub(crate) struct NewWork {
+    pub(crate) slug: String,
+    pub(crate) name: String,
+    pub(crate) scope: String,
     /// The channel's keeper role, if it has one.
-    pub keeper: Option<String>,
+    pub(crate) keeper: Option<String>,
     /// Who opens it.
-    pub by: String,
+    pub(crate) by: String,
 }
 
 const COLUMNS: &str = "w.id, w.slug, w.name, w.scope, w.opened_by, w.keeper, w.at, \
@@ -116,7 +116,7 @@ pub(super) fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
 }
 
 impl Store {
-    pub fn is_role(&self, name: &str) -> bool {
+    pub(crate) fn is_role(&self, name: &str) -> bool {
         self.routing.roles.iter().any(|role| role == name)
     }
 
@@ -124,7 +124,7 @@ impl Store {
     /// the owner opens one; a keeper must be a configured role. Fails,
     /// writing nothing, on a bad slug, name or scope, on a name another
     /// place shows, and on a slug in use.
-    pub fn open_work(&self, new: &NewWork) -> Result<Work, StoreError> {
+    pub(crate) fn open_work(&self, new: &NewWork) -> Result<Work, StoreError> {
         let by = new.by.as_str();
         if by != OWNER && !self.is_role(by) {
             return Err(StoreError::Board(format!(
@@ -188,7 +188,7 @@ impl Store {
 
     /// [`Store::work`], or `None` when no channel has `slug`: an error is
     /// always a failed read.
-    pub fn find_work(&self, slug: &str) -> Result<Option<Work>, StoreError> {
+    pub(crate) fn find_work(&self, slug: &str) -> Result<Option<Work>, StoreError> {
         let now = self.now();
         Ok(self
             .conn
@@ -211,7 +211,7 @@ impl Store {
 
     /// Every channel without a keeper, then every one with, each in the
     /// order opened.
-    pub fn works(&self) -> Result<Vec<Work>, StoreError> {
+    pub(crate) fn works(&self) -> Result<Vec<Work>, StoreError> {
         let now = self.now();
         let mut statement = self.conn.prepare(&format!(
             "SELECT {} FROM works w ORDER BY w.keeper IS NOT NULL, w.id",
@@ -288,7 +288,12 @@ impl Store {
     /// `show`, and the console's `POST /api/works/{slug}/hidden`. Only the
     /// owner, or admin, the owner over SSH, may. General is no work and
     /// cannot be hidden. Refused, writing nothing, for a slug no work has.
-    pub fn set_hidden(&self, slug: &str, hidden: bool, by: &str) -> Result<Work, StoreError> {
+    pub(crate) fn set_hidden(
+        &self,
+        slug: &str,
+        hidden: bool,
+        by: &str,
+    ) -> Result<Work, StoreError> {
         if by != OWNER && by != super::ADMIN {
             return Err(StoreError::Board(format!(
                 "{by} may not hide or show a channel: only the owner may"
@@ -309,7 +314,7 @@ impl Store {
     /// 13): `yard ticket new --work` and `yard ticket edit --work`. Refused,
     /// writing nothing, for a slug no channel has, for one with a keeper, and
     /// for a ticket the store does not hold.
-    pub fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
+    pub(crate) fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
         self.ticket(ticket)?;
         let work = self.work_for_ticket(slug)?;
         self.conn.execute(
@@ -321,7 +326,7 @@ impl Store {
 
     /// The channel `slug` names, for a ticket to go in; refused for a slug
     /// no channel has and for a channel with a keeper.
-    pub fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
+    pub(crate) fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
         let work = self
             .work(slug)
             .map_err(|_| StoreError::Board(format!("--work {slug}: no channel has that slug")))?;
@@ -334,7 +339,7 @@ impl Store {
     }
 
     /// The piece of work `ticket` is in, if any.
-    pub fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
+    pub(crate) fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
         let id: Option<i64> = self
             .conn
             .query_row(
@@ -389,7 +394,7 @@ impl Store {
     }
 
     /// The key the root `root` was posted with in a channel, if any.
-    pub fn key_of(&self, root: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn key_of(&self, root: i64) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT key FROM posts WHERE id = ?1", [root], |row| {
@@ -404,7 +409,12 @@ impl Store {
     /// keeper. Fails, writing nothing, for anyone else, on a thread
     /// already there, and on a keyed thread whose key the target channel
     /// holds open already. Returns the event.
-    pub fn place_topic(&self, id: i64, work: Option<&str>, by: &str) -> Result<Post, StoreError> {
+    pub(crate) fn place_topic(
+        &self,
+        id: i64,
+        work: Option<&str>,
+        by: &str,
+    ) -> Result<Post, StoreError> {
         if by != OWNER && !self.is_role(by) {
             return Err(StoreError::Board(format!(
                 "{by} may not place a thread: only a configured role or the owner may"
@@ -517,7 +527,7 @@ impl Store {
 
     /// Every open topic in the channel `slug` names,
     /// whoever its members are, oldest first. An unknown slug is an error.
-    pub fn open_topics_in(&self, slug: &str) -> Result<Vec<Topic>, StoreError> {
+    pub(crate) fn open_topics_in(&self, slug: &str) -> Result<Vec<Topic>, StoreError> {
         let _snapshot = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Deferred,

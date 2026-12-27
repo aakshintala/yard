@@ -14,7 +14,7 @@ use super::{Labels, Store, StoreError};
 use crate::types::{JobId, TicketId};
 
 /// The most bytes a `blocked` or `question` form's `summary` holds.
-pub const SUMMARY_MAX_BYTES: usize = 80;
+pub(crate) const SUMMARY_MAX_BYTES: usize = 80;
 
 /// The most bytes of the job's `details` or `question` the notice quotes.
 const HAPPENED_MAX_BYTES: usize = 400;
@@ -363,7 +363,7 @@ fn other_cause(
 
 /// The `Next:` line of a stop, by its reason: what ends it, and the
 /// command.
-pub fn next_line(reason: &str, id: TicketId) -> String {
+pub(crate) fn next_line(reason: &str, id: TicketId) -> String {
     match reason {
         "merge_conflict" => {
             format!("Next: repair the conflict, or unpark to let a fix job try (yard unpark {id}).")

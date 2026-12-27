@@ -162,13 +162,13 @@ pub(super) fn notes_section(notes: &[crate::store::Post]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Amendment {
     /// `D-<ticket>-<n>` or `P-<post>`.
-    pub item: String,
-    pub by: String,
+    pub(crate) item: String,
+    pub(crate) by: String,
     /// When it came into force: when recorded, or a team decision when
     /// ratified.
-    pub in_force_at: crate::types::Timestamp,
+    pub(crate) in_force_at: crate::types::Timestamp,
     /// The line, as the brief's Amendments carry it.
-    pub line: String,
+    pub(crate) line: String,
 }
 
 /// The Amendments line of a settled decision, and what a running job is sent

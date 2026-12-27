@@ -28,20 +28,20 @@ mod unstarted;
 
 use decisions::decisions;
 pub(crate) use decisions::repo_entry;
-pub use decisions::{
+pub(crate) use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
 use headlines::{Since, first_and_newest, headlines};
-pub use headlines::{delivered_post_revisions, shown_posts, write_line};
-pub use lessons::matched_lessons;
+pub(crate) use headlines::{delivered_post_revisions, shown_posts, write_line};
+pub(crate) use lessons::matched_lessons;
 pub(crate) use lessons::met_line;
 use lessons::{always, commitments, live_commitments, matched};
-pub use owner::{OwnerMessage, Owners};
+pub(crate) use owner::Owners;
 pub(crate) use prompts::met_part;
-pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
-pub use reminders::reminders_over;
-pub use sweeps::sweep_over;
+pub(crate) use prompts::{Resuming, resume_prompt_shown, stopped_prompt, unsettled_prompt};
+pub(crate) use reminders::reminders_over;
+pub(crate) use sweeps::sweep_over;
 pub(crate) use unstarted::UNSTARTED_PART;
 
 use crate::config::authority::AUTHORITY_TITLE;
@@ -54,13 +54,13 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 /// Part 1's file, in the briefs dir.
-pub const PREAMBLE_FILE: &str = "activation.md";
+pub(crate) const PREAMBLE_FILE: &str = "activation.md";
 /// Part 1's heading.
-pub const PREAMBLE_HEADING: &str = "How an activation works";
+pub(crate) const PREAMBLE_HEADING: &str = "How an activation works";
 
 /// What a triage brief says to do (console-api.md ticket 16), in the briefs
 /// dir; shown in its subject part.
-pub const TRIAGE_FILE: &str = "triage.md";
+pub(crate) const TRIAGE_FILE: &str = "triage.md";
 /// A charter's line in a triage brief is cut at this many bytes.
 const CHARTER_LINE_MAX: usize = 200;
 /// A thread's title in a triage brief is cut at this many bytes, and at
@@ -95,22 +95,22 @@ const HEADLINE_TEXT_MAX: usize = 150;
 const CORRECTION_MAX: usize = 400;
 /// The part of the full brief and of a boundary prompt that holds the
 /// headlines.
-pub const HEADLINES: &str = "What your other sessions wrote";
+pub(crate) const HEADLINES: &str = "What your other sessions wrote";
 /// The lines the fixed part sits between, at a session's start and after
 /// each compaction (section 10, Two kinds of state).
-pub const FIXED_OPEN: &str = "<yard-fixed>\n";
-pub const FIXED_CLOSE: &str = "</yard-fixed>\n\n";
+pub(crate) const FIXED_OPEN: &str = "<yard-fixed>\n";
+pub(crate) const FIXED_CLOSE: &str = "</yard-fixed>\n\n";
 /// The subject header `restore` puts in place of part 6 (section 10).
-pub const SUBJECT_HEADER_MAX: usize = 4000;
+pub(crate) const SUBJECT_HEADER_MAX: usize = 4000;
 /// What `yard activation compact-note` prints: the harness's instruction
 /// for the summary (section 10, After a compaction).
-pub const COMPACT_NOTE: &str = "When you summarise this session: leave out everything between \
+pub(crate) const COMPACT_NOTE: &str = "When you summarise this session: leave out everything between \
 the lines <yard-fixed> and </yard-fixed>, which is put back whole after the compaction. Keep the \
 id of every record named (P-, D-, J-, C-, L-, E-, A- and S- ids, and ticket ids). Keep every \
 item the session said it is holding.\n";
 
 #[derive(Debug, thiserror::Error)]
-pub enum BriefError {
+pub(crate) enum BriefError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("an improve or status subject has its own brief (tickets R8, t-1181)")]
@@ -142,49 +142,49 @@ pub enum BriefError {
 
 /// One rendered part: its heading and body, within `budget` bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Part {
-    pub name: &'static str,
-    pub text: String,
-    pub budget: usize,
+pub(crate) struct Part {
+    pub(crate) name: &'static str,
+    pub(crate) text: String,
+    pub(crate) budget: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Brief {
-    pub parts: Vec<Part>,
+pub(crate) struct Brief {
+    pub(crate) parts: Vec<Part>,
     /// The bytes of parts 1 to 3.
-    pub stable_bytes: usize,
+    pub(crate) stable_bytes: usize,
     /// The matched lessons rendered, and those the budget cut.
-    pub lessons_applied: Vec<i64>,
-    pub lessons_left_out: Vec<i64>,
+    pub(crate) lessons_applied: Vec<i64>,
+    pub(crate) lessons_left_out: Vec<i64>,
     /// The `always` lessons rendered in part 3.
-    pub lessons_always: Vec<i64>,
+    pub(crate) lessons_always: Vec<i64>,
     /// Each of those by id, with its line as part 3 renders it: what a
     /// session's record of the fixed part hashes lesson by lesson.
-    pub always_lines: Vec<(i64, String)>,
+    pub(crate) always_lines: Vec<(i64, String)>,
     /// Part 3's left-out line ("" when every always lesson fit), and the
     /// ids of the always lessons the budget cut.
-    pub always_footer: String,
-    pub always_cut: Vec<i64>,
+    pub(crate) always_footer: String,
+    pub(crate) always_cut: Vec<i64>,
     /// The posts the subject part shows, each by its entry's `### P-<id>`
     /// head: what the role picks up with this brief (console-api.md,
     /// ticket 23).
-    pub posts: Vec<i64>,
+    pub(crate) posts: Vec<i64>,
     /// The newest ticket event the subject part lists, for a park: what a
     /// session started on this brief has been shown of the ticket's events.
-    pub shown_event: Option<i64>,
+    pub(crate) shown_event: Option<i64>,
     /// The owner's posts given after the text as messages of their own
     /// (roles.md section 10, "The owner's words").
-    pub owners: Owners,
+    pub(crate) owners: Owners,
 }
 
 impl Brief {
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
     }
 
     /// The brief as a session gets it: the fixed part, parts 1 to 3,
     /// between [`FIXED_OPEN`] and [`FIXED_CLOSE`], then the rest.
-    pub fn framed(&self) -> String {
+    pub(crate) fn framed(&self) -> String {
         let text = self.text();
         format!(
             "{FIXED_OPEN}{}{FIXED_CLOSE}{}",
@@ -194,7 +194,7 @@ impl Brief {
     }
 
     /// SHA-256 of the stable part (parts 1 to 3), in hex.
-    pub fn stable_hash(&self) -> String {
+    pub(crate) fn stable_hash(&self) -> String {
         let text = self.text();
         sha256_hex(&text.as_bytes()[..self.stable_bytes])
     }
@@ -219,7 +219,7 @@ impl Brief {
     /// then `part<n>=<hash>` for each of its parts and `L-<id>=<hash>` for
     /// each `always` lesson, each hash the first 16 hex of its SHA-256. A
     /// resume compares it piece by piece, so it sends only what changed.
-    pub fn fixed_record(&self) -> String {
+    pub(crate) fn fixed_record(&self) -> String {
         let mut record = self.stable_hash();
         for (index, part) in self.fixed_parts().iter().enumerate() {
             record += &format!(" part{}={}", index + 1, piece_hash(&part.text));
@@ -238,7 +238,7 @@ impl Brief {
     /// else each piece that changed, in the fixed part's order, under its
     /// own heading: a part whole, or for the `always` lessons those added
     /// and changed with their text and those gone by id (D-1078-1).
-    pub fn fixed_changes(&self, held: &str) -> String {
+    pub(crate) fn fixed_changes(&self, held: &str) -> String {
         let mut words = held.split(' ');
         if words.next() == Some(self.stable_hash().as_str()) {
             return String::new();
@@ -371,30 +371,30 @@ fn piece_hash(text: &str) -> String {
 
 /// A configured role as a triage brief lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoleLine {
-    pub name: String,
+pub(crate) struct RoleLine {
+    pub(crate) name: String,
     /// The role's display name (console-api.md, Display names); empty with
     /// none.
-    pub display: String,
+    pub(crate) display: String,
     /// The first line of its charter that is not a heading; empty with none.
-    pub charter: String,
+    pub(crate) charter: String,
     /// False for a role with `activations` on and no `max_tokens_per_day`,
     /// which a role cannot tag.
-    pub budget: bool,
+    pub(crate) budget: bool,
 }
 
 /// What a triage brief needs beyond the store: `briefs/triage.md` and the
 /// configured roles.
 #[derive(Debug, Clone, Default)]
-pub struct Triage {
-    pub text: String,
-    pub roles: Vec<RoleLine>,
+pub(crate) struct Triage {
+    pub(crate) text: String,
+    pub(crate) roles: Vec<RoleLine>,
 }
 
 /// What a triage brief needs for `subject` of role `name`: read from the
 /// briefs dir only when the subject is a note started for triage, so a
 /// briefs dir without `triage.md` still serves every other activation.
-pub fn triage_for(
+pub(crate) fn triage_for(
     store: &Store,
     config: &crate::config::Config,
     name: &str,
@@ -419,7 +419,7 @@ pub fn triage_for(
 /// The display names of the configured roles, each as its id and its name,
 /// in config order. A role with no name, or no longer configured, is not
 /// listed (console-api.md, Display names).
-pub fn role_names(
+pub(crate) fn role_names(
     store: &Store,
     config: &crate::config::Config,
 ) -> Result<Vec<(String, String)>, StoreError> {
@@ -434,7 +434,7 @@ pub fn role_names(
 /// Each configured role, in config order, with its display name from
 /// `names` and its charter's one line. A charter that cannot be read gives
 /// an empty line.
-pub fn role_lines(
+pub(crate) fn role_lines(
     config: &crate::config::Config,
     names: &std::collections::BTreeMap<String, String>,
 ) -> Vec<RoleLine> {
@@ -478,7 +478,7 @@ struct About {
 /// `briefs/activation.md`, `authority` the authority file and `charter` the
 /// role's charter; `triage` is what a triage brief adds. Reads only.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
-pub fn build(
+pub(crate) fn build(
     store: &Store,
     name: &str,
     role: &Role,
@@ -516,7 +516,7 @@ pub fn build(
 /// `turn` is whether it is for a stand-up's run, whose session on the topic
 /// is not an ordinary run's.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
-pub fn build_carrying(
+pub(crate) fn build_carrying(
     store: &Store,
     name: &str,
     role: &Role,
@@ -662,7 +662,7 @@ pub fn build_carrying(
 /// title, state and done-when list, or a topic's root post, within
 /// [`SUBJECT_HEADER_MAX`] bytes with the command for the rest; a subject
 /// with neither has its part 6 cut to that size.
-pub fn restore(
+pub(crate) fn restore(
     store: &Store,
     role: &Role,
     brief: &Brief,

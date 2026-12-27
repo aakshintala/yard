@@ -18,24 +18,24 @@ use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
 /// origin, since the Keychain holds one credential per service. Its account is the origin.
 const SERVICE: &str = "dev.yard.app.session";
 
-pub fn service(origin: &str) -> String {
+pub(crate) fn service(origin: &str) -> String {
     format!("{SERVICE}:{origin}")
 }
 
 /// What a refused write does once the sheet is done: with `true` it is sent once more, with
 /// `false` it shows "Not sent: sign in to Yard first".
-pub type Again = Box<dyn FnOnce(&mut State, bool) + Send>;
+pub(crate) type Again = Box<dyn FnOnce(&mut State, bool) + Send>;
 
 /// The sheet's state.
 #[derive(Default)]
-pub struct SignIn {
-    pub open: bool,
+pub(crate) struct SignIn {
+    pub(crate) open: bool,
     /// Signing in: the device's prompt is up, or `yardd` is asked.
-    pub busy: bool,
+    pub(crate) busy: bool,
     /// Why the last sign-in did not give a session.
-    pub failed: Option<Failed>,
+    pub(crate) failed: Option<Failed>,
     /// A passkey was just enrolled from the sheet: it says so until "Sign in" is pressed.
-    pub added: bool,
+    pub(crate) added: bool,
     /// The writes refused for want of a session, each sent once more after sign-in.
     waiting: Vec<Again>,
     /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
@@ -60,7 +60,7 @@ pub struct SignIn {
 
 /// A write answered 401 `sign_in`: the sheet opens, and `again` runs when it closes. With no
 /// window to show it on, the write is not sent.
-pub fn refused(st: &mut State, again: Again) {
+pub(crate) fn refused(st: &mut State, again: Again) {
     if st.handle.is_none() {
         return again(st, false);
     }
@@ -74,7 +74,7 @@ pub fn refused(st: &mut State, again: Again) {
 }
 
 /// Current session generation: captured when a read starts, and advanced by sign-in or restore.
-pub fn signed(st: &State) -> u64 {
+pub(crate) fn signed(st: &State) -> u64 {
     st.signin.signed
 }
 
@@ -82,7 +82,7 @@ pub fn signed(st: &State) -> u64 {
 /// as it does for a write, and Home reads again once the owner has signed in. Reads on a
 /// schedule retry by themselves, so nothing else waits. A read refused while the kept session is
 /// still being read back opens none: it went without the token.
-pub fn read_refused(st: &mut State, since: u64) {
+pub(crate) fn read_refused(st: &mut State, since: u64) {
     if since != st.signin.signed {
         if since < st.signin.restored {
             retry_after_restore(st);
@@ -123,7 +123,7 @@ pub(crate) fn decline(st: &mut State) {
 }
 
 /// The app came back to the front: a read refused from now on may open the sheet again.
-pub fn forward(st: &mut State) {
+pub(crate) fn forward(st: &mut State) {
     st.signin.declined = false;
 }
 
@@ -225,7 +225,7 @@ impl Fetch for Watch<'_> {
 
 /// Opens the sheet with no write waiting on it: the moved-console notice's "Use new address"
 /// goes to sign-in (`moved`). With no window to show it on, nothing opens.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     if st.handle.is_none() || st.signin.open {
         return;
     }
@@ -237,7 +237,7 @@ pub fn open(st: &mut State) {
 
 /// A passkey was enrolled from this sheet: it says so and offers "Sign in" again. Enrolling did
 /// not sign in, so no device prompt comes until the owner presses it (app.md, Sign-in).
-pub fn added(st: &mut State) {
+pub(crate) fn added(st: &mut State) {
     st.signin.failed = None;
     st.signin.added = true;
 }
@@ -245,7 +245,7 @@ pub fn added(st: &mut State) {
 /// Reads the token kept for the kept origin and gives it to the client for that origin alone.
 /// Another console's token is never sent to this one, and a token read late for an origin the
 /// owner has left is still its own. Then it reads the notification permission (`notify::start`).
-pub fn restore(st: &mut State) {
+pub(crate) fn restore(st: &mut State) {
     let Some(origin) = st.kept() else {
         super::home::refresh(st);
         super::notify::start(st);
@@ -396,7 +396,7 @@ fn cancel(st: &mut State) {
 }
 
 /// The sheet, over whatever is drawn.
-pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+pub(crate) fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let s = &st.signin;
     let mut body = col().gap(12.0).px(16.0).pb(16.0).child(
         text("Use your passkey to continue.")

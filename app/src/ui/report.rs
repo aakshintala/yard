@@ -17,7 +17,7 @@ use crate::ui::Fit as _;
 /// A report is at most this wide (console-api.md, "Reports").
 pub(super) const MOST: f32 = 760.0;
 
-pub struct Report {
+pub(crate) struct Report {
     pub(super) standing: standing::Standing,
 }
 
@@ -28,7 +28,7 @@ pub(super) enum Read<T> {
 }
 
 /// Opens `repo`'s standing report, named `title` until it is read, and reads it whole.
-pub fn open_standing(st: &mut State, repo: &str, title: &str) {
+pub(crate) fn open_standing(st: &mut State, repo: &str, title: &str) {
     let Some(origin) = st.kept() else { return };
     super::open_thread(
         st,
@@ -92,7 +92,7 @@ fn standings(st: &mut State) -> impl Iterator<Item = &mut standing::Standing> {
     })
 }
 
-pub fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
     let title = r.standing.title().to_owned();
     let mut bar = super::card::bar(device);
     if back {

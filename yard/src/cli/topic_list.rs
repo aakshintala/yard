@@ -8,7 +8,7 @@
 use super::*;
 
 /// The one value `--between` takes.
-pub const BETWEEN_ROLES: &str = "roles";
+pub(crate) const BETWEEN_ROLES: &str = "roles";
 
 /// A page below `before`: one line per thread, root id, latest post id,
 /// the roles who wrote in it and the title, then `next_before: <id>` or

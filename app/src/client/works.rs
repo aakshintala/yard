@@ -16,16 +16,16 @@ use crate::platform::Passkey as Signer;
 
 /// A channel the console opened: its slug, and the console's own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opened {
-    pub slug: String,
-    pub text: String,
+pub(crate) struct Opened {
+    pub(crate) slug: String,
+    pub(crate) text: String,
     /// An earlier send had already made it, with what that one sent ([`open_again`]).
-    pub found: bool,
+    pub(crate) found: bool,
 }
 
 /// The slug the console makes from `name`: lower case, runs of other characters to `-`. Used only
 /// when an answer leaves its `slug` out.
-pub fn slug_of(name: &str) -> String {
+pub(crate) fn slug_of(name: &str) -> String {
     let mut slug = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -37,8 +37,9 @@ pub fn slug_of(name: &str) -> String {
     slug.trim_matches('-').to_owned()
 }
 
-/// Opens the channel `name` holding `scope`, kept by `keeper` when there is one.
-pub fn open(
+/// [`open_again`] for a first send.
+#[cfg(test)]
+pub(crate) fn open(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -49,9 +50,10 @@ pub fn open(
     open_again(fetch, passkey, origin, name, scope, keeper, false)
 }
 
-/// [`open`], sent again after a send that got no answer: a 409 slug conflict then means the first
-/// send made the channel, so it is an `Opened` with the console's slug, not a refusal (D-309-1).
-pub fn open_again(
+/// Opens the channel `name` holding `scope`, kept by `keeper` when there is one. With
+/// `unanswered`, sent again after a send that got no answer: a 409 slug conflict then means the
+/// first send made the channel, so it is an `Opened` with the console's slug, not a refusal (D-309-1).
+pub(crate) fn open_again(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -100,11 +102,11 @@ pub fn open_again(
 
 /// What an edit changes: a field left `None` stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Change {
-    pub name: Option<String>,
-    pub scope: Option<String>,
+pub(crate) struct Change {
+    pub(crate) name: Option<String>,
+    pub(crate) scope: Option<String>,
     /// `Some(None)` removes the keeper.
-    pub keeper: Option<Option<String>>,
+    pub(crate) keeper: Option<Option<String>>,
 }
 
 impl Change {
@@ -123,7 +125,7 @@ impl Change {
     }
 
     /// Writes the change into the nav's row of the channel.
-    pub fn apply(&self, work: &mut nav::Work) {
+    pub(crate) fn apply(&self, work: &mut nav::Work) {
         if let Some(name) = &self.name {
             work.name.clone_from(name);
         }
@@ -138,7 +140,7 @@ impl Change {
     }
 
     /// Whether the channel the nav gives already holds all of the change.
-    pub fn is_in(&self, work: &nav::Work) -> bool {
+    pub(crate) fn is_in(&self, work: &nav::Work) -> bool {
         self.name.as_ref().is_none_or(|n| *n == work.name)
             && self.scope.as_ref().is_none_or(|s| *s == work.scope)
             && self.keeper.as_ref().is_none_or(|k| *k == work.keeper)
@@ -147,16 +149,16 @@ impl Change {
 
 /// What a saved edit answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Saved {
+pub(crate) struct Saved {
     /// The console's own words.
-    pub text: String,
+    pub(crate) text: String,
     /// The tickets that stay in a channel just given a keeper; 0 for any other save, and for an
     /// answer without the field.
-    pub staying: u64,
+    pub(crate) staying: u64,
 }
 
 /// Changes the channel `slug` (`POST /api/works/{slug}`).
-pub fn edit(
+pub(crate) fn edit(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,

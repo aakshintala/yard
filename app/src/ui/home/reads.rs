@@ -8,7 +8,7 @@ use crate::client::needs_you::{self, NeedsYou};
 use crate::ui::{State, channel, mark, needs};
 
 /// The page's schedule: the lists are read again every 10 seconds.
-pub const EVERY: f64 = 10.0;
+pub(crate) const EVERY: f64 = 10.0;
 /// How soon the timed read looks again when the last one has not landed.
 const RECHECK: f64 = 1.0;
 /// How long a read may be out before it is given up and read again (t-1258): its three requests
@@ -26,7 +26,7 @@ pub(in crate::ui) fn backoff(fails: u32) -> f64 {
 
 /// Home's lists, read again. What is drawn stays until the answer lands, except a failed read,
 /// which shows Loading.
-pub fn refresh(st: &mut State) {
+pub(crate) fn refresh(st: &mut State) {
     let Some(home) = find(st) else {
         return;
     };

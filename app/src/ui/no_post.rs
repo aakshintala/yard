@@ -9,13 +9,13 @@ use rune_kit::Kit;
 use super::{Device, Screen, State, attach};
 use crate::client::thread::holding;
 
-pub struct NoPost {
-    pub post: u64,
+pub(crate) struct NoPost {
+    pub(crate) post: u64,
 }
 
 /// Reads post `n` and opens the thread holding it, scrolled to it and marked; a post that is
 /// not there opens [`NoPost`], and a read that fails says so and opens nothing.
-pub fn open(st: &mut State, n: u64, tx: &mut Tx) {
+pub(crate) fn open(st: &mut State, n: u64, tx: &mut Tx) {
     let Some(origin) = st.kept() else { return };
     let from = origin.clone();
     let work = move |f: &dyn crate::client::Fetch| holding(f, &from, n);
@@ -32,7 +32,7 @@ pub fn open(st: &mut State, n: u64, tx: &mut Tx) {
     }
 }
 
-pub fn view(p: &NoPost, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(p: &NoPost, k: &Kit, back: bool, _device: &Device) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(super::icons::back(k));

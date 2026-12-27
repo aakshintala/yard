@@ -39,10 +39,10 @@ struct Database {
 /// event content rows returned to Rust. Read only after participating threads end.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Taken {
-    pub selects: usize,
-    pub steps: usize,
-    pub writes: usize,
-    pub event_rows: usize,
+    pub(crate) selects: usize,
+    pub(crate) steps: usize,
+    pub(crate) writes: usize,
+    pub(crate) event_rows: usize,
 }
 
 /// A database-scoped measurement. Dropping it ends the measurement; a later

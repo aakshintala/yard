@@ -30,10 +30,10 @@ use crate::worker::protocol::{BUILD, Message, UNKNOWN_BUILD, VERSION};
 /// passes this (t-538): `jobs` comes last, and when the line is longer its
 /// first `MAX_REGISTER` bytes must hold everything before `jobs` and prove
 /// the token. Only then is the rest read, at most [`MAX_LINE`] in all.
-pub const MAX_REGISTER: u64 = 64 * 1024;
+pub(crate) const MAX_REGISTER: u64 = 64 * 1024;
 
 /// How long a peer has to send its whole `register`.
-pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why a `register` was refused: `detail` goes to yardd's log, and to the
 /// peer only once it has proven its token.

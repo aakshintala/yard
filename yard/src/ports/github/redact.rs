@@ -25,7 +25,7 @@ pub struct Redactor<'a> {
 /// The values a redactor removes that yardd knows when it starts: no test
 /// for issued tokens, so a [`crate::store::Store`] can keep one and answer
 /// that test from its own tokens.
-pub struct Known {
+pub(crate) struct Known {
     /// Secret values: loaded tokens and the App keys' text.
     secrets: Vec<String>,
     /// The worktrees' root: a path inside a worktree loses everything up to
@@ -50,7 +50,10 @@ impl<'a> Redactor<'a> {
 
     /// The redactor for yardd's config ([`Known::from_config`]). `issued`
     /// says whether a word is a token yardd issued.
-    pub fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
+    pub(crate) fn from_config(
+        config: &Config,
+        issued: Box<dyn Fn(&str) -> bool + 'a>,
+    ) -> Redactor<'a> {
         Redactor {
             known: Known::from_config(config),
             issued,
@@ -59,19 +62,20 @@ impl<'a> Redactor<'a> {
 
     /// `text` with every secret, GitHub token, worktree root, home path and
     /// host name replaced.
-    pub fn redact(&self, text: &str) -> String {
+    #[cfg(test)]
+    pub(crate) fn redact(&self, text: &str) -> String {
         self.redact_with(text, &[])
     }
 
     /// [`Redactor::redact`], and also every value in `held`: secrets that
     /// exist only while yardd runs, such as GitHub installation tokens.
-    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
+    pub(crate) fn redact_with(&self, text: &str, held: &[String]) -> String {
         self.known.redact(text, held, &*self.issued)
     }
 }
 
 impl Known {
-    pub fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
+    pub(crate) fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
         let secrets = secrets
             .into_iter()
             .map(|secret| secret.trim().to_string())
@@ -91,7 +95,7 @@ impl Known {
 
     /// The values for yardd's config: the token files it loads, the App
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
-    pub fn from_config(config: &Config) -> Known {
+    pub(crate) fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
         for github in config.github.iter() {
             files.extend(github.agents.key_path.as_ref());
@@ -131,14 +135,19 @@ impl Known {
     /// `text` with every secret, every value in `held`, every GitHub token
     /// by its shape, each yard token `issued` accepts, worktree root, home
     /// path and host name replaced.
-    pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
+    pub(crate) fn redact(
+        &self,
+        text: &str,
+        held: &[String],
+        issued: &dyn Fn(&str) -> bool,
+    ) -> String {
         self.redact_hosts(text, held, issued, true)
     }
 
     /// [`Known::redact`], and with `mask` false a configured host name
     /// stays, a `.ts.net` one too: for `yardd`'s own posts, which name
     /// their hosts (console-api.md, Secrets).
-    pub fn redact_hosts(
+    pub(crate) fn redact_hosts(
         &self,
         text: &str,
         held: &[String],
@@ -427,7 +436,7 @@ pub struct Redacting<'a> {
 impl Redacting<'_> {
     /// `text` redacted, with the tokens the GitHub adapter holds now: the
     /// text as GitHub receives it, which is also what a sync compares with.
-    pub fn clean(&self, text: &str) -> String {
+    pub(crate) fn clean(&self, text: &str) -> String {
         self.redactor
             .redact_with(text, &self.code_host.held_tokens())
     }

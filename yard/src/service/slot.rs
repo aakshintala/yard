@@ -22,21 +22,21 @@ use crate::worker::protocol::{CacheCall, Message};
 
 /// How long one `slot take` waits for a slot before it answers that it is
 /// still held; `yard slot run` asks again.
-pub const TAKE_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const TAKE_WAIT: Duration = Duration::from_secs(30);
 
 /// A take's wait: [`TAKE_WAIT`], or less when the caller names the time it has
 /// left (`yard slot run`'s cap, D-646-1).
-pub fn take_wait(wait_ms: Option<u64>) -> Duration {
+pub(crate) fn take_wait(wait_ms: Option<u64>) -> Duration {
     wait_ms.map_or(TAKE_WAIT, |ms| TAKE_WAIT.min(Duration::from_millis(ms)))
 }
 
 /// The marker between a job's key and a `slot run`'s own part in the key
 /// its slot is held under.
-pub const MARK: &str = ".slot.";
+pub(crate) const MARK: &str = ".slot.";
 
 /// Whose job a slot is taken for, by the caller's token ([`caller`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Holder {
+pub(crate) enum Holder {
     /// A lane's, or a reviewer job's, by its ticket.
     Lane(TicketId),
     /// A helper job started with `yard job run --slot`, by its key: it
@@ -87,7 +87,8 @@ fn running_job_repo(
 /// The slot is the caller's guard's to claim: one not claimed within
 /// [`CLAIM_WITHIN`], or taken for a caller that left, is given back. It is
 /// taken only once its hold is kept in the store, with that deadline.
-pub fn take(
+#[cfg(test)]
+pub(crate) fn take(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -102,7 +103,7 @@ pub fn take(
 /// [`take`] for one `yard slot run`, named by `run`: all its asks use one
 /// key, which keeps its place in the order (worker.md section 6).
 #[allow(clippy::too_many_arguments)]
-pub fn take_run(
+pub(crate) fn take_run(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -225,7 +226,12 @@ pub fn take_run(
 
 /// Record a slot-run timeout under the same running-own-job check as take.
 /// Helpers have no ticket to wait; their timeout needs no ticket record.
-pub fn waited(store: &Store, holder: Holder, job: &str, cause: &str) -> Result<Output, CliError> {
+pub(crate) fn waited(
+    store: &Store,
+    holder: Holder,
+    job: &str,
+    cause: &str,
+) -> Result<Output, CliError> {
     match holder {
         Holder::Lane(lane) => {
             running_job_repo(store, lane, job)?;
@@ -279,7 +285,7 @@ fn restored_within(
 /// one job its token was minted for ([`own_job`]). Refused for any other
 /// caller. A helper's take is refused too once its job is not running
 /// ([`take`]).
-pub fn caller(
+pub(crate) fn caller(
     name: &str,
     scope: Option<&serde_json::Value>,
     command: &SlotCommand,
@@ -306,7 +312,11 @@ pub fn caller(
 /// Whether `command`, sent under a reviewer job's token `name` minted for
 /// `token_job`, is for that job alone: a take names it, and a claim or free
 /// names a key held for it (`docs/design/pipeline.md`, section 2).
-pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Result<(), CliError> {
+pub(crate) fn own_job(
+    name: &str,
+    token_job: Option<&str>,
+    command: &SlotCommand,
+) -> Result<(), CliError> {
     let job = match command {
         SlotCommand::Take { job, .. } | SlotCommand::Waited { job, .. } => Some(job.as_str()),
         SlotCommand::Claim { key, .. } | SlotCommand::Free { key, .. } => {
@@ -364,7 +374,7 @@ fn hosts<'a>(config: &'a Config, recorded: &'a Option<String>) -> impl Iterator<
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
 /// it, for one of `holder`'s jobs; refused when the slot was given back, so the
 /// guard runs nothing, or when the claim cannot be kept.
-pub fn claim(
+pub(crate) fn claim(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -392,7 +402,7 @@ pub fn claim(
 /// `yard slot free`: free the slot `key` holds, for one of `holder`'s jobs, and
 /// keep the build's peak memory, `peak_mem_mb`, when its guard measured one.
 /// A key that holds none, given back already, is freed all the same.
-pub fn free(
+pub(crate) fn free(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -419,7 +429,7 @@ pub fn free(
 /// while a build of the repo holds a slot there. On a host that runs through
 /// a worker the runner removes it, with no build of the repo taking a slot
 /// meanwhile.
-pub fn clear_cache(
+pub(crate) fn clear_cache(
     config: &Config,
     shared: &Shared,
     repo: &str,
@@ -494,12 +504,12 @@ fn call_worker(
 /// Whether anything of `hold`'s build is running on `host`: its guard, or the
 /// command's process group, which outlives a guard that was killed. Known
 /// only for a host yardd runs, where its processes can be asked after.
-pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) -> bool {
+pub(crate) fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) -> bool {
     !config.remote(host) && build_runs(config, hold)
 }
 
 /// Whether yardd runs `host` itself, so it can kill and set aside there.
-pub fn runs_here(config: &Config, host: &str) -> bool {
+pub(crate) fn runs_here(config: &Config, host: &str) -> bool {
     let known = host == config.service.host || config.hosts.contains_key(host);
     known && !config.remote(host)
 }
@@ -510,7 +520,7 @@ pub fn runs_here(config: &Config, host: &str) -> bool {
 ///
 /// The guard records its own pid at its claim, and the command's group (the
 /// command's pid) once the command runs, in its `.guards` file.
-pub fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
+pub(crate) fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
     // The guard file says it: the command's group has a member, or the guard
     // is copying back. A live guard whose command is gone does not keep the
     // hold (D-848-4). A hold with no guard file, or whose file names no start
@@ -524,7 +534,7 @@ pub fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
 /// comes first. The second bounds a hold kept by an earlier release, whose
 /// `until_ms` was moved on, by when its command started (D-848-1). `now_ms` is
 /// wall time, `started_now` the store's.
-pub fn deadline_passed(
+pub(crate) fn deadline_passed(
     config: &Config,
     hold: &crate::store::SlotHold,
     now_ms: i64,
@@ -547,7 +557,10 @@ pub fn deadline_passed(
 /// directory aside, so the slot's next build starts in a fresh one. `None`
 /// when the directory could not be set aside: the hold is kept and expired
 /// again at the next tick (D-848-5).
-pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> Option<slots::Expired> {
+pub(crate) fn expire_here(
+    config: &Config,
+    hold: &crate::store::SlotHold,
+) -> Option<slots::Expired> {
     let paths = slots::SlotPaths::new(&config.worktrees, Path::new(&hold.repo), hold.slot);
     let group = hold.guard_pid.and_then(|pid| u32::try_from(pid).ok());
     let held = Some(slots::Held {
@@ -569,7 +582,7 @@ pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> Option<slo
 /// Expire `hold` on `host`'s worker, as [`expire_here`] does: what it left,
 /// or `None` when the worker is not connected or does not answer. Waits for the
 /// worker's reply, so never from the thread that reads its connection.
-pub fn expire_on_worker(
+pub(crate) fn expire_on_worker(
     shared: &Shared,
     host: &str,
     hold: &crate::store::SlotHold,
@@ -589,7 +602,7 @@ pub fn expire_on_worker(
 
 /// The keys of the guards `host`'s worker finds running now; an error when it
 /// is not connected or cannot say.
-pub fn guards_on_worker(shared: &Shared, host: &str) -> Result<Vec<String>, String> {
+pub(crate) fn guards_on_worker(shared: &Shared, host: &str) -> Result<Vec<String>, String> {
     let listed = on_worker(shared, host, CacheCall::Guards)?;
     serde_json::from_value::<Option<Vec<String>>>(listed)
         .map_err(|error| error.to_string())?
@@ -597,7 +610,7 @@ pub fn guards_on_worker(shared: &Shared, host: &str) -> Result<Vec<String>, Stri
 }
 
 /// Whether `hold`'s recorded guard pid runs here, as a process or a group.
-pub fn guard_alive(hold: &crate::store::SlotHold) -> bool {
+pub(crate) fn guard_alive(hold: &crate::store::SlotHold) -> bool {
     let Some(pid) = hold
         .guard_pid
         .and_then(|pid| libc::pid_t::try_from(pid).ok())
@@ -625,7 +638,7 @@ const SIZES_WAIT: Duration = Duration::from_millis(1500);
 /// one is going. A read walks directories of tens of GB, and on a worker host
 /// asks the worker's runner, so `yard status` never waits long for one.
 #[derive(Default)]
-pub struct SlotSizes {
+pub(crate) struct SlotSizes {
     hosts: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Reading>>>,
 }
 
@@ -646,7 +659,7 @@ struct ReadState {
 /// process's disk for a host that runs in it, from the worker's runner for
 /// one that does not; empty for a worker that is not connected or does not
 /// answer. A reading older than a minute is read again in the background.
-pub fn slot_dirs(config: &Config, shared: &Shared, host: &str) -> Vec<SlotDirSize> {
+pub(crate) fn slot_dirs(config: &Config, shared: &Shared, host: &str) -> Vec<SlotDirSize> {
     let read: Box<dyn FnOnce() -> Vec<SlotDirSize> + Send> = if config.remote(host) {
         let Some(connection) = shared.workers.get(host) else {
             return Vec::new();

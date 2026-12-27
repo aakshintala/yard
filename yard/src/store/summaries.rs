@@ -11,15 +11,15 @@ use super::{Store, StoreError};
 use crate::types::Timestamp;
 
 /// The most bytes a stored summary holds.
-pub const SUMMARY_MAX_BYTES: usize = 600;
+pub(crate) const SUMMARY_MAX_BYTES: usize = 600;
 
 /// What a summary job may spend: `reserve` per job, `per_day` across the
 /// jobs of one day in the owner's time zone (`[console] summary_reserve_tokens` and
 /// `max_summary_tokens_per_day`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SummaryLimits {
-    pub reserve: u64,
-    pub per_day: u64,
+pub(crate) struct SummaryLimits {
+    pub(crate) reserve: u64,
+    pub(crate) per_day: u64,
 }
 
 /// A topic's summary as the console shows it: the stored row's text, the
@@ -27,30 +27,19 @@ pub struct SummaryLimits {
 /// the job queued or running, if any; and why the newest job failed, when it
 /// did and no job started after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SummaryView {
-    pub text: Option<String>,
-    pub upto: Option<i64>,
-    pub at: Option<Timestamp>,
-    pub pending: Option<i64>,
-    pub error: Option<String>,
+pub(crate) struct SummaryView {
+    pub(crate) text: Option<String>,
+    pub(crate) upto: Option<i64>,
+    pub(crate) at: Option<Timestamp>,
+    pub(crate) pending: Option<i64>,
+    pub(crate) error: Option<String>,
 }
 
-impl SummaryView {
-    /// The view of a thread with no summary and no job.
-    pub fn none() -> SummaryView {
-        SummaryView {
-            text: None,
-            upto: None,
-            at: None,
-            pending: None,
-            error: None,
-        }
-    }
-}
+impl SummaryView {}
 
 /// What a press came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pressed {
+pub(crate) enum Pressed {
     /// The stored summary covers the newest post: nothing started.
     Current(SummaryView),
     /// A job was queued for the press.
@@ -67,32 +56,32 @@ pub enum Pressed {
 
 /// A `summary_jobs` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SummaryJob {
-    pub id: i64,
-    pub topic: i64,
-    pub upto: i64,
-    pub running: bool,
-    pub reserve: u64,
-    pub key: Option<String>,
-    pub handle: Option<String>,
-    pub at: Timestamp,
+pub(crate) struct SummaryJob {
+    pub(crate) id: i64,
+    pub(crate) topic: i64,
+    pub(crate) upto: i64,
+    pub(crate) running: bool,
+    pub(crate) reserve: u64,
+    pub(crate) key: Option<String>,
+    pub(crate) handle: Option<String>,
+    pub(crate) at: Timestamp,
     /// The launch error of a job whose launch errored and whose stop is not
     /// yet confirmed: it stays running, holding the topic's fence, until
     /// the stop is (console-api.md, Summarise).
-    pub stopping: Option<String>,
+    pub(crate) stopping: Option<String>,
 }
 
 impl SummaryJob {
     /// The job runner's key: `t-0-summarise-<at>-<id>`, ticket 0 being no
     /// ticket, as an activation's is.
-    pub fn job_key(&self) -> String {
+    pub(crate) fn job_key(&self) -> String {
         format!("t-0-summarise-{}-{}", self.at.0, self.id)
     }
 }
 
 /// How a summary job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SummaryEnd {
+pub(crate) enum SummaryEnd {
     /// It wrote `text`, already cut to [`SUMMARY_MAX_BYTES`].
     Wrote(String),
     /// It failed, for the reason given.
@@ -119,7 +108,7 @@ fn row_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<SummaryJob> {
 
 /// `text` cut to at most `max` bytes at a character boundary, with `…` in
 /// place of what was cut.
-pub fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -146,7 +135,7 @@ impl Store {
     /// running its reserve, an ended one what it used. A queued job is
     /// charged to the day it is in, as it starts then or later; any other to
     /// the day it started (or, if it never did, ended).
-    pub fn summary_tokens_today(&self) -> Result<u64, StoreError> {
+    pub(crate) fn summary_tokens_today(&self) -> Result<u64, StoreError> {
         let day = self.today().start.0;
         let used: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'running') THEN reserve
@@ -160,7 +149,7 @@ impl Store {
     }
 
     /// The summary of the topic `id` is in, as the console shows it.
-    pub fn topic_summary(&self, id: i64) -> Result<SummaryView, StoreError> {
+    pub(crate) fn topic_summary(&self, id: i64) -> Result<SummaryView, StoreError> {
         let root = self.topic(id)?.root.id;
         let stored = self
             .conn
@@ -210,7 +199,11 @@ impl Store {
     /// returned; a job queued or running for the topic is joined; otherwise
     /// a job is queued with `limits.reserve` taken from the day's cap, or,
     /// when the reserve would pass it, nothing starts.
-    pub fn press_summary(&self, id: i64, limits: SummaryLimits) -> Result<Pressed, StoreError> {
+    pub(crate) fn press_summary(
+        &self,
+        id: i64,
+        limits: SummaryLimits,
+    ) -> Result<Pressed, StoreError> {
         let tx = self.join()?;
         let root = self.topic(id)?.root.id;
         let view = self.topic_summary(root)?;
@@ -247,7 +240,7 @@ impl Store {
     }
 
     /// Every summary job queued or running, oldest first.
-    pub fn live_summary_jobs(&self) -> Result<Vec<SummaryJob>, StoreError> {
+    pub(crate) fn live_summary_jobs(&self) -> Result<Vec<SummaryJob>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {JOB_COLUMNS} FROM summary_jobs WHERE state IN ('queued', 'running')
              ORDER BY id"
@@ -257,7 +250,7 @@ impl Store {
     }
 
     /// Mark a queued summary job running under `key`, before its job starts.
-    pub fn mark_summary_running(&self, id: i64, key: &str) -> Result<(), StoreError> {
+    pub(crate) fn mark_summary_running(&self, id: i64, key: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE summary_jobs SET state = 'running', key = ?2, started_at = ?3
              WHERE id = ?1 AND state = 'queued'",
@@ -271,7 +264,7 @@ impl Store {
 
     /// Lower what a queued summary job covers to the newest post its brief
     /// holds in full.
-    pub fn set_summary_upto(&self, id: i64, upto: i64) -> Result<(), StoreError> {
+    pub(crate) fn set_summary_upto(&self, id: i64, upto: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE summary_jobs SET upto = ?2 WHERE id = ?1",
             params![id, upto],
@@ -282,7 +275,7 @@ impl Store {
     /// Record that a running summary job's launch errored with `why`: it
     /// is to be stopped, and holds its topic's fence until the stop is
     /// confirmed.
-    pub fn set_summary_stopping(&self, id: i64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn set_summary_stopping(&self, id: i64, why: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE summary_jobs SET stopping = ?2 WHERE id = ?1 AND state = 'running'",
             params![id, why],
@@ -290,7 +283,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_summary_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
+    pub(crate) fn set_summary_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE summary_jobs SET handle = ?2 WHERE id = ?1",
             params![id, handle],
@@ -302,7 +295,7 @@ impl Store {
     /// reserve, all of it even when that passes the reserve, and a job that
     /// reported nothing keeps its whole reserve. A job that wrote a summary stores it as the topic's, in the
     /// same transaction; a failed one leaves the stored summary as it was.
-    pub fn end_summary_job(
+    pub(crate) fn end_summary_job(
         &self,
         id: i64,
         end: &SummaryEnd,

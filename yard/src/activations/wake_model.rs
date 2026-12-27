@@ -24,12 +24,12 @@ pub(super) const OWNER_THREAD: &str = "owner.";
 
 /// The model a run starts on and the key its session holds from then on.
 pub(super) struct Choice<'a> {
-    pub model: &'a Model,
-    pub key: String,
+    pub(crate) model: &'a Model,
+    pub(crate) key: String,
     /// The root of the owner's thread, when its rules picked the model.
-    pub thread: Option<i64>,
+    pub(crate) thread: Option<i64>,
     /// Those rules picked the normal model for work that needs it.
-    pub required: bool,
+    pub(crate) required: bool,
 }
 
 /// The choice for `row`. Its session's key is that of the first of

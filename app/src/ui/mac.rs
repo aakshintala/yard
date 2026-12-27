@@ -22,19 +22,19 @@ const WINDOW: &str = "window";
 
 /// Which of the menu's commands can run now. The menu is set again when it changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Enabled {
+pub(crate) struct Enabled {
     /// Next and previous thread: the screen holds a list of threads.
-    pub walk: bool,
+    pub(crate) walk: bool,
     /// Reply and Find in thread: a thread is open.
-    pub thread: bool,
-    pub back: bool,
+    pub(crate) thread: bool,
+    pub(crate) back: bool,
     /// Larger text and Smaller text: a step above, and below, the app's text size.
-    pub larger: bool,
-    pub smaller: bool,
+    pub(crate) larger: bool,
+    pub(crate) smaller: bool,
 }
 
 /// What can run on the screens open in `st`.
-pub fn enabled(st: &State) -> Enabled {
+pub(crate) fn enabled(st: &State) -> Enabled {
     let (larger, smaller) = text_size::room(st.text_size);
     Enabled {
         walk: list(st).is_some(),
@@ -51,7 +51,7 @@ fn key(shortcut: &str) -> rune::Shortcut {
 
 /// The menu bar's items: About and Settings in the app's menu, then a command for each key of
 /// D-307-1, point 5.
-pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
+pub(crate) fn items(on: Enabled) -> Vec<MenuItem<State>> {
     vec![
         MenuItem::about("About Yard", |st: &mut State, _| super::open_about(st)),
         MenuItem::new("Settings…", super::settings::open_from_menu)
@@ -163,7 +163,11 @@ fn list(st: &State) -> Option<Vec<(u64, String)>> {
 
 /// The thread `by` places from `open` in `list`, which does not wrap; the first when no thread
 /// is open.
-pub fn walked(list: &[(u64, String)], open: Option<u64>, by: isize) -> Option<&(u64, String)> {
+pub(crate) fn walked(
+    list: &[(u64, String)],
+    open: Option<u64>,
+    by: isize,
+) -> Option<&(u64, String)> {
     let at = match open {
         Some(id) => list.iter().position(|(i, _)| *i == id)? as isize + by,
         None => 0,
@@ -186,7 +190,7 @@ fn walk(st: &mut State, by: isize) {
 
 /// The Needs you entry after `open` in `owed`, wrapping at the end, never `open` itself. Every
 /// entry opens a thread: Needs you lists no ticket pages.
-pub fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, String)> {
+pub(crate) fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, String)> {
     let at = open.and_then(|id| owed.iter().position(|(i, _)| *i == id));
     let from = at.map_or(0, |i| i + 1);
     (0..owed.len())
@@ -241,7 +245,7 @@ fn reply(st: &mut State, tx: &mut Tx) {
 
 /// The count the Dock icon shows: what needs the owner, which the nav's `needs_you` holds whole,
 /// each record that waits to be confirmed once.
-pub fn count(nav: &Nav) -> u32 {
+pub(crate) fn count(nav: &Nav) -> u32 {
     nav.needs_you
 }
 

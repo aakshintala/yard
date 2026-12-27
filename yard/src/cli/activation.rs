@@ -15,7 +15,7 @@ fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> Strin
 
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
-pub fn cost_line(day: &crate::store::CostDay) -> String {
+pub(crate) fn cost_line(day: &crate::store::CostDay) -> String {
     let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
     let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
     let session = match &day.session {

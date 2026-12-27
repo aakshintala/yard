@@ -43,7 +43,7 @@ const API_KEY: &str = "XAI_API_KEY";
 
 /// The session a run is started with.
 #[derive(Debug, Clone, Copy)]
-pub enum Session<'a> {
+pub(crate) enum Session<'a> {
     /// A new session under this id.
     Fresh(&'a str),
     /// The session of this id, continued.
@@ -52,7 +52,7 @@ pub enum Session<'a> {
 
 /// Argv for a run, without the program. The prompt is not in it: standard
 /// input carries it, since a brief can be longer than one argument may be.
-pub fn argv(model: &str, session: Session, workspace: &Path) -> Vec<String> {
+pub(crate) fn argv(model: &str, session: Session, workspace: &Path) -> Vec<String> {
     let mut args: Vec<String> = [
         "--no-auto-update",
         "-p",

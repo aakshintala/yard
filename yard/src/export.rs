@@ -37,7 +37,7 @@ fn refused(text: impl Into<String>) -> ExportError {
 
 /// The first line of a ticket's export comment: a later run finds the
 /// comment by it and edits it in place (D-166-1, item 4).
-pub fn marker(ticket: TicketId) -> String {
+pub(crate) fn marker(ticket: TicketId) -> String {
     format!("{MARKER_PREFIX}{ticket} -->")
 }
 
@@ -46,7 +46,7 @@ const MARKER_PREFIX: &str = "<!-- yard:export ";
 /// Where the decisions start in `body`, when it is a comment an export wrote
 /// (the end of it when it holds none). Such a comment holds every decision of its ticket, so an
 /// import reads each one from there; it reads one ruling from any other.
-pub fn decisions_from(body: &str) -> Option<usize> {
+pub(crate) fn decisions_from(body: &str) -> Option<usize> {
     if !body.starts_with(MARKER_PREFIX) {
         return None;
     }
@@ -135,39 +135,39 @@ impl Drop for Fence<'_> {
 
 /// What goes back for one ticket, decided before anything is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Outgoing {
-    pub ticket: TicketId,
-    pub issue: IssueNumber,
-    pub state: ExportState,
+pub(crate) struct Outgoing {
+    pub(crate) ticket: TicketId,
+    pub(crate) issue: IssueNumber,
+    pub(crate) state: ExportState,
     /// The process label put back.
-    pub label: String,
+    pub(crate) label: String,
     /// The remote branch the saved head goes to.
-    pub branch: String,
+    pub(crate) branch: String,
     /// The head saved after the ticket's last job; none when no job ran.
-    pub saved: Option<CommitSha>,
+    pub(crate) saved: Option<CommitSha>,
     /// The comment's text, below the marker.
-    pub comment: String,
+    pub(crate) comment: String,
 }
 
 /// What was written for one ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Written {
+pub(crate) struct Written {
     #[serde(flatten)]
-    pub outgoing: Outgoing,
+    pub(crate) outgoing: Outgoing,
     /// Whether the saved head was pushed: false when there is none, or the
     /// branch held it already.
-    pub pushed: bool,
-    pub comment_write: CommentWrite,
+    pub(crate) pushed: bool,
+    pub(crate) comment_write: CommentWrite,
 }
 
 /// What a run wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Report {
-    pub written: Vec<Written>,
+pub(crate) struct Report {
+    pub(crate) written: Vec<Written>,
     /// Open tickets with no issue: an export cannot write them, so they are
     /// filed by hand (move.md section 8).
-    pub no_issue: Vec<TicketId>,
-    pub text: String,
+    pub(crate) no_issue: Vec<TicketId>,
+    pub(crate) text: String,
 }
 
 fn settings<'a>(config: &'a Config, repo: &str) -> Result<&'a Repo, ExportError> {
@@ -200,7 +200,7 @@ fn patterns(repo: &Repo) -> Result<Patterns, ExportError> {
 /// The ticket's coarse state, never its taker (D-166-1, item 2): parked,
 /// else blocked by an open edge or a hold, else ready. The caller holds the
 /// ticket's [`Fence`], so it does not run.
-pub fn state_of(store: &Store, ticket: TicketId) -> Result<ExportState, StoreError> {
+pub(crate) fn state_of(store: &Store, ticket: TicketId) -> Result<ExportState, StoreError> {
     Ok(if store.parked(ticket)? {
         ExportState::Parked
     } else if !store.open_blockers(ticket)?.is_empty() || store.is_held(ticket)? {
@@ -563,7 +563,7 @@ fn line(written: &Written) -> String {
 /// `yard export github <repo>`: every open ticket of the repo back to its
 /// issue. Refuses, writing nothing, while any ticket runs or any cannot be
 /// written as the old tools read it, naming each.
-pub fn github(
+pub(crate) fn github(
     store: &Store,
     config: &Config,
     git: &dyn Git,
@@ -626,7 +626,7 @@ pub fn github(
 /// ticket, then the trial label off its issue and the ticket closed with
 /// reason `returned` (D-166-1, item 1). Refused on a closed or running
 /// ticket and on one with no issue.
-pub fn return_ticket(
+pub(crate) fn return_ticket(
     store: &Store,
     config: &Config,
     git: &dyn Git,

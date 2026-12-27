@@ -28,11 +28,11 @@ pub(super) mod repo;
 /// The widest the list is drawn, as the mock's column.
 const COLUMN: f32 = 1000.0;
 
-pub struct Tickets {
+pub(crate) struct Tickets {
     origin: String,
     /// Which list this is, so a read lands on the list that asked for it.
     uid: u64,
-    pub read: Read,
+    pub(crate) read: Read,
     /// The open list as last read, which the closed pages join in `read`.
     open: Vec<Ticket>,
     /// The closed pages read so far, newest close first.
@@ -62,7 +62,7 @@ pub struct Tickets {
     arrived: bool,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Failed,
     Ready(Vec<Ticket>),
@@ -70,7 +70,7 @@ pub enum Read {
 
 /// The four tabs. Open holds every ticket not done; the other three, the tickets in that state.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tab {
+pub(crate) enum Tab {
     Open,
     Running,
     Parked,
@@ -189,7 +189,7 @@ enum Act {
 }
 
 /// A filter a ticket's milestone or label opens the list with.
-pub enum Filter {
+pub(crate) enum Filter {
     Milestone(String),
     Label(String),
 }
@@ -326,7 +326,7 @@ fn make(st: &mut State) -> Option<Tickets> {
 }
 
 /// Opens the list as a place: the phone bar's Tickets tab and the Mac's left column.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let Some(t) = make(st) else { return };
     let uid = t.uid;
     super::open_place(st, Screen::Tickets(t));
@@ -1289,7 +1289,7 @@ fn centred(row_: El) -> El {
         .child(col().w_full().max_w(COLUMN).child(row_))
 }
 
-pub fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
     let card = card(device);
     let back = back && (device.phone || t.arrived);
     col()

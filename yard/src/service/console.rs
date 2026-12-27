@@ -45,9 +45,9 @@ use crate::types::{JobId, TicketId, Timestamp};
 use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS};
 
 /// The request line and headers together.
-pub const MAX_HEAD: usize = 8 * 1024;
+pub(crate) const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
-pub const MAX_BODY: usize = 64 * 1024;
+pub(crate) const MAX_BODY: usize = 64 * 1024;
 
 /// The enrol page's own meta tag allows inline styles and data images, and
 /// the pages use inline styles; a stricter header would break them, as both
@@ -65,7 +65,7 @@ const RECORDED_ANSWERS_DAYS: i64 = 30;
 
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
-pub const COMMAND: &str = "/v1/command";
+pub(crate) const COMMAND: &str = "/v1/command";
 
 /// The file a device reads to let the Yard app use the console's passkey.
 const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
@@ -1254,7 +1254,7 @@ impl Console {
     }
 
     /// The system table of the console API, from slots, claims and memory.
-    pub fn system(&self) -> Result<Value, crate::store::StoreError> {
+    pub(crate) fn system(&self) -> Result<Value, crate::store::StoreError> {
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
         timing::mark("store open");
@@ -2079,7 +2079,7 @@ mod settings;
 pub(crate) mod shelf;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
-pub use passkey::relying_party;
+pub(crate) use passkey::relying_party;
 mod tickets;
 mod timing;
 /// A ticket event's activity line, for the CLI's tests of what a command

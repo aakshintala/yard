@@ -45,16 +45,16 @@ pub struct Derived {
 /// used before it came to yard, which count toward the round alert and limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
-    pub kind: TicketKind,
-    pub diagnose_first: bool,
-    pub rounds_before: u32,
+    pub(crate) kind: TicketKind,
+    pub(crate) diagnose_first: bool,
+    pub(crate) rounds_before: u32,
     /// Which labels a `when` gates on the ticket carries.
-    pub labels: super::pipeline::Labels,
+    pub(crate) labels: super::pipeline::Labels,
     /// The pipeline the ticket runs: its repo's for its kind.
-    pub pipeline: &'static Pipeline,
+    pub(crate) pipeline: &'static Pipeline,
     /// The limits in force when the pass began: how many equal events
     /// and merge refusals park the ticket (`docs/design/settings.md`).
-    pub limits: Limits,
+    pub(crate) limits: Limits,
 }
 
 impl Shape {
@@ -108,12 +108,12 @@ impl From<&Ticket> for Shape {
 
 impl Shape {
     /// The same ticket on `pipeline`.
-    pub fn on(self, pipeline: &'static Pipeline) -> Shape {
+    pub(crate) fn on(self, pipeline: &'static Pipeline) -> Shape {
         Shape { pipeline, ..self }
     }
 
     /// The same ticket under `limits`.
-    pub fn under(self, limits: Limits) -> Shape {
+    pub(crate) fn under(self, limits: Limits) -> Shape {
         Shape { limits, ..self }
     }
 }
@@ -616,7 +616,7 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
 /// and then the first line of its text when `first_line` gives one, and a
 /// line saying so when the round limit is reached too. The conductor places
 /// the park with no text and adds each finding's from the store.
-pub fn stuck_seen(
+pub(crate) fn stuck_seen(
     shape: Shape,
     facts: &Facts,
     first_line: impl Fn(FindingId) -> Option<String>,
@@ -642,7 +642,7 @@ pub fn stuck_seen(
 /// line of text>`, one line per unanswered `spec_gap` finding. The position
 /// knows neither the asked role nor the text; the conductor adds both from
 /// the store, and compares the bare form to tell the park still holds.
-pub fn spec_gap_seen(
+pub(crate) fn spec_gap_seen(
     facts: &Facts,
     role: Option<&str>,
     first_line: impl Fn(FindingId) -> Option<String>,
@@ -671,7 +671,7 @@ pub fn spec_gap_seen(
 /// `environment for <role>: [<id>] <first line of text>`, one line per open
 /// `environment` finding. As with [`spec_gap_seen`], the conductor adds the
 /// role and the text from the store, then what yard knows of the verify.
-pub fn environment_seen(
+pub(crate) fn environment_seen(
     facts: &Facts,
     role: Option<&str>,
     first_line: impl Fn(FindingId) -> Option<String>,

@@ -9,10 +9,10 @@
 use serde::de::Error as _;
 
 /// The keys of `[roles]` this module reads out of it.
-pub const SWEEP_KEYS: [&str; 2] = ["sweep_minutes", "sweep_max_members"];
+pub(crate) const SWEEP_KEYS: [&str; 2] = ["sweep_minutes", "sweep_max_members"];
 
 /// The default `[roles] sweep_max_members`.
-pub const DEFAULT_SWEEP_MAX_MEMBERS: usize = 10;
+pub(crate) const DEFAULT_SWEEP_MAX_MEMBERS: usize = 10;
 
 /// The longest `[roles] sweep_minutes`: a day.
 const MAX_SWEEP_MINUTES: i64 = 24 * 60;
@@ -24,10 +24,10 @@ pub struct Sweep {
     /// config without the key, is no shared sweep: alerts and timed
     /// reminders keep a ten-minute sweep each, and an event reminder starts
     /// its run at once.
-    pub minutes: u64,
+    pub(crate) minutes: u64,
     /// The most members one run takes; the rest go to more runs at the same
     /// boundary.
-    pub max_members: usize,
+    pub(crate) max_members: usize,
 }
 
 impl Default for Sweep {

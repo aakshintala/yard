@@ -24,7 +24,7 @@ use crate::store::{Store, StoreError, TicketState};
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
 /// bare token; the value is `{token, expires_at}`.
-pub fn gh_token(
+pub(crate) fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
@@ -130,7 +130,7 @@ pub(super) fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> O
 /// `register` and latest `capacity` gave them, and its `test_threads`
 /// (`docs/design/settings.md`, "Worker files"). A worker not connected has
 /// no version or ceilings to show.
-pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
     let mut hosts = Vec::new();
     let mut lines = Vec::new();
@@ -304,7 +304,7 @@ fn serving(
 /// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
 /// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
 /// `GET /api/status` returns the same payload.
-pub fn status(
+pub(crate) fn status(
     config: &Config,
     clock: &Arc<dyn Clock>,
     shared: &Shared,

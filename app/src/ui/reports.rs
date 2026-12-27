@@ -33,7 +33,7 @@ pub(super) enum List {
 }
 
 /// Opens System on its Reports tab: what anything that opened the Reports page opens now.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     st.system_kept.tab = Tab::Reports;
     system::open(st);
 }

@@ -32,7 +32,7 @@ impl Counts {
 
 /// `GET /api/nav`: queries only metadata and folds it as SQLite yields it.
 /// `jobs` are the roles yard runs as jobs: the others have no state.
-pub fn nav(
+pub(crate) fn nav(
     store: &Store,
     roles: &[&str],
     jobs: &[&str],

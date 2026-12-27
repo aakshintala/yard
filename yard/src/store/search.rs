@@ -28,17 +28,17 @@ use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 /// The rows a search returns unless told otherwise.
-pub const SEARCH_LIMIT: usize = 50;
+pub(crate) const SEARCH_LIMIT: usize = 50;
 
 /// The most rows a query returns.
-pub const QUERY_ROWS: usize = 500;
+pub(crate) const QUERY_ROWS: usize = 500;
 
 /// The longest a query may run.
-pub const QUERY_TIME: Duration = Duration::from_secs(5);
+pub(crate) const QUERY_TIME: Duration = Duration::from_secs(5);
 
 /// The tables `yard query` reads, as section 10 lists them. A table the
 /// store does not have yet is left out of `--schema` and refused as unknown.
-pub const QUERY_TABLES: &[&str] = &[
+pub(crate) const QUERY_TABLES: &[&str] = &[
     "posts",
     "topics",
     "decisions",
@@ -98,11 +98,11 @@ const QUERY_ALIASES: &[(&str, &str, &str)] = &[
 /// Columns of a listed table that `yard query` reads as NULL: the review
 /// worker's launch nonce, which proves a review's answer came from its
 /// order (`docs/design/identities.md`), is not for a reader to copy.
-pub const BLANKED_COLUMNS: &[(&str, &str)] = &[("jobs", "review_nonce")];
+pub(crate) const BLANKED_COLUMNS: &[(&str, &str)] = &[("jobs", "review_nonce")];
 
 /// Tables that hold who may act and how: tokens, sign-ins, passkeys and the
 /// audit of them. Never listed; named in the refusal.
-pub const IDENTITY_TABLES: &[&str] = &[
+pub(crate) const IDENTITY_TABLES: &[&str] = &[
     "tokens",
     "audit",
     "counters",
@@ -114,13 +114,13 @@ pub const IDENTITY_TABLES: &[&str] = &[
 ];
 
 /// The view a role's query reads its own journal lines through.
-pub const JOURNAL_VIEW: &str = "journal_own";
+pub(crate) const JOURNAL_VIEW: &str = "journal_own";
 
 /// The views a role's query reads the session log through: every run but
 /// one in the owner's standing topic with another role, and their events
 /// (harness.md section 3).
-pub const SESSION_RUNS_VIEW: &str = "session_runs_readable";
-pub const SESSION_EVENTS_VIEW: &str = "session_events_readable";
+pub(crate) const SESSION_RUNS_VIEW: &str = "session_runs_readable";
+pub(crate) const SESSION_EVENTS_VIEW: &str = "session_events_readable";
 
 /// The tables a role reads only through a view, and the view.
 const GUARDED: [(&str, &str); 4] = [
@@ -172,54 +172,54 @@ fn decision_columns(conn: &Connection, role: &str) -> Result<String, StoreError>
 }
 
 /// The kinds of record `yard search` reads.
-pub const SEARCH_KINDS: &[&str] = &["post", "decision", "journal", "lesson", "commitment"];
+pub(crate) const SEARCH_KINDS: &[&str] = &["post", "decision", "journal", "lesson", "commitment"];
 
 /// What `yard search` reads.
 #[derive(Debug, Clone, Default)]
-pub struct SearchFilter {
+pub(crate) struct SearchFilter {
     /// One of [`SEARCH_KINDS`].
-    pub kind: Option<String>,
+    pub(crate) kind: Option<String>,
     /// Records written by this role: a post's sender, a decision's maker.
-    pub role: Option<String>,
-    pub ticket: Option<TicketId>,
+    pub(crate) role: Option<String>,
+    pub(crate) ticket: Option<TicketId>,
     /// Records written at or after this time.
-    pub since: Option<Timestamp>,
+    pub(crate) since: Option<Timestamp>,
     /// At most this many; [`SEARCH_LIMIT`] when None.
-    pub limit: Option<usize>,
+    pub(crate) limit: Option<usize>,
 }
 
 /// One record a search found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SearchHit {
-    pub kind: String,
+pub(crate) struct SearchHit {
+    pub(crate) kind: String,
     /// `P-12`, `D-3-1`, `J-4`, `L-5` or `C-6`.
-    pub name: String,
-    pub role: Option<String>,
-    pub ticket: Option<TicketId>,
-    pub at: Timestamp,
+    pub(crate) name: String,
+    pub(crate) role: Option<String>,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) at: Timestamp,
     /// The matched text, each word found in `[` `]`.
-    pub snippet: String,
+    pub(crate) snippet: String,
 }
 
 /// What a query returned.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct QueryRows {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<serde_json::Value>>,
+pub(crate) struct QueryRows {
+    pub(crate) columns: Vec<String>,
+    pub(crate) rows: Vec<Vec<serde_json::Value>>,
     /// More rows matched than [`QUERY_ROWS`]; only the first are shown.
-    pub more: bool,
+    pub(crate) more: bool,
 }
 
 /// One table `yard query` reads and its columns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct QueryTable {
-    pub name: String,
-    pub columns: Vec<String>,
+pub(crate) struct QueryTable {
+    pub(crate) name: String,
+    pub(crate) columns: Vec<String>,
 }
 
 impl QueryTable {
     /// The table as `yard query --schema` and a failed query print it.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!("{}: {}", self.name, self.columns.join(", "))
     }
 }
@@ -409,7 +409,7 @@ impl Store {
 
     /// Count a lookup a role ran, with the rows it returned, for
     /// `yard activation cost`. The owner's and admin's are not counted.
-    pub fn record_lookup(&self, kind: &str, rows: usize) -> Result<(), StoreError> {
+    pub(crate) fn record_lookup(&self, kind: &str, rows: usize) -> Result<(), StoreError> {
         let Some(role) = self.lookup_reader(kind)? else {
             return Ok(());
         };
@@ -429,7 +429,11 @@ impl Store {
 
     /// The records whose text holds every word of `words`, newest first,
     /// held to `filter`. A role's caller finds only its own journal lines.
-    pub fn search(&self, words: &str, filter: &SearchFilter) -> Result<Vec<SearchHit>, StoreError> {
+    pub(crate) fn search(
+        &self,
+        words: &str,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchHit>, StoreError> {
         let reader = self.lookup_reader("search")?;
         let result = self.search_as(reader, words, filter);
         // A search that fails is counted too, as one that found nothing.
@@ -498,7 +502,7 @@ impl Store {
 
     /// The tables `yard query` reads that the store has, with their
     /// columns. A role sees `journal` as the view it reads it through.
-    pub fn query_schema(&self) -> Result<Vec<QueryTable>, StoreError> {
+    pub(crate) fn query_schema(&self) -> Result<Vec<QueryTable>, StoreError> {
         let reader = self.lookup_reader("query")?;
         schema_on(&self.conn, reader.as_deref())
     }
@@ -509,7 +513,7 @@ impl Store {
     /// unlisted or identity table, and a role's read of `journal` other
     /// than through `journal_own` are refused with the reason. An unknown
     /// column or table is answered with the real names after the error.
-    pub fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
+    pub(crate) fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
         self.query_within(sql, QUERY_TIME)
     }
 

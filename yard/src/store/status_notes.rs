@@ -31,7 +31,6 @@ mod prep;
 mod trim;
 
 use done::Since;
-pub use prep::StatusPrep;
 use trim::{Kind, Line, Section, Why, fit};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -50,27 +49,27 @@ const REPEATS: i64 = 2;
 /// One note `yardd` started for a repo: on schedule (`by` is `yardd`) or by
 /// `yard status --note` (`by` is who ran it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusNote {
-    pub id: i64,
-    pub repo: String,
-    pub role: String,
-    pub by: String,
-    pub at: Timestamp,
+pub(crate) struct StatusNote {
+    pub(crate) id: i64,
+    pub(crate) repo: String,
+    pub(crate) role: String,
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
 }
 
 /// The newest event, post and ticket a note had seen when it was queued: the
 /// boundary between the activity it consumed and what came after. Ids order
 /// two rows of one millisecond, which their timestamps cannot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Through {
-    pub event: i64,
-    pub post: i64,
-    pub ticket: i64,
+pub(crate) struct Through {
+    pub(crate) event: i64,
+    pub(crate) post: i64,
+    pub(crate) ticket: i64,
 }
 
 /// The slug of `repo`'s status channel: its name after the owner, then
 /// `-status`, as `yard-status` is for `<owner>/yard` (D-1181-1, 1).
-pub fn status_slug(repo: &str) -> String {
+pub(crate) fn status_slug(repo: &str) -> String {
     let name = repo.rsplit('/').next().unwrap_or(repo);
     let mut slug = String::new();
     for c in name.chars() {
@@ -112,7 +111,7 @@ const PACK_EVENT: &str = "(e.name IN ('parked', 'spend.stopped', 'ci.tests_faile
 
 impl Store {
     /// The note with `id`.
-    pub fn status_note(&self, id: i64) -> Result<StatusNote, StoreError> {
+    pub(crate) fn status_note(&self, id: i64) -> Result<StatusNote, StoreError> {
         self.conn
             .query_row(
                 "SELECT id, repo, role, by, at FROM status_notes WHERE id = ?1",
@@ -281,7 +280,7 @@ impl Store {
     /// running. A note on demand resets the schedule's clock (D-1181-1, 2).
     /// Returns the activation's id, the preparation run's when one goes
     /// first ([`Store::is_status_prep`]); it does not wait for the post.
-    pub fn note_status(&self, repo: &str, by: &str) -> Result<i64, StoreError> {
+    pub(crate) fn note_status(&self, repo: &str, by: &str) -> Result<i64, StoreError> {
         let role = self.status_role(repo).map_err(StoreError::Activation)?;
         let tx = self.transaction()?;
         if let Some(live) = self.live_status_note(repo)? {
@@ -307,7 +306,7 @@ impl Store {
     /// repo with no settled note counts all it has. Any other repo is skipped with no
     /// word (D-1181-1, 4); `every_hours` 0 queues none. Returns the ids
     /// queued.
-    pub fn queue_due_status(&self, every_hours: u64) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn queue_due_status(&self, every_hours: u64) -> Result<Vec<i64>, StoreError> {
         if every_hours == 0 {
             return Ok(Vec::new());
         }
@@ -348,7 +347,7 @@ impl Store {
     /// its tickets that changes the pack ([`PACK_EVENT`]), a gate ticket
     /// made, or a question or alert to the owner about one of its tickets or
     /// from its role outside any ticket (D-1181-1, 2).
-    pub fn status_activity(&self, repo: &str, since: Through) -> Result<bool, StoreError> {
+    pub(crate) fn status_activity(&self, repo: &str, since: Through) -> Result<bool, StoreError> {
         let role = self.routing.repo_roles.get(repo);
         let pack_event = PACK_EVENT.replace("{HOLD}", TICKET_MERGE_HOLD);
         Ok(self.conn.query_row(
@@ -371,7 +370,7 @@ impl Store {
     /// note, so the activation reads nothing else (D-1181-1). An empty list
     /// says "None."; a pack past [`crate::status_note::PACK_MAX_BYTES`]
     /// leaves lines out and counts them.
-    pub fn status_facts(&self, note: &StatusNote) -> Result<String, StoreError> {
+    pub(crate) fn status_facts(&self, note: &StatusNote) -> Result<String, StoreError> {
         let repo = note.repo.as_str();
         let now = self.now();
         let last = self.last_good_status_note(repo, Some(note.id))?;

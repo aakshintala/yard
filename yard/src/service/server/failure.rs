@@ -12,7 +12,7 @@ use crate::cli::CliError;
 /// guess. The words are part of the socket's contract (docs/contracts.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FailureCode {
+pub(crate) enum FailureCode {
     /// Refused because a deploy is not confirmed: nothing was done, and the
     /// same command is answered once the deploy ends (docs/design/worker.md,
     /// section 9a).
@@ -25,7 +25,7 @@ pub enum FailureCode {
 #[serde(from = "Wire", into = "Wire")]
 pub struct Failure {
     pub text: String,
-    pub code: Option<FailureCode>,
+    pub(crate) code: Option<FailureCode>,
 }
 
 #[derive(Serialize, Deserialize)]

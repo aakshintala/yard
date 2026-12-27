@@ -305,7 +305,7 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ## 7. Measures
 
-From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields (`Store::verdict_measures` gives the same figures in the service):
+From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields:
 
 1. Of PR runs that failed while main was red, how many failed only on tests main failed (forgiven by the verdict) and how many on a build, clippy, fmt or other job (not forgiven).
 2. CI runs per merged ticket, and runner-hours per merged ticket. `eval/verdict_measures.py` (below) reports it.

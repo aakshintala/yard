@@ -17,16 +17,16 @@ use crate::types::{LockWatch, TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
-    pub ticket: TicketId,
-    pub holder: String,
-    pub claimed_at: Timestamp,
+    pub(crate) ticket: TicketId,
+    pub(crate) holder: String,
+    pub(crate) claimed_at: Timestamp,
     /// The claim is live while the clock is before this.
-    pub expires_at: Timestamp,
+    pub(crate) expires_at: Timestamp,
     /// The claim's generation: taken from a store-wide counter when the claim
     /// is made, never reused, so a later claim on the same ticket always has
     /// a different one.
     #[serde(rename = "gen")]
-    pub generation: i64,
+    pub(crate) generation: i64,
 }
 
 /// The claim a conductor writes under: the ticket, who holds it, and the
@@ -58,7 +58,7 @@ impl Store {
     /// [`Store::while_held`] for a caller outside the store: `write`, under
     /// the claim, in one transaction (a conductor's mark and move of a
     /// ticket, review-rounds.md section 2c).
-    pub fn write_held<T>(
+    pub(crate) fn write_held<T>(
         &self,
         held: Held<'_>,
         write: impl FnOnce() -> Result<T, StoreError>,
@@ -202,7 +202,7 @@ impl Store {
     }
 
     /// A recorded pushed head lets passes continue past an open blocker.
-    pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let events = self.events(ticket)?;
         let start = events
             .iter()
@@ -228,7 +228,7 @@ impl Store {
     /// When the ticket's claim was taken, live or lapsed; `None` when it was
     /// never claimed. A renewal keeps the time; a claim taken anew after one
     /// lapsed has its own.
-    pub fn claimed_at(
+    pub(crate) fn claimed_at(
         &self,
         ticket: TicketId,
     ) -> Result<Option<crate::types::Timestamp>, StoreError> {
@@ -246,7 +246,7 @@ impl Store {
     /// owner's Stop on the console: a `parked` with reason `stopped`. Read in
     /// the same transaction as the write it fences, so a write either lands
     /// before the stop commits or sees it.
-    pub fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let last: Option<(String, String)> = self
             .conn
             .query_row(
@@ -275,7 +275,7 @@ impl Store {
     }
 
     /// The generation of `ticket`'s live claim, if it has one.
-    pub fn live_claim_gen(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn live_claim_gen(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -288,7 +288,7 @@ impl Store {
 
     /// Extend `holder`'s live claim to `lease` from now. Returns false, and
     /// changes nothing, when `holder` has no live claim on the ticket.
-    pub fn renew_claim(
+    pub(crate) fn renew_claim(
         &self,
         ticket: TicketId,
         holder: &str,
@@ -334,7 +334,7 @@ impl Store {
     /// `only_marked` is the only change and bars no work already admitted
     /// (D-162-2). A mark changed after the claim bars it (identities.md
     /// section 3).
-    pub fn drains(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn drains(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let changed: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = ?2
                  AND seq > COALESCE((SELECT seen_seq FROM claims WHERE ticket_id = ?1), 0))",
@@ -350,7 +350,7 @@ impl Store {
     /// bars (identities.md section 3). A close renews with
     /// [`Store::renew_claim`], which they do not hold. A held unmarked
     /// ticket drains on a host that turned `only_marked` ([`Store::drains`]).
-    pub fn renew_claim_for_work(
+    pub(crate) fn renew_claim_for_work(
         &self,
         ticket: TicketId,
         holder: &str,
@@ -371,7 +371,11 @@ impl Store {
     /// Extend `claim` to `lease` from now, only while it is still live and
     /// still the ticket's claim: the same holder and generation. False, and
     /// nothing changed, when it lapsed or another claim replaced it.
-    pub fn renew_own_claim(&self, claim: &Claim, lease: Duration) -> Result<bool, StoreError> {
+    pub(crate) fn renew_own_claim(
+        &self,
+        claim: &Claim,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
         let now = self.now();
         let changed = self.conn.execute(
             "UPDATE claims SET expires_at = ?5
@@ -389,7 +393,7 @@ impl Store {
 
     /// Give up `claim`, matched on holder and generation: a later claim by the
     /// same or another holder stays.
-    pub fn release_own_claim(&self, claim: &Claim) -> Result<(), StoreError> {
+    pub(crate) fn release_own_claim(&self, claim: &Claim) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
             params![claim.ticket.0, claim.holder, claim.generation],
@@ -449,7 +453,7 @@ impl Store {
     /// Extend `ticket`'s live merge lock on `repo` to `lease` from now, as
     /// [`Store::renew_claim`] does a claim. False, and nothing changed, when
     /// its lease ran out or another ticket's lock replaced it.
-    pub fn renew_merge_lock(
+    pub(crate) fn renew_merge_lock(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -477,7 +481,7 @@ impl Store {
     /// write a renewal, stops at once and reports it by
     /// [`MergeLockKeeper::lost`], while most of the lease is still left: the
     /// holder aborts its merge call on it (D-473-3).
-    pub fn keep_merge_lock(
+    pub(crate) fn keep_merge_lock(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -548,7 +552,7 @@ impl Store {
 
     /// Give up `ticket`'s merge lock on `repo`. Does nothing when another
     /// ticket's lock replaced it.
-    pub fn release_merge_lock(
+    pub(crate) fn release_merge_lock(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -590,14 +594,14 @@ pub struct MergeLockKeeper {
 impl MergeLockKeeper {
     /// True once the keeper has stopped for want of a renewal: the lock is
     /// gone, or the lease may run out under the holder.
-    pub fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         self.watch.lost()
     }
 
     /// The watch [`MergeLockKeeper::lost`] reads, with the end of the lease
     /// the keeper last wrote, for a call that checks them before it sends
     /// (`GitHub::merge_unless_lost`).
-    pub fn watch(&self) -> Arc<LockWatch> {
+    pub(crate) fn watch(&self) -> Arc<LockWatch> {
         self.watch.clone()
     }
 }

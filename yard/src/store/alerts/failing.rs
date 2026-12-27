@@ -15,7 +15,7 @@ use crate::types::TicketId;
 
 /// What the reminder on the owner's card starts with: `yardd`'s one `event`
 /// that sends a push (`push::notice_for`).
-pub const STILL_FAILING: &str = "Still failing after 60 minutes: ";
+pub(crate) const STILL_FAILING: &str = "Still failing after 60 minutes: ";
 
 const REMIND_AFTER_MS: i64 = 60 * 60_000;
 

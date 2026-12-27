@@ -10,17 +10,13 @@ pub(super) enum RequestAuth<'a> {
 }
 
 impl LiveGitHub {
-    /// The key of `app`. The agents App has none in a worker, and neither
-    /// has one with no `[github]`.
+    /// The key of `app`. Neither App has one with no `[github]`.
     pub(super) fn app(&self, app: App) -> Result<&AppConfig, PortError> {
         match (app, &self.config.agents) {
             (_, TokenSource::NotConnected) => {
                 Err(failed(crate::ports::github::NOT_CONNECTED.to_string()))
             }
             (App::Agents, TokenSource::Key(config)) => Ok(config),
-            (App::Agents, TokenSource::GhToken { .. }) => Err(failed(
-                "the agents App's key is in yardd, not here".to_string(),
-            )),
             (App::Reviewer, _) => Ok(&self.config.reviewer),
         }
     }
@@ -110,10 +106,7 @@ impl LiveGitHub {
             return Ok(value);
         }
         let now = self.clock.now();
-        let value = match (app, &self.config.agents) {
-            (App::Agents, TokenSource::GhToken { fetch, .. }) => fetch(repo)?.token,
-            _ => self.access_token(app, repo, None)?.token,
-        };
+        let value = self.access_token(app, repo, None)?.token;
         let token = Token {
             value: value.clone(),
             renew_at: now.plus(TOKEN_LIFE),
@@ -131,7 +124,11 @@ impl LiveGitHub {
     /// is kept in the cache, for [`GitHub::held_tokens`] only.
     /// A token whose issuing calls could not be logged is withheld: every
     /// token has an actor-attributed record.
-    pub fn scoped_token(&self, repo: &str, permissions: &Value) -> Result<GhToken, PortError> {
+    pub(crate) fn scoped_token(
+        &self,
+        repo: &str,
+        permissions: &Value,
+    ) -> Result<GhToken, PortError> {
         *self.log_error.borrow_mut() = None;
         let issued = self.access_token(App::Agents, repo, Some(permissions))?;
         if let Some(error) = self.log_error.borrow_mut().take() {

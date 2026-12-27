@@ -15,11 +15,11 @@ use crate::Usage;
 
 /// US dollars per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Price {
-    pub input: f64,
-    pub output: f64,
-    pub cache_read: f64,
-    pub cache_write: f64,
+pub(crate) struct Price {
+    pub(crate) input: f64,
+    pub(crate) output: f64,
+    pub(crate) cache_read: f64,
+    pub(crate) cache_write: f64,
 }
 
 const PRICES: &[(&str, Price)] = &[
@@ -136,7 +136,7 @@ const PRICES: &[(&str, Price)] = &[
 ];
 
 /// The price of a model by its exact name. None for a model with no price.
-pub fn price(model: &str) -> Option<Price> {
+pub(crate) fn price(model: &str) -> Option<Price> {
     let model = model.split(':').next().unwrap_or(model);
     let model = model.strip_prefix("fiber/").unwrap_or(model);
     let model = model.strip_prefix("codex/").unwrap_or(model);

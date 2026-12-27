@@ -128,23 +128,23 @@ pub enum TicketCommand {
 pub struct ReactArgs {
     /// The post reacted to, `P-<n>` or `<n>`.
     #[arg(value_parser = lessons::parse_post)]
-    pub post: i64,
+    pub(crate) post: i64,
     /// One emoji, or `+1`.
-    pub emoji: String,
+    pub(crate) emoji: String,
     /// Who reacts: a member of the post's thread. Checked against the
     /// caller's token: it must be the caller's own name.
     #[arg(long)]
-    pub from: String,
+    pub(crate) from: String,
     /// Take the reaction back; one that is not there does nothing.
     #[arg(long)]
-    pub remove: bool,
+    pub(crate) remove: bool,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PostArgs {
     /// Who writes it: a name.
     #[arg(long)]
-    pub from: String,
+    pub(crate) from: String,
     /// Who it is for: a name, or `all` alone. Repeat for each name. On a
     /// thread's root each name is an addressee and is subscribed; with
     /// more than one, each is a configured role or `owner`. In a thread
@@ -161,14 +161,14 @@ pub struct PostArgs {
     /// never a lane.
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
-    pub to: Vec<String>,
+    pub(crate) to: Vec<String>,
     /// A role that must act or answer: it is sent the post and started.
     /// Repeat for each. The same recipient `--to` writes; on a plain post
     /// from a configured role it is how a role is named, and `--to <role>`
     /// is refused there.
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
-    pub ask: Vec<String>,
+    pub(crate) ask: Vec<String>,
     /// A configured role to inform without starting it: it is subscribed to
     /// the thread and sent the post, and its next run's brief lists it.
     /// Repeat for each. Not a name `--ask` or `--to` gives, and not `owner`.
@@ -176,20 +176,20 @@ pub struct PostArgs {
     /// `--fyi` alone.
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
-    pub fyi: Vec<String>,
+    pub(crate) fyi: Vec<String>,
     /// question, answer, decision, alert or post, the kinds a role or the
     /// owner writes. A reply is a post with `--reply-to`; the kinds
     /// `report`, `note` and `reply` are gone. Only yardd writes due, park
     /// or event.
     #[arg(long, value_parser = parse_post_kind)]
-    pub kind: PostKind,
+    pub(crate) kind: PostKind,
     /// The ticket it is about.
     #[arg(long, value_parser = parse_ticket)]
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// The post it replies to. A reply must name a post in a topic, and
     /// an answer one in a question's topic.
     #[arg(long, value_parser = lessons::parse_post)]
-    pub reply_to: Option<i64>,
+    pub(crate) reply_to: Option<i64>,
     /// The body, in Markdown, not blank. Open with the point in a normal
     /// sentence; write no title or heading line above the message. A
     /// diagram, a table aligned by spaces or a command goes inside a ```
@@ -199,96 +199,96 @@ pub struct PostArgs {
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
     /// A file holding the body, or `-` for stdin. The body is Markdown,
     /// not blank. Open with the point in a normal sentence; write no title
     /// or heading line above the message. A diagram, a table aligned by
     /// spaces or a command goes inside a ``` fence.
     #[arg(long, conflicts_with = "text")]
-    pub text_file: Option<PathBuf>,
+    pub(crate) text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
     /// or repo, a rule every ticket in the repo must follow.
     #[arg(long, value_parser = parse_reach)]
-    pub reach: Option<ReachKind>,
+    pub(crate) reach: Option<ReachKind>,
     /// A repo decision's repo, `owner/name`. Default: the ticket's.
     #[arg(long)]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
     /// The document a repo decision's rule belongs in, from the repo
     /// root. Required with --reach repo.
     #[arg(long)]
-    pub doc: Option<String>,
+    pub(crate) doc: Option<String>,
     /// The open ticket whose PR writes the rule into --doc. Without it,
     /// yardd files one.
     #[arg(long, value_parser = parse_ticket)]
-    pub doc_ticket: Option<TicketId>,
+    pub(crate) doc_ticket: Option<TicketId>,
     /// The decision this one supersedes, `P-<n>`.
     #[arg(long, value_parser = lessons::parse_post)]
-    pub replaces: Option<i64>,
+    pub(crate) replaces: Option<i64>,
     /// A major decision: it takes effect when the role --to names
     /// ratifies it. A charter diff is major without it. With no --to,
     /// the default ratifier of roles.md section 2b, when the author has
     /// one.
     #[arg(long)]
-    pub major: bool,
+    pub(crate) major: bool,
     /// Deprecated: the older name of `--to`, taken as `--to` for one
     /// release with a line on stderr saying so.
     #[arg(long = "tag", hide = true)]
-    pub tags: Vec<String>,
+    pub(crate) tags: Vec<String>,
     /// On a topic root: the channel, by slug, the topic opens in, current
     /// or finished.
     #[arg(long)]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// With `--work`: what the thread is about, such as a test id or a PR
     /// number. Refused while the channel holds an open
     /// thread with the same key, which the refusal names.
     #[arg(long)]
-    pub key: Option<String>,
+    pub(crate) key: Option<String>,
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else
     /// is there.
     #[arg(long, value_parser = lessons::parse_post)]
-    pub seen: Option<i64>,
+    pub(crate) seen: Option<i64>,
     /// A file to put on the post: an image or PDF, or UTF-8 text such as
     /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
     /// Each is uploaded first; the post is written only if every one
     /// was taken.
     #[arg(long = "file")]
     #[serde(default)]
-    pub files: Vec<PathBuf>,
+    pub(crate) files: Vec<PathBuf>,
     /// Uploads to put on the post, by id: what `--file` becomes once its
     /// files are sent.
     #[arg(long = "file-id", hide = true)]
     #[serde(default)]
-    pub file_ids: Vec<i64>,
+    pub(crate) file_ids: Vec<i64>,
     /// On a role's question to `owner`: a card file, a JSON object of
     /// fields, buttons and starting values the owner answers by a button
     /// (docs/design/console-cards.md). Check it first with `yard card
     /// check`. With a card the question's options may be empty.
     #[arg(long)]
     #[serde(default)]
-    pub card: Option<PathBuf>,
+    pub(crate) card: Option<PathBuf>,
     /// The card file's text: what `--card` becomes once the client has
     /// read it.
     #[arg(long = "card-body", hide = true)]
     #[serde(default)]
-    pub card_body: Option<String>,
+    pub(crate) card_body: Option<String>,
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.
     #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
-    pub quote: Option<i64>,
+    pub(crate) quote: Option<i64>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct UnparkArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The role unparking it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// The ruling the ticket goes on with: recorded as a `role` decision
     /// the briefs and the PR body carry, naming the open `spec_gap`
     /// findings it answers. Required on a `spec_gap` park. On a `surveyor`
@@ -299,41 +299,41 @@ pub struct UnparkArgs {
     /// citing it, as from any park. Other open findings stay open. At most
     /// 2,000 characters. `--note` is its older name.
     #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
-    pub ruling: Option<String>,
+    pub(crate) ruling: Option<String>,
     /// A file holding the ruling, or `-` for stdin. `--note-file` is its
     /// older name.
     #[arg(long, visible_alias = "note-file")]
-    pub ruling_file: Option<PathBuf>,
+    pub(crate) ruling_file: Option<PathBuf>,
     /// The document that settles the question, relative to the repo:
     /// recorded on the ruling's decision. Needs a ruling.
     #[arg(long)]
-    pub doc: Option<String>,
+    pub(crate) doc: Option<String>,
     /// A file holding the ticket's new body, or `-` for stdin: the
     /// ruling changes what the ticket asks. The old body is kept in
     /// `ticket.body_changed`, and every later brief is built from the
     /// new one. Needs a ruling.
     #[arg(long)]
     #[serde(default)]
-    pub body: Option<PathBuf>,
+    pub(crate) body: Option<PathBuf>,
     /// On a `spec_gap` park: `--doc` already settled the question, so it
     /// was no gap and the review gave the wrong cause. The findings take
     /// cause `implementation`, and the miss counts against the review.
     /// Needs `--doc`, a file on the repo's base branch. Refused on a
     /// `surveyor` park: rule it with `--ruling` alone.
     #[arg(long, requires = "doc")]
-    pub not_a_gap: bool,
+    pub(crate) not_a_gap: bool,
     /// On a `no_ci_job` park: the CI job whose `success` on the head
     /// proves the fix, by the name GitHub shows for its check run. It
     /// must run on the pull request. Letters, digits, `.`, `_`, ` ` and
     /// `-`, at most 100 bytes. Needs a ruling.
     #[arg(long, value_parser = parse_ci_job, conflicts_with = "waive_proof")]
     #[serde(default)]
-    pub ci_job: Option<String>,
+    pub(crate) ci_job: Option<String>,
     /// On a `no_ci_job` park: the fix may merge with no CI job proving
     /// it; the ruling says why. Needs a ruling.
     #[arg(long)]
     #[serde(default)]
-    pub waive_proof: bool,
+    pub(crate) waive_proof: bool,
     /// On a `job_failed` park at the check step: the host, not the
     /// change, failed the check, so it runs again before any repair. A
     /// pass goes on to push and leaves a ruling unused; a failure sends
@@ -341,7 +341,7 @@ pub struct UnparkArgs {
     /// on any other park.
     #[arg(long)]
     #[serde(default)]
-    pub recheck: bool,
+    pub(crate) recheck: bool,
     /// Override a `denied` park: a guard refused the command and a
     /// ratified team decision, `--decision`, rules the refusal false.
     /// The next job runs the recorded command once, word for word.
@@ -352,25 +352,25 @@ pub struct UnparkArgs {
         conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof", "recheck"]
     )]
     #[serde(default)]
-    pub overrides: bool,
+    pub(crate) overrides: bool,
     /// The decision, `D-<ticket>-<n>`: a team decision on this ticket,
     /// ratified by a role other than the one that made it, whose text
     /// holds the refused command byte for byte.
     #[arg(long, requires = "override")]
     #[serde(default)]
-    pub decision: Option<String>,
+    pub(crate) decision: Option<String>,
     /// The role ran the command itself, from outside the lane's
     /// worktree: recorded as `override.ran`, and the job goes on
     /// without running it.
     #[arg(long, requires = "override")]
     #[serde(default)]
-    pub ran: bool,
+    pub(crate) ran: bool,
     /// What the role ran, when it differs from the park's recorded
     /// command (a push from its own clone names the commit by its
     /// hash): recorded in `override.ran` as `ran`, and never checked.
     #[arg(long, requires = "ran", value_parser = parse_text)]
     #[serde(default)]
-    pub ran_as: Option<String>,
+    pub(crate) ran_as: Option<String>,
     /// On a `job_failed`, `finding_stuck`, `round_limit` or `no_progress`
     /// park: the entry, `<model>[:<effort>]`, of any tier's list of the
     /// parked step that the step's later jobs on this ticket run on, until
@@ -382,7 +382,7 @@ pub struct UnparkArgs {
         conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
     )]
     #[serde(default)]
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
     /// Why the ticket goes on: recorded on the unpark's Activity entry
     /// (console-api.md, "A stop's notice"). A park opens no thread, so
     /// this is where the reason is kept, such as the sha of a held
@@ -394,36 +394,36 @@ pub struct UnparkArgs {
         conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "override"]
     )]
     #[serde(default)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ReadArgs {
     /// The name reading.
     #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by", "owner"])]
-    pub for_name: Option<String>,
+    pub(crate) for_name: Option<String>,
     /// Only posts with an id above this, `P-<n>` or `<n>`; 0 is the start.
     /// With `--topic`: only the thread's posts above it, the root too when
     /// it is above, else left out (`root` is `null` in `--json`). Takes no
     /// `--decisions`.
     #[arg(long, value_parser = lessons::parse_post_cursor)]
-    pub after: Option<i64>,
+    pub(crate) after: Option<i64>,
     /// Only posts of this kind.
     #[arg(long, value_parser = parse_post_kind)]
-    pub kind: Option<PostKind>,
+    pub(crate) kind: Option<PostKind>,
     /// Only questions whose topic is open.
     #[arg(long)]
-    pub open_questions: bool,
+    pub(crate) open_questions: bool,
     /// The open topics the name takes part in, oldest first: root id,
     /// kind, ticket, the other party, who owes the next post and the
     /// root's first line.
     #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
-    pub open_topics: bool,
+    pub(crate) open_topics: bool,
     /// With `--open-topics`: every open topic in this channel, whoever its
     /// members are. `--for` is then optional, and
     /// sorts the ones it owes in first.
     #[arg(long, requires = "open_topics")]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// The owner's answers to the name's questions, oldest first: each in
     /// the `read` format, then `signed`, `session` or `unsigned` and the
     /// label of the passkey behind it, or `-`, then `holds` or
@@ -443,18 +443,18 @@ pub struct ReadArgs {
     /// and moves that point to now, so a decision the guard refused can
     /// be made again (roles.md section 5).
     #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
-    pub decisions: bool,
+    pub(crate) decisions: bool,
     /// With `--decisions`: every live decision on this ticket and on
     /// the tickets joined to it, newest recorded first, one line each,
     /// with every owner answer on them, whoever asked and whichever
     /// role recorded it, at the time the owner gave it and marked
     /// `holds` or `replaced`. Takes no `--for`.
     #[arg(long, requires = "decisions", conflicts_with = "for_name", value_parser = parse_ticket)]
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// With `--decisions`: every live `repo` decision of this repo,
     /// newest first, one line each. Takes no `--for`.
     #[arg(long, requires = "decisions", conflicts_with = "for_name")]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
     /// With `--decisions`: the owner's rulings as one list, newest said
     /// first, one line each: every owner answer recorded in session and
     /// every console answer that holds, each with its id, when the owner
@@ -463,13 +463,13 @@ pub struct ReadArgs {
     /// `--ticket`, `--repo`, `--topic` or `--by`.
     #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic", "by"])]
     #[serde(default)]
-    pub owner: bool,
+    pub(crate) owner: bool,
     /// With `--owner`: also the answers that do not hold (pending, used,
     /// expired, ended, replaced or retracted), each marked with its state
     /// and naming what replaced or ended it.
     #[arg(long, requires = "owner")]
     #[serde(default)]
-    pub all: bool,
+    pub(crate) all: bool,
     /// Without `--decisions`: every write of this role's activations a
     /// headline reports, newest first, one line each (roles.md, section
     /// 10): its decisions, journal lines (a role reads only its own),
@@ -481,18 +481,18 @@ pub struct ReadArgs {
     /// listed; that is `--for`. Takes no `--for`, `--ticket`, `--repo`
     /// or `--topic`.
     #[arg(long, conflicts_with_all = ["for_name", "ticket", "repo", "topic", "id", "after", "kind", "open_questions", "open_topics"])]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// With `--by`: only what was recorded in the last `<n>h` or `<n>d`,
     /// or at or after a time, `YYYY-MM-DDTHH:MMZ`.
     #[arg(long, requires = "by", value_parser = parse_since_or_at)]
-    pub since: Option<Since>,
+    pub(crate) since: Option<Since>,
     /// One post by id, `P-<n>` or `<n>`, unfiltered.
     #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
-    pub id: Option<i64>,
+    pub(crate) id: Option<i64>,
     /// Earlier texts of --id, oldest first, with revision, editor and time.
     #[arg(long, requires = "id", conflicts_with_all = ["for_name", "topic", "work", "ticket", "repo", "by", "owner", "after", "kind", "open_questions", "open_topics", "decisions", "all", "since"])]
     #[serde(default)]
-    pub history: bool,
+    pub(crate) history: bool,
     /// The topic this post is in: a line with its root, state and who
     /// owes the next post, then the root and every reply in order, then
     /// `seen: <id>`, the newest post's id, to pass as `--seen`. With
@@ -502,27 +502,27 @@ pub struct ReadArgs {
     /// marked `holds` or `replaced`. Takes no `--for`. With `--after`:
     /// only the posts above it, and `seen:` still the newest post.
     #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "kind", "open_questions", "open_topics", "id"])]
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct AnswerArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The role answering. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// The answer.
     #[arg(
         long,
         required_unless_present_any = ["text_file", "owner_said"],
         conflicts_with_all = ["text_file", "owner_said"]
     )]
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
     /// A file holding the answer, or `-` for stdin.
     #[arg(long, conflicts_with = "owner_said")]
-    pub text_file: Option<PathBuf>,
+    pub(crate) text_file: Option<PathBuf>,
     /// The owner's answer, given in this role's session: their words,
     /// quoted, with nothing added. Recorded as the owner's answer
     /// (kind `owner_session`), with the caller as `recorded_by`. A role
@@ -530,83 +530,83 @@ pub struct AnswerArgs {
     /// owner confirms it; when the caller asked it, the answer is for the
     /// caller only and the ticket stays parked.
     #[arg(long)]
-    pub owner_said: Option<String>,
+    pub(crate) owner_said: Option<String>,
     /// When the owner said it: RFC 3339 with an offset, or Unix
     /// milliseconds. Default: now.
     #[arg(long, requires = "owner_said")]
-    pub said_at: Option<String>,
+    pub(crate) said_at: Option<String>,
     /// For a job's `question` park: the earlier job node of the
     /// ticket's pipeline to run next, as when the answer shows the
     /// diagnosis was wrong. Default: the node that asked runs again.
     #[arg(long)]
-    pub then: Option<String>,
+    pub(crate) then: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct SearchArgs {
     /// The words; a record matches when it holds every one.
     #[arg(required = true)]
-    pub words: Vec<String>,
+    pub(crate) words: Vec<String>,
     #[arg(long, value_parser = ["post", "decision", "journal", "lesson", "commitment"])]
-    pub kind: Option<String>,
+    pub(crate) kind: Option<String>,
     /// Records written by this role: a post's sender, a decision's maker.
     #[arg(long)]
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     #[arg(long, value_parser = parse_ticket)]
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// Only records written within `<n>h` or `<n>d`.
     #[arg(long, value_parser = parse_since)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
     /// At most this many. Default 50.
     #[arg(long)]
-    pub limit: Option<usize>,
+    pub(crate) limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels", "summary", "visible"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The revision the edit was written from, as `yard ticket show`
     /// prints it. Required: an edit from another revision, or with none,
     /// is refused, and the refusal names the current one.
     #[arg(long)]
-    pub at: Option<i64>,
+    pub(crate) at: Option<i64>,
     /// The new title.
     #[arg(long)]
-    pub title: Option<String>,
+    pub(crate) title: Option<String>,
     /// A file holding the new body, or `-` for stdin.
     #[arg(long)]
-    pub body_file: Option<PathBuf>,
+    pub(crate) body_file: Option<PathBuf>,
     /// The new summary: one plain line of at most 140 bytes saying what
     /// the change does for the owner or the team. Alone, it changes no
     /// text and needs no --at.
     #[arg(long)]
     #[serde(default)]
-    pub summary: Option<String>,
+    pub(crate) summary: Option<String>,
     /// Whether the owner will notice the change, `yes` or `no`; the flag
     /// alone is `yes`. Alone, it changes no text and needs no --at.
     #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_parser = parse_yes_no)]
     #[serde(default)]
-    pub visible: Option<bool>,
+    pub(crate) visible: Option<bool>,
     /// Edit while a job of the ticket runs. That job keeps the brief it
     /// started with; the next job reads the new text.
     #[arg(long)]
-    pub running: bool,
+    pub(crate) running: bool,
     /// Put the ticket in this piece of work, by slug (console-api.md,
     /// Amendment 13). Alone, it changes no text and needs no --at.
     #[arg(long)]
     #[serde(default)]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// A label to add, free text such as `area:console`. Repeat for
     /// each. Alone, it changes no text and needs no --at.
     #[arg(long = "label")]
     #[serde(default)]
-    pub labels: Vec<String>,
+    pub(crate) labels: Vec<String>,
     /// The role editing it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -614,56 +614,56 @@ pub struct MarkArgs {
     /// The ticket, then the mark: `host:<name>`, `host` with --clear,
     /// `not-harness:<name>` or `run`. With --all, the mark alone.
     #[arg(required = true, num_args = 1..=2, value_names = ["TICKET", "MARK"])]
-    pub args: Vec<String>,
+    pub(crate) args: Vec<String>,
     /// Remove the mark.
     #[arg(long)]
-    pub clear: bool,
+    pub(crate) clear: bool,
     /// On a placed ticket: move it even though its last job's work is not
     /// saved, giving that work up. The new host starts from the pushed
     /// branch, else the newest save, else fresh from the base.
     #[arg(long, conflicts_with = "clear")]
-    pub from_branch: bool,
+    pub(crate) from_branch: bool,
     /// With --clear and a `not-harness:` mark: remove it from every
     /// ticket of this repo.
     #[arg(long, requires = "clear", value_name = "REPO")]
-    pub all: Option<String>,
+    pub(crate) all: Option<String>,
     /// The role setting it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct HoldArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// Until 00:00 of this day in the owner's time zone, YYYY-MM-DD; replaces any date hold.
     /// With --clear, no day. With --merge-only, a one-shot trigger
     /// (`ticket:<id>:merged`, `main:<owner>/<name>:green:<sha>` and the rest)
     /// that clears the merge hold when it fires, with no run.
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
-    pub until: Option<String>,
+    pub(crate) until: Option<String>,
     /// Until a sighting comment lands on the ticket's issue.
     #[arg(long)]
-    pub sighting: bool,
+    pub(crate) sighting: bool,
     /// Until this issue of the repo closes. Repeat for several.
     #[arg(long)]
-    pub issue: Vec<i64>,
+    pub(crate) issue: Vec<i64>,
     #[arg(long)]
-    pub clear: bool,
+    pub(crate) clear: bool,
     /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
     /// the ticket waits at merge until --merge-only --clear or its --until
     /// fires. Takes --why when set; may be set on a running ticket.
     #[arg(long, conflicts_with_all = ["sighting", "issue"])]
-    pub merge_only: bool,
+    pub(crate) merge_only: bool,
     /// Why the merge waits, one line of at most 200 bytes. With
     /// --merge-only only.
     #[arg(long)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
     /// The role setting it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// `yard set`'s arguments, in their own struct so the subcommands' parser
@@ -671,26 +671,26 @@ pub struct HoldArgs {
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct SetArgs {
     /// The key, such as `models.fix` or `waits.ci_minutes`.
-    pub key: String,
+    pub(crate) key: String,
     /// The value, as TOML: `3`, `"x"`, `["model-a", "model-b"]`. A model
     /// list names models only; each entry is the file's.
     #[arg(required_unless_present = "clear", conflicts_with = "clear")]
-    pub value: Option<String>,
+    pub(crate) value: Option<String>,
     /// Put the file's value back.
     #[arg(long)]
-    pub clear: bool,
+    pub(crate) clear: bool,
     /// Check the change and print the old and new state, writing nothing.
     /// For the `repos.<name>.*` keys.
     #[arg(long)]
     #[serde(default)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// The caller's ratified major decision, for a change that needs one.
     #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
-    pub decision: Option<i64>,
+    pub(crate) decision: Option<i64>,
     /// Why, at most 200 bytes. Required without `--dry-run`.
     #[arg(long, required_unless_present = "dry_run")]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -698,40 +698,40 @@ pub struct SetArgs {
 pub struct NewArgs {
     /// The repository the ticket's change lands in, as owner/name.
     #[arg(long)]
-    pub repo: String,
+    pub(crate) repo: String,
     #[arg(long)]
-    pub title: String,
+    pub(crate) title: String,
     /// What the change does for the owner or the team, in one plain line
     /// of at most 140 bytes with no code names (descriptions.md, section
     /// 3). Required.
     #[arg(long)]
-    pub summary: String,
+    pub(crate) summary: String,
     /// The owner will notice the change: app behaviour, cost, alerts they
     /// get, what they must do. `yes` or `no`; the flag alone is `yes`.
     /// Default no.
     #[arg(long, num_args = 0..=1, default_value = "no", default_missing_value = "yes", value_parser = parse_yes_no)]
     #[serde(default)]
-    pub visible: bool,
+    pub(crate) visible: bool,
     /// A file holding the body, or `-` for stdin. No file means no body.
     #[arg(long)]
-    pub body_file: Option<PathBuf>,
+    pub(crate) body_file: Option<PathBuf>,
     /// task, bug or sweep.
     #[arg(long, default_value = "task", value_parser = parse_kind)]
-    pub kind: TicketKind,
+    pub(crate) kind: TicketKind,
     /// small, normal or deep. Default normal.
     #[arg(long, value_parser = parse_tier)]
-    pub tier: Option<Tier>,
+    pub(crate) tier: Option<Tier>,
     /// urgent, normal or low. Default normal, set by nobody.
     #[arg(long, value_parser = parse_priority)]
-    pub priority: Option<Priority>,
+    pub(crate) priority: Option<Priority>,
     /// Why the priority or the mark, one line of at most 200 bytes.
     /// Required for urgent and for --fixes-main.
     #[arg(long, requires = "why_for")]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
     /// Mark the ticket as the fix for its repo's red main.
     #[arg(long)]
     #[serde(default)]
-    pub fixes_main: bool,
+    pub(crate) fixes_main: bool,
     /// Mark the ticket for the one host it runs on, `host:<name>`, as it is
     /// filed (a role or admin; it needs yardd). Refused, filing nothing, as
     /// `yard ticket mark` refuses the mark: a host not in [hosts], one that
@@ -739,34 +739,34 @@ pub struct NewArgs {
     /// `only_marked` host.
     #[arg(long)]
     #[serde(default)]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
-    pub internal: bool,
+    pub(crate) internal: bool,
     /// The ticket's GitHub issue, when it has one.
     #[arg(long)]
-    pub github_issue: Option<i64>,
+    pub(crate) github_issue: Option<i64>,
     /// A ticket that must close first. Repeat for several.
     #[arg(long = "blocked-by", value_parser = parse_ticket)]
-    pub blocked_by: Vec<TicketId>,
+    pub(crate) blocked_by: Vec<TicketId>,
     /// Diagnose before the build, whatever the kind.
     #[arg(long)]
     #[serde(default)]
-    pub diagnose_first: bool,
+    pub(crate) diagnose_first: bool,
     /// The piece of work the ticket belongs to, by slug (console-api.md,
     /// Amendment 13). An unknown slug is refused and nothing is filed.
     #[arg(long)]
     #[serde(default)]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// A label to give it, free text such as `area:console`. Repeat for
     /// each.
     #[arg(long = "label")]
     #[serde(default)]
-    pub labels: Vec<String>,
+    pub(crate) labels: Vec<String>,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// `yes` or `no`, for `--visible`.
@@ -783,21 +783,21 @@ pub(super) fn parse_yes_no(value: &str) -> Result<bool, String> {
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct SettleArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The role ruling. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// The findings settled, by id.
     #[arg(required = true)]
-    pub findings: Vec<i64>,
+    pub(crate) findings: Vec<i64>,
     /// The ruling: why the findings are settled, in one line. Recorded as
     /// a `role` decision and stored as `ruling` on `findings.settled`. A
     /// role must give it; the owner and admin need not. `--text` is its
     /// older name.
     #[arg(long, visible_alias = "text")]
     #[serde(default, alias = "text")]
-    pub ruling: Option<String>,
+    pub(crate) ruling: Option<String>,
 }
 
 /// `--to`, `--ask` or `--fyi` as sent to yardd: a list, or from an older client one name or

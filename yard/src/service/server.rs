@@ -45,8 +45,10 @@ mod status;
 mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
-pub use failure::{Failure, FailureCode};
-pub use status::{gh_token, settings, status};
+pub(crate) use failure::Failure;
+#[cfg(test)]
+pub(crate) use failure::FailureCode;
+pub(crate) use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;
 use checks::{
@@ -58,7 +60,7 @@ use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
 /// (`docs/contracts.md`, "Dropped connections").
-pub const UNIX: &str = "unix";
+pub(crate) const UNIX: &str = "unix";
 
 /// The address part of a network peer's `ip:port`.
 pub(super) fn from_ip(from: &str) -> &str {

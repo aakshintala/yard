@@ -8,14 +8,14 @@
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
-pub fn direct_name() -> String {
+pub(crate) fn direct_name() -> String {
     format!("direct:{}", crate::service::actor::own_uid())
 }
 
 /// The live adapters for a ticket in `repo`.
 pub struct LivePorts {
-    pub git: LiveGit,
-    pub code_host: LiveGitHub,
+    pub(crate) git: LiveGit,
+    pub(crate) code_host: LiveGitHub,
     pub jobs: LiveJobRunner,
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
 /// The GitHub adapter with both App keys, opening PRs against
 /// `base_branch`. Calls are logged through a connection of their own to the
 /// same database. Its tokens are kept in `tokens`.
-pub fn live_github(
+pub(crate) fn live_github(
     config: &Config,
     base_branch: &str,
     tokens: &TokenCache,

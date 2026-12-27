@@ -15,31 +15,31 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
 use crate::client::{Fetch, ReadError, picture};
 
 /// The longest side `yardd` takes, in pixels.
-pub const MAX_SIDE: u32 = 1024;
+pub(crate) const MAX_SIDE: u32 = 1024;
 /// The shortest side it takes.
-pub const MIN_SIDE: u32 = 64;
+pub(crate) const MIN_SIDE: u32 = 64;
 /// The most bytes it takes.
-pub const MAX_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_BYTES: usize = 512 * 1024;
 /// The JPEG qualities tried in turn until a picture fits.
 const QUALITIES: [u8; 5] = [85, 75, 65, 55, 50];
 /// The longest side a picture is decoded to for drawing: a mark is drawn at most 48 points, at
 /// up to 3 pixels a point.
-pub const DRAWN_SIDE: u32 = 144;
+pub(crate) const DRAWN_SIDE: u32 = 144;
 
 const LIMITS: &str = "A picture must be 64 to 1024 pixels a side";
-pub const UNREADABLE: &str = "This picture's format can't be read here; try a JPEG or PNG.";
+pub(crate) const UNREADABLE: &str = "This picture's format can't be read here; try a JPEG or PNG.";
 const UNMADE: &str = "Not sent: this picture couldn't be made smaller; try a JPEG or PNG under 512 KB and 1024 pixels a side.";
 const STILL_OVER: &str =
     "Not sent: this picture is still over 512 KB once made smaller; try a smaller one.";
 
 /// Where pictures are kept: a folder beside the settings file. `None` when the settings are
 /// kept nowhere, as in a test or a `--snap` run: pictures are then fetched each launch.
-pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn dir(settings: Option<&Path>) -> Option<PathBuf> {
     Some(settings?.parent()?.join("pictures"))
 }
 
 /// The content hash `yardd` gives `bytes`: their SHA-256, in lower-case hex.
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -51,7 +51,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// the console's, which are then kept. Bytes whose hash is not `hash` are the console's answer
 /// for another picture (it changed after the nav was read, and the answer is not cached): they
 /// are neither kept nor drawn, and the next read of the nav names the new hash.
-pub fn load(
+pub(crate) fn load(
     fetch: &dyn Fetch,
     origin: &str,
     dir: Option<&Path>,
@@ -80,7 +80,7 @@ pub fn load(
 
 /// Keeps `bytes` under `hash` in `dir`, whole or not at all. A picture that cannot be kept is
 /// still drawn, and fetched again at the next launch.
-pub fn keep(dir: &Path, hash: &str, bytes: &[u8]) {
+pub(crate) fn keep(dir: &Path, hash: &str, bytes: &[u8]) {
     if !picture::is_hash(hash) {
         return;
     }
@@ -111,12 +111,12 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
 
 /// The picture as RGBA for drawing, at most [`DRAWN_SIDE`] on its longer side: its width,
 /// height and pixels. `None` when it cannot be read, and the mark stays.
-pub fn drawn(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn drawn(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     rgba(bytes, DRAWN_SIDE)
 }
 
 /// The picture as RGBA, at most `side` on its longer side: its width, height and pixels.
-pub fn rgba(bytes: &[u8], side: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn rgba(bytes: &[u8], side: u32) -> Option<(u32, u32, Vec<u8>)> {
     let img = decode(bytes)?;
     let img = if img.width().max(img.height()) > side {
         img.thumbnail(side, side)
@@ -150,7 +150,7 @@ fn on_white(img: &DynamicImage) -> RgbImage {
 /// [`MAX_SIDE`] on the longest side, keeping its proportions and the right way up, as a JPEG at
 /// falling quality until it is at most [`MAX_BYTES`]. A picture under [`MIN_SIDE`] a side, as it
 /// is or once made smaller, is refused. The error is the line the owner reads.
-pub fn fit(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn fit(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let img = decode(&bytes).ok_or_else(|| UNREADABLE.to_owned())?;
     let (w, h) = (img.width(), img.height());
     if w.min(h) < MIN_SIDE {

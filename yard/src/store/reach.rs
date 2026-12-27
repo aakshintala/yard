@@ -26,7 +26,7 @@ pub enum ReachKind {
 }
 
 impl ReachKind {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             ReachKind::Ticket => "ticket",
             ReachKind::Repo => "repo",
@@ -37,24 +37,24 @@ impl ReachKind {
 /// A decision post's reach, as stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reach {
-    pub reach: ReachKind,
+    pub(crate) reach: ReachKind,
     /// `owner/name`; a `repo` decision's only.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
     /// The document's path from the repo root; a `repo` decision's only.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub doc: Option<String>,
+    pub(crate) doc: Option<String>,
     /// The ticket whose PR writes the rule into `doc`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub doc_ticket: Option<TicketId>,
+    pub(crate) doc_ticket: Option<TicketId>,
     /// The decision post this one supersedes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<i64>,
+    pub(crate) replaces: Option<i64>,
     /// A major decision: it takes effect when the role it is addressed to
     /// ratifies it (section 2b). False on a minor one and on a decision
     /// from before the column, which stands from the moment it is recorded.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub major: bool,
+    pub(crate) major: bool,
 }
 
 /// What `yard post --kind decision` asks for, before the checks of section
@@ -95,13 +95,13 @@ pub enum RepoDecisionState {
 }
 
 impl RepoDecisionState {
-    pub fn live(self) -> bool {
+    pub(crate) fn live(self) -> bool {
         matches!(self, RepoDecisionState::Pending | RepoDecisionState::Lapsed)
     }
 
     /// Whether brief part 7 shows it: a live decision, or one awaiting its
     /// ratifier.
-    pub fn shown(self) -> bool {
+    pub(crate) fn shown(self) -> bool {
         self.live() || self == RepoDecisionState::Awaiting
     }
 
@@ -114,8 +114,8 @@ impl RepoDecisionState {
 /// A `repo` decision and its state now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepoDecision {
-    pub post: Post,
-    pub state: RepoDecisionState,
+    pub(crate) post: Post,
+    pub(crate) state: RepoDecisionState,
 }
 
 /// Where `major` sits in [`COLUMNS`]: after the reach and card columns.
@@ -390,7 +390,8 @@ impl Store {
 
     /// Every `repo` decision, in `repo` and by `sender` when given, with its
     /// state, oldest first.
-    pub fn repo_decisions(
+    #[cfg(test)]
+    pub(crate) fn repo_decisions(
         &self,
         repo: Option<&str>,
         sender: Option<&str>,
@@ -447,7 +448,7 @@ impl Store {
 
     /// The live `repo` decisions of `repo`, and those awaiting their
     /// ratifier, newest first: what brief part 7 shows.
-    pub fn live_repo_decisions(&self, repo: &str) -> Result<Vec<RepoDecision>, StoreError> {
+    pub(crate) fn live_repo_decisions(&self, repo: &str) -> Result<Vec<RepoDecision>, StoreError> {
         let mut live: Vec<RepoDecision> = self
             .repo_decisions_matching(Some(repo), None, None, None, true)?
             .into_iter()
@@ -458,7 +459,10 @@ impl Store {
 
     /// The live decisions by one role, without decoding its historical
     /// recorded or replaced decisions.
-    pub fn live_role_repo_decisions(&self, role: &str) -> Result<Vec<RepoDecision>, StoreError> {
+    pub(crate) fn live_role_repo_decisions(
+        &self,
+        role: &str,
+    ) -> Result<Vec<RepoDecision>, StoreError> {
         Ok(self
             .repo_decisions_matching(None, Some(role), None, None, true)?
             .into_iter()
@@ -471,7 +475,10 @@ impl Store {
     /// replaced, and a live `repo` decision recorded on the ticket. A major
     /// decision is among them only once its ratifier ratified it, and the
     /// decision it replaces stays until then (roles.md section 2b).
-    pub fn amending_decision_posts(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn amending_decision_posts(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Vec<Post>, StoreError> {
         let mut posts = Vec::new();
         for post in self.ticket_decision_posts(ticket)? {
             if self.decision_standing(&post)? == super::DecisionStanding::Stands {
@@ -492,7 +499,7 @@ impl Store {
     /// stands replaced and no objection stopped before ratification, newest
     /// first. A major one awaiting its ratifier is among them: read
     /// [`Store::decision_standing`] to tell.
-    pub fn ticket_decision_posts(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn ticket_decision_posts(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts p
              WHERE kind = 'decision' AND ticket = ?1 AND (reach IS NULL OR reach = 'ticket')

@@ -19,7 +19,11 @@ pub(super) fn lead(store: &Store, batch: i64) -> Result<String, BriefError> {
 /// The open members of part `batch` that its subject has no room to list
 /// whole, in order: they get a further part. The first is always listed, cut
 /// when it is larger than the budget alone.
-pub fn sweep_over(store: &Store, role: &Role, batch: i64) -> Result<Vec<SweepItem>, BriefError> {
+pub(crate) fn sweep_over(
+    store: &Store,
+    role: &Role,
+    batch: i64,
+) -> Result<Vec<SweepItem>, BriefError> {
     let mut used = heading("Subject").len() + lead(store, batch)?.len();
     let mut kept = 0;
     let items = store.current_sweep_items(batch)?;

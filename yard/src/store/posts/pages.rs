@@ -7,25 +7,25 @@ use rusqlite::OptionalExtension;
 /// Metadata filters applied before loading any topic payload. The console
 /// still applies its exact predicates, fetching another chunk when needed.
 pub(crate) struct TopicPage<'a> {
-    pub mine: bool,
-    pub work: Option<&'a str>,
-    pub role: Option<&'a str>,
-    pub ticket: Option<Option<TicketId>>,
-    pub general: bool,
-    pub roles: &'a [&'a str],
-    pub closed: bool,
-    pub started: bool,
-    pub before: Option<i64>,
-    pub limit: usize,
+    pub(crate) mine: bool,
+    pub(crate) work: Option<&'a str>,
+    pub(crate) role: Option<&'a str>,
+    pub(crate) ticket: Option<Option<TicketId>>,
+    pub(crate) general: bool,
+    pub(crate) roles: &'a [&'a str],
+    pub(crate) closed: bool,
+    pub(crate) started: bool,
+    pub(crate) before: Option<i64>,
+    pub(crate) limit: usize,
 }
 
 /// Batched facts for a non-standing Direct row (which has no channel).
 pub(crate) struct DirectTopic {
-    pub topic: Topic,
-    pub key: Option<String>,
-    pub read: Option<(i64, i64)>,
-    pub reacted: Option<i64>,
-    pub triage_note: bool,
+    pub(crate) topic: Topic,
+    pub(crate) key: Option<String>,
+    pub(crate) read: Option<(i64, i64)>,
+    pub(crate) reacted: Option<i64>,
+    pub(crate) triage_note: bool,
 }
 
 impl Store {

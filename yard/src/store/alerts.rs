@@ -8,7 +8,7 @@
 //! goes quiet past `[alerts] owner_after_minutes`. The card is the one
 //! Amendment 14 gives, its "what it means" opening with why it came.
 
-pub mod batches;
+pub(crate) mod batches;
 mod current;
 mod failing;
 mod owner_pass;
@@ -17,7 +17,7 @@ mod presence;
 mod subject_migration_tests;
 pub(super) mod writes_list;
 
-pub use failing::STILL_FAILING;
+pub(crate) use failing::STILL_FAILING;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -33,11 +33,11 @@ const WAIT_GRACE_MS: i64 = 60_000;
 
 /// An `away` that stands for every address: a host's worker has not
 /// connected since `yardd` started, so which waiters are on it is not known.
-pub const ANY_REMOTE: &str = "*";
+pub(crate) const ANY_REMOTE: &str = "*";
 
 /// The six alerts a role acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AlertKind {
+pub(crate) enum AlertKind {
     /// A host is down (worker.md section 5).
     Host,
     /// GitHub does not answer for a repo.
@@ -54,7 +54,7 @@ pub enum AlertKind {
 }
 
 impl AlertKind {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             AlertKind::Host => "host",
             AlertKind::GithubRepo => "github_repo",
@@ -67,7 +67,7 @@ impl AlertKind {
 
     /// The roles `[alerts]` sends it to: the first takes it, the rest get
     /// a copy.
-    pub fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
+    pub(crate) fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
         match self {
             AlertKind::Host => &alerts.host,
             AlertKind::GithubRepo => &alerts.github_repo,
@@ -87,44 +87,44 @@ impl AlertKind {
 
 /// One alert to raise.
 #[derive(Debug, Clone)]
-pub struct Raise {
-    pub kind: AlertKind,
+pub(crate) struct Raise {
+    pub(crate) kind: AlertKind,
     /// The cause, by which the alert is ended: `host <name>`, a condition's
     /// name, a token cap's day, a failed activation's subject.
-    pub key: String,
+    pub(crate) key: String,
     /// The owner's card, by Amendment 14's table, unkeyed. The role's post
     /// is the same card less the lines written to the owner. Where it calls
     /// a role by its label it is built with [`Labels::marks`]: it is worded
     /// when each post is written, with ids for a role and the display names
     /// of that moment for the owner.
-    pub card: Card,
-    pub ticket: Option<TicketId>,
+    pub(crate) card: Card,
+    pub(crate) ticket: Option<TicketId>,
     /// The role the card is about, when it is about one; for a stale park,
     /// the taker, whose backup takes it.
-    pub subject: Option<String>,
+    pub(crate) subject: Option<String>,
     /// For a host's alert, the address its worker connected from: a
     /// `yard wait` from there does not count as connected. [`ANY_REMOTE`]
     /// when that address is not known (no worker of the host has connected
     /// since `yardd` started): then no `yard wait` from an address counts.
-    pub away: Option<String>,
+    pub(crate) away: Option<String>,
 }
 
 /// A stored alert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleAlert {
     pub id: i64,
-    pub kind: String,
-    pub key: String,
-    pub role: String,
-    pub ticket: Option<TicketId>,
+    pub(crate) kind: String,
+    pub(crate) key: String,
+    pub(crate) role: String,
+    pub(crate) ticket: Option<TicketId>,
     /// The role's alert, the root of its topic; `None` when the owner got
     /// the card at once.
-    pub post: Option<i64>,
+    pub(crate) post: Option<i64>,
     /// The owner's card, once there is one.
-    pub owner: Option<i64>,
-    pub handed_by: Option<String>,
-    pub at: i64,
-    pub ended_at: Option<i64>,
+    pub(crate) owner: Option<i64>,
+    pub(crate) handed_by: Option<String>,
+    pub(crate) at: i64,
+    pub(crate) ended_at: Option<i64>,
 }
 
 /// The opening line of the owner's card when the role it would name is not
@@ -162,7 +162,7 @@ impl Store {
     /// Raise `raise`: to its role, or at once to the owner when the role is
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
-    pub fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
+    pub(crate) fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
         self.joined(|| {
             if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
                 return Ok(None);
@@ -260,7 +260,7 @@ impl Store {
     /// `named` when it is set up (it has a table in `[roles]` or
     /// `roles.d`), else the first set-up role in name order that is not
     /// `except`. None when there is no such role (D-1765-1).
-    pub fn set_up_role(&self, named: &str, except: Option<&str>) -> Option<String> {
+    pub(crate) fn set_up_role(&self, named: &str, except: Option<&str>) -> Option<String> {
         let set_up = &self.routing.set_up;
         (set_up.iter().find(|role| *role == named))
             .or_else(|| set_up.iter().find(|role| Some(role.as_str()) != except))
@@ -335,7 +335,7 @@ impl Store {
     }
 
     /// The alert whose role's post is `post`, ended or not.
-    pub fn alert_of_post(&self, post: i64) -> Result<Option<RoleAlert>, StoreError> {
+    pub(crate) fn alert_of_post(&self, post: i64) -> Result<Option<RoleAlert>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -361,7 +361,7 @@ impl Store {
     /// Whether `role` can be reached: it is present ([`Store::present`]; a
     /// `yard wait` from `away` does not count), or an activation can start
     /// for it.
-    pub fn reachable(&self, role: &str, away: Option<&str>) -> Result<bool, StoreError> {
+    pub(crate) fn reachable(&self, role: &str, away: Option<&str>) -> Result<bool, StoreError> {
         Ok(self.present(role, away)? || self.can_start(role)?)
     }
 
@@ -371,7 +371,7 @@ impl Store {
     /// its activations ended badly twice and was left unrestarted (a role
     /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
-    pub fn can_start(&self, role: &str) -> Result<bool, StoreError> {
+    pub(crate) fn can_start(&self, role: &str) -> Result<bool, StoreError> {
         if !self.runner_up.get() || self.activations_held()? {
             return Ok(false);
         }
@@ -399,7 +399,7 @@ impl Store {
 
     /// Whether `name` has a `yard wait` open, or one that returned in the
     /// last 60 seconds, from anywhere but `away`.
-    pub fn connected(&self, name: &str, away: Option<&str>) -> Result<bool, StoreError> {
+    pub(crate) fn connected(&self, name: &str, away: Option<&str>) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM waiters WHERE name = ?1
                AND (closed_at IS NULL OR (closed_at >= ?2 AND NOT lost))
@@ -414,7 +414,7 @@ impl Store {
     /// closes. Rows that closed past both the grace and `[alerts]
     /// present_minutes` are dropped: a later one still makes its role
     /// present.
-    pub fn waiter_opened(&self, name: &str, addr: Option<&str>) -> Result<i64, StoreError> {
+    pub(crate) fn waiter_opened(&self, name: &str, addr: Option<&str>) -> Result<i64, StoreError> {
         self.joined(|| {
             let now = self.now().0;
             self.conn.execute(
@@ -430,7 +430,7 @@ impl Store {
     }
 
     /// The wait of row `id` returned.
-    pub fn waiter_closed(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) fn waiter_closed(&self, id: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE waiters SET closed_at = ?2 WHERE id = ?1 AND closed_at IS NULL",
             params![id, self.now().0],
@@ -440,7 +440,7 @@ impl Store {
 
     /// `yardd` started: the connection of each wait an earlier run left open
     /// is gone, so none counts as connected, not even for the grace after.
-    pub fn waiters_reset(&self) -> Result<(), StoreError> {
+    pub(crate) fn waiters_reset(&self) -> Result<(), StoreError> {
         // The wait ended when `yardd` was last seen: a role's last wait
         // ended time stays in the store for `present_minutes`.
         self.conn.execute(
@@ -455,7 +455,7 @@ impl Store {
     /// Whether the owner-side runner is available. Production activations
     /// run locally in yardd, independently of any lane worker connection.
     /// A store that is never told reads it as up.
-    pub fn set_runner_up(&self, up: bool) {
+    pub(crate) fn set_runner_up(&self, up: bool) {
         self.runner_up.set(up);
     }
 
@@ -526,7 +526,7 @@ impl Store {
     /// of the alert whose role's post is `post`, with `by`'s words first and
     /// `by` a member of its topic. Refused on any other post, on an alert
     /// whose cause has ended, and on one the owner already has.
-    pub fn hand_alert(&self, post: i64, by: &str, why: &str) -> Result<Post, StoreError> {
+    pub(crate) fn hand_alert(&self, post: i64, by: &str, why: &str) -> Result<Post, StoreError> {
         let why = why.trim();
         if why.is_empty() {
             return Err(StoreError::Board(
@@ -567,7 +567,7 @@ impl Store {
     /// The cause `key` ended: close the role's topic and the owner's card,
     /// each when it is open, with `text`. An alert the owner closed gets
     /// nothing written on it. Returns how many alerts ended.
-    pub fn end_alerts(&self, key: &str, text: &str) -> Result<usize, StoreError> {
+    pub(crate) fn end_alerts(&self, key: &str, text: &str) -> Result<usize, StoreError> {
         self.joined(|| {
             let alerts: Vec<RoleAlert> = self
                 .conn
@@ -604,7 +604,7 @@ impl Store {
     }
 
     /// The keys of the open alerts of `kind`.
-    pub fn open_alert_keys(&self, kind: AlertKind) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn open_alert_keys(&self, kind: AlertKind) -> Result<Vec<String>, StoreError> {
         Ok(self
             .conn
             .prepare(

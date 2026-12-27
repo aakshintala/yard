@@ -43,7 +43,7 @@ fn dir() -> PathBuf {
 
 /// Deletes the shared folders that are more than a day old, as the app starts. A folder that
 /// cannot be deleted is skipped and tried at the next start; nothing here fails the start.
-pub fn sweep_at_start() {
+pub(crate) fn sweep_at_start() {
     // A browser has no temporary directory, and asking for one panics.
     if cfg!(target_arch = "wasm32") {
         return;
@@ -52,7 +52,7 @@ pub fn sweep_at_start() {
 }
 
 /// Deletes the entries of `dir` last changed more than [`KEEP`] before `now`.
-pub fn sweep(dir: &Path, now: SystemTime) {
+pub(crate) fn sweep(dir: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

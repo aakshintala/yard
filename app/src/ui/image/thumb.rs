@@ -12,14 +12,14 @@ use crate::ui::icons::{RETRY, mark};
 use crate::ui::post_actions::At;
 
 /// A thumbnail's side.
-pub const SIDE: f32 = 72.0;
+pub(crate) const SIDE: f32 = 72.0;
 /// The space between thumbnails.
 const GAP: f32 = 8.0;
 /// The Retry icon's size, the same at every text size.
 const ICON: f32 = 24.0;
 
 /// The files of an entry: see the module's header.
-pub fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
+pub(crate) fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }

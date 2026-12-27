@@ -23,13 +23,13 @@ use super::checks::{Checks, review_worker_counts};
 use super::run::{apply_all, back_by, drained_by, not_back, others, running_jobs};
 
 /// What `yard deploy start` was given.
-pub struct Start<'a> {
+pub(crate) struct Start<'a> {
     /// The commit named, if one was.
-    pub sha: Option<&'a str>,
+    pub(crate) sha: Option<&'a str>,
     /// The hosts to leave out.
-    pub without: &'a [String],
+    pub(crate) without: &'a [String],
     /// Whether the hand step for changed units is done.
-    pub units_by_hand: bool,
+    pub(crate) units_by_hand: bool,
 }
 
 pub(super) fn output(value: serde_json::Value, text: String) -> Output {
@@ -45,7 +45,7 @@ pub(super) fn output(value: serde_json::Value, text: String) -> Output {
 /// Record a deploy at its first step, or refuse it with nothing recorded.
 /// The new build's `config check` needs the build, so it is made at the end
 /// of the fetch.
-pub fn start(
+pub(crate) fn start(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -123,7 +123,7 @@ fn build_of(config: &Config, shared: &Shared, host: &str) -> String {
 }
 
 /// `yard deploy status`.
-pub fn status(
+pub(crate) fn status(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -242,7 +242,7 @@ fn waits_on(
 
 /// `yard deploy stop` by `caller`. The chief hears of it unless they are the
 /// caller.
-pub fn stop(
+pub(crate) fn stop(
     config: &Config,
     store: &Store,
     shared: &Shared,

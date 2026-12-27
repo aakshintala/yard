@@ -3,8 +3,8 @@
 
 use serde_json::Value;
 
-pub const THREADS: &str = fixture!("threads.json");
-pub const TOPICS: &str = fixture!("topics.json");
+pub(crate) const THREADS: &str = fixture!("threads.json");
+pub(crate) const TOPICS: &str = fixture!("topics.json");
 
 /// `?role=<name>`: the open threads the role is a member of, newest last post first, as the
 /// server filters (a role added by a tag is a member, whoever the root was from and to).
@@ -72,7 +72,7 @@ fn ended_notice(t: &Value) -> bool {
 }
 
 /// The page `query` gives over `threads`, the `topics` of a `GET /api/topics` answer.
-pub fn page(threads: &str, query: &str) -> String {
+pub(crate) fn page(threads: &str, query: &str) -> String {
     let all: Value = serde_json::from_str(threads).expect("the fixture is JSON");
     let mut work = None;
     let mut general = false;
@@ -111,7 +111,7 @@ pub fn page(threads: &str, query: &str) -> String {
     serde_json::json!({"topics": rows, "next_before": next, "unread": unread}).to_string()
 }
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     let query = path.strip_prefix("/api/topics?")?;
     if let Some(body) = every_with_role(TOPICS, query) {
         return Some(Box::leak(body.into_boxed_str()));

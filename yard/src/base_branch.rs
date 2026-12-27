@@ -9,7 +9,7 @@ use crate::ports::github::live::{LiveGitHub, TokenCache};
 /// The base branch `yard import github` builds its GitHub port with: the
 /// imported repo's. A repo the config does not name is refused, as the
 /// import itself would refuse it.
-pub fn import(config: &Config, command: &ImportCommand) -> Result<String, ImportError> {
+pub(crate) fn import(config: &Config, command: &ImportCommand) -> Result<String, ImportError> {
     let ImportCommand::Github { repo, .. } = command;
     config
         .repos
@@ -20,7 +20,7 @@ pub fn import(config: &Config, command: &ImportCommand) -> Result<String, Import
 
 /// The GitHub port `yard import github` reads through, opened against the
 /// imported repo's base branch ([`import`]).
-pub fn import_port(
+pub(crate) fn import_port(
     config: &Config,
     command: &ImportCommand,
     tokens: &TokenCache,

@@ -28,17 +28,19 @@ use crate::types::{TicketId, Tier};
 
 pub(crate) mod edit;
 mod helpers;
+#[cfg(test)]
+pub(crate) use helpers::slot_checkout;
 mod start_failure;
 mod wake_model;
 
-pub use edit::{
+pub(crate) use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
 };
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
-pub use helpers::{
+pub(crate) use helpers::{
     SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
-    run_caller_helper, run_helper, run_slot_helper, slot_checkout, sweep_slot_helpers, wait_helper,
+    run_caller_helper, run_helper, run_slot_helper, sweep_slot_helpers, wait_helper,
 };
 use helpers::{cancel_helpers, poll_helpers};
 
@@ -47,7 +49,11 @@ use helpers::{cancel_helpers, poll_helpers};
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
-pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+pub(crate) fn tick(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+) -> Result<Vec<i64>, StoreError> {
     store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
@@ -410,7 +416,11 @@ fn activation_brief(
 /// records the compaction with [`restored`]
 /// once the text has been printed, so a restore that never reached the
 /// harness is not counted as one that did.
-pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
+pub(crate) fn restore(
+    store: &Store,
+    config: &Config,
+    id: i64,
+) -> Result<(String, i64, String), String> {
     let row = store.activation(id).map_err(|error| error.to_string())?;
     let role = config.role(&row.role);
     let charter_path = role
@@ -460,7 +470,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
 /// state back after, with the context size before and after it from `hook`,
 /// the hook's input as [`compaction_of`] reads it. True when it added the
 /// record.
-pub fn restored(
+pub(crate) fn restored(
     store: &Store,
     id: i64,
     hook: &serde_json::Value,
@@ -491,7 +501,9 @@ pub fn restored(
 /// written yet, and a later compaction, which needs a turn between, a
 /// larger one. A hook input that leads to no transcript gives no mark, and
 /// [`restored`] records no compaction for it.
-pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
+pub(crate) fn compaction_of(
+    hook: &serde_json::Value,
+) -> (Option<u64>, Option<u64>, Option<String>) {
     let read = |value: &serde_json::Value| {
         (
             value["before"].as_u64(),
@@ -1744,7 +1756,7 @@ fn improve_to_adopt(
 }
 
 /// The settings file in an activation's directory that holds the hooks.
-pub const HOOK_SETTINGS: &str = ".claude/settings.json";
+pub(crate) const HOOK_SETTINGS: &str = ".claude/settings.json";
 /// The hook commands `yardd` writes, each found again by this start.
 const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
     ("PreCompact", None, "yard activation compact-note"),
@@ -1757,7 +1769,7 @@ const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
 /// `on` false they are taken out. Every other setting and hook in the file
 /// is kept, and a file that already holds them is not written. No setting
 /// of the role's account is touched.
-pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
+pub(crate) fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
     use serde_json::{Map, Value, json};
     let path = dir.join(HOOK_SETTINGS);
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
@@ -1831,7 +1843,7 @@ pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
 /// The directory `yardd` owns for `role`'s activations, where the hook
 /// settings sit (section 10): one per role, so a role with the hooks off
 /// never takes them from another, and never the charters' own directory.
-pub fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
+pub(crate) fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
     charter
         .parent()
         .map_or_else(|| state.to_path_buf(), Path::to_path_buf)

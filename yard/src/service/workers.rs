@@ -34,27 +34,31 @@ mod register;
 mod tokens;
 
 #[cfg(test)]
+pub(crate) use register::MAX_REGISTER;
+pub(crate) use register::REGISTER_TIMEOUT;
+#[cfg(test)]
 use register::register_head;
-pub use register::{MAX_REGISTER, REGISTER_TIMEOUT};
 use register::{Unregistered, read_message};
-pub use tokens::{MIN_TOKEN, TokenState, WARN_DAYS, check_tokens, expected_token, token_state};
+#[cfg(test)]
+pub(crate) use tokens::expected_token;
+pub(crate) use tokens::{TokenState, WARN_DAYS, check_tokens, token_state};
 
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
 /// The longest line from a registered worker. A `fetch` reply carries up to
 /// 4 MiB, which is about 5.6 MiB as base64.
-pub const MAX_LINE: u64 = 16 << 20;
+pub(crate) const MAX_LINE: u64 = 16 << 20;
 
 /// How long a registered worker may stay silent. It sends a heartbeat every
 /// 15 s.
-pub const SILENCE: Duration = Duration::from_secs(45);
+pub(crate) const SILENCE: Duration = Duration::from_secs(45);
 
 /// The most connections open at once that have not registered.
-pub const MAX_UNREGISTERED: usize = 16;
+pub(crate) const MAX_UNREGISTERED: usize = 16;
 
 /// What a peer whose token is not proven is told, whatever the reason.
-pub const REFUSED: &str = "refused";
+pub(crate) const REFUSED: &str = "refused";
 
 /// How a registered worker proved itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,14 +77,14 @@ enum Proof {
 }
 
 /// The listener and what it needs to accept and serve workers.
-pub struct Listener {
-    pub config: crate::config::Live,
-    pub yard: PathBuf,
-    pub shared: Arc<Shared>,
+pub(crate) struct Listener {
+    pub(crate) config: crate::config::Live,
+    pub(crate) yard: PathBuf,
+    pub(crate) shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
-    pub silence: Duration,
+    pub(crate) silence: Duration,
     /// How long a peer has to send its whole `register`: [`REGISTER_TIMEOUT`].
-    pub register_timeout: Duration,
+    pub(crate) register_timeout: Duration,
 }
 
 /// A connection's log store, receipt store and the guards its worker last named.
@@ -89,7 +93,7 @@ type Stores = (Option<Store>, Option<Store>, Option<Heard>);
 impl Listener {
     /// Accept workers until the listener fails, one thread each. A
     /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
-    pub fn serve(self, listener: TcpListener) {
+    pub(crate) fn serve(self, listener: TcpListener) {
         self.serve_counting(listener, Arc::new(AtomicUsize::new(0)));
     }
 

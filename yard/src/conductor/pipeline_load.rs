@@ -27,7 +27,7 @@ pub enum PipelineSetting {
 
 impl PipelineSetting {
     /// The pipeline's name for a ticket of `kind`.
-    pub fn name(&self, kind: TicketKind) -> &str {
+    pub(crate) fn name(&self, kind: TicketKind) -> &str {
         match self {
             PipelineSetting::One(name) => name,
             PipelineSetting::ByKind(names) => {
@@ -59,20 +59,20 @@ fn kind_word(kind: TicketKind) -> &'static str {
 /// One field of a `[forms.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FormField {
+pub(crate) struct FormField {
     #[serde(default)]
-    pub required: bool,
+    pub(crate) required: bool,
     #[serde(default)]
-    pub max_lines: Option<usize>,
+    pub(crate) max_lines: Option<usize>,
     #[serde(default)]
-    pub max_bytes: Option<usize>,
+    pub(crate) max_bytes: Option<usize>,
     /// Who reads it: `pr`, `reviewer`, `author`, `role`.
     #[serde(default)]
-    pub readers: Vec<String>,
+    pub(crate) readers: Vec<String>,
 }
 
 /// A `[forms.<name>]`: its fields by name.
-pub type FormSpec = BTreeMap<String, FormField>;
+pub(crate) type FormSpec = BTreeMap<String, FormField>;
 
 /// The shipped forms' names: a `[forms]` table may not take one.
 const SHIPPED_FORMS: &[&str] = &[
@@ -95,7 +95,7 @@ const READERS: &[&str] = &["pr", "reviewer", "author", "role"];
 pub struct Loaded {
     /// By name. `default` here replaces the built-in.
     pub pipelines: BTreeMap<String, &'static Pipeline>,
-    pub forms: BTreeMap<String, FormSpec>,
+    pub(crate) forms: BTreeMap<String, FormSpec>,
 }
 
 impl Loaded {
@@ -106,7 +106,7 @@ impl Loaded {
     /// family over (section 3), so such an entry may sit anywhere. A node's
     /// list is the `[models]` step its `models` names, else the build list
     /// for a plan and the verify list for a plan verify.
-    pub fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
+    pub(crate) fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
         if models.review_family == crate::config::ReviewFamily::PreferDifferent {
             return Vec::new();
         }
@@ -165,7 +165,7 @@ impl Loaded {
 
     /// The pipeline a ticket of `kind` runs in a repo whose `[repos.<name>]
     /// pipeline` is `setting`.
-    pub fn for_kind(
+    pub(crate) fn for_kind(
         &self,
         setting: Option<&PipelineSetting>,
         kind: TicketKind,
@@ -176,7 +176,7 @@ impl Loaded {
 
     /// Each repo's choice refused: a name that is no pipeline, a kind that
     /// is none.
-    pub fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
+    pub(crate) fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
         let mut faults = Vec::new();
         if let PipelineSetting::ByKind(names) = setting {
             for kind in names.keys() {
@@ -207,14 +207,14 @@ pub struct RepoPipelines {
 
 impl RepoPipelines {
     /// The pipeline a ticket of `kind` runs.
-    pub fn for_kind(&self, kind: TicketKind) -> &'static Pipeline {
+    pub(crate) fn for_kind(&self, kind: TicketKind) -> &'static Pipeline {
         self.loaded.for_kind(self.setting.as_ref(), kind)
     }
 }
 
 /// Each repo's `pipeline` in `text`, a config file: what `yard pipeline
 /// check --against-open` judges the open tickets by where the file gives it.
-pub fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Vec<String>> {
+pub(crate) fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Vec<String>> {
     #[derive(Deserialize)]
     struct Repo {
         #[serde(default)]
@@ -236,16 +236,16 @@ pub fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Ve
 /// An open ticket a pipeline change would park `pipeline_changed`: its last
 /// node done is not in the pipeline it would run.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct WouldPark {
-    pub ticket: crate::types::TicketId,
-    pub repo: String,
-    pub pipeline: String,
-    pub node: String,
+pub(crate) struct WouldPark {
+    pub(crate) ticket: crate::types::TicketId,
+    pub(crate) repo: String,
+    pub(crate) pipeline: String,
+    pub(crate) node: String,
 }
 
 /// Every open ticket of `store` that would park `pipeline_changed` on the
 /// pipeline `pipeline_of` gives it, by id.
-pub fn would_park(
+pub(crate) fn would_park(
     store: &crate::store::Store,
     pipeline_of: &dyn Fn(&crate::store::Ticket) -> &'static Pipeline,
 ) -> Result<Vec<WouldPark>, crate::store::StoreError> {
@@ -287,7 +287,7 @@ pub fn would_park(
 
 impl WouldPark {
     /// One line: the ticket, the node gone and the pipeline.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!(
             "{} ({}): its last node {} is not in pipeline {}",
             self.ticket, self.repo, self.node, self.pipeline
@@ -445,7 +445,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
 }
 
 /// The step of `[models]` a `models` setting names.
-pub fn models_step(name: &str) -> Option<crate::ports::job_runner::JobKind> {
+pub(crate) fn models_step(name: &str) -> Option<crate::ports::job_runner::JobKind> {
     use crate::ports::job_runner::JobKind;
     Some(match name {
         "diagnose" => JobKind::Diagnose,
@@ -803,7 +803,7 @@ fn limit(value: toml::Value) -> Result<Limit, String> {
 
 /// Every refusal of pipeline.md section 1 that `pipeline` meets, and those
 /// the engine's own rules add: one line each. Empty: it loads.
-pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<String> {
+pub(crate) fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<String> {
     let at = format!("[pipeline.{}]", pipeline.name);
     let mut faults = Vec::new();
     let Some(start) = pipeline.nodes.first() else {

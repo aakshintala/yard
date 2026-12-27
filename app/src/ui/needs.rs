@@ -40,13 +40,13 @@ use crate::client::system::Recorded;
 /// How long a dismissed row shows "Dismissed" before it leaves.
 const SHOWN: f64 = 1.0;
 
-pub struct Needs {
-    pub owed: Vec<Owed>,
+pub(crate) struct Needs {
+    pub(crate) owed: Vec<Owed>,
     /// The recorded answers that wait to be confirmed.
-    pub recorded: Vec<Recorded>,
+    pub(crate) recorded: Vec<Recorded>,
     /// `GET /api/inbox`'s unread threads, as Home last read them.
     /// `None` while no read of it has landed: unknown, not empty.
-    pub unread: Option<Vec<Unread>>,
+    pub(crate) unread: Option<Vec<Unread>>,
     pub(super) unread_pending: bool,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
@@ -58,7 +58,7 @@ pub struct Needs {
 }
 
 impl Needs {
-    pub fn new(owed: Vec<Owed>, nav: Nav) -> Needs {
+    pub(crate) fn new(owed: Vec<Owed>, nav: Nav) -> Needs {
         let dismiss = Dismissing::default();
         Needs {
             owed,
@@ -73,7 +73,8 @@ impl Needs {
         }
     }
 
-    pub fn with_unread(mut self, unread: Vec<Unread>) -> Needs {
+    #[cfg(test)]
+    pub(crate) fn with_unread(mut self, unread: Vec<Unread>) -> Needs {
         self.unread = Some(unread);
         self
     }
@@ -83,7 +84,7 @@ impl Needs {
 /// them: leaving Needs you and opening it again finds the write still out, and its answer lands.
 /// Each screen draws its own copy of them (`Dismissing::writes`), made by [`sync`].
 #[derive(Default, Clone, PartialEq)]
-pub struct Writes {
+pub(crate) struct Writes {
     /// The topics whose write is out, and whether Select's bar sent it.
     sending: Vec<u64>,
     batch: bool,
@@ -106,7 +107,7 @@ pub struct Writes {
 /// Needs you's Dismiss on one screen: the row swiped open, Select's chosen rows and bar, and the
 /// writes as they were at the last [`sync`].
 #[derive(Default)]
-pub struct Dismissing {
+pub(crate) struct Dismissing {
     /// Select is on: circles on the alerts' rows, and the bar with "Dismiss <n>".
     selecting: bool,
     chosen: Vec<u64>,
@@ -1128,7 +1129,7 @@ fn screen(
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
 }
 
-pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
     screen(
         &n.owed,
@@ -1148,7 +1149,7 @@ pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
 /// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
 /// main card `device` carries. While the read is not in, or failed, the card still has its
 /// header: the title and one quiet line saying so.
-pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
+pub(crate) fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {

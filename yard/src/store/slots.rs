@@ -44,7 +44,7 @@ pub struct SlotHold {
 
 impl SlotHold {
     /// The job whose `yard slot run` holds it: its key without the tag.
-    pub fn job(&self) -> &str {
+    pub(crate) fn job(&self) -> &str {
         self.key
             .split_once(".slot.")
             .map_or(self.key.as_str(), |(job, _)| job)
@@ -54,8 +54,8 @@ impl SlotHold {
 /// A ticket's timeout and consecutive waits, across steps and heads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotWait {
-    pub job: String,
-    pub cause: String,
+    pub(crate) job: String,
+    pub(crate) cause: String,
     pub count: u32,
     pub since_ms: Option<i64>,
 }
@@ -63,7 +63,7 @@ pub struct SlotWait {
 impl Store {
     /// The most recently applied build cap, including a worker's ceiling.
     /// Unlike `caps`, this is the effective cap, not an operator's request.
-    pub fn effective_build_cap(&self, host: &str) -> Result<Option<u32>, StoreError> {
+    pub(crate) fn effective_build_cap(&self, host: &str) -> Result<Option<u32>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -99,7 +99,7 @@ impl Store {
     /// Commit the wait, job end and saved work in one claim-fenced write.
     /// Restoring waits leave the consecutive capacity-wait count unchanged.
     /// The waiting row also recovers a pass lost before it reports a park.
-    pub fn begin_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
+    pub(crate) fn begin_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
         self.while_held(held, || {
             self.conn.execute(
                 "UPDATE slot_waits SET count = count + CASE WHEN cause = 'restoring' THEN 0 ELSE 1 END, since_ms = ?2 WHERE ticket = ?1",
@@ -110,7 +110,7 @@ impl Store {
     }
 
     /// Clear only the wait's start: only a claimed slot resets its count.
-    pub fn resume_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
+    pub(crate) fn resume_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
         self.while_held(held, || {
             self.conn.execute(
                 "UPDATE slot_waits SET since_ms = NULL WHERE ticket = ?1",
@@ -138,7 +138,7 @@ impl Store {
 
     /// Those of `keys` that name a job that has ended, each with its job's
     /// ticket. A key that names no job is not among them.
-    pub fn ended_jobs(
+    pub(crate) fn ended_jobs(
         &self,
         keys: &[String],
     ) -> Result<Vec<(String, Option<TicketId>)>, StoreError> {
@@ -226,7 +226,7 @@ impl Store {
     /// slot was taken, and a `yard slot run` when its guard claimed the slot.
     /// `None` when none has. A restart reads it so the next start waits as it
     /// would have (repos.md, Amendment 2026-12-12).
-    pub fn latest_slot_start(&self, host: &str) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn latest_slot_start(&self, host: &str) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -239,7 +239,7 @@ impl Store {
 
     /// Give an unclaimed hold a new deadline, `claim_by_ms`: its guard runs
     /// and has not claimed it yet.
-    pub fn renew_slot_claim(&self, key: &str, claim_by_ms: i64) -> Result<(), StoreError> {
+    pub(crate) fn renew_slot_claim(&self, key: &str, claim_by_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE slot_holds SET claim_by_ms = ?2 WHERE key = ?1 AND claim_by_ms IS NOT NULL",
             params![key, claim_by_ms],
@@ -248,7 +248,8 @@ impl Store {
     }
 
     /// Move a hold's end to `until_ms`.
-    pub fn extend_slot_hold(&self, key: &str, until_ms: i64) -> Result<(), StoreError> {
+    #[cfg(test)]
+    pub(crate) fn extend_slot_hold(&self, key: &str, until_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE slot_holds SET until_ms = ?2 WHERE key = ?1",
             params![key, until_ms],
@@ -270,7 +271,7 @@ impl Store {
     /// `set_aside` is where its build directory went. Any survivor, or none
     /// known, raises an alert to the first role of `[alerts] host` naming
     /// the host and the pids.
-    pub fn slot_expired(
+    pub(crate) fn slot_expired(
         &self,
         hold: &SlotHold,
         survivors: Option<&[i64]>,
@@ -406,7 +407,7 @@ impl Store {
     /// Hold `lanes` of `host`'s lanes for `repo`, as a role asked with `yard
     /// caps --reserve` (repos.md section 5, "Lanes held for a repo"). It
     /// overrides the config's hold for that repo; 0 holds none.
-    pub fn set_reserve(&self, host: &str, repo: &str, lanes: u32) -> Result<(), StoreError> {
+    pub(crate) fn set_reserve(&self, host: &str, repo: &str, lanes: u32) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO lane_reserves (host, repo, lanes) VALUES (?1, ?2, ?3)
              ON CONFLICT (host, repo) DO UPDATE SET lanes = ?3",
@@ -417,7 +418,7 @@ impl Store {
 
     /// The lanes a role held on `host`, by repo: only the repos one was set
     /// for.
-    pub fn reserves(&self, host: &str) -> Result<BTreeMap<String, u32>, StoreError> {
+    pub(crate) fn reserves(&self, host: &str) -> Result<BTreeMap<String, u32>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, lanes FROM lane_reserves WHERE host = ?1")?;

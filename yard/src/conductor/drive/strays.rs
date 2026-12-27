@@ -21,10 +21,10 @@ use crate::types::{CommitSha, JobId, TicketId};
 /// Written only when the worktree was dirty, with the job's end; nothing of
 /// such a job is saved to the wip ref. A discard that fails writes nothing and
 /// fails no job. The fold does not read it.
-pub const WORKTREE_RESET: &str = "worktree.reset";
+pub(crate) const WORKTREE_RESET: &str = "worktree.reset";
 
 /// The most stray paths `worktree.reset` names; `count` gives them all.
-pub const PATHS_SHOWN: usize = 50;
+pub(crate) const PATHS_SHOWN: usize = 50;
 
 impl Conductor<'_> {
     /// Discard what review or verify job `job` left in the ticket's worktree,

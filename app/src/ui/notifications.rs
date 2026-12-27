@@ -22,23 +22,23 @@ use crate::client::picture::WriteError;
 use crate::client::push::{self, Push, Switches};
 use crate::platform::notify::Allowed;
 
-pub struct Notifications {
+pub(crate) struct Notifications {
     /// `GET /api/push`, as Settings last read it; `None` when that read failed.
-    pub push: Option<Push>,
+    pub(crate) push: Option<Push>,
     /// The switches as the owner last set them, while that save is out.
-    pub pending: Option<Switches>,
+    pub(crate) pending: Option<Switches>,
     /// This device's label, as it is edited.
-    pub label: TextEdit,
+    pub(crate) label: TextEdit,
     /// This device's notifications.
-    pub status: Status,
+    pub(crate) status: Status,
     /// A write is out.
-    pub busy: bool,
+    pub(crate) busy: bool,
     /// The line the last write left.
-    pub said: Option<String>,
+    pub(crate) said: Option<String>,
 }
 
 impl Notifications {
-    pub fn new(push: Option<Push>, status: Status, label: String) -> Notifications {
+    pub(crate) fn new(push: Option<Push>, status: Status, label: String) -> Notifications {
         Notifications { push, pending: None, label: TextEdit::new(label), status, busy: false, said: None }
     }
 }
@@ -139,7 +139,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
     let off = n.push.as_ref().and_then(|p| p.app_off.clone());
     let mut body = col().w_full();
     body = match &off {

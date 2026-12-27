@@ -19,14 +19,14 @@ use crate::config::Config;
 use crate::worker::WorkerConfig;
 
 /// Where the box keeps the App keys systemd loads (INSTALL.md section 5).
-pub const CREDENTIALS: &str = "/etc/yard/credentials";
+pub(crate) const CREDENTIALS: &str = "/etc/yard/credentials";
 
 /// The users INSTALL.md makes. `yard-role-<name>` is matched by prefix.
 pub const YARD: &str = "yard";
 pub const LANE: &str = "yard-lane";
 pub const WORKER: &str = "yard-worker";
 pub const ROOT: &str = "root";
-pub const ROLE_PREFIX: &str = "yard-role-";
+pub(crate) const ROLE_PREFIX: &str = "yard-role-";
 
 /// Users and groups by name and id: the system's, or a test's.
 pub trait Accounts {
@@ -38,7 +38,7 @@ pub trait Accounts {
 }
 
 /// The system's users and groups.
-pub struct System;
+pub(crate) struct System;
 
 impl Accounts for System {
     fn user(&self, name: &str) -> Option<(u32, u32)> {
@@ -71,9 +71,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub label: String,
-    pub path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     /// `owner mode`, or `owner:group mode` for the socket.
-    pub expected: String,
+    pub(crate) expected: String,
     pub outcome: Outcome,
 }
 
@@ -381,7 +381,7 @@ fn check(want: Want, accounts: &dyn Accounts) -> Line {
 }
 
 /// 1 on any mismatch, else 2 on any path that could not be checked, else 0.
-pub fn exit_code(lines: &[Line]) -> u8 {
+pub(crate) fn exit_code(lines: &[Line]) -> u8 {
     let any = |pick: fn(&Outcome) -> bool| lines.iter().any(|line| pick(&line.outcome));
     if any(|outcome| matches!(outcome, Outcome::Mismatch(_))) {
         1

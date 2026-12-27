@@ -15,10 +15,10 @@ use crate::ports::git::WorkflowFile;
 /// The workflow paths a push changes, and of those the ones whose
 /// `permissions:` change, with the two sides each path was compared on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkflowEdits {
-    pub paths: Vec<String>,
-    pub permissions: Vec<String>,
-    pub changes: Vec<WorkflowChange>,
+pub(crate) struct WorkflowEdits {
+    pub(crate) paths: Vec<String>,
+    pub(crate) permissions: Vec<String>,
+    pub(crate) changes: Vec<WorkflowChange>,
 }
 
 /// A workflow file a push changes: its text on the side the push is measured
@@ -26,11 +26,11 @@ pub struct WorkflowEdits {
 /// be pushed, and whether its `permissions:` change. `None` is a side with
 /// no file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowChange {
-    pub path: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub permissions: bool,
+pub(crate) struct WorkflowChange {
+    pub(crate) path: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: Option<String>,
+    pub(crate) permissions: bool,
 }
 
 /// What `files` say a push of their head changes. A `permissions:` change is
@@ -38,7 +38,7 @@ pub struct WorkflowChange {
 /// branch's file (the base branch's when the remote has none), or a new file
 /// (absent on both), which takes the repo's default token permissions when
 /// it names none. A file deleted whole changes none.
-pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
+pub(crate) fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
     let mut edits = WorkflowEdits::default();
     for file in files {
         if file.head == file.remote || file.head == file.base {
@@ -73,7 +73,7 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
 /// `None` when `message` is another failure. The case the blob compare lets
 /// through: a branch that put a workflow back to the base branch's content
 /// is not held, and its push can still be refused.
-pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
+pub(crate) fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     if !message.contains("refusing to allow") || !message.contains("create or update workflow") {
         return None;
     }

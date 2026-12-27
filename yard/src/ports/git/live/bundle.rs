@@ -49,40 +49,40 @@ pub enum Outgoing {
 /// The runner's reply to a `bundle` call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundled {
-    pub commit: CommitSha,
+    pub(crate) commit: CommitSha,
     /// For [`Outgoing::Head`]: the remote branch the local one tracks, as
     /// the worktree's config says. A lane can write that config, so the
     /// worker never pushes where this names: it checks it against the branch
     /// yardd imported the ticket on, and refuses a push that differs.
-    pub target: Option<String>,
+    pub(crate) target: Option<String>,
     /// The bundle file, base64; `None` when `commit` is already in the base
     /// branch as the clone last fetched it, so there is nothing to carry, or
     /// when the bundle was kept to be read in parts (`bytes`).
-    pub bundle: Option<String>,
+    pub(crate) bundle: Option<String>,
     /// For a bundle kept to be read in parts ([`LiveGit::bundle_kept`]): its
     /// size. [`LiveGit::bundle_part`] reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes: Option<u64>,
+    pub(crate) bytes: Option<u64>,
 }
 
 /// The reply to a `bundle_part` call: up to its `max` bytes of a kept
 /// bundle from its `offset`, base64, and whether they reach its end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BundlePart {
-    pub data: String,
-    pub eof: bool,
+pub(crate) struct BundlePart {
+    pub(crate) data: String,
+    pub(crate) eof: bool,
 }
 
 /// The most of a kept bundle one `bundle_part` reply carries: 4 MiB, about
 /// 5.6 MiB as base64, well under a worker line's cap (worker.md section 2).
-pub const BUNDLE_PART_MAX: u64 = 4 << 20;
+pub(crate) const BUNDLE_PART_MAX: u64 = 4 << 20;
 
 /// The file a bundle kept to be read in parts is written to, in the
 /// worktree's git dir.
 const KEPT: &str = "yard-bundle-parts";
 
 /// Where the worker's push goes.
-pub enum PushTo {
+pub(crate) enum PushTo {
     /// The ticket's own branch `yard/t-<n>`.
     Branch(String),
     /// The remote branch yardd imported the ticket on: only a fast-forward
@@ -94,7 +94,7 @@ pub enum PushTo {
 }
 
 /// The one ref a ticket's bundle holds.
-pub fn bundle_ref(ticket: TicketId) -> String {
+pub(crate) fn bundle_ref(ticket: TicketId) -> String {
     format!("refs/yard/bundle/{ticket}")
 }
 
@@ -105,7 +105,7 @@ fn incoming_ref(ticket: TicketId) -> String {
 
 /// The repo whose lane worktree is `worktree`, from its path under
 /// `worktrees`: `<worktrees>/<owner>/<name>/t-<n>`, for `ticket`.
-pub fn repo_of(
+pub(crate) fn repo_of(
     worktrees: &Path,
     worktree: &Worktree,
     ticket: TicketId,
@@ -141,21 +141,12 @@ impl LiveGit {
     /// of `repo`, written as a bundle that holds the one ref
     /// [`bundle_ref`]. It leaves out what the base branch held when the
     /// clone last fetched it, which the worker's repository has too. `None`
-    /// only for [`Outgoing::Closed`] with no worktree.
-    pub fn bundle(
-        &self,
-        repo: &str,
-        ticket: TicketId,
-        outgoing: Outgoing,
-    ) -> Result<Option<Bundled>, PortError> {
-        self.bundle_with(repo, ticket, outgoing, false, false)
-    }
-
-    /// [`LiveGit::bundle`]; with `whole`, a commit the base branch holds
-    /// still comes as a bundle (of all its history), for a taker's clone
-    /// that may not have it. With `entire`, the bundle leaves nothing out,
-    /// for a clone that may lack what the base branch held here.
-    pub fn bundle_with(
+    /// only for [`Outgoing::Closed`] with no worktree. With `whole`, a commit
+    /// the base branch holds still comes as a bundle (of all its history),
+    /// for a taker's clone that may not have it. With `entire`, the bundle
+    /// leaves nothing out, for a clone that may lack what the base branch
+    /// held here.
+    pub(crate) fn bundle_with(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -171,7 +162,7 @@ impl LiveGit {
     /// over a worker's connection could pass the cap on a line, so yardd
     /// reads it in parts ([`LiveGit::bundle_part`]). A later call replaces
     /// the file; the read of its last part removes it.
-    pub fn bundle_kept(
+    pub(crate) fn bundle_kept(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -183,7 +174,7 @@ impl LiveGit {
     /// Up to `max` bytes (at most [`BUNDLE_PART_MAX`]) from `offset` of the
     /// bundle [`LiveGit::bundle_kept`] kept for `ticket`. The part that
     /// reaches the end removes the file.
-    pub fn bundle_part(
+    pub(crate) fn bundle_part(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -314,7 +305,7 @@ impl LiveGit {
     /// leaving out what the base branch held when the clone last fetched
     /// it. Nothing is pushed: the taker of a `workflow_edit` park fetches
     /// it into its own clone (parks.md section 3b).
-    pub fn bundle_of(
+    pub(crate) fn bundle_of(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -370,7 +361,7 @@ impl LiveGit {
     /// The bundle must hold exactly one ref, [`bundle_ref`] of `ticket`, at
     /// `bundled.commit`; anything else is refused. `None` when `source` has
     /// nothing to push.
-    pub fn push_bundled(
+    pub(crate) fn push_bundled(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -538,7 +529,7 @@ impl LiveGit {
     /// (a bare one is made when yardd has none) and point [`parked_ref`] of
     /// `branch` at its commit. The bundle is checked as a push's is:
     /// exactly [`bundle_ref`] of `ticket`, at `bundled.commit`.
-    pub fn receive_parked(
+    pub(crate) fn receive_parked(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -572,7 +563,7 @@ impl LiveGit {
     /// is made when yardd has none), so a bundle that leaves out what the
     /// base branch held on the worker finds it here: the bundle then need
     /// not carry the whole history.
-    pub fn refresh_base(&self, repo: &str) -> Result<(), PortError> {
+    pub(crate) fn refresh_base(&self, repo: &str) -> Result<(), PortError> {
         let relative = repo_path(repo)?;
         let _clone = self.lock_clone(&relative)?;
         let clone = self.clones.join(&relative);
@@ -616,7 +607,7 @@ impl LiveGit {
     /// branch is `imported` when the ticket took one, else its own. Under the
     /// repository's lock, so it never runs between a push's fetch and the
     /// push itself.
-    pub fn delete_bare_branch(
+    pub(crate) fn delete_bare_branch(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -630,7 +621,7 @@ impl LiveGit {
     }
 
     /// The worker's [`Git::delete_closed`], from its bare repository.
-    pub fn delete_bare_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+    pub(crate) fn delete_bare_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
         {
             let _bare = self.lock_clone(&repo_path(repo)?)?;
             self.bare_repo(repo)?;

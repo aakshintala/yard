@@ -11,13 +11,13 @@ use crate::service::console::{intro, section};
 use crate::types::TicketId;
 
 /// The event a split records on its parent and on each slice.
-pub const TICKET_SPLIT: &str = "ticket.split";
+pub(crate) const TICKET_SPLIT: &str = "ticket.split";
 /// The event a ruling at a `too_big` park records: the ticket stays whole.
-pub const TICKET_WHOLE: &str = "ticket.whole";
+pub(crate) const TICKET_WHOLE: &str = "ticket.whole";
 /// The heading a slice keeps its parent's problem under.
 const PARENT_PROBLEM: &str = "The problem of the ticket this was split from";
 /// How many slices a split may have.
-pub const SLICES: std::ops::RangeInclusive<usize> = 2..=3;
+pub(crate) const SLICES: std::ops::RangeInclusive<usize> = 2..=3;
 
 /// What is wrong with a questions form's `estimate` and `split`, against the
 /// repo's `split_lines`: a split needs 2 or 3 slices, each a non-blank
@@ -27,7 +27,7 @@ pub const SLICES: std::ops::RangeInclusive<usize> = 2..=3;
 /// form (no questions) on a ticket no split filed must carry an `estimate`,
 /// and over `split_lines` it must have a split.
 /// A slice is never split again.
-pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> {
+pub(crate) fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> {
     let estimate = form["estimate"].as_u64();
     let split = &form["split"];
     let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
@@ -128,7 +128,7 @@ fn opening_faults(split: &Value) -> Vec<String> {
 
 impl Store {
     /// The `split_lines` of `repo`, or the default.
-    pub fn split_lines(&self, repo: &str) -> u32 {
+    pub(crate) fn split_lines(&self, repo: &str) -> u32 {
         self.split_lines
             .get(repo)
             .copied()
@@ -149,7 +149,7 @@ impl Store {
 
     /// Whether `ticket` is part of split work: a `ticket.split` is on its
     /// record, as a slice or as the ticket that was split.
-    pub fn is_split_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn is_split_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(self
             .events(ticket)?
             .iter()
@@ -159,7 +159,7 @@ impl Store {
     /// Whether the ticket's newest questions pass asked questions with no
     /// estimate, or one over `split_lines`, and no split: once they are answered the
     /// pass runs again, and the size check with it.
-    pub fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let Some(handoff) = self.newest_handoff_of(ticket, "questions")? else {
             return Ok(false);
         };
@@ -177,7 +177,7 @@ impl Store {
     /// The `job` node that ran the ticket's newest questions pass: the name
     /// its `questions.done` event records, which a custom pipeline may give
     /// other than `questions`. A record with none reads as `questions`.
-    pub fn questions_node(&self, ticket: TicketId) -> Result<String, StoreError> {
+    pub(crate) fn questions_node(&self, ticket: TicketId) -> Result<String, StoreError> {
         Ok(self
             .events(ticket)?
             .iter()
@@ -202,7 +202,7 @@ impl Store {
     /// `ticket.split` goes on each slice and then on the parent, after
     /// `rows`; `close` is called with the slice ids for the parent's last rows
     /// (its close request). Returns the slices in order.
-    pub fn file_split(
+    pub(crate) fn file_split(
         &self,
         held: Held<'_>,
         rows: &[(String, Value)],

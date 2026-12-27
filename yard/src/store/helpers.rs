@@ -20,36 +20,36 @@ use crate::types::{JobId, Timestamp};
 
 /// A helper job's row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Helper {
-    pub id: JobId,
+pub(crate) struct Helper {
+    pub(crate) id: JobId,
     /// The activation that started it; `None` for a job a caller ran
     /// outside any activation.
-    pub parent: Option<i64>,
+    pub(crate) parent: Option<i64>,
     /// The parent's role, or the caller (`chief`, `owner`) of a job with no
     /// parent: who may wait for it and cancel it, and whose day it counts in.
-    pub role: String,
-    pub key: String,
-    pub handle: Option<String>,
-    pub model: Option<String>,
+    pub(crate) role: String,
+    pub(crate) key: String,
+    pub(crate) handle: Option<String>,
+    pub(crate) model: Option<String>,
     /// Empty while it runs.
-    pub state: Option<JobState>,
+    pub(crate) state: Option<JobState>,
     /// Where its final text is, once it ended.
-    pub log: Option<String>,
+    pub(crate) log: Option<String>,
     /// Input plus output tokens; `None` while it runs, or when it reported
     /// no usage.
-    pub tokens: Option<i64>,
+    pub(crate) tokens: Option<i64>,
     /// Why it ended other than done: the failure the runner read, or who
     /// cancelled it.
-    pub reason: Option<String>,
-    pub started_at: Timestamp,
-    pub ended_at: Option<Timestamp>,
+    pub(crate) reason: Option<String>,
+    pub(crate) started_at: Timestamp,
+    pub(crate) ended_at: Option<Timestamp>,
     /// Started with `--keep`: it goes on running when its activation ends.
-    pub keep: bool,
+    pub(crate) keep: bool,
 }
 
 impl Helper {
     /// Whether it ended because someone stopped it, not by itself.
-    pub fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.reason
             .as_deref()
             .is_some_and(|reason| reason.starts_with(CANCELLED))
@@ -59,11 +59,11 @@ impl Helper {
 /// A helper job started with `yard job run --slot`: where it runs and what
 /// it builds (harness.md section 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SlotHelper {
-    pub id: JobId,
-    pub key: String,
-    pub repo: String,
-    pub host: String,
+pub(crate) struct SlotHelper {
+    pub(crate) id: JobId,
+    pub(crate) key: String,
+    pub(crate) repo: String,
+    pub(crate) host: String,
 }
 
 fn slot_helper_from(row: &Row<'_>) -> rusqlite::Result<SlotHelper> {
@@ -78,30 +78,30 @@ fn slot_helper_from(row: &Row<'_>) -> rusqlite::Result<SlotHelper> {
 /// The most kept helpers an ask names, so that it stays in its budget. An
 /// activation is started for no more ended ones than this at a time
 /// ([`Store::wake_ended_kept`]), so its ask names each of them.
-pub const KEPT_NAMED: usize = 4;
+pub(crate) const KEPT_NAMED: usize = 4;
 
 /// The start of a cancelled helper's `reason`.
-pub const CANCELLED: &str = "cancelled: ";
+pub(crate) const CANCELLED: &str = "cancelled: ";
 
 /// An activation's helper jobs, summed (`activations.delegated_jobs` and
 /// `delegated_tokens`). A row with no reported usage adds nothing to
 /// `tokens` and is counted in `unknown`, so a total with a row unknown is
 /// never read as whole.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Delegated {
-    pub jobs: i64,
+pub(crate) struct Delegated {
+    pub(crate) jobs: i64,
     /// The sum of the rows that reported their usage. `None` when no row
     /// did and some did not: unknown, never 0.
-    pub tokens: Option<i64>,
+    pub(crate) tokens: Option<i64>,
     /// The rows that have reported none: still running, or ended with no
     /// usage.
-    pub unknown: i64,
+    pub(crate) unknown: i64,
 }
 
 impl Delegated {
     /// `<n> jobs, <tokens> tokens`, the tokens `unknown` when no row gave
     /// them and marked with how many rows did not when some did.
-    pub fn words(&self) -> String {
+    pub(crate) fn words(&self) -> String {
         let jobs = match self.jobs {
             1 => "1 job".to_string(),
             n => format!("{n} jobs"),
@@ -146,7 +146,7 @@ impl Store {
     /// Record a helper job of the activation whose token this store runs
     /// with, on `model`, before the runner is asked to start it. Refused
     /// outside an activation and for one that is not running.
-    pub fn new_helper(&self, model: &str) -> Result<Helper, StoreError> {
+    pub(crate) fn new_helper(&self, model: &str) -> Result<Helper, StoreError> {
         let tx = self.join()?;
         let row = self.helper_parent()?;
         let helper = self.insert_helper(Some(row.id), None, model, false)?;
@@ -160,7 +160,7 @@ impl Store {
     /// `job:<id>:ended` that holds the activation's subject, in one
     /// transaction: the job cannot end before the commitment exists. Refused
     /// when `max_parallel` kept helpers of the role are running.
-    pub fn new_kept_helper(
+    pub(crate) fn new_kept_helper(
         &self,
         model: &str,
         max_parallel: u32,
@@ -238,7 +238,11 @@ impl Store {
     /// Record a job `caller` (the chief's role name, or `owner`) runs
     /// outside any activation, on `model`, before the runner is asked to
     /// start it (t-1211). Who may be a caller is the service's rule.
-    pub fn new_caller_helper(&self, caller: &str, model: &str) -> Result<Helper, StoreError> {
+    pub(crate) fn new_caller_helper(
+        &self,
+        caller: &str,
+        model: &str,
+    ) -> Result<Helper, StoreError> {
         let tx = self.join()?;
         let helper = self.insert_helper(None, Some(caller), model, false)?;
         if let Some(tx) = tx {
@@ -276,7 +280,7 @@ impl Store {
     }
 
     /// Helper job `id`; refused for a job that is not a helper.
-    pub fn helper(&self, id: JobId) -> Result<Helper, StoreError> {
+    pub(crate) fn helper(&self, id: JobId) -> Result<Helper, StoreError> {
         self.conn
             .query_row(
                 &format!(
@@ -291,7 +295,7 @@ impl Store {
     }
 
     /// Keys of jobs that ended strictly before the retention cutoff.
-    pub fn jobs_ended_before(&self, before: Timestamp) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn jobs_ended_before(&self, before: Timestamp) -> Result<Vec<String>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT key FROM jobs WHERE ended_at < ?1")?;
@@ -301,7 +305,11 @@ impl Store {
 
     /// The helper jobs of `activation`, oldest first; only those still
     /// running when `running`.
-    pub fn helpers(&self, activation: i64, running: bool) -> Result<Vec<Helper>, StoreError> {
+    pub(crate) fn helpers(
+        &self,
+        activation: i64,
+        running: bool,
+    ) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs JOIN activations ON activations.id = jobs.parent
              WHERE jobs.parent = ?1 AND jobs.kind = ?2 AND (NOT ?3 OR jobs.state IS NULL)
@@ -317,7 +325,7 @@ impl Store {
     /// The running jobs no running activation stands behind, oldest first:
     /// those callers ran outside any activation, and kept helpers whose
     /// activation has ended. The tick records each as it ends.
-    pub fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
+    pub(crate) fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
              WHERE jobs.kind = ?1 AND jobs.state IS NULL
@@ -333,7 +341,7 @@ impl Store {
     /// end done, why. A helper that has already ended keeps its first end,
     /// so the engine and a waiter that both saw it end write it once.
     /// Returns the row as it stands.
-    pub fn finish_helper(
+    pub(crate) fn finish_helper(
         &self,
         id: JobId,
         state: JobState,
@@ -377,7 +385,7 @@ impl Store {
 
     /// Place helper `id` on `host` to build `repo` (`yard job run --slot`,
     /// harness.md section 1), before its runner is asked to start it.
-    pub fn place_helper(&self, id: JobId, repo: &str, host: &str) -> Result<(), StoreError> {
+    pub(crate) fn place_helper(&self, id: JobId, repo: &str, host: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE jobs SET slot_repo = ?2, slot_host = ?3
              WHERE id = ?1 AND kind = ?4 AND state IS NULL",
@@ -395,7 +403,7 @@ impl Store {
     /// The running helper job keyed `key` that was started with `--slot`,
     /// with the repo it builds and the host it runs on; `None` for any other
     /// job, and for one that ended.
-    pub fn running_slot_helper(&self, key: &str) -> Result<Option<SlotHelper>, StoreError> {
+    pub(crate) fn running_slot_helper(&self, key: &str) -> Result<Option<SlotHelper>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -410,13 +418,13 @@ impl Store {
 
     /// Every running helper job started with `--slot`, oldest first: the
     /// jobs whose runner is their host's, not the control host's.
-    pub fn running_slot_helpers(&self) -> Result<Vec<SlotHelper>, StoreError> {
+    pub(crate) fn running_slot_helpers(&self) -> Result<Vec<SlotHelper>, StoreError> {
         self.slot_helpers_where("state IS NULL")
     }
 
     /// The helper jobs started with `--slot` that ended and whose worktree
     /// is not yet removed, oldest first.
-    pub fn slot_helpers_to_remove(&self) -> Result<Vec<SlotHelper>, StoreError> {
+    pub(crate) fn slot_helpers_to_remove(&self) -> Result<Vec<SlotHelper>, StoreError> {
         self.slot_helpers_where("state IS NOT NULL AND slot_removed_at IS NULL")
     }
 
@@ -434,7 +442,7 @@ impl Store {
     /// ones too, oldest first, each with the role it is of: its
     /// activation's, or its caller. These run in the role's account
     /// (roles.md section 7).
-    pub fn running_plain_helpers(&self) -> Result<Vec<(JobId, String)>, StoreError> {
+    pub(crate) fn running_plain_helpers(&self) -> Result<Vec<(JobId, String)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT j.id, COALESCE(a.role, j.caller, '') FROM jobs j
              LEFT JOIN activations a ON a.id = j.parent
@@ -452,7 +460,7 @@ impl Store {
     /// caller of a helper run outside any activation; `None` for a key that
     /// is neither's, and for an edit job, which runs in `yardd`'s own runner
     /// whatever its caller's account (harness.md, Edit mode).
-    pub fn role_of_job(&self, key: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn role_of_job(&self, key: &str) -> Result<Option<String>, StoreError> {
         let helper: Option<Option<String>> = self
             .conn
             .query_row(
@@ -480,7 +488,7 @@ impl Store {
     }
 
     /// Record that the worktree of the `--slot` helper `id` was removed.
-    pub fn slot_helper_removed(&self, id: JobId) -> Result<(), StoreError> {
+    pub(crate) fn slot_helper_removed(&self, id: JobId) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET slot_removed_at = ?2 WHERE id = ?1 AND slot_removed_at IS NULL",
             params![id.0, self.now().0],

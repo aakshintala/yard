@@ -43,15 +43,15 @@ use crate::service::gate::CPU_HELD;
 
 /// The exit code when the command was killed at the timeout, as
 /// `timeout(1)` gives.
-pub const EXIT_TIMEOUT: i32 = 124;
+pub(crate) const EXIT_TIMEOUT: i32 = 124;
 /// The exit code when the caller died and the command was killed.
-pub const EXIT_CALLER_GONE: i32 = 137;
+pub(crate) const EXIT_CALLER_GONE: i32 = 137;
 /// The exit code when no slot came within the cap: `EX_TEMPFAIL`, run it
 /// again.
-pub const EXIT_NO_SLOT: i32 = 75;
+pub(crate) const EXIT_NO_SLOT: i32 = 75;
 /// The cap on the wait before the command starts when the caller sets none:
 /// under a harness's ~600 s tool timeout, with room for the command's start.
-pub const MAX_WAIT_SECS: u64 = 540;
+pub(crate) const MAX_WAIT_SECS: u64 = 540;
 /// The descriptor the guard reads to see the caller die: the read end of a
 /// pipe whose write end only `yard slot run` holds.
 const LIVENESS_FD: i32 = 3;
@@ -114,7 +114,7 @@ const STAGED_EXECUTABLE_ENV: &str = "YARD_SLOT_STAGED_EXECUTABLE";
 
 /// The line `yard slot run` ends with when no slot came within `secs`,
 /// naming what it was still waiting on.
-pub fn no_slot_line(secs: u64, why: &str) -> String {
+pub(crate) fn no_slot_line(secs: u64, why: &str) -> String {
     format!("yard: no build slot within {secs} s; run it again (still waiting: {why})")
 }
 
@@ -122,7 +122,7 @@ pub fn no_slot_line(secs: u64, why: &str) -> String {
 /// held, then run `command` under a guard and answer with its exit code.
 /// Past `max_wait` seconds before the command starts (0: no cap) it asks for
 /// no slot again, says so and answers [`EXIT_NO_SLOT`].
-pub fn run(
+pub(crate) fn run(
     job: &str,
     command: &[String],
     max_wait: u64,
@@ -570,7 +570,7 @@ fn worktrees_root_of(top: &Path, repo: &str) -> Result<PathBuf, CliError> {
 
 /// How a guarded command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ended {
+pub(crate) enum Ended {
     /// It exited on its own, with this code.
     Exited(i32),
     /// It ran past the timeout and was killed.
@@ -580,7 +580,7 @@ pub enum Ended {
 }
 
 impl Ended {
-    pub fn code(self) -> i32 {
+    pub(crate) fn code(self) -> i32 {
         match self {
             Ended::Exited(code) => code,
             Ended::TimedOut => EXIT_TIMEOUT,
@@ -597,7 +597,8 @@ impl Ended {
 /// It says whether the id was recorded; when it was not, the group is killed
 /// and gone, the slot is freed and the run is an error: a group nobody
 /// recorded could outlive a guard that dies, and its slot be given away.
-pub fn guard(
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn guard(
     command: &mut Process,
     timeout: Option<Duration>,
     caller_gone: &Receiver<()>,
@@ -613,7 +614,7 @@ pub fn guard(
 /// the group empty and the guard not yet copying would free the slot under
 /// the copy (t-848). `free` is given how the command ended, `None` when it
 /// never ran.
-pub fn guard_with(
+pub(crate) fn guard_with(
     command: &mut Process,
     timeout: Option<Duration>,
     caller_gone: &Receiver<()>,

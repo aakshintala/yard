@@ -28,7 +28,7 @@ const ROLE: &str = "yard-role:";
 /// What the app has loaded that a reference may name (D-810-1, point 3): the channels, hidden
 /// ones included, the roles, and the `<owner>/<name>` repo a bare `PR #<n>` goes to.
 #[derive(Default)]
-pub struct Known {
+pub(crate) struct Known {
     channels: HashSet<String>,
     roles: HashSet<String>,
     /// The roles with a display name, which a mention is drawn with.
@@ -39,7 +39,11 @@ pub struct Known {
 impl Known {
     /// The channels and roles in `nav`, and the repo a bare `PR #<n>` goes to: the thread's ticket's,
     /// else the post's, the first written `<owner>/<name>`.
-    pub fn of(nav: Option<&Nav>, ticket_repo: Option<&str>, post_repo: Option<&str>) -> Known {
+    pub(crate) fn of(
+        nav: Option<&Nav>,
+        ticket_repo: Option<&str>,
+        post_repo: Option<&str>,
+    ) -> Known {
         let mut known = Known {
             repo: ticket_repo
                 .into_iter()
@@ -61,7 +65,7 @@ impl Known {
 
 /// Where a link [`link`] wrote goes.
 #[derive(Debug, PartialEq)]
-pub enum Target<'a> {
+pub(crate) enum Target<'a> {
     Ticket(&'a str),
     Post(u64),
     /// The ticket, and the decision on it.
@@ -72,7 +76,7 @@ pub enum Target<'a> {
 
 impl Target<'_> {
     /// The target of a link [`link`] wrote, or `None` for any other link.
-    pub fn of(url: &str) -> Option<Target<'_>> {
+    pub(crate) fn of(url: &str) -> Option<Target<'_>> {
         if let Some(id) = url.strip_prefix(TICKET) {
             return Some(Target::Ticket(id));
         }
@@ -92,7 +96,7 @@ impl Target<'_> {
 
 /// Text written in Markdown, already [`link`]ed, as a post draws it: the same dialect, code
 /// highlight and links, a press on a link going to [`press`].
-pub fn drawn(shown: &str) -> Markdown {
+pub(crate) fn drawn(shown: &str) -> Markdown {
     Markdown::new(shown)
         .scroll_wide(true)
         .html_as_text(true)
@@ -105,14 +109,14 @@ pub fn drawn(shown: &str) -> Markdown {
 
 /// A role's link in a post draws as the pill the reply box shows for it (D-938-3), and stays a
 /// link to the role.
-pub fn pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
+pub(crate) fn pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
     url.starts_with(ROLE)
         .then(|| (rune::PillStyle::new(), None))
 }
 
 /// A press on a link in a post: a reference opens its thing in the app; a web link opens in the
 /// system browser, anything else refused there.
-pub fn press(st: &mut State, url: &str, tx: &mut Tx) {
+pub(crate) fn press(st: &mut State, url: &str, tx: &mut Tx) {
     match Target::of(url) {
         Some(Target::Ticket(id)) => super::ticket::open(st, id.to_owned()),
         Some(Target::Post(n)) => super::no_post::open(st, n, tx),
@@ -146,7 +150,7 @@ fn place(st: &mut State, slug: &str) -> Place {
 
 /// `body` with each reference outside code and links written as a Markdown link to where it
 /// goes. Code spans and links are read across the lines of a paragraph, as Markdown reads them.
-pub fn link(body: &str, known: &Known) -> String {
+pub(crate) fn link(body: &str, known: &Known) -> String {
     let refs = labels(body);
     in_prose(body, |p| {
         inline(p, &refs, |p, i| {

@@ -6,14 +6,18 @@ impl LiveJobRunner {
     /// Resolve what policy decides about a job: for a model job its model,
     /// after the cross-family rule, and its filled brief; for a check the
     /// repo's check settings.
-    pub fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
+    pub(crate) fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
         self.prepare_refusing(spec, &self.config.harness.refuse)
     }
 
     /// [`LiveJobRunner::prepare`] for a host that refuses the harnesses
     /// `refused`: no entry on one of them is picked, and an activation
     /// whose model runs on one is refused.
-    pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
+    pub(crate) fn prepare_refusing(
+        &self,
+        spec: &JobSpec,
+        refused: &[String],
+    ) -> Result<Order, PortError> {
         let mut order = self.prepare_order(spec, refused)?;
         // Every model session yardd starts, on every harness, is told to
         // run its commands in the foreground (harness.md, section 1). It
@@ -304,7 +308,7 @@ impl LiveJobRunner {
 
     /// Start the job `order` describes under `key`: write its job dir once,
     /// then start its supervisor. A job already started under `key` is kept.
-    pub fn launch(&self, key: &str, order: &Order) -> Result<JobHandle, PortError> {
+    pub(crate) fn launch(&self, key: &str, order: &Order) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(started) = self.find(key)? {
             return Ok(started);
@@ -440,7 +444,7 @@ impl LiveJobRunner {
     /// Leave a [`STOPPED`] tombstone under `key`, and under a check's base
     /// key, when nothing was ever launched there, then stop it as
     /// [`JobRunner::stop`] does: a launch handled later starts nothing.
-    pub fn tombstone(&self, key: &str, kind: JobKind) -> Result<(), PortError> {
+    pub(crate) fn tombstone(&self, key: &str, kind: JobKind) -> Result<(), PortError> {
         check_key(key)?;
         if !self.dir(key).is_dir() {
             self.write_dir(key, |temp| {
