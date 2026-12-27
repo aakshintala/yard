@@ -42,7 +42,7 @@ class FakeGitHub:
         self.runs = [{"id": 42, "workflow_id": 7, "head_sha": COMMIT, "head_branch": "main",
                       "event": "push", "status": "completed", "conclusion": "success",
                       "name": "yard", "path": update.WORKFLOW, "repository": {"id": 9}}]
-        self.checks = [{"status": "completed", "conclusion": "success"}]
+        self.checks = [{"name": "check-macos", "status": "completed", "conclusion": "success"}]
         self.statuses = []
         self.workflow = {"name": "yard", "path": update.WORKFLOW}
         self.artifacts = [{"id": 123, "name": "yard-release-linux", "expired": False,
@@ -238,6 +238,35 @@ class FetchTests(unittest.TestCase):
                 self.refused()
         self.github.checks = []
         self.refused()
+
+    def test_a_mac_takes_only_a_commit_a_mac_has_passed(self):
+        # An unfinished check-macos holds no Linux host; a failed one holds every host.
+        original = self.github.artifacts[0]
+        self.github.artifacts = [dict(original, name="yard-release-" + platform)
+                                 for platform in ("linux", "macos")]
+        green = {"name": "check", "status": "completed", "conclusion": "success"}
+        cases = {
+            "unfinished": ([{"name": "check-macos", "status": "in_progress", "conclusion": None}],
+                           "fetched", "refused"),
+            "not run": ([], "fetched", "refused"),
+            "skipped": ([{"name": "check-macos", "status": "completed", "conclusion": "skipped"}],
+                        "fetched", "refused"),
+            "failed": ([{"name": "check-macos", "status": "completed", "conclusion": "failure"}],
+                       "refused", "refused"),
+        }
+        for case, (mac, *outcomes) in cases.items():
+            self.github.checks = [green, *mac]
+            for platform, outcome in zip(("linux", "macos"), outcomes):
+                with self.subTest(case=case, platform=platform):
+                    root = self.root / f"{case}-{platform}"
+                    root.mkdir()
+                    (root / "request").mkdir(mode=0o700)
+                    (root / "builds").mkdir()
+                    (root / "request/request.json").write_text(json.dumps(self.value))
+                    with update.opened(os.open(root, os.O_RDONLY | os.O_DIRECTORY)) as fd:
+                        helper = update.Helper(fd, dict(self.settings, platform=platform), uid=os.getuid())
+                        helper.run(lambda repo, token: self.github)
+                    self.assertEqual(json.loads((root / "result.json").read_text())["outcome"], outcome)
 
     def test_red_and_pending_commit_statuses(self):
         for state in ("failure", "error", "pending"):

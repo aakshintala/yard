@@ -91,6 +91,12 @@ pub enum BaseCi {
     Pending,
 }
 
+/// Yard's Mac tests, a job of `.github/workflows/yard-macos.yml`: they run
+/// on a timer, not with each main run.
+pub const MAC_CHECK: &str = "check-macos";
+/// The job of that workflow that decides whether [`MAC_CHECK`] runs.
+pub const MAC_CHECK_DUE: &str = "check-macos-due";
+
 /// CI on one commit of the base branch, as `yard deploy pick` reads it
 /// (worker.md, section 9a): from the same push runs and checks the read of
 /// main's head uses.
@@ -1063,6 +1069,21 @@ pub trait GitHub {
         })
     }
 
+    /// Whether a check run named `name` on `commit` ended `success`;
+    /// `skipped`, `neutral` and a commit status do not count. An adapter
+    /// that cannot read it fails.
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _name: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_check_passed",
+        })
+    }
+
     /// Whether main passed at `commit`: [`GitHub::commit_main_state`] is
     /// green and every check of `counted` is there. A missing one may belong
     /// to a push run not created yet. An adapter that cannot read it fails.
@@ -1521,6 +1542,10 @@ impl GitHub for ForTicket<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_check_passed(repo, commit, name))
     }
 
     fn commit_passed(

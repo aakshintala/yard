@@ -172,8 +172,10 @@ fn a_step_that_starts_past_the_mark_warns() {
 fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
     let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
     let workflow = std::fs::read_to_string(path).unwrap();
-    let (_, jobs) = workflow.split_once("\n  check:\n").unwrap();
-    let (linux, macos) = jobs.split_once("\n  check-macos:\n").unwrap();
+    let (_, linux) = workflow.split_once("\n  check:\n").unwrap();
+    let path = Path::new(CRATE).join("../.github/workflows/yard-macos.yml");
+    let workflow = std::fs::read_to_string(path).unwrap();
+    let (_, macos) = workflow.split_once("\n  check-macos:\n").unwrap();
     let minutes = |line: &str| -> Option<u64> {
         let rest = line.trim().strip_prefix("timeout-minutes:")?;
         rest.split_whitespace().next()?.parse().ok()
@@ -215,8 +217,11 @@ fn a_step_keeps_its_output_and_its_status() {
 /// repeats it: the two must agree. Its steps run under the script.
 #[test]
 fn each_job_that_warns_passes_its_own_time_limit() {
-    let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
-    let workflow = std::fs::read_to_string(path).unwrap();
+    let workflow: String = ["yard.yml", "yard-macos.yml"]
+        .iter()
+        .map(|file| Path::new(CRATE).join("../.github/workflows").join(file))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
     let after = |text: &str, key: &str| -> Option<u64> {
         let rest = &text[text.find(key)? + key.len()..];
         rest.split_whitespace().next()?.parse().ok()

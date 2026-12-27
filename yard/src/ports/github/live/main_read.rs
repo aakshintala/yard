@@ -19,7 +19,7 @@ use super::{
     App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PAGE,
     PortError, query,
 };
-use crate::ports::github::{CommitCi, FinishedMainRun, MainReading};
+use crate::ports::github::{CommitCi, FinishedMainRun, MAC_CHECK, MAC_CHECK_DUE, MainReading};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -297,7 +297,14 @@ impl LiveGitHub {
             let ended = run.conclusion.as_deref().unwrap_or("with no conclusion");
             return Ok(CommitCi::Ended(ended.to_string()));
         }
-        let checks = self.checks(repo, commit)?;
+        let mut checks = self.checks(repo, commit)?;
+        // The timed Mac tests (yard-macos.yml) hold up no deploy while they
+        // run; `deploy start` asks for their pass where a Mac is a host. A
+        // failed one still counts.
+        checks.retain(|check| {
+            check.state != CheckState::Pending
+                || ![MAC_CHECK, MAC_CHECK_DUE].contains(&check.name.as_str())
+        });
         Ok(match base_state(&checks) {
             BaseCi::Green => CommitCi::Green,
             BaseCi::Pending => CommitCi::Running("pending".to_string()),
@@ -310,6 +317,19 @@ impl LiveGitHub {
                 CommitCi::Ended(format!("failure ({})", failed.join(", ")))
             }
         })
+    }
+
+    /// Whether a check run `name` of `commit` ended `success`.
+    pub(super) fn read_commit_check_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        name: &str,
+    ) -> Result<bool, PortError> {
+        Ok(self
+            .checks(repo, commit)?
+            .iter()
+            .any(|check| check.name == name && check.conclusion.as_deref() == Some("success")))
     }
 
     /// Main's colour at one commit by the checks that count (`counted`; all

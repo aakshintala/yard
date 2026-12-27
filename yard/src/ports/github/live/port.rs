@@ -1004,6 +1004,10 @@ impl GitHub for LiveGitHub {
         self.read_commit_main_state(repo, commit, counted)
     }
 
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.read_commit_check_passed(repo, commit, name)
+    }
+
     fn commit_passed(
         &self,
         repo: &str,

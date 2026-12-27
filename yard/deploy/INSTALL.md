@@ -28,6 +28,15 @@ Each successful main push of the `yard` workflow keeps `yard-release-linux` (Lin
 
 Build a commit a full run has passed, never main's head as it stands (`docs/design/worker.md`, section 9a).
 
+**A Mac takes only a commit a Mac has tested.** The macOS tests, `check-macos`, are not in the push run: the `yard-macos` workflow runs them on main's newest commit every three hours, unless they already passed on it. `check-macos` has passed on a commit when a check run of that name on that commit ended `success` and none there failed. Unfinished, skipped or never run is not passed: the commit may still go on Linux hosts, and not on a Mac. A failed or cancelled `check-macos` keeps the commit off every host, Linux too; re-running that failed run in Actions replaces its result. Before you put a commit on a Mac by hand, check it, and start the tests if they have not run (a hand start tests main's newest commit, so build that one):
+
+```sh
+gh api 'repos/<owner/name>/commits/<commit>/check-runs?check_name=check-macos' --jq '.check_runs[].conclusion'
+gh workflow run yard-macos.yml --repo <owner/name> --ref main
+```
+
+`yard deploy start` refuses a deploy with a Mac in it until then, and names that command; `--without <mac>` leaves the Mac out. The update helper checks the same before it fetches.
+
 On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success`, then build and install it. Paste the whole block, parentheses included: it stops at the first command that fails, so a refused or unreadable answer from GitHub (its limit on anonymous requests, for one) or a failed checkout builds and installs nothing.
 
 ```sh

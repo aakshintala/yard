@@ -142,6 +142,9 @@ def make(repo, commit, tag):
     statuses = pages(f'repos/{repo}/commits/{commit}/status?per_page=100', 'statuses')
     if not (checks or statuses) or not all(c['status'] == 'completed' and c['conclusion'] in ('success', 'neutral', 'skipped') for c in checks) or not all(s['state'] == 'success' for s in statuses):
         raise Refusal('commit checks are not green')
+    # The release holds Mac binaries, so a Mac must have tested the commit.
+    if not any(c['name'] == 'check-macos' and c['conclusion'] == 'success' for c in checks):
+        raise Refusal('check-macos has not passed on this commit: `gh workflow run yard-macos.yml --ref main` starts it on main\'s newest commit')
     selected = max(full, key=lambda r: r['id'])
     workflow = obj(f'repos/{repo}/actions/workflows/{selected["workflow_id"]}')
     if workflow['name'] != 'yard' or workflow['path'] != '.github/workflows/yard.yml':

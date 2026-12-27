@@ -40,6 +40,7 @@ import zipfile
 
 LIMIT = 512 * 1024 * 1024
 WORKFLOW = ".github/workflows/yard.yml"
+MAC_CHECKS = ("check-macos", "check-macos-due")
 DAY = 24 * 60 * 60
 ANSWER_SECONDS = 2 * 60
 CONFIRM_SECONDS = 15 * 60
@@ -309,9 +310,17 @@ def verified_download(github, commit, target):
     require(bool(full), "no successful yard workflow")
     checks = github.pages(f"/commits/{commit}/check-runs?filter=latest", "check_runs")
     statuses = github.pages(f"/commits/{commit}/status", "statuses")
-    require(bool(checks or statuses) and all(check["status"] == "completed" and
-            check["conclusion"] in ("success", "neutral", "skipped") for check in checks) and
+    # The timed Mac tests (yard-macos.yml) need not have finished, except for
+    # a Mac, which needs check-macos passed. A failed one refuses every host.
+    passing = ("success", "neutral", "skipped")
+    require(bool(checks or statuses) and all(
+            check["conclusion"] in passing if check["status"] == "completed"
+            else check.get("name") in MAC_CHECKS for check in checks) and
             all(status["state"] == "success" for status in statuses), "checks not green")
+    require(target != "macos" or any(check.get("name") == "check-macos" and
+            check["conclusion"] == "success" for check in checks),
+            "check-macos has not passed on this commit: `gh workflow run yard-macos.yml "
+            "--ref main` starts it on main's newest commit")
     run = max(full, key=lambda item: item["id"])
     workflow = github.get(f'/actions/workflows/{run["workflow_id"]}')
     require(workflow["name"] == "yard" and workflow["path"] == WORKFLOW,

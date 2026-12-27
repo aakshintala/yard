@@ -420,3 +420,40 @@ fn the_failed_checks_of_one_commit_are_read_from_its_own_checks() {
         .collect();
     assert_eq!(names, ["test"]);
 }
+
+/// The Mac tests run on a timer (t-2337): an unfinished `check-macos` holds
+/// no commit back, a failed one does, and only a success counts as passed.
+#[test]
+fn an_unfinished_mac_check_holds_no_commit_and_a_failed_one_does() {
+    use crate::ports::github::CommitCi::{Ended, Green};
+    let ok = r#""success""#;
+    let mut script = vec![installation(), token(1)];
+    for (status, conclusion) in [("in_progress", "null"), ("completed", r#""failure""#)] {
+        script.push(commit_runs(HEAD, &[("completed", ok)]));
+        script.extend(base(
+            check_runs(&[
+                ("test", "completed", ok),
+                ("check-macos", status, conclusion),
+            ]),
+            statuses(&[]),
+        ));
+    }
+    for conclusion in [ok, r#""skipped""#] {
+        script.extend(base(
+            check_runs(&[("check-macos", "completed", conclusion)]),
+            statuses(&[]),
+        ));
+    }
+    let stub = Stub::start(script);
+    let h = harness(&stub, "commit-mac-check");
+    let commit = || h.code_host.commit_ci(REPO, HEAD).unwrap();
+    assert_eq!(commit(), Green);
+    assert_eq!(commit(), Ended("failure (check-macos)".into()));
+    let passed = || {
+        h.code_host
+            .commit_check_passed(REPO, HEAD, "check-macos")
+            .unwrap()
+    };
+    assert!(passed());
+    assert!(!passed());
+}

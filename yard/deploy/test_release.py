@@ -69,7 +69,7 @@ class ReleaseTest(unittest.TestCase):
                 z.writestr('briefs/test.md', 'brief from CI')
             data = stream.getvalue(); builds[str(i)] = data.hex()
             artifacts.append({'id':i, 'name':name, 'expired':False, 'digest':'sha256:'+hashlib.sha256(data).hexdigest()})
-        self.save({'commit':self.commit, 'builds':builds, 'artifacts':artifacts, 'releases':[], 'assets':[], 'made':0, 'tag':False, 'compare':'ahead', 'runs':[{'id':7,'workflow_id':4,'name':'yard','path':'.github/workflows/yard.yml','head_sha':self.commit,'event':'push','head_branch':'main','status':'completed','conclusion':'success'}], 'checks':[{'status':'completed','conclusion':'success'}], 'statuses':[{'state':'success'}]})
+        self.save({'commit':self.commit, 'builds':builds, 'artifacts':artifacts, 'releases':[], 'assets':[], 'made':0, 'tag':False, 'compare':'ahead', 'runs':[{'id':7,'workflow_id':4,'name':'yard','path':'.github/workflows/yard.yml','head_sha':self.commit,'event':'push','head_branch':'main','status':'completed','conclusion':'success'}], 'checks':[{'name':'check-macos','status':'completed','conclusion':'success'}], 'statuses':[{'state':'success'}]})
 
     def save(self, state): self.state.write_text(json.dumps(state))
     def load(self): return json.loads(self.state.read_text())
@@ -84,7 +84,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_refusals_make_nothing(self):
         original = self.load()
-        for mode in ('red', 'other-red', 'queued', 'failed-check', 'pending-check', 'bad-status', 'no-checks', 'no-yard', 'off-main', 'expired', 'digest', 'tag'):
+        for mode in ('red', 'other-red', 'queued', 'failed-check', 'pending-check', 'bad-status', 'no-checks', 'no-mac', 'no-yard', 'off-main', 'expired', 'digest', 'tag'):
             with self.subTest(mode=mode):
                 d = json.loads(json.dumps(original))
                 if mode == 'red': d['runs'][0]['conclusion'] = 'failure'
@@ -94,6 +94,7 @@ class ReleaseTest(unittest.TestCase):
                 if mode == 'pending-check': d['checks'][0]['status'] = 'in_progress'
                 if mode == 'bad-status': d['statuses'][0]['state'] = 'failure'
                 if mode == 'no-checks': d['checks'] = []; d['statuses'] = []
+                if mode == 'no-mac': d['checks'][0]['name'] = 'check'
                 if mode == 'no-yard': d['runs'][0]['name'] = 'app'
                 if mode == 'off-main': d['compare'] = 'diverged'
                 if mode == 'expired': d['artifacts'][0]['expired'] = True
