@@ -173,6 +173,9 @@ impl HoldMerges<'_> {
 }
 
 impl GitHub for HoldMerges<'_> {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         self.code_host.open_pr(request)
     }

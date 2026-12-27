@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod main_run_cache;
 pub mod redact;
 
 use std::sync::Arc;
@@ -1089,6 +1090,11 @@ pub trait GitHub {
         })
     }
 
+    /// Shared cache for main's run lists, when this adapter supplies one.
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        None
+    }
+
     /// Every Actions run `commit` started, by any event, each at its newest
     /// attempt (ci-throughput.md section 1).
     fn commit_runs(&self, _repo: &str, _commit: &str) -> Result<Vec<CommitRun>, PortError> {
@@ -1469,6 +1475,10 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
     }
 
     fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {

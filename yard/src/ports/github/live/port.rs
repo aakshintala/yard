@@ -66,6 +66,9 @@ impl LiveGitHub {
 }
 
 impl GitHub for LiveGitHub {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        Some(&self.cache.0.main_verdict_runs)
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
             self.update_pr(request, pr)?;

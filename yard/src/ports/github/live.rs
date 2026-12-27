@@ -235,6 +235,7 @@ impl TokenCache {
 
 #[derive(Default)]
 struct Shared {
+    main_verdict_runs: super::main_run_cache::MainRunCache,
     caches: Mutex<Caches>,
     /// Held while a token is made, so passes that find the same token missing
     /// make one between them.
