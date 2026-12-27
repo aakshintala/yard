@@ -620,6 +620,22 @@ mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
 
+    #[test]
+    fn longest_merge_lock_waiter_goes_before_a_later_caller() {
+        let (store, clock) = store();
+        let holder = ticket(&store, "holder", &[]).id;
+        let oldest = ticket(&store, "oldest", &[]).id;
+        let later = ticket(&store, "later", &[]).id;
+        let repo = "example/widgets";
+        assert_eq!(store.take_merge_lock(repo, holder, "a", LEASE).unwrap(), None);
+        assert_eq!(store.take_merge_lock(repo, oldest, "b", LEASE).unwrap(), Some(holder));
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(store.take_merge_lock(repo, later, "c", LEASE).unwrap(), Some(holder));
+        store.release_merge_lock(repo, holder, "a").unwrap();
+        assert_eq!(store.take_merge_lock(repo, later, "c", LEASE).unwrap(), Some(oldest));
+        assert_eq!(store.take_merge_lock(repo, oldest, "b", LEASE).unwrap(), None);
+    }
+
     const LEASE: Duration = Duration::from_secs(60);
 
     /// t-473: a keeper renews the lock from its own thread while the
