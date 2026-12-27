@@ -95,6 +95,28 @@ fn the_plus_beside_channels_opens_the_sheet_and_a_channel_it_opens_is_listed_and
 }
 
 #[test]
+fn t1957_channel_sheets_offer_only_name_and_purpose() {
+    let mut exposed = Vec::new();
+    for (device, size) in [("Mac", MAC), ("phone", PHONE)] {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#);
+        let mut rt = home(&fake, size);
+        click(&mut rt, "channels-new");
+        if has(&rt, "keeper-none") || shows(&rt, "Keeper") {
+            exposed.push(format!("{device} New channel exposes Keeper"));
+        }
+        type_in(&mut rt, "Release 2", "Notes for release 2.");
+        click(&mut rt, "new-channel-open");
+        on_a_channel(&mut rt);
+        settings_filled(&mut rt);
+        if has(&rt, "keeper-none") || shows(&rt, "Keeper") {
+            exposed.push(format!("{device} Settings exposes Keeper"));
+        }
+    }
+    assert!(exposed.is_empty(), "{}", exposed.join("; "));
+}
+
+#[test]
 fn on_the_phone_a_keeper_picked_goes_signed_and_the_new_channel_opens() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#);
