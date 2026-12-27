@@ -31,7 +31,27 @@ impl Conductor<'_> {
             && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
         {
             let worktree = self.worktree_of(spec.ticket)?;
-            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            let events = self.store.events(spec.ticket)?;
+            let question_start = build_start_head(&events, "questions.start_head");
+            let question_job = events
+                .iter()
+                .rev()
+                .find(|row| row.name == "questions.done")
+                .and_then(|row| row.payload["job"].as_i64());
+            let saved_work = question_start.as_ref().is_some_and(|head| {
+                question_job.is_some()
+                    && events.iter().any(|row| {
+                        row.name == WIP_SAVED
+                            && row.payload["after_job"].as_i64() == question_job
+                            && row.payload["commit"]
+                                .as_str()
+                                .is_some_and(|saved| saved != head.0)
+                    })
+            });
+            let head = match (saved_work, question_start) {
+                (true, Some(head)) => head,
+                _ => self.git.current_head(need(&worktree, "a worktree")?)?,
+            };
             self.append(
                 spec.ticket,
                 &Event::Other {
@@ -218,6 +238,11 @@ impl Conductor<'_> {
                 let Some((job, left_behind)) = reserved else {
                     return Ok(None);
                 };
+                if left_behind && self.superseded(spec.ticket, job.id)? {
+                    self.jobs.stop(&job.key)?;
+                    self.discard_superseded(spec.ticket, job.id, &job.key)?;
+                    continue;
+                }
                 // A job left behind from before trust ran where a lane could
                 // shape its result, which would not count: it is stopped where
                 // it runs and another is sent to the review worker.
@@ -361,49 +386,9 @@ impl Conductor<'_> {
         self.end_slot_wait(spec.ticket, turn)?;
         let key = job.key.clone();
         let job = job.id;
-        // Wait in slices of half the lease, renewing the claim between them.
-        // The merge lock is kept by its own keeper, not renewed here.
-        let state = loop {
-            let (holder, lease) = (&self.holder, self.settings().lease());
-            let waited = match self.jobs.wait_for(&handle, lease / 2) {
-                Ok(waited) => waited,
-                // The host registered again without the job and yardd ended
-                // it as lost: the host's doing, not the ticket's, so no
-                // failure counts and the next pass starts a new job
-                // (D-857-1).
-                Err(error) => return Err(self.wait_failed(step, spec, job, &key, error)),
-            };
-            match waited {
-                Some(state) => break state,
-                // The host marks are read at every renewal, so a mark set,
-                // changed or cleared while the job runs ends the pass at the
-                // next one (identities.md section 3). A close job renews as
-                // `hold_claim` does, past them.
-                None if match step == Step::AfterMerge {
-                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
-                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
-                        Ok(renewed) => renewed,
-                        // The rule now bars this work on this host: the
-                        // job stops with the pass, and is not left running
-                        // for a later pass to adopt.
-                        Err(StoreError::Refused { ticket, reason }) => {
-                            self.jobs.stop(&key)?;
-                            if leaves_no_work(kind) {
-                                self.reset_strays(spec.ticket, job, on)?;
-                            }
-                            let log = format!("stopped: {reason}");
-                            self.finish_stopped(job, &key, &log)?;
-                            return Err(StoreError::Refused { ticket, reason }.into());
-                        }
-                        Err(other) => return Err(other.into()),
-                    },
-                } => {}
-                None => Err(StoreError::ClaimLost {
-                    ticket: spec.ticket,
-                    holder: holder.clone(),
-                })?,
-            }
-        };
+        let state = self.wait_to_end(step, spec, job, &key, &handle, on)?;
+        // Before the result is read: the stop that ended it may have left none.
+        self.check_superseded(spec.ticket, job, &key, true)?;
         let result =
             (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
         // An author's job that recorded its result with `yard job end` ends
@@ -559,6 +544,67 @@ impl Conductor<'_> {
             }
         }
         Ok(Some((job, state, result, retried.is_some())))
+    }
+
+    /// Wait for `job` to end where it runs, holding the ticket's claim. Apart
+    /// from `run_job_read` so that frame stays under the stack lint.
+    #[inline(never)]
+    fn wait_to_end(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        handle: &JobHandle,
+        on: Option<&CommitSha>,
+    ) -> Result<JobState, Halt> {
+        let kind = spec.kind;
+        // Wait in slices of half the lease, renewing the claim between them.
+        // The merge lock is kept by its own keeper, not renewed here.
+        loop {
+            let (holder, lease) = (&self.holder, self.settings().lease());
+            let waited = match self.jobs.wait_for(handle, lease / 2) {
+                Ok(waited) => waited,
+                // The host registered again without the job and yardd ended
+                // it as lost: the host's doing, not the ticket's, so no
+                // failure counts and the next pass starts a new job
+                // (D-857-1).
+                Err(error) => {
+                    self.check_superseded(spec.ticket, job, key, false)?;
+                    return Err(self.wait_failed(step, spec, job, key, error));
+                }
+            };
+            match waited {
+                Some(state) => break Ok(state),
+                // The host marks are read at every renewal, so a mark set,
+                // changed or cleared while the job runs ends the pass at the
+                // next one (identities.md section 3). A close job renews as
+                // `hold_claim` does, past them.
+                None if match step == Step::AfterMerge {
+                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
+                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
+                        Ok(renewed) => renewed,
+                        // The rule now bars this work on this host: the
+                        // job stops with the pass, and is not left running
+                        // for a later pass to adopt.
+                        Err(StoreError::Refused { ticket, reason }) => {
+                            self.jobs.stop(key)?;
+                            if leaves_no_work(kind) {
+                                self.reset_strays(spec.ticket, job, on)?;
+                            }
+                            let log = format!("stopped: {reason}");
+                            self.finish_stopped(job, key, &log)?;
+                            return Err(StoreError::Refused { ticket, reason }.into());
+                        }
+                        Err(other) => return Err(other.into()),
+                    },
+                } => {}
+                None => Err(StoreError::ClaimLost {
+                    ticket: spec.ticket,
+                    holder: holder.clone(),
+                })?,
+            }
+        }
     }
 
     /// What the retries before this job give it, when it is one: the job
@@ -1196,8 +1242,58 @@ impl Conductor<'_> {
     ) -> Result<(JobHandle, bool), Halt> {
         match self.start_or_resume(step, spec, job) {
             Ok(started) => Ok(started),
-            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+            Err(halt) => {
+                self.check_superseded(spec.ticket, job.id, &job.key, false)?;
+                Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt))
+            }
         }
+    }
+
+    /// Whether a placement ended the check `job` (`check.superseded`).
+    fn superseded(&self, ticket: TicketId, job: JobId) -> Result<bool, StoreError> {
+        Ok(self.store.superseded_checks(ticket)?.contains(&job))
+    }
+
+    /// End a superseded check the placement's command did not end.
+    fn discard_superseded(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        key: &str,
+    ) -> Result<(), StoreError> {
+        let unfinished = self.store.unfinished_jobs(ticket)?;
+        if unfinished.iter().any(|row| row.id == job) {
+            self.finish_stopped(job, key, "discarded: the ticket was placed elsewhere")?;
+        }
+        Ok(())
+    }
+
+    /// Halt [`Halt::Superseded`] when a placement ended the check `job`:
+    /// nothing of its end is read. Unless it is known to have `ended`, it is
+    /// stopped first; one that will not stop stays unfinished, keeping its
+    /// slot. Its own frame, for the caller's stack.
+    #[inline(never)]
+    fn check_superseded(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        key: &str,
+        ended: bool,
+    ) -> Result<(), Halt> {
+        if !self.superseded(ticket, job)? {
+            return Ok(());
+        }
+        match ended {
+            true => self.discard_superseded(ticket, job, key)?,
+            false => match self.jobs.stop(key) {
+                Ok(()) => self.discard_superseded(ticket, job, key)?,
+                Err(error) => eprintln!("yardd: stopping {ticket}'s check {key}: {error}"),
+            },
+        }
+        if let Err(error) = self.store.wait_end(ticket) {
+            eprintln!("yardd: ending {ticket}'s wait: {error}");
+        }
+        Err(Halt::Superseded)
     }
 
     /// The park of a `job` whose start failed because `yard job stop` stopped

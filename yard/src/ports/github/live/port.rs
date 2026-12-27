@@ -720,6 +720,16 @@ impl GitHub for LiveGitHub {
         self.job_logs(repo, commit, true)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        _commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.read_run_logs(repo, run, attempt)
+    }
+
     fn ended_failed_logs(
         &self,
         repo: &str,
@@ -1038,6 +1048,13 @@ impl GitHub for LiveGitHub {
         repo: &str,
     ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
         self.read_base_finished_run(repo)
+    }
+
+    fn last_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::ports::github::FinishedMainRun>>, PortError> {
+        Ok(self.read_last_finished_run(repo))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

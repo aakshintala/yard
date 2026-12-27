@@ -108,13 +108,18 @@ impl Conductor<'_> {
         }
         if main.mains {
             if !suspects(&output).is_empty()
-                && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+                && let Some(red) = self
+                    .local_main_read(ticket)?
+                    .0
+                    .filter(|red| !red.failed.is_empty())
             {
-                let event = Event::CheckMainRed {
-                    job: failure.job,
-                    commit: failure.commit.clone(),
-                    what: red.what(),
-                };
+                let event = self.check_main_red(
+                    ticket,
+                    failure.job,
+                    failure.commit.clone(),
+                    red.what(),
+                    suspects(&output),
+                )?;
                 self.append(ticket.id, &event)?;
                 return Ok(true);
             }

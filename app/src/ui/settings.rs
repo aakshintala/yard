@@ -844,6 +844,18 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn stop_lane_empty_reason_draws_question() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        stop_lane(&mut rt);
+        let drawing = crate::ui_tests::drawing(&mut rt);
+        assert!(
+            drawing.contains("\"Why are you stopping it?\" "),
+            "the empty reason must draw its question: {drawing}"
+        );
+    }
+
+    #[test]
     fn the_stopping_controls_send_nothing_until_confirm() {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);

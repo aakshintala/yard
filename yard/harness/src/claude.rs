@@ -179,6 +179,8 @@ pub struct Parser {
     turns: Vec<(String, Usage)>,
     /// The first assistant response has been observed, even if it lacked usage.
     first_response: bool,
+    /// The stream has started a turn and has not shown its result yet.
+    turn_running: bool,
     /// The last turn's result line.
     result: Option<Value>,
     /// The usage of every result line, summed: each covers its own turn.
@@ -247,6 +249,16 @@ impl Parser {
         self.tools > 0
     }
 
+    pub fn in_flight(&self) -> crate::InFlight {
+        if let Some((_, name, _)) = self.calls.first() {
+            crate::InFlight::ToolCall { name: name.clone() }
+        } else if self.turn_running {
+            crate::InFlight::ModelRequest { after_tool: None }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
+
     /// The texts of the user messages replayed since the last call.
     pub fn take_given(&mut self) -> Vec<String> {
         std::mem::take(&mut self.given)
@@ -285,6 +297,7 @@ impl Parser {
         }
         match (str_at(&ev, "/type"), str_at(&ev, "/subtype")) {
             (Some("system"), Some("init")) => {
+                self.turn_running = true;
                 self.version = str_at(&ev, "/claude_code_version").map(String::from);
                 self.model = str_at(&ev, "/model").map(String::from);
             }
@@ -293,6 +306,7 @@ impl Parser {
                 after: u64_at(&ev, "/compact_metadata/post_tokens"),
             }),
             (Some("assistant"), _) => {
+                self.turn_running = true;
                 if !self.first_response
                     && ev.get("is_api_error_message").and_then(Value::as_bool) != Some(true)
                     && str_at(&ev, "/message/model") != Some("<synthetic>")
@@ -366,6 +380,9 @@ impl Parser {
             }
             (Some("user"), _) => {
                 let replay = ev.get("isReplay").and_then(Value::as_bool) == Some(true);
+                if replay && ev.get("shouldQuery").and_then(Value::as_bool) != Some(false) {
+                    self.turn_running = true;
+                }
                 if replay && let Some(text) = str_at(&ev, "/message/content") {
                     self.took(text.to_string());
                 }
@@ -422,6 +439,7 @@ impl Parser {
                 });
                 self.results += 1;
                 self.turn_end = true;
+                self.turn_running = false;
                 self.result = Some(ev);
             }
             _ => {}
