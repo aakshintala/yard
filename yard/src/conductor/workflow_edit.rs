@@ -90,12 +90,6 @@ fn read_only(text: &str) -> bool {
         return false;
     };
     let key = |name: &str| Yaml::String(name.to_string());
-    let safe = |value: &Yaml| match value {
-        Yaml::Hash(map) => map.iter().all(|(scope, level)| {
-            scope.as_str() == Some("contents") && matches!(level.as_str(), Some("read" | "none"))
-        }),
-        _ => false,
-    };
     let valid = |value: &Yaml| match value {
         Yaml::String(word) => matches!(word.as_str(), "read-all" | "write-all"),
         Yaml::Hash(map) => map.iter().all(|(scope, level)| {
@@ -125,6 +119,13 @@ fn read_only(text: &str) -> bool {
             }
         }),
         _ => false,
+    };
+    let safe = |value: &Yaml| {
+        valid(value)
+            && matches!(value, Yaml::Hash(map) if map.iter().all(|(scope, level)| {
+                level.as_str() == Some("none")
+                    || (scope.as_str() == Some("contents") && level.as_str() == Some("read"))
+            }))
     };
     let top = root.get(&key("permissions"));
     if top.is_some_and(|value| !valid(value)) {
@@ -270,7 +271,13 @@ mod tests {
 
     #[test]
     fn head_permissions_are_checked_for_every_job() {
-        for block in ["{}", "{contents: read}", "{contents: none}"] {
+        for block in [
+            "{}",
+            "{contents: read}",
+            "{contents: none}",
+            "{contents: read, issues: none}",
+            "{id-token: none, models: none}",
+        ] {
             let head = format!(
                 "permissions: {block}\njobs: {{a: {{runs-on: x}}, b: {{permissions: {block}}}}}\n"
             );
@@ -281,6 +288,7 @@ mod tests {
         }
         for block in [
             "{issues: read}",
+            "{unknown: none}",
             "{contents: write}",
             "read-all",
             "write-all",
