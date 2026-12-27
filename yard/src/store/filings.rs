@@ -1033,6 +1033,13 @@ mod tests {
         assert_eq!(store.merged_fix(&repo, "a").unwrap(), expected);
         store.reopen_sighted(fixed, "a", fixed).unwrap();
         store
+            .append_event(fixed, "merge.done", &json!({"pr": 43, "commit": "new-fix"}))
+            .unwrap();
+        assert_eq!(
+            store.merged_fix(&repo, "a").unwrap(),
+            Some((fixed, crate::types::CommitSha("new-fix".to_string())))
+        );
+        store
             .append_event(fixed, "close.requested", &json!({"reason": "quiet"}))
             .unwrap();
         store.close_ticket(fixed).unwrap();
@@ -1043,10 +1050,14 @@ mod tests {
     fn reclosed_flake_reopening_names_previous_fix() {
         let (store, _) = store();
         let (fixed, _) = filed_flake(&store);
-        store.append_event(fixed, "merge.done", &json!({"pr": 42, "commit": "fix"})).unwrap();
+        store
+            .append_event(fixed, "merge.done", &json!({"pr": 42, "commit": "fix"}))
+            .unwrap();
         store.close_ticket(fixed).unwrap();
         store.reopen_sighted(fixed, "a", fixed).unwrap();
-        store.append_event(fixed, "close.requested", &json!({"reason": "fixed"})).unwrap();
+        store
+            .append_event(fixed, "close.requested", &json!({"reason": "fixed"}))
+            .unwrap();
         store.close_ticket(fixed).unwrap();
         store.reopen_sighted(fixed, "a", fixed).unwrap();
         let (payload, note) = reopened(&store, fixed);
