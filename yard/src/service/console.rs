@@ -1155,11 +1155,9 @@ impl Console {
                     };
                     by.run(&store, || {
                         if let Some((ticket, rows, _)) = &snapshot {
-                            store.check_workflow_snapshot(
-                                *ticket,
-                                rows,
-                                &store.events(*ticket)?,
-                            )?;
+                            store
+                                .check_workflow_snapshot(*ticket, rows, &store.events(*ticket)?)
+                                .map_err(writes::not_parked)?;
                         }
                         writes::run(&store, &roles, triage, target, body, owner, limits)
                     })

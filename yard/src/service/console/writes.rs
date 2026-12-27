@@ -724,7 +724,7 @@ pub(super) fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
 }
 
 /// A refusal of the store's park checks: the ticket is not parked.
-fn not_parked(error: StoreError) -> Refusal {
+pub(super) fn not_parked(error: StoreError) -> Refusal {
     match error {
         StoreError::Refused { reason, .. } => Refusal::new(409, reason),
         error => error.into(),
