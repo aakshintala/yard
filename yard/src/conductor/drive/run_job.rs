@@ -1,5 +1,6 @@
 //! Running one job, its retries and handoffs.
 
+use super::conditions::blockers_wait;
 use super::*;
 
 impl Conductor<'_> {
@@ -230,10 +231,21 @@ impl Conductor<'_> {
         self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
+                // A blocker added since the pass began: a job under way is
+                // read, and no other starts, a retry included.
+                let blockable = step != Step::AfterMerge;
                 let held = self.held(spec.ticket);
                 let reserved = match read {
-                    Some(read) => self.store.reserve_review_job(held, run, kind, read)?,
-                    None => Some(self.store.reserve_job(held, run, kind)?),
+                    Some(read) => self
+                        .store
+                        .reserve_review_job(held, run, kind, read, blockable),
+                    None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                };
+                let reserved = match reserved {
+                    Err(StoreError::Blocked { by, .. }) => {
+                        return Err(Halt::Wait(step, blockers_wait(&by)));
+                    }
+                    reserved => reserved?,
                 };
                 let Some((job, left_behind)) = reserved else {
                     return Ok(None);

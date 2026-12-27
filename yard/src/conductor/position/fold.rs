@@ -686,7 +686,14 @@ impl Facts {
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
-                Event::CheckMainRed { commit, .. } => {
+                Event::CheckMainRed {
+                    commit,
+                    tests,
+                    checks,
+                    ..
+                } => {
+                    facts.main_red_tests = tests.clone();
+                    facts.main_red_checks = checks.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
