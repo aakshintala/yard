@@ -392,7 +392,7 @@ fn a_resume_prompt_carries_the_matched_lessons_and_a_changed_fixed_part() {
         kind: LessonKind::Fact,
         scopes: vec!["kind:topic".to_string()],
         evidence: format!("P-{root}"),
-        text: "quote every URL in zsh".to_string(),
+        text: format!("quote every URL in zsh {} TAIL", "y".repeat(320)),
         replaces: None,
     };
     let lesson = h.store.add_lesson(&new, 8000).unwrap().id;
@@ -401,7 +401,12 @@ fn a_resume_prompt_carries_the_matched_lessons_and_a_changed_fixed_part() {
     h.jobs.hold(true);
     let [next] = h.tick().try_into().unwrap();
     let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
-    assert!(prompt.contains("quote every URL in zsh"), "{prompt}");
+    // 300 characters: 23 of the sentence, 274 of the filler and "...".
+    let cut = format!("quote every URL in zsh {}...\n", "y".repeat(274));
+    assert!(prompt.contains(&cut), "{prompt}");
+    assert!(!prompt.contains("TAIL"), "{prompt}");
+    let full = "Full text: `yard lesson list --role flywheel --history`\n";
+    assert!(prompt.contains(full), "{prompt}");
     assert!(prompt.contains("newest rule first"), "{prompt}");
     assert!(prompt.contains("replaces the earlier one"), "{prompt}");
     assert!(h.row(next).lessons_applied.contains(&lesson));
