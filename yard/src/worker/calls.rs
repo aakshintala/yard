@@ -18,6 +18,13 @@ use super::*;
 
 mod edit;
 
+/// The ticket's Git request context, retained if a write is retried.
+#[derive(Clone, Copy)]
+struct GitWriteContext<'a> {
+    base_branch: &'a str,
+    reopens: u64,
+}
+
 impl Worker {
     /// Forward one of yardd's calls to the runner and send its reply back
     /// on the connection that carried it. A `launch` goes with what is left
@@ -597,6 +604,10 @@ impl Worker {
         call: GitCall,
         token: Option<String>,
     ) -> Result<serde_json::Value, PortError> {
+        let context = GitWriteContext {
+            base_branch,
+            reopens,
+        };
         let first = {
             let _holding = self.gate.hold();
             let held = self.token();
@@ -604,8 +615,7 @@ impl Worker {
             let written = self.write_as(
                 rebound.as_deref().unwrap_or(link),
                 ticket,
-                base_branch,
-                reopens,
+                context,
                 call.clone(),
                 token.clone(),
                 &held,
@@ -618,7 +628,7 @@ impl Worker {
                 let now = self.token();
                 let rebound = self.rebound(link);
                 let link = rebound.as_deref().unwrap_or(link);
-                self.write_as(link, ticket, base_branch, reopens, call, token, &now)
+                self.write_as(link, ticket, context, call, token, &now)
             }
             (written, _) => written,
         }
@@ -640,16 +650,19 @@ impl Worker {
     }
 
     /// [`Worker::write`], pushing with the worker's token `worker_token`.
-    pub(super) fn write_as(
+    fn write_as(
         &self,
         link: &Link,
         ticket: TicketId,
-        base_branch: &str,
-        reopens: u64,
+        context: GitWriteContext<'_>,
         call: GitCall,
         token: Option<String>,
         worker_token: &str,
     ) -> Result<serde_json::Value, PortError> {
+        let GitWriteContext {
+            base_branch,
+            reopens,
+        } = context;
         use crate::ports::git::live::bundle::{Bundled, Outgoing, PushTo, repo_of};
         let git_failed = |message: String| PortError::Failed {
             port: "git",
