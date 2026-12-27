@@ -19,7 +19,7 @@ const PRE_SQUASH_SCHEMA: &str = include_str!("../testdata/pre_squash_schema.sql"
 const PRE_SQUASH_ROWS: &str = include_str!("../testdata/pre_squash_rows.txt");
 
 /// The last migration the baseline replaced.
-const LAST: &str = "202612261301_role_sweeps";
+const LAST: &str = "202612261400_stop_sweeps";
 
 /// Every table, index, view and trigger, by kind and name, as its SQL.
 fn schema(conn: &Connection) -> String {
@@ -318,7 +318,7 @@ fn a_column_a_later_migration_drops_changes_neither_row_comparison() {
 fn the_list_holds_two_squashes_of_names_no_file_has_and_the_baseline_sorts_first() {
     let squashes = squashes();
     let lens: Vec<usize> = squashes.iter().map(Vec::len).collect();
-    assert_eq!(lens, [119, 133]);
+    assert_eq!(lens, [119, 134]);
     assert_eq!(squashes[1].last(), Some(&LAST));
     for name in squashes.iter().flatten() {
         assert!(!MIGRATIONS.iter().any(|(known, _)| known == name), "{name}");
@@ -334,7 +334,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         let conn = Connection::open(&path).unwrap();
         // The fixture is what the replaced migrations built.
         assert_eq!(schema(&conn), PRE_SQUASH_SCHEMA);
-        assert_eq!(recorded(&conn).len(), 134);
+        assert_eq!(recorded(&conn).len(), 135);
         baseline_rows(&conn)
     };
     let backup_dir = dir.join("backups");
@@ -365,7 +365,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         "{found:?}"
     );
     let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
-    assert_eq!(recorded(&copy).len(), 134);
+    assert_eq!(recorded(&copy).len(), 135);
     drop((store, copy));
     // Folded once: the next open changes nothing and copies nothing.
     let store = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap();
@@ -393,7 +393,7 @@ fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
         message.contains("a build from before the squash"),
         "{message}"
     );
-    assert_eq!(recorded(&Connection::open(&path).unwrap()).len(), 133);
+    assert_eq!(recorded(&Connection::open(&path).unwrap()).len(), 134);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -544,7 +544,7 @@ fn a_pre_squash_store_that_records_a_newer_migration_is_left_unfolded() {
         .unwrap();
     assert!(matches!(error, StoreError::UnknownMigration(_)), "{error}");
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(recorded(&conn).len(), 135);
+    assert_eq!(recorded(&conn).len(), 136);
     assert!(recorded(&conn).contains(&LAST.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }

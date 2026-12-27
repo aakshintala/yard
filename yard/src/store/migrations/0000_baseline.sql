@@ -1,5 +1,5 @@
 -- The schema and seed rows a fresh store had when the migrations up to
--- 202612261301_role_sweeps were squashed (t-2454), after an earlier squash
+-- 202612261400_stop_sweeps were squashed (t-2454), after an earlier squash
 -- (t-603). `replaced.txt` names the migrations it replaced; `Store` folds
 -- their records into this one (contracts.md, Migrations). Rows go in before
 -- the triggers, as the migrations seeded them before any trigger could see
@@ -1606,18 +1606,25 @@ CREATE TABLE role_batches (
     UNIQUE (role, sweep_at, part)
 ) STRICT;
 
-CREATE TABLE role_batch_members (
-    batch INTEGER NOT NULL REFERENCES role_batches(id),
-    kind TEXT NOT NULL CHECK (kind IN ('reminder', 'fire', 'alert')),
-    item INTEGER NOT NULL,
+CREATE TABLE fire_waits (
+    post INTEGER PRIMARY KEY REFERENCES posts(id),
+    waiting_since INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE "role_batch_members" (
+    batch         INTEGER NOT NULL REFERENCES role_batches(id),
+    kind          TEXT NOT NULL CHECK (kind IN ('reminder', 'fire', 'alert', 'stop')),
+    item          INTEGER NOT NULL,
     waiting_since INTEGER NOT NULL,
-    handed INTEGER NOT NULL DEFAULT 0 CHECK (handed IN (0, 1)),
-    launched INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)),
+    handed        INTEGER NOT NULL DEFAULT 0 CHECK (handed IN (0, 1)),
+    launched      INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)),
     PRIMARY KEY (batch, kind, item)
 ) STRICT;
 
-CREATE TABLE fire_waits (
-    post INTEGER PRIMARY KEY REFERENCES posts(id),
+CREATE TABLE stop_waits (
+    ticket        INTEGER PRIMARY KEY REFERENCES tickets(id),
+    stop          INTEGER NOT NULL,
+    role          TEXT NOT NULL,
     waiting_since INTEGER NOT NULL
 ) STRICT;
 

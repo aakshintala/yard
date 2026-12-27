@@ -316,7 +316,7 @@ fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
         let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
         assert_eq!(
             recorded(&copy).len(),
-            134,
+            135,
             "round {round}: the copy was taken after the upgrade"
         );
         drop(copy);
@@ -334,7 +334,7 @@ fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
     let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
     assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(recorded(&conn).len(), 134);
+    assert_eq!(recorded(&conn).len(), 135);
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }

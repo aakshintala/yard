@@ -213,7 +213,7 @@ pub(super) fn part_choice<'a>(
         .partition(SweepItem::normal_model);
     let mut models = others
         .iter()
-        .map(|item| cheaper(role, item.wake_key(), normal));
+        .map(|item| cheaper(role, &item.wake_key(), normal));
     let Some(Some(first)) = models.next() else {
         return Ok(None);
     };
@@ -263,8 +263,8 @@ pub(super) fn run_reason(
                 .unwrap_or_else(|| "unknown".into())
         }
         (SubjectKind::Due, _, Some(Wake::Post | Wake::Event | Wake::Ticket)) => "wake_on".into(),
-        // One of only alerts, or only reminders, is what it is without the
-        // shared sweep; a mixed one has its own reason.
+        // One of only alerts, only reminders or only stops with one reason is
+        // what it is without the shared sweep; a mixed one has its own.
         (SubjectKind::Due, Some(batch), Some(Wake::Sweep)) => {
             let mut keys = store
                 .current_sweep_items(batch)
@@ -274,7 +274,7 @@ pub(super) fn run_reason(
                 .collect::<Vec<_>>();
             keys.dedup();
             match keys.as_slice() {
-                [one] => (*one).into(),
+                [one] => one.to_string(),
                 _ => "sweep".into(),
             }
         }

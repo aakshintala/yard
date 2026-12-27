@@ -1213,6 +1213,7 @@ impl Facts {
                     unquoted,
                     failed,
                     refused,
+                    unsent,
                     node,
                     ..
                 } => {
@@ -1267,7 +1268,7 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .filter(|id| !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings

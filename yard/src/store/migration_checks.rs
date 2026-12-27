@@ -408,7 +408,7 @@ const SEEDS: &[(&str, &str)] = &[
         "INSERT INTO role_batches (role, sweep_at, part, ended_at) VALUES ('x', 900000, 1, 1);",
     ),
     (
-        // A member is one of three kinds.
+        // A member is one of four kinds.
         "role_batch_members",
         "INSERT INTO role_batch_members (batch, kind, item, waiting_since)
              VALUES ((SELECT MIN(id) FROM role_batches), 'alert', 1, 1);",

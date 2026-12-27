@@ -137,6 +137,7 @@ fn a_job_stop_ends_the_wait_of_a_check_queued_for_a_build_slot() {
             builder: None,
             tier: crate::types::Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
