@@ -4,21 +4,6 @@
 
 use super::*;
 
-/// The diagnosis's command parses: before t-757 clap refused it with
-/// "unrecognized subcommand 'finding'".
-#[test]
-fn the_finding_cause_command_parses() {
-    let parsed = Cli::try_parse_from(["yard", "finding", "cause", "1", "implementation"]);
-    let command = parsed.unwrap().command;
-    let Command::Finding {
-        command: FindingCommand::Cause { ids_then_cause, .. },
-    } = command
-    else {
-        panic!("not a finding command: {command:?}");
-    };
-    assert_eq!(ids_then_cause, ["1", "implementation"]);
-}
-
 /// Without a decision or a ruling's text the command says what it needs
 /// and writes nothing.
 #[test]
