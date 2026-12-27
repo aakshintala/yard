@@ -399,6 +399,9 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
+    /// What the redactor has replaced since [`Store::take_masks`] was last
+    /// called: `yard post` tells its sender (t-1896).
+    masks: std::cell::Cell<crate::ports::github::redact::Masks>,
     /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
@@ -697,6 +700,7 @@ impl Store {
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
+            masks: Default::default(),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
