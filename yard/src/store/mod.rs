@@ -54,7 +54,9 @@ mod fact_triggers;
 mod factory;
 mod files;
 mod finding_causes;
+mod finds;
 pub use finding_causes::{CauseReason, CauseSet};
+pub use finds::{Find, FindSource, NewFind};
 mod failure_groups;
 pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
 mod filings;
@@ -89,12 +91,10 @@ pub mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
-mod migrate_copy;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
-pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
 pub(crate) mod pace;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
@@ -179,8 +179,8 @@ mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
 #[cfg(test)]
-pub(crate) use standing_migration::legacy_standing_topic;
-mod standing_migration;
+#[cfg(test)]
+pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
 mod stop_notice;
@@ -201,8 +201,10 @@ mod triage;
 mod typed_answer;
 mod verdicts;
 mod wake_models;
+mod warmups;
 pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
+pub use warmups::{OpenWarmup, RecentSession, WarmupDay, WarmupEnd};
 mod waits;
 mod wal;
 mod work_edit;
@@ -243,6 +245,7 @@ pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use check_sightings::CheckSighting;
+pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -282,6 +285,7 @@ pub use issue_sync::{IssueImport, Published, github_time};
 #[cfg(test)]
 pub(crate) use journal::tests as journal_tests;
 pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
+pub(crate) use lessons::whole_word;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
@@ -335,7 +339,9 @@ pub use review_trust::{
     Receipt, ReceiptAnswer, ReviewAnswer, Trust, is_review_note, is_review_record,
     may_write_review_record, record_actor,
 };
-pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
+pub use reviews::{
+    Cause, Causes, FINDING_DEFERRED, Finding, FindingState, NewFindings, ReviewKind, Verdict,
+};
 pub use role_names::{Labels, ROLE_NAME_CLEARED, ROLE_NAME_MAX, ROLE_NAME_SET};
 pub use roles::{RoleState, RoleStatus};
 pub use rounds::{ParkStat, RoundsReport};
@@ -355,10 +361,11 @@ pub use slots::{Caps, SlotHold, SlotWait};
 pub use stale_quarantine::{StaleQuarantine, entry_ticket};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
-    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
-    RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
-    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket, TicketEdit,
-    TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
+    Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
+    NewTicket, PRIORITY_WHY_MAX, RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED,
+    TICKET_SUMMARY, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, bad_summary,
+    mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -451,7 +458,7 @@ pub struct Store {
     tools_repo: Option<String>,
     /// The config in force as of the last read of the stored settings that
     /// succeeded, kept for a read that fails after it (settings.md).
-    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
+    pub(crate) last_settings: std::cell::RefCell<Option<Arc<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -643,6 +650,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
+        crate::dispatcher::counts::store_opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
@@ -862,7 +870,23 @@ pub(crate) mod testing {
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
 
-    pub(crate) use super::work::count_operation;
+    /// Seed unrelated posts for a test of an activation's write list. The
+    /// posts trigger records each write just as it does for a normal post.
+    pub(crate) fn seed_activation_posts(store: &Store, activation: i64, count: i64) {
+        store.conn.execute(
+            "WITH RECURSIVE n(x) AS (SELECT 1 WHERE ?2 > 0 UNION ALL SELECT x + 1 FROM n WHERE x < ?2)
+             INSERT INTO posts (at, sender, addressee, kind, body, activation)
+             SELECT ?1, 'flywheel', 'surveyor', 'post', 'hello', ?3 FROM n",
+            rusqlite::params![store.now().0, count, activation],
+        ).unwrap();
+    }
+
+    pub(crate) use super::work::{Taken, count_operation};
+
+    /// Replace the clock on an in-memory fixture.
+    pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
+        store.clock = clock;
+    }
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]
@@ -1002,6 +1026,18 @@ pub(crate) mod testing {
         };
         store.mark_running(row.id, &started).unwrap();
         (store.with_activation(row.id, role), row.id)
+    }
+
+    /// Copy a store built by [`store`] to an independent test connection.
+    /// Both use the same test routing and fixed initial clock.
+    pub(crate) fn copy_store(source: &Store) -> Store {
+        let (mut copy, _) = store();
+        let backup = rusqlite::backup::Backup::new(&source.conn, &mut copy.conn).unwrap();
+        backup
+            .run_to_completion(128, std::time::Duration::ZERO, None)
+            .unwrap();
+        drop(backup);
+        copy
     }
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
@@ -1254,6 +1290,30 @@ pub(crate) mod testing {
                 rusqlite::params![id, earlier],
             )
             .unwrap();
+    }
+
+    /// Run a bulk test fixture without per-row triggers. The fixture must
+    /// explicitly populate their derived rows and compare against real writes.
+    pub(crate) fn without_triggers<T>(store: &Store, f: impl FnOnce() -> T) -> T {
+        use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
+        struct Restore<'a>(&'a rusqlite::Connection, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, self.1)
+                    .unwrap();
+            }
+        }
+        let enabled = store
+            .conn
+            .db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER)
+            .unwrap();
+        store
+            .conn
+            .set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+            .unwrap();
+        let _restore = Restore(&store.conn, enabled);
+        f()
     }
 
     /// Run `sql` on the store's connection: a fixture no command writes.

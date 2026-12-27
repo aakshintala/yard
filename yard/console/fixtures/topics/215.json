@@ -87,13 +87,6 @@
     "flywheel",
     "owner"
   ],
-  "summary": {
-    "at": null,
-    "error": null,
-    "pending": false,
-    "text": null,
-    "upto": null
-  },
   "ticket": "t-38",
   "ticket_repo": "example/fiber",
   "ticket_title": "Split the panes",

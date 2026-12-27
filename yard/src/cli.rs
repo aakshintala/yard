@@ -47,6 +47,7 @@ pub mod check_perms;
 pub mod doctor;
 mod entry;
 pub(crate) mod file;
+mod find;
 mod form_path;
 mod guide;
 mod job_end;
@@ -68,6 +69,7 @@ pub use shelf::ShelfCommand;
 mod activation;
 mod args;
 mod board;
+pub(crate) mod command_forms;
 mod post_edits;
 mod post_refs;
 mod report;
@@ -479,6 +481,10 @@ pub enum Command {
     /// 500 rows and 5 seconds (roles.md, section 10). A role reads its
     /// journal lines through the view `journal_own`. Not for a lane.
     Query(QueryArgs),
+    /// Ask a cheap model to look something up in yard's records and a clone
+    /// at main: a short answer with the lines it rests on, or "not found"
+    /// (roles.md, section 10). Not for a lane.
+    Find(find::FindArgs),
 
     /// A role's activations. `brief` prints the brief one would get.
     Activation {
@@ -814,6 +820,7 @@ fn delegated_refuses_writes(
 /// Whether `command` only reads. A command not listed is a write.
 pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
+        Command::Find(args) => args.only_reads(),
         Command::Guide { .. }
         | Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
@@ -1034,6 +1041,13 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         }
         None => cli,
     };
+    // The finder runs here, in the caller's directory and as the caller;
+    // only the record of it goes to yardd.
+    if let Command::Find(args) = &cli.command
+        && args.asks()
+    {
+        return find::ask(cli, args, env);
+    }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
@@ -1700,6 +1714,9 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         | Command::Ticket {
             command: TicketCommand::Return(_),
         } => move_out(command, env.store, env.config, env.git, env.code_host),
+        Command::Ticket {
+            command: TicketCommand::Hold(args),
+        } if args.reads_github() => hold_external(env.store, env.code_host, args),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -1920,6 +1937,7 @@ pub fn execute_store_on(
             schema,
             full,
         }) => search::query(store, select.as_deref(), *schema, *full),
+        Command::Find(args) => find::stored(store, &find::known(config), args),
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),

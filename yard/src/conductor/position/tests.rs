@@ -11,6 +11,7 @@ mod fix_cancel;
 mod fix_ci;
 mod gap_ruling;
 mod group;
+mod orders;
 mod pipeline;
 mod placed_fix;
 mod plan_placed;
@@ -236,6 +237,7 @@ fn round_open(number: u32, open: &[i64], surveyor: &[i64]) -> Vec<Event> {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     events
 }

@@ -61,6 +61,15 @@ fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
         })
         .unwrap();
 
+    // The removed Summarise route, which an older app still presses, is an
+    // unknown route.
+    let old = format!("/api/topics/{note}/summary");
+    let (status, value) = post_json(world.addr, &phone, &old, "{}");
+    assert_eq!(
+        (status.as_str(), &value["error"]),
+        ("404", &json!("not_found"))
+    );
+
     // Any post in the topic names it.
     let path = format!("/api/topics/{}/reply", theirs.id);
     let (status, value) = post_json(world.addr, &phone, &path, r#"{"text": "thanks"}"#);
@@ -612,10 +621,6 @@ fn a_note_goes_only_to_a_role_the_config_names() {
                 label: "phone",
                 signed: false,
                 signed_writes: false,
-            },
-            crate::store::SummaryLimits {
-                reserve: 1,
-                per_day: 1,
             },
         )
     };
@@ -2057,6 +2062,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

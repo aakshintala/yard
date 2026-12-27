@@ -16,9 +16,11 @@
 #   lib <module>::       yard's lib tests under that top-level module
 #                        (every change under yard/src also chooses
 #                        `lib base_branch::`: its scan reads all of src, t-1590)
-#   test <name>          yard's integration test binary tests/<name>.rs or tests/<name>/main.rs
+#   test <name>          yard's integration tests in tests/<name>.rs or tests/<name>/main.rs:
+#                        the module <name> of the `suite` program, but lane_uid,
+#                        a program of its own, and suite, the whole program
 #   harness              the harness crate's tests
-#   build-script         the test binaries that include build.rs
+#   build-script         the tests that include build.rs
 #   app                  the app's fmt, clippy and tests (its own workspace)
 #   app-live             the app's live tests against yardd (src/live_tests.rs)
 #   console              yard/console/check.sh

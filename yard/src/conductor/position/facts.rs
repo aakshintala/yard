@@ -28,8 +28,8 @@ pub struct CancelledRun {
 
 impl CancelledRun {
     /// A failed check of `run` with `conclusion` gives no verdict: an
-    /// attempt before the one cancelled is still showing, or the attempt
-    /// cancelled or a later one ended `cancelled`. A later attempt that
+    /// attempt before or at the one cancelled is still showing, or a later
+    /// attempt ended `cancelled`. A later attempt that
     /// failed on its own is a real failure.
     pub fn hides(&self, run: RunAttempt, conclusion: Option<&str>) -> bool {
         if run.run != self.run {
@@ -37,7 +37,7 @@ impl CancelledRun {
         }
         let cancelled = conclusion == Some("cancelled");
         match self.attempt {
-            Some(attempt) => run.attempt < attempt || cancelled,
+            Some(attempt) => run.attempt <= attempt || cancelled,
             None => cancelled,
         }
     }
@@ -130,6 +130,13 @@ pub struct Facts {
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
     pub pushed_all: Vec<CommitSha>,
+    /// The heads of the merges sent and not resolved, oldest first, one for
+    /// each request (`merge.sent`): any of them may still land, so nothing
+    /// may add commits to the branch until its head has moved.
+    pub merges_sent: Vec<CommitSha>,
+    /// The head is being moved past `merges_sent` (`merge.head_moving`):
+    /// this comes before any other step.
+    pub head_moving: bool,
     pub pr: Option<PrNumber>,
     /// The commit CI was last asked to rerun failed jobs on.
     pub rerun: Option<CommitSha>,

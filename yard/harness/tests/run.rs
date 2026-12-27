@@ -5,20 +5,12 @@
 //! (the boundaries are unit tests in `process.rs`); one test uses real time
 //! and asserts only that its window fires eventually.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::serial;
 
 use harness::{Clock, Driver, Ended, Handle, Spec, Usage};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-/// One test at a time. A stand-in script is written and then run: another
-/// test's spawn, forking in between, can carry the script's write handle
-/// into its child and make the exec fail with "text file busy".
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// A scratch directory with a stand-in harness. Attempt N prints
 /// `N.stdout`, writes its argv to `N.argv`, the first line of its stdin
@@ -531,6 +523,7 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     let settings = dir.join("settings.json");
     let stripped = Spec {
         startup: Some(harness::Startup {
+            one_shot: false,
             tools: Some(vec!["Bash".into()]),
             system_file: Some(system.clone()),
             settings_file: Some(settings.clone()),

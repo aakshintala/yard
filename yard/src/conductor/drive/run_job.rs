@@ -138,7 +138,7 @@ impl Conductor<'_> {
         retry: bool,
         read: Option<u32>,
     ) -> Result<Option<(JobId, JobState, JobResult, bool)>, Halt> {
-        self.continue_slot_wait(step, spec)?;
+        let turn = self.continue_slot_wait(step, spec)?;
         let kind = spec.kind;
         // A job whose result this runner cannot give is not started: the
         // ticket stays at this step for `yardd` (D-474-1).
@@ -200,6 +200,10 @@ impl Conductor<'_> {
             ));
         }
         self.limit_reads(&mut filled)?;
+        let kept_note = self.slot_kept_note(spec, turn)?;
+        if let Some(note) = &kept_note {
+            filled.brief.push_str(note);
+        }
         let spec = filled.as_ref();
         // Write before reserving the first job: an unfinished job without an
         // event belongs to a legacy build and must keep its old recovery rule.
@@ -354,6 +358,7 @@ impl Conductor<'_> {
         if let Err(error) = self.store.wait_end(spec.ticket) {
             eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
         }
+        self.end_slot_wait(spec.ticket, turn)?;
         let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
@@ -1261,10 +1266,41 @@ impl Conductor<'_> {
         // verify that resumes its reviewer starts fresh in the same case,
         // and records nothing of the lane's session.
         let lane = spec.kind != JobKind::Verify;
+        let mut retry_spec = None;
         if spec.kind == JobKind::Verify {
             let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
             self.store.set_job_sent(job.id, &sent)?;
+            let original = self.store.job_sent(job.id)?.unwrap_or_default();
+            if original != sent {
+                // A failed start may or may not have left an order on disk.
+                // In either case the retry must use the first input list.
+                let facts = self.folded(spec.ticket)?;
+                let findings = claimed(self.store.findings(spec.ticket)?, &facts);
+                let mut retry = spec.clone();
+                retry.findings = original
+                    .iter()
+                    .filter_map(|id| {
+                        spec.findings
+                            .iter()
+                            .find(|finding| finding.id == *id)
+                            .or_else(|| findings.iter().find(|finding| finding.id == *id))
+                            .cloned()
+                    })
+                    .collect();
+                if retry.findings.len() != original.len() {
+                    return Err(ConductorError::Missing("a finding sent to the verify").into());
+                }
+                if sent.is_empty() && !original.is_empty() {
+                    retry.brief.push_str(
+                        "\n\n## Retried verify inputs\n\nThe earlier start was sent the \
+                         findings listed in this order. Ignore any section above saying no \
+                         finding was sent; answer these findings by their IDs.",
+                    );
+                }
+                retry_spec = Some(retry);
+            }
         }
+        let spec = retry_spec.as_ref().unwrap_or(spec);
         if let Some(from) = &spec.lane.resume {
             let news = spec.lane.news.clone().unwrap_or_default();
             match self

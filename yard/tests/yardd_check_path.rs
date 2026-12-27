@@ -3,8 +3,7 @@
 //! local check, and the check finds its program in the directory `[jobs]
 //! path` names, which nothing else on the machine's `PATH` holds.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

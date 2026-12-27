@@ -915,6 +915,7 @@ pub trait Lanes: Send + Sync {
     /// for a fit.
     fn harness_gap(
         &self,
+        _store: &Store,
         _ticket: TicketId,
         _host: &str,
         _kind: crate::ports::job_runner::JobKind,
@@ -928,13 +929,14 @@ pub trait Lanes: Send + Sync {
     /// the candidate host's refusals alone).
     fn fit_pick(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        self.pick(ticket, host, kind, tier, quota)
+        self.pick(store, ticket, host, kind, tier, quota)
     }
 
     /// The pick `host` makes for `ticket`'s `kind` job at `tier` with the
@@ -944,6 +946,7 @@ pub trait Lanes: Send + Sync {
     /// fails.
     fn pick(
         &self,
+        _store: &Store,
         _ticket: TicketId,
         _host: &str,
         _kind: crate::ports::job_runner::JobKind,

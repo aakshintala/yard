@@ -2,10 +2,8 @@
 //! answer, or refused, or a proxy's 502 page, is asked again with the same
 //! `--after`, after a pause; a real error ends the wait at once; `--timeout` bounds it all.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-#[path = "support/roles_d.rs"]
-mod roles_d;
+use crate::hermetic;
+use crate::roles_d;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
