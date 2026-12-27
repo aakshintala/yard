@@ -60,37 +60,36 @@ fn due_note(h: &mut Harness) -> i64 {
         .expect("a status activation")
 }
 
-/// A clean exit with no post is a settled end: a pack with nothing for
-/// sections 1 and 2 yields no post and no retry (t-1181).
+/// A clean exit settles whether or not the note posted; with no post it
+/// creates no owner topic and is not retried (t-1181).
 #[test]
-fn a_status_note_that_ends_cleanly_with_no_post_settles_and_is_not_retried() {
-    let mut h = harness("");
-    h.jobs.hold(true);
-    let id = due_note(&mut h);
-    h.jobs.hold(false);
-    h.tick();
-    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
-    assert!(h.store.open_topics(OWNER).unwrap().is_empty());
-    let more = h.tick();
-    assert!(
-        more.iter()
-            .all(|other| !h.row(*other).subject.starts_with("status:")),
-        "no retry: {more:?}"
-    );
-}
-
-/// The post path ends settled the same way.
-#[test]
-fn a_status_note_that_posted_settles() {
-    let mut h = harness("");
-    h.jobs.hold(true);
-    let id = due_note(&mut h);
-    h.writing(Some(id));
-    h.post(ROLE, OWNER, PostKind::Post, None);
-    h.writing(None);
-    h.jobs.hold(false);
-    h.tick();
-    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+fn a_status_note_that_ends_cleanly_settles() {
+    for posted in [false, true] {
+        let mut h = harness("");
+        h.jobs.hold(true);
+        let id = due_note(&mut h);
+        if posted {
+            h.writing(Some(id));
+            h.post(ROLE, OWNER, PostKind::Post, None);
+            h.writing(None);
+        }
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(
+            h.row(id).end_reason,
+            Some(EndReason::Settled),
+            "posted={posted}"
+        );
+        if !posted {
+            assert!(h.store.open_topics(OWNER).unwrap().is_empty());
+        }
+        let more = h.tick();
+        assert!(
+            more.iter()
+                .all(|other| !h.row(*other).subject.starts_with("status:")),
+            "posted={posted}, no retry: {more:?}"
+        );
+    }
 }
 
 /// A repo whose role left a park behind, its note due at the next tick,
