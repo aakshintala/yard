@@ -443,6 +443,9 @@ impl Redacting<'_> {
 }
 
 impl GitHub for Redacting<'_> {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         let request = OpenPr {
             title: self.clean(&request.title),
@@ -507,6 +510,10 @@ impl GitHub for Redacting<'_> {
 
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
         self.code_host.mark_ready(repo, pr)
+    }
+
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.code_host.merge_held(repo, pr)
     }
 
     fn merge_unless_lost(

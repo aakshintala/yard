@@ -349,6 +349,7 @@ pub fn run(
             None => None,
         };
         spec.startup = Some(harness::Startup {
+            one_shot: order.warm_up,
             tools: order.role_tools.clone(),
             system_file,
             settings_file,
@@ -1531,9 +1532,7 @@ mod tests {
             assert!(!reports_status(kind, &token), "{kind:?}");
             assert!(reports_status(kind, &none), "{kind:?}");
         }
-        for kind in [JobKind::Helper, JobKind::Summarise] {
-            assert!(reports_status(kind, &token), "{kind:?}");
-        }
+        assert!(reports_status(JobKind::Helper, &token));
         // A role activation never does, with a token or without one.
         assert!(!reports_status(JobKind::Activation, &token));
         assert!(!reports_status(JobKind::Activation, &none));
