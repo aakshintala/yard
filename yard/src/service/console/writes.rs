@@ -718,7 +718,7 @@ fn current_park(store: &Store, ticket: TicketId, topic: Option<i64>) -> Result<(
     }
 }
 
-fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
+pub(super) fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("ticket {id} does not exist")))
 }

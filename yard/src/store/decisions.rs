@@ -395,15 +395,17 @@ impl Store {
         before: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
         events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
+        let (snapshot, head) = self.workflow_snapshot(ticket)?;
         let tx = self.join()?;
         let rows = self.events(ticket)?;
+        self.check_workflow_snapshot(ticket, &snapshot, &rows)?;
         self.refuse_recorder_only(ticket, sentence)?;
         let refused = |reason| StoreError::Refused { ticket, reason };
         let mut before = before(&rows).map_err(refused)?;
         // A release of a `workflow_edit` park records the role's push
         // first, or refuses.
         let pushed = self
-            .release_workflow_edit(ticket, &rows, false)
+            .release_workflow_edit(ticket, &rows, false, &head)
             .map_err(refused)?;
         before.splice(0..0, pushed);
         let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
@@ -540,7 +542,7 @@ impl Store {
         if why.is_some_and(|why| why.trim().is_empty()) {
             return Err(StoreError::BlankWhy);
         }
-        self.unpark_moving(ticket, by, (recheck, why.map(str::trim)), None, check)
+        self.unpark_moving(ticket, by, (recheck, why.map(str::trim)), None, None, check)
     }
 
     /// [`Store::unpark_rechecking`], with `moved` for `yard unpark
@@ -554,12 +556,18 @@ impl Store {
         by: &str,
         (recheck, why): (bool, Option<&str>),
         moved: Option<(JobKind, &str)>,
+        snapshot: Option<(Vec<EventRow>, Option<Result<Option<String>, String>>)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        let (snapshot, head) = match snapshot {
+            Some(snapshot) => snapshot,
+            None => self.workflow_snapshot(ticket)?,
+        };
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, why.unwrap_or_default())?;
         let rows = self.events(ticket)?;
+        self.check_workflow_snapshot(ticket, &snapshot, &rows)?;
         refuse_spent_retry(ticket, by, &rows)?;
         refuse_questions_park(ticket, &rows)?;
         refuse_past_max_round(self, ticket, &rows)?;
@@ -568,9 +576,9 @@ impl Store {
         }
         ruling_needed(ticket, &rows)?;
         let pushed = self
-            .release_workflow_edit(ticket, &rows, false)
+            .release_workflow_edit(ticket, &rows, false, &head)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let closed = self.closed_push(ticket, &rows);
+        let closed = self.closed_push_at(&rows, &head);
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
@@ -722,18 +730,20 @@ impl Store {
             not_a_gap,
             proof,
         } = ruled;
+        let (snapshot, head) = self.workflow_snapshot(ticket)?;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, ruling)?;
         self.refuse_recorder_only(ticket, body.unwrap_or_default())?;
         let rows = self.events(ticket)?;
+        self.check_workflow_snapshot(ticket, &snapshot, &rows)?;
         refuse_questions_park(ticket, &rows)?;
         refuse_past_max_round(self, ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
         let pushed = self
-            .release_workflow_edit(ticket, &rows, true)
+            .release_workflow_edit(ticket, &rows, true, &head)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         refuse_spent_retry(ticket, by, &rows)?;
         let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);

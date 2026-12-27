@@ -18,7 +18,8 @@
 //! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
 //! harness's tool timeout never kills a build that only waited. A yardd that
 //! gives no answer to the take or the claim, as when it restarts, is asked
-//! again until the cap; an error yardd answers ends the run at once.
+//! again until the cap; a transient SQLite lock is retried too, while other
+//! errors yardd answers end the run.
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -155,6 +156,11 @@ const ANSWER_GRACE: Duration = Duration::from_millis(300);
 /// gave no answer.
 const UNREACHABLE_PAUSE: Duration = Duration::from_secs(2);
 
+fn store_locked(error: &CliError) -> bool {
+    matches!(error, CliError::Service(_) | CliError::Store(_))
+        && error.to_string().contains("sqlite: database is locked")
+}
+
 /// Where the calling job records its slot waits.
 fn slot_waits_dir() -> Option<PathBuf> {
     std::env::var_os(slot_waits::ENV).map(PathBuf::from)
@@ -270,6 +276,21 @@ fn run_with(
                     said = Some(why);
                 }
                 // Never past the cap: the next ask is the one that ends it.
+                std::thread::sleep(
+                    left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
+                );
+                continue;
+            }
+            Err(ref error) if store_locked(error) && left() == Some(Duration::ZERO) => {
+                eprintln!("{}", no_slot_line(max_wait, "yardd's store is locked"));
+                return Ok(no_slot("yardd"));
+            }
+            Err(error) if store_locked(&error) => {
+                let why = error.to_string();
+                if said.as_ref() != Some(&why) {
+                    eprintln!("yard: waiting for yardd's store: {why}");
+                    said = Some(why);
+                }
                 std::thread::sleep(
                     left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
                 );
@@ -927,6 +948,7 @@ fn claim_waiting(
             Ok(()) => return Claimed::Taken,
             Err(error)
                 if matches!(error, CliError::Unreachable(_))
+                    || store_locked(&error)
                     || error.to_string().contains(CPU_HELD) =>
             {
                 if gone() {
