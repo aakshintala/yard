@@ -590,6 +590,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, step, kind)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -654,7 +655,10 @@ impl Conductor<'_> {
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket.id, worktree, head, &commit, |commit| {
-                    Event::MainMerged { commit }
+                    Event::WorkflowCheckCarried {
+                        before: head.clone(),
+                        commit,
+                    }
                 })?;
                 Ok(true)
             }

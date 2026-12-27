@@ -310,6 +310,7 @@ impl Setup {
             builder: None,
             tier: Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,

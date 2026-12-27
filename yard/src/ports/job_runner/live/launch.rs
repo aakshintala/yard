@@ -23,10 +23,14 @@ impl LiveJobRunner {
             let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
             // The CPU rule reaches every lane: a repo's `every-job.md`
             // replaces the first file, never this one (t-979).
-            let cpu = crate::briefs::Briefs::from(self.config.briefs.shared.clone())
-                .read(HOST_CPU_BRIEF)
-                .map_err(failed)?;
-            order.every_job = Some(format!("{}\n\n{}\n", every.trim_end(), cpu.trim_end()));
+            let shared = crate::briefs::Briefs::from(self.config.briefs.shared.clone());
+            let cpu = shared.read(HOST_CPU_BRIEF).map_err(failed)?;
+            let mut section = format!("{}\n\n{}", every.trim_end(), cpu.trim_end());
+            if matches!(spec.kind, JobKind::Build | JobKind::Fix | JobKind::Diagnose) {
+                let worktree = shared.read(JOB_WORKTREE_BRIEF).map_err(failed)?;
+                section.push_str(&format!("\n\n{}", worktree.trim_end()));
+            }
+            order.every_job = Some(format!("{section}\n"));
         }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
@@ -77,6 +81,7 @@ impl LiveJobRunner {
             measure_build: false,
             resume_session: None,
             policy: None,
+            check_log: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -264,7 +269,13 @@ impl LiveJobRunner {
             let none = failure.log.is_empty() && failure.tests.is_empty();
             let details = match none && failure.running.is_none() {
                 true => String::new(),
-                false => repair_section(details, failure, &output),
+                false => {
+                    let mut named = failure.clone();
+                    if job_log(&self.config.state, &named.log).is_err() {
+                        named.log.clear();
+                    }
+                    repair_section(details, &named, &output)
+                }
             };
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
