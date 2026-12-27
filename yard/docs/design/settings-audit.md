@@ -2,28 +2,24 @@
 
 Status: an audit of the keys the code accepted on 2026-12-27 (t-2358). It removes and changes no setting; the team chooses what to remove.
 
-424 keys. Each row of the tables below is one line.
+436 keys. Each row of the tables below is one line.
 
 | Group | Meaning | Lines |
 |---|---|---|
-| 1 | In use: set in our live files (read 2026-12-26) or by `yard set` | 188 |
-| 2 | Might change: someone could want another value | 225 |
-| 3 | Can be fixed: nobody would choose another value | 7 |
+| 1 | In use: set in our live files (read 2026-12-26) or by `yard set` | 190 |
+| 2 | Might change: someone could want another value | 239 |
+| 3 | Can be fixed: nobody would choose another value | 3 |
 | removing | Being removed elsewhere; not judged | 4 |
 
 ## Group 3, by lines removed
 
-Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever unsure. Line counts are estimates from the non-test and test lines that name each key.
+Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever unsure. The lines listed are those deleted, under `yard/src`; a line that only changes to use the constant is not counted.
 
-| Key | Product lines | Test lines |
-|---|---|---|
-| `tickets.title_max` | 22 | 28 |
-| `roles.<name>.attach_stale_secs` | 22 | 8 |
-| `service.backup_retry_secs` | 11 | 16 |
-| `session_log.tool_input_max_bytes` | 9 | 6 |
-| `session_log.tool_result_max_lines` | 9 | 6 |
-| `service.wake_floor_secs` | 7 | 4 |
-| `pipeline.<name>.<node>.verify_brief` | 3 | 0 |
+| Key | Product lines | Which | Test lines | Which |
+|---|---|---|---|---|
+| `tickets.title_max` | 22 | `config/sections.rs:360-364`, `:371`, `:379-381`; `config/load.rs:1332-1339`; `conductor/settings.rs:256-260` | 28 | `config/tests/sections.rs:896-919`; `conductor/settings_tests.rs:48`, `:90`, `:155`, `:381` |
+| `service.wake_floor_secs` | 7 | `config/console.rs:441-444`, `:560-562` | 4 | `config/tests.rs:509`; `dispatcher/tests/wakes.rs:74`, `:302`, `:479` |
+| `pipeline.<name>.<node>.verify_brief` | 2 | `conductor/pipeline_load.rs:532`, `:541` | 0 | none |
 
 ## How to read the rows
 
@@ -130,7 +126,7 @@ Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `service.wake_floor_secs` | 2 | dispatcher.rs:471 | 3 | It only stops a burst of wakes from running ticks back to back; nobody tunes it. A bound that protects the service. About 7 product and 4 test lines go. |
 | `service.wait_secs` | 60 | dispatcher/passes.rs:26 | 2 | An operator on a day of repeated pass errors or a slow code host. |
 | `service.backup_secs` | 3600 | dispatcher/backup.rs:373 | 2 | A person whose tolerance for lost data, or disk, differs. |
-| `service.backup_retry_secs` | 300 | dispatcher/backup.rs:374 | 3 | Five minutes is soon enough to retry a failed local backup on any install, and it only protects the dispatcher from retrying every tick. About 11 product and 16 test lines go. |
+| `service.backup_retry_secs` | 300 | dispatcher/backup.rs:374 | 2 | An operator on a day a backup has failed: a shorter retry to close the gap, or a longer one on a troubled host. |
 | `service.backup_keep` | 6 | dispatcher/backup.rs:490 | 2 | A host with more or less disk. |
 | `service.backup_push_days` | 7 | service/backup_push.rs:43 | 2 | A team with its own retention rule for copies off the host. |
 | `service.backup_push_weeks` | 4 | service/backup_push.rs:44 | 2 | A team with its own retention rule for copies off the host. |
@@ -192,8 +188,8 @@ Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `owner.once_days` | 7 | store/decision_life.rs:416 | 2 | An owner who answers less often; it sets how long a yes approves. |
 | `session_log.keep_days` | 90 | dispatcher/upkeep.rs:213 | 2 | A host short of disk, or a privacy rule. |
 | `session_log.remove` | empty | config/load.rs:1056 | 2 | A team with its own secrets to strip from logs; strengthens a check. |
-| `session_log.tool_input_max_bytes` | 2000 | session_log.rs:369 | 3 | It cuts how a session log is written, a format; 2000 bytes shows any command. About 9 product and 6 test lines go. |
-| `session_log.tool_result_max_lines` | 20 | session_log.rs:372 | 3 | It cuts how a session log is written, a format; the harness keeps the full transcript. About 9 product and 6 test lines go. |
+| `session_log.tool_input_max_bytes` | 2000 | session_log.rs:369 | 2 | A team diagnosing commands longer than the limit, such as a here-document. |
+| `session_log.tool_result_max_lines` | 20 | session_log.rs:372 | 2 | A team diagnosing a failure whose output is longer than the limit. |
 | `store.wait_days` | 90 (1 to 90) | dispatcher/upkeep.rs:354 | 2 | A host short of disk; an operating setting. |
 | `store.github_call_days` | 30 | dispatcher/upkeep.rs:362 | 2 | A host short of disk, or a team reading call history longer; an operating setting. |
 | `limits.pass_errors` | 3 (1 to 20) | dispatcher/passes.rs:150 | 2 | An operator on a day of passing faults. |
@@ -332,13 +328,15 @@ Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `roles.<name>.restore_posts_max_bytes` | 12000 | brief.rs:754 | 2 | A team trading restore cost for context. |
 | `roles.<name>.account` | none | activations.rs:1282 | 2 | An install that separates role accounts; a permission. |
 | `roles.<name>.runner` | /run/<account>/runner.sock | config/role.rs:438 | 2 | Another operating system or layout. |
-| `roles.<name>.attach_stale_secs` | 900 | store/activations/attach.rs:30 | 3 | It detaches a live session with no heartbeat, a time both ends must agree on; 15 minutes outlasts any live session's gap. About 22 product and 8 test lines go. |
+| `roles.<name>.attach_stale_secs` | 900 | store/activations/attach.rs:30 | 2 | An operator whose attached session can go silent for more than 15 minutes, to keep it from being detached. |
 
 ## [repos.<name>]
 
 | Key | Default | Read by | Group | Reason |
 |---|---|---|---|---|
 | `repos.<name>.base_branch` | required | base_branch.rs:17 | 1 | Set in our live files. |
+| `repos.<name>.alert_workflows.[].jobs` | empty | dispatcher/workflow_alerts.rs:28 | 1 | Set in our live files. |
+| `repos.<name>.alert_workflows.[].workflow` | required in an entry | dispatcher/workflow_alerts.rs:24 | 1 | Set in our live files. |
 | `repos.<name>.role` | required | cli/entry.rs:121 | 1 | Set in our live files. |
 | `repos.<name>.briefs` | none | cli/live.rs:54 | 1 | Set in our live files. |
 | `repos.<name>.cache_max_gb` | none | cli/live.rs:69 | 1 | Set in our live files. |
@@ -428,7 +426,7 @@ Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.release_hold.workflow` | required in the table | dispatcher/release.rs:172 | 2 | A repo with a release workflow that holds merges. |
 | `repos.<name>.release_hold.events` | ["schedule", "workflow_dispatch"] | dispatcher/release.rs:57 | 2 | A repo whose release starts another way. |
 | `repos.<name>.release_hold.jobs` | empty | dispatcher/release.rs:58 | 2 | A repo that holds on some jobs only. |
-| `repos.<name>.alert_workflows.[].events` | empty | dispatcher/release.rs:181 | 2 | A repo that alerts on some events only. |
+| `repos.<name>.alert_workflows.[].events` | ["schedule", "workflow_dispatch"] | dispatcher/workflow_alerts.rs:27 | 2 | A repo whose watched workflow starts another way, such as on push. |
 | `repos.<name>.report.owner` | required in the table | cli/report.rs:68 | 2 | A project with a standing report. |
 | `repos.<name>.report.title` | required in the table | cli/report.rs:75 | 2 | A project with a standing report. |
 | `repos.<name>.file_flake_tickets` | true | conductor/drive/checks.rs:192 | 2 | A repo that does not want flake tickets; weakens a check. |
@@ -489,7 +487,7 @@ Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `pipeline.<name>.<node>.question` | park, or the after-merge work | conductor/pipeline_load.rs:817 | 2 | A new project whose pipeline routes this outcome itself. |
 | `pipeline.<name>.<node>.blocked` | park, or the after-merge work | conductor/pipeline_load.rs:817 | 2 | A new project whose pipeline routes this outcome itself. |
 | `pipeline.<name>.<node>.merged` | park, or the after-merge work | conductor/pipeline_load.rs:817 | 2 | A new project that adds work after a merge. |
-| `pipeline.<name>.<node>.verify_brief` | `verify`, the only value taken | conductor/pipeline_load.rs:532 | 3 | Load refuses every other value, so there is no choice. About 3 product lines go; no test names it. |
+| `pipeline.<name>.<node>.verify_brief` | `verify`, the only value taken | conductor/pipeline_load.rs:532 | 3 | Load refuses every other value, so there is no choice. 2 product lines go; no test names it. |
 | `forms.<name>.<field>.required` | false | conductor/pipeline_load.rs:362 | 2 | A new project whose job ends with other fields. |
 | `forms.<name>.<field>.max_lines` | none | conductor/pipeline_load.rs:362 | 2 | A new project whose job ends with other fields. |
 | `forms.<name>.<field>.max_bytes` | none | conductor/pipeline_load.rs:362 | 2 | A new project whose job ends with other fields. |
@@ -537,17 +535,34 @@ Only 7 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `worker.role.app_keys` | required in the table | worker/runner/role.rs:54 | 2 | As `role.store`. |
 | `worker.role.worker_tokens` | required in the table | worker/runner/role.rs:55 | 2 | As `role.store`. |
 
+## `[repos."<name>".docs]`, the other steps `by_step` accepts
+
+| Key | Default | Read by | Group | Reason |
+|---|---|---|---|---|
+| `repos.<name>.docs.by_step.diagnose` | empty | conductor/drive/pick.rs:653 | 2 | A repo that names docs to this step's jobs. |
+| `repos.<name>.docs.by_step.questions` | empty | conductor/drive/pick.rs:653 | 2 | A repo that names docs to this step's jobs. |
+| `repos.<name>.docs.by_step.review-behaviour` | empty | conductor/drive/pick.rs:653 | 2 | A repo that names docs to this step's jobs. |
+| `repos.<name>.docs.by_step.verify` | empty | conductor/drive/pick.rs:653 | 2 | A repo that names docs to this step's jobs. |
+| `repos.<name>.docs.by_step.plan` | empty | conductor/drive/pick.rs:653 | 2 | A repo that names docs to this step's jobs. |
+| `repos.<name>.docs.by_step.plan-verify` | empty | conductor/drive/pick.rs:653 | 2 | A repo that names docs to this step's jobs. |
+| `repos.<name>.docs.by_step.check` | empty | never read (see the last section) | 2 | Accepted, but no such job is named repo docs. |
+| `repos.<name>.docs.by_step.activation` | empty | never read (see the last section) | 2 | Accepted, but no such job is named repo docs. |
+| `repos.<name>.docs.by_step.helper` | empty | never read (see the last section) | 2 | Accepted, but no such job is named repo docs. |
+| `repos.<name>.docs.by_step.summarise` | empty | never read (see the last section) | 2 | Accepted, but no such job is named repo docs. |
+
 ## Keys and defaults that disagree
 
 ### Parsed and never read
 
-No code uses these values; `yardd` loads them, holds them to their bounds and shows them in `yard settings`.
+No code uses these values, though `yardd` loads them. It holds the `limits` keys to their bounds and shows them in `yard settings`.
 
 | Key | What is in force instead |
 |---|---|
 | `limits.saved_work_days` | A constant of 30 days (`dispatcher.rs:185`, used at `dispatcher/upkeep.rs:375`) |
 | `limits.git_timeout_secs` | A constant of 600 s (`ports/git/live/plumbing.rs:13`) |
 | `limits.github_timeout_secs` | A constant of 30 s (`ports/github/live.rs:56`) |
+| `repos.<name>.docs.by_step.check` | A check job takes no docs (`conductor/drive/model_pin.rs:33`) |
+| `repos.<name>.docs.by_step.activation`, `.helper`, `.summarise` | Only a ticket's model jobs are named docs (`conductor/drive/model_pin.rs:34`) |
 
 ### Named in a document and not accepted
 
