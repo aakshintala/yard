@@ -406,6 +406,19 @@ mod tests {
     }
 
     #[test]
+    fn recent_mac_first_row_is_inset_18_points_from_the_list() {
+        let fake = Arc::new(Fake::console());
+        let rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+        let list_top = rect(&rt, "recent-list")[1];
+        let first_picture_top = rect(&rt, "mark-owner")[1];
+        assert!(
+            (first_picture_top - list_top - 18.0).abs() < 0.5,
+            "first picture {} pt below the list, expected 18",
+            first_picture_top - list_top
+        );
+    }
+
+    #[test]
     fn a_needs_you_row_has_its_tag_and_a_row_menu() {
         let fake = Arc::new(Fake::console());
         let mut page: serde_json::Value =
