@@ -819,6 +819,7 @@ fn run_wires_the_live_adapters_from_the_config() {
         [
             "placed",
             "claim.done",
+            "questions.start_head",
             "job.model_picked",
             "wip.saved",
             "questions.done",
@@ -834,11 +835,11 @@ fn run_wires_the_live_adapters_from_the_config() {
             "open_pr.done"
         ]
     );
-    assert_eq!(events[2]["payload"]["model"], "model-a");
-    assert_eq!(events[2]["payload"]["provider"], "model:model-a");
-    assert_eq!(events[7]["payload"]["model"], "model-a");
-    assert_eq!(events[14]["payload"]["pr"], 1);
-    let pushed = events[13]["payload"]["commit"].as_str().unwrap();
+    assert_eq!(events[3]["payload"]["model"], "model-a");
+    assert_eq!(events[3]["payload"]["provider"], "model:model-a");
+    assert_eq!(events[8]["payload"]["model"], "model-a");
+    assert_eq!(events[15]["payload"]["pr"], 1);
+    let pushed = events[14]["payload"]["commit"].as_str().unwrap();
     let remote = crate::testing::command("git")
         .args([
             "-C",
@@ -850,7 +851,7 @@ fn run_wires_the_live_adapters_from_the_config() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
     // The check job's save is on the remote at the wip ref.
-    let saved = events[11]["payload"]["commit"].as_str().unwrap();
+    let saved = events[12]["payload"]["commit"].as_str().unwrap();
     let wip = crate::testing::command("git")
         .args(["-C", dir.join("remote.git").to_str().unwrap()])
         .args(["rev-parse", "refs/yard/wip/yard/t-1"])

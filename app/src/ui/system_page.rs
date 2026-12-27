@@ -591,12 +591,13 @@ fn vitals(sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -
     }
     let n = sys.hosts.len();
     let on = sys.hosts.iter().filter(|h| h.connected).count();
+    let machine = if n == 1 { "machine" } else { "machines" };
     items.push(if on == n {
-        item(known(Mark::Good), format!("{n} machines connected"), k)
+        item(known(Mark::Good), format!("{n} {machine} connected"), k)
     } else {
         item(
             known(Mark::Bad),
-            format!("{on} of {n} machines connected"),
+            format!("{on} of {n} {machine} connected"),
             k,
         )
     });
@@ -879,6 +880,26 @@ mod tests {
 
     fn read(json: &str) -> client::System {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn vitals_name_one_or_two_machines_in_both_connection_states() {
+        for (count, connected, expected) in [
+            (1, 1, "1 machine connected"),
+            (2, 2, "2 machines connected"),
+            (1, 0, "0 of 1 machine connected"),
+            (2, 1, "1 of 2 machines connected"),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(SYSTEM).unwrap();
+            let hosts = body["hosts"].as_array_mut().unwrap();
+            hosts.truncate(count);
+            for (index, host) in hosts.iter_mut().enumerate() {
+                host["connected"] = (index < connected).into();
+            }
+            let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+            let texts = crate::ui_tests::texts(&rt);
+            assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+        }
     }
 
     #[test]
