@@ -887,6 +887,32 @@ fn the_jobs_temp_dir_reaches_the_session_in_its_environment() {
     );
 }
 
+/// A new Fiber session needs the yard connection pairs so its tools can
+/// run plain `yard` commands without naming credentials in each call.
+#[test]
+fn a_new_fiber_session_receives_the_yard_connection_environment() {
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.env.push(("YARD_URL".into(), "http://yardd".into()));
+    s.env
+        .push(("YARD_TOKEN_FILE".into(), "conversation/token".into()));
+    s.env
+        .push(("YARD_TOKEN".into(), "test-secret-not-for-start".into()));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    let sent = &named(&cmds, "start")[0]["args"]["env"];
+    assert_eq!(
+        sent,
+        &json!([
+            "YARD_URL=http://yardd",
+            "YARD_TOKEN_FILE=conversation/token",
+            "YARD_TOKEN="
+        ]),
+        "Fiber start must receive yard connection pairs, never the token value"
+    );
+}
+
 /// The host's `RUST_TEST_THREADS` reaches a Fiber job in the session's
 /// environment, as `start`'s `env`, and not in its prompt; a job whose
 /// environment sets none sends no `env` (worker.md section 6c).

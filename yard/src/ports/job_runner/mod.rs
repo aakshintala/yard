@@ -6,6 +6,7 @@ pub mod build_tree;
 pub mod builtin;
 pub mod compactions;
 pub mod fake;
+mod fiber_env;
 pub mod format;
 pub mod live;
 pub mod peak_mem;
