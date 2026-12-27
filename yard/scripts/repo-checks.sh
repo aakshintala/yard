@@ -732,18 +732,20 @@ upto:## How to end;;words<;;150
 = yard/briefs/questions-task.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
-# The activation preamble's Replies: post only when you add something;
-# `--ask` is for a role that must act or answer, else `--fyi`; a reply to a
-# role's question reaches it unnamed; ask one question
-# (console-api.md, the board).
+# When to post: the activation preamble says it short and `yard guide
+# channel` in full: post only when you add something; `--ask` is for a role
+# that must act or answer, else `--fyi`; a reply to a role's question reaches
+# it unnamed; ask one question (console-api.md, the board).
 = yard/briefs/activation.md
-para:## Replies;;lines;;2
-para:## Replies;;starts;;1;;Post only when you add something.
-para:## Replies;;contains;;1;;Do not acknowledge
-para:## Replies;;contains;;2;;`--ask` a role only to act or answer
-para:## Replies;;contains;;2;;else `--fyi`
-para:## Replies;;contains;;2;;a reply to a role's question reaches it unnamed
-para:## Replies;;contains;;2;;one question
+*;;has;;Post only to add something.
+*;;has;;`--ask` a role only to act or answer, else `--fyi`
+
+= yard/briefs/guides.md
+from:Post only when you add something.;;contains;;1;;Do not acknowledge
+from:Post only when you add something.;;contains;;1;;`--ask` a role only to act or answer
+from:Post only when you add something.;;contains;;1;;else `--fyi`
+from:Post only when you add something.;;contains;;1;;a reply to a role's question reaches it unnamed
+from:Post only when you add something.;;contains;;1;;one question
 EOF
 }
 
