@@ -1138,6 +1138,17 @@ mod tests {
         let store = store.with_caller("flywheel");
         let found = store.search("zebra", &SearchFilter::default()).unwrap();
         assert!(found.is_empty(), "another role's search: {found:?}");
+        let alerts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let alert = alerts
+            .iter()
+            .find(|post| post.kind == crate::store::PostKind::Alert)
+            .unwrap();
+        assert!(alert.body.contains(&decision.name()));
+        assert!(!format!("{alert:?}").contains("zebra"));
+        assert!(!alert.headline().contains("zebra"));
+        assert!(crate::push::notice_for(&store, alert).unwrap().is_none());
+        let rows = store.query("SELECT * FROM posts").unwrap();
+        assert!(!format!("{rows:?}").contains("zebra"));
     }
 
     #[test]

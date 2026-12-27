@@ -815,6 +815,11 @@ impl Store {
             if !decision.settled() || posted.contains(&decision.n) {
                 continue;
             }
+            if decision.kind == DecisionKind::Owner
+                && self.live_said_after(Some(ticket.0), decision.topic, decision.at, true)?
+            {
+                continue;
+            }
             if decision.kind == DecisionKind::OwnerSession {
                 let later = self.later_console_answers(&decision)?;
                 if !later.is_empty() {
@@ -1055,6 +1060,14 @@ impl Store {
             Some(ticket) => format!(" {ticket} is parked again on questions."),
             None => String::new(),
         };
+        let answer = if self.recorder_only(&decision)? {
+            format!("The owner retracted {name}, recorded by you. Read the record for the answer.")
+        } else {
+            format!(
+                "The owner retracted {name}, recorded by you as their answer: \"{}\".",
+                decision.text
+            )
+        };
         self.new_post_headed(
             &NewPost {
                 sender: YARDD.to_string(),
@@ -1063,9 +1076,7 @@ impl Store {
                 ticket: decision.ticket,
                 reply_to: None,
                 body: format!(
-                    "The owner retracted {name}, recorded by you as their answer: \"{}\". It no \
-                 longer counts. What was done under it is not undone.{parked}",
-                    decision.text
+                    "{answer} It no longer counts. What was done under it is not undone.{parked}"
                 ),
             },
             &[],
@@ -1635,6 +1646,37 @@ mod tests {
             .unpark_why(id, "surveyor", false, Some("r"), || Ok(()))
             .unwrap();
         assert_eq!(row.payload["ruling"], said_later.name().as_str());
+    }
+
+    #[test]
+    fn a_later_recorder_only_answer_replaces_an_owner_note() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .record_decision(
+                id,
+                DecisionKind::Owner,
+                "Approve the action",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let terms = super::super::Terms {
+            keep_list: Some(super::super::KeepItem::Credentials),
+            ..Default::default()
+        };
+        let withdrawal = store
+            .record_owner_said_with(&said(Some(id), None, store.now()), &terms)
+            .unwrap();
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert!(held.is_empty(), "{held:?}");
+        assert!(console.is_empty());
+        store.retract_decision(&withdrawal.name(), "owner").unwrap();
+        let (held, _) = store.holding_decisions(id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].text, "Approve the action");
     }
 
     /// When a console answer replaces an answer in session, the amendments
