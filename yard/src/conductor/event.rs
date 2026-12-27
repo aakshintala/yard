@@ -1443,8 +1443,8 @@ pub enum Event {
     /// `open` or `closed`, with optional `new` (each a text, or `{text,
     /// blocks_main}` on a red main's fix), `surveyor`, `preexisting`, `causes`,
     /// `elsewhere`, `quotes` and `titles` (the title of each ticket filed, by
-    /// finding id or `elsewhere:<index>`; one missing, empty or over `[tickets]
-    /// title_max` falls back to a title cut from the finding's text, and a key
+    /// finding id or `elsewhere:<index>`; one missing, empty or over 80
+    /// characters falls back to a title cut from the finding's text, and a key
     /// naming no pre-existing finding or `elsewhere` string is ignored and
     /// recorded as `warning` on `verify.done`, `docs/design/descriptions.md`
     /// section 6); each ends `approved` when it leaves nothing open and
