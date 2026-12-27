@@ -32,6 +32,33 @@ fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
 }
 
 #[test]
+fn issues_since_keeps_an_issue_when_an_earlier_issue_moves_between_pages() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = AtomicUsize::new(0);
+    let stub = Stub::serve(move |line| {
+        if line.ends_with("/installation") { return installation(); }
+        if line.ends_with("/access_tokens") { return token(1); }
+        let request = requests.fetch_add(1, Ordering::SeqCst);
+        let issue = |number: u32, updated: &str| serde_json::json!({
+            "number": number, "title": "Issue", "body": "", "labels": [],
+            "milestone": null, "user": {"login": "member"}, "state": "open",
+            "updated_at": updated
+        });
+        let items: Vec<Value> = match request {
+            0 => (1..=100).map(|n| issue(n, "2026-12-01T10:00:00Z")).collect(),
+            _ => vec![issue(1, "2026-12-01T10:00:20Z")],
+        };
+        reply("", 200, &serde_json::to_string(&items).unwrap())
+    });
+    let h = harness(&stub, "moving-issues");
+    let first = h.code_host.issues_since(REPO, None).unwrap();
+    let cursor = first.iter().map(|p| p.updated_at.as_str()).max().unwrap();
+    let second = h.code_host.issues_since(REPO, Some(cursor)).unwrap();
+    assert!(first.iter().chain(&second).any(|p| p.issue.number == IssueNumber(101)),
+        "issue 101, updated at 10:00:10, was missing from both reads");
+}
+
+#[test]
 fn issues_since_lists_every_state_by_update_and_leaves_out_pulls() {
     let stub = Stub::start(vec![
         installation(),
