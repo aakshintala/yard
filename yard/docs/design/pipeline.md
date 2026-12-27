@@ -236,7 +236,7 @@ A branch whose diff against main is empty has nothing to merge: main already car
 
 When it says so, the ticket's close is requested by yardd with the reason `already_on_main: the branch's diff against main is empty; main carries the change in <commit>`, where `<commit>` is the first main commit since the branch left it that touches a path the branch's own commits touched and holds the branch's version of each of them (a later unrelated edit of the file is not it); with no such commit found the reason stops after "empty". Nothing is pushed, and the close runs as any other: an open PR closes unmerged with the comment `Closed without a merge: <the reason's words after "already_on_main: ">.`, and the issue's resolution note says the same.
 
-A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only and app.yml for a change outside `app/`. The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
+A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only, and app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml (ci-throughput.md, section 1, "The split"). The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
 
 ### How the position is derived
 
@@ -585,7 +585,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 
 A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `yard status` with how long it has run and the step it is in, until it ends (D-1694-1). The figure is a constant, not a key: a wrong one costs one line of output. Nothing alerts. The line and its JSON field: `yard/docs/contracts.md`.
 
-A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
+A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. The line ends with three counts for that tick, of the dispatcher's thread only: model picks made, stores opened and merged configs built (settings.md). A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
 
 ## 8. The watch
 
