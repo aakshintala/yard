@@ -97,10 +97,11 @@ impl Worker {
                 id,
                 ticket,
                 base_branch,
+                reopens,
                 call,
                 token,
             } if call.writes() => {
-                let written = self.write(link, ticket, &base_branch, call, token);
+                let written = self.write(link, ticket, &base_branch, reopens, call, token);
                 match written {
                     Ok(ok) => Message::Reply { id, ok },
                     Err(error) => Message::Error {
@@ -592,6 +593,7 @@ impl Worker {
         link: &Link,
         ticket: TicketId,
         base_branch: &str,
+        reopens: u64,
         call: GitCall,
         token: Option<String>,
     ) -> Result<serde_json::Value, PortError> {
@@ -603,6 +605,7 @@ impl Worker {
                 rebound.as_deref().unwrap_or(link),
                 ticket,
                 base_branch,
+                reopens,
                 call.clone(),
                 token.clone(),
                 &held,
@@ -615,7 +618,7 @@ impl Worker {
                 let now = self.token();
                 let rebound = self.rebound(link);
                 let link = rebound.as_deref().unwrap_or(link);
-                self.write_as(link, ticket, base_branch, call, token, &now)
+                self.write_as(link, ticket, base_branch, reopens, call, token, &now)
             }
             (written, _) => written,
         }
@@ -642,6 +645,7 @@ impl Worker {
         link: &Link,
         ticket: TicketId,
         base_branch: &str,
+        reopens: u64,
         call: GitCall,
         token: Option<String>,
         worker_token: &str,
@@ -667,6 +671,7 @@ impl Worker {
                 id: 0,
                 ticket,
                 base_branch: base_branch.to_string(),
+                reopens,
                 call,
                 token: token.clone(),
             };
@@ -766,6 +771,7 @@ impl Worker {
                     id: 0,
                     ticket,
                     base_branch: base_branch.to_string(),
+                    reopens,
                     call: GitCall::DeleteBranch {
                         repo: repo.clone(),
                         imported: imported.clone(),

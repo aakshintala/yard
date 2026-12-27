@@ -867,6 +867,7 @@ impl Listener {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call,
                 token: None,
             };
