@@ -54,38 +54,53 @@ fn urgent_build_takes_the_next_fitting_slot() {
     let slots = Arc::new(BuildSlots::new(1));
     slots.reserve("occupied", None);
     let ordinary = waiting(&slots, "ordinary", check(), 1);
+    let marked = waiting(
+        &slots,
+        "marked",
+        Need {
+            marked: true,
+            ticket: Some(TicketId(2)),
+            ..check()
+        },
+        2,
+    );
     let merge = waiting(
         &slots,
         "merge",
         Need {
             first: true,
+            ticket: Some(TicketId(3)),
             ..check()
         },
-        2,
+        3,
     );
     let urgent = waiting(
         &slots,
         "urgent",
         Need {
             level: Priority::Urgent,
+            ticket: Some(TicketId(4)),
             ..run()
         },
-        3,
+        4,
     );
     let fix = waiting(
         &slots,
         "fix",
         Need {
             fix: true,
+            ticket: Some(TicketId(5)),
             ..check()
         },
-        4,
+        5,
     );
     slots.free_key("occupied");
     assert_eq!(fix.join().unwrap(), Ok(1));
     slots.free_key("fix");
     assert_eq!(urgent.join().unwrap(), Ok(1));
     slots.free_key("urgent");
+    assert_eq!(marked.join().unwrap(), Ok(1));
+    slots.free_key("marked");
     assert_eq!(merge.join().unwrap(), Ok(1));
     slots.free_key("merge");
     assert_eq!(ordinary.join().unwrap(), Ok(1));
@@ -111,6 +126,48 @@ fn urgent_builds_keep_first_wait_order() {
     slots.free_key("occupied");
     assert_eq!(ask(&slots, "merge", &merge), QUEUED);
     assert_eq!(ask(&slots, "older", &urgent), Ok(1));
+}
+
+/// Retained checks in one tier reserve memory in first-wait order, not by
+/// whether they are merge checks.
+#[test]
+fn retained_priority_checks_reserve_memory_in_first_wait_order() {
+    for fix in [false, true] {
+        let (slots, clock) = timed(2);
+        slots.set_gauges(Some(reading(13_000, 100)));
+        slots.reserve("occupied-1", None);
+        slots.reserve("occupied-2", None);
+        let older = Need {
+            mem_mb: 8_000,
+            fix,
+            level: Priority::Urgent,
+            ..check()
+        };
+        let newer = Need {
+            ticket: Some(TicketId(2)),
+            mem_mb: 4_000,
+            first: true,
+            ..older.clone()
+        };
+        let ordinary = Need {
+            ticket: Some(TicketId(3)),
+            mem_mb: 3_000,
+            ..check()
+        };
+        assert!(ask(&slots, "older", &older).is_err());
+        clock.advance(Duration::from_secs(1));
+        assert!(ask(&slots, "newer", &newer).is_err());
+        slots.free_key("occupied-1");
+        slots.free_key("occupied-2");
+        let held = ask(&slots, "ordinary", &ordinary).unwrap_err();
+        assert_eq!(
+            held,
+            HeldBack::Urgent {
+                ticket: Some(TicketId(1))
+            }
+        );
+        assert_eq!(ask(&slots, "older", &older), Ok(1));
+    }
 }
 
 /// A retained urgent check explains why a lower-ranked build waits.

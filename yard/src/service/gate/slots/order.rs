@@ -309,12 +309,16 @@ impl Taken {
             })
             .collect();
         ahead.sort_by_key(|(waits, began)| {
-            (
-                !waits.fix,
-                waits.level != Priority::Urgent,
-                !waits.first,
-                *began,
-            )
+            let tier = if waits.fix {
+                0
+            } else if waits.level == Priority::Urgent {
+                1
+            } else if waits.first {
+                2
+            } else {
+                3
+            };
+            (tier, *began)
         });
         // Each build ahead that fits beside those before it has a slot kept.
         let mut kept: Vec<&Need> = Vec::new();
