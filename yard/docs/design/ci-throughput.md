@@ -149,7 +149,7 @@ The PR opens later, at `publish`, after review. Review notes from passes before 
 
 The fix-CI brief differs from the review-findings fix brief in what it is given and in its steps:
 
-- Given: the failed jobs, each failing test by full identity, the failing lines of each log, and the verdict's list of new failures. main's failures are not its business: the verdict already left them out.
+- Given: the failed jobs, each failing test by full identity, the failing lines of each log, and the verdict's list of new failures. main's failures are not its business: the verdict already left them out. When the verdict supplies a synthetic `yard/ci` failure while the PR check read still shows the jobs pending, the brief selects their logs by the new failures' full workflow/job identities, and includes each `fix_first_pattern` match as for a failed job read directly.
 - Steps, in order: reproduce each failing test locally, through `yard slot run`, except that a script test that compiles nothing and starts no build runs directly in the worktree; if it may compile anything or the job is not sure, it uses a slot (t-2014). Name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
 - A test it cannot make fail locally, and whose log shows no cause in the change, it may report as a suspected flake: the job ends `blocked` with kind `flake`. yard then reruns that test's job once more, outside `wait_ci`'s one rerun. A pass records `flake.seen` and the ticket goes on; a second failure counts the round and starts the next `fix_ci`, told the rerun failed. A claim is never a flake record on its own.
 
@@ -292,12 +292,15 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 - The `evicted` park is the ticket's repo's role's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
 - Only runs of an open yard ticket's branch are cancelled, and only one whose workflow has a median from its recent successful runs. A run yard cannot place on that scale is never cancelled.
 - Cancels already made for the fix in its current queued stretch count toward what it needs, so one stretch never cancels more runs than the fix has waiting jobs.
-- `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main.
+- `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main. Before asking, yard reads the PR head and its runs; if the cancelled run is not on that head it ends the debt without a rerun and records `reason` on `ci.requeued`. A failed read leaves the debt owed.
+- A workflow run that ends cancelled gives no verdict on any of its jobs, including dependency failures, even when another run in its concurrency group cancelled it. A workflow run at the current head in `pending`, `queued`, `waiting` or `requested` prevents a `ci_missing` park even if no check has started.
 - Measure 8 reads from the record: `ci.cancelled_for_fix` carries `saved_secs`, the median less the time the run had run (the most the fix could have waited for that runner). An eviction's saved time is from its `ticket.evicted` to the `unparked` that a freed lane ended, which is when the fix would otherwise have had a lane. The weekly report of section 7 is not built for any measure yet.
+
+- If GitHub confirms that it refused a cancel, `ci.requeued` records `reason: "cancel refused"`; that recorded attempt is not treated as cancelled. An unconfirmed cancel keeps its debt and no-verdict protection.
 
 ### Decided while building (t-913)
 
-- GitHub cancels a run by its id, on whichever attempt is current, so the `attempt` yard records can be older than the one it cancelled when the run was rerun between the list and the cancel. The read decides, not the cancel: a failed check of that run that ended `cancelled` at the recorded attempt or any later one is no verdict, and one before the recorded attempt waits as before. A later attempt that passed or failed is read as any result is, so a real rerun's failure is never hidden (D-913-1).
+- GitHub cancels a run by its id, on whichever attempt is current, so the `attempt` yard records can be older than the one it cancelled when the run was rerun between the list and the cancel. The read decides, not the cancel: all failed checks of the recorded attempt give no verdict, including dependent jobs that report failure; an earlier attempt waits as before. A later attempt that ended `cancelled` is also no verdict, while a later attempt that failed on its own is judged (D-913-1, t-2262).
 - An old `ci.cancelled_for_fix` without `attempt` makes any attempt of that run that ended `cancelled` no verdict.
 
 ## 7. Measures

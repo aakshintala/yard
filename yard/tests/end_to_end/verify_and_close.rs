@@ -409,6 +409,14 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 }
 
 impl GitHub for Limited<'_> {
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<yard::ports::github::CommitRun>, PortError> {
+        self.inner.commit_runs(repo, commit)
+    }
+
     fn ended_runs(
         &self,
         repo: &str,

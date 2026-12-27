@@ -47,7 +47,8 @@ impl Conductor<'_> {
             let mains = !ticket.fixes_main
                 && !rechecked
                 && (*base_timed_out
-                    || (!suspects.is_empty()
+                    || (!check_repeat::no_merge_fixes(&failures)
+                        && !suspects.is_empty()
                         && suspects.iter().all(|test| failed_on_base.contains(test))));
             rows.push(row(&Event::CheckCompared {
                 job: *job,

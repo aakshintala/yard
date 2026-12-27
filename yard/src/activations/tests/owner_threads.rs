@@ -2,6 +2,7 @@
 //! "Owner threads"; t-1897).
 
 use super::*;
+use crate::ports::job_runner::{JobOutput, JobState, Usage};
 use crate::store::second_review::SecondReviewAsk;
 use crate::store::testing::ticket;
 use crate::store::{Declare, NewReach, OWNER, ThreadMove};
@@ -354,6 +355,7 @@ fn a_move_is_on_the_audit_record() {
     let h = threads();
     let (root, id) = opened(&h);
     h.store.hand_up_activation(id, "A design.").unwrap();
+    end(&h, id);
     let [record] = h.store.thread_moved_records().unwrap().try_into().unwrap();
     let [moved] = moves(&h).try_into().unwrap();
     let expected = serde_json::json!({
@@ -491,4 +493,174 @@ fn a_second_review_takes_the_normal_model_beside_a_covered_thread() {
         started(&h, SONNET);
         assert!(moves(&h).is_empty());
     }
+}
+
+fn failed() -> Exit {
+    Exit::Job { succeeded: false }
+}
+
+/// What a job read back says of how it ended.
+fn job_end(failure: Option<&str>, repeated_error: bool) -> Ended {
+    Ended {
+        failure: failure.map(str::to_string),
+        // After anything the store has recorded.
+        repeated_error_at: repeated_error.then_some(i64::MAX),
+        ..Ended::default()
+    }
+}
+
+/// End run `id` and take the one run that follows, on the normal model, with
+/// no restart beside it.
+fn replaced(h: &Harness, id: i64, exit: Exit, ended: &Ended) -> i64 {
+    h.store.end_activation(id, exit, ended).unwrap();
+    let next = started(h, NORMAL);
+    assert_eq!(h.row(next).retry_of, None);
+    next
+}
+
+#[test]
+fn each_automatic_sign_moves_the_thread_once_with_one_replacement_run() {
+    let clean = Exit::Job { succeeded: true };
+    for (exit, ended, reason) in [
+        (clean, job_end(None, true), "repeated_error"),
+        (failed(), job_end(Some("exit 1"), false), "run_failed"),
+        (Exit::Timeout, job_end(Some("timeout"), false), "run_failed"),
+        // Ended cleanly with nothing posted: unsettled.
+        (clean, Ended::default(), "run_failed"),
+        // The first sign stored stands.
+        (failed(), job_end(Some("exit 1"), true), "repeated_error"),
+    ] {
+        let h = threads();
+        let (root, id) = opened(&h);
+        let next = replaced(&h, id, exit, &ended);
+        let [moved] = moves(&h).try_into().unwrap();
+        assert_eq!(
+            (moved.root, moved.activation, moved.reason.as_str()),
+            (root, id, reason)
+        );
+        assert_eq!(h.store.thread_moved_records().unwrap().len(), 1);
+        // A second sign, on the normal model, moves nothing and restarts as
+        // any run does.
+        h.store
+            .end_activation(next, failed(), &job_end(Some("exit 1"), true))
+            .unwrap();
+        let again = started(&h, NORMAL);
+        assert_eq!(h.row(again).retry_of, Some(next));
+        assert_eq!(moves(&h).len(), 1);
+    }
+}
+
+#[test]
+fn a_hand_up_stays_the_reason_when_the_run_then_shows_trouble() {
+    let h = threads();
+    let (_, id) = opened(&h);
+    h.store.hand_up_activation(id, "A design.").unwrap();
+    replaced(&h, id, failed(), &job_end(Some("exit 1"), true));
+    let [moved] = moves(&h).try_into().unwrap();
+    assert_eq!(moved.reason, "asked");
+}
+
+#[test]
+fn a_repeated_error_before_a_hand_up_is_the_reason() {
+    let h = threads();
+    let (_, id) = opened(&h);
+    let repeated = h.store.now().0 - 1;
+    h.store.hand_up_activation(id, "A design.").unwrap();
+    // Not on the audit record until the run's end has said what came first.
+    assert!(h.store.thread_moved_records().unwrap().is_empty());
+    let ended = Ended {
+        repeated_error_at: Some(repeated),
+        ..Ended::default()
+    };
+    replaced(&h, id, Exit::Job { succeeded: true }, &ended);
+    let [moved] = moves(&h).try_into().unwrap();
+    assert_eq!(
+        (moved.reason.as_str(), moved.at),
+        ("repeated_error", repeated)
+    );
+    let records = h.store.thread_moved_records().unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(
+        format!("{records:?}").contains("repeated_error"),
+        "{records:?}"
+    );
+}
+
+/// The signals a job's result carries reach the move through the tick.
+#[test]
+fn the_tick_takes_the_signals_of_a_jobs_result() {
+    let usage = |failure: Option<&str>, repeated_error_at| Usage {
+        failure: failure.map(str::to_string),
+        repeated_error_at,
+        ..Usage::default()
+    };
+    let (ok, bad) = (JobState::Succeeded, JobState::Failed);
+    for (state, usage, reason) in [
+        (ok, usage(None, Some(1)), Some("repeated_error")),
+        (bad, usage(Some("exit 1"), None), Some("run_failed")),
+        (bad, usage(Some("limit"), None), None),
+        (bad, usage(Some("lost"), None), None),
+        (bad, usage(Some("cut"), None), None),
+    ] {
+        let h = threads();
+        h.post(OWNER, ROLE, PostKind::Post, None);
+        h.jobs.use_usage(usage.clone());
+        h.jobs.script(JobKind::Activation, state, JobOutput::None);
+        h.tick();
+        h.jobs.hold(false);
+        h.tick();
+        let moved: Vec<String> = moves(&h).into_iter().map(|m| m.reason).collect();
+        assert_eq!(
+            moved,
+            Vec::from_iter(reason.map(str::to_string)),
+            "{usage:?}"
+        );
+    }
+}
+
+#[test]
+fn a_harness_or_host_interruption_is_not_a_sign() {
+    let unlaunched = Ended {
+        tokens: Some(0),
+        ..Ended::default()
+    };
+    for (exit, ended) in [
+        (failed(), job_end(Some("limit"), false)),
+        (failed(), job_end(Some("cut"), false)),
+        (failed(), job_end(Some("lost"), false)),
+        (failed(), unlaunched),
+        (Exit::Interrupted, Ended::default()),
+        (Exit::Compacted, Ended::default()),
+    ] {
+        let h = threads();
+        let (_, id) = opened(&h);
+        h.store.end_activation(id, exit, &ended).unwrap();
+        // The usual restart, still on the cheaper model.
+        let next = started(&h, SONNET);
+        assert_eq!(h.row(next).retry_of, Some(id), "{exit:?} {ended:?}");
+        assert!(moves(&h).is_empty(), "{exit:?} {ended:?}");
+    }
+}
+
+#[test]
+fn a_stopped_run_starts_nothing_whatever_it_showed() {
+    let h = threads();
+    let (_, id) = opened(&h);
+    h.store
+        .end_activation(id, Exit::Stopped, &job_end(Some("stopped"), true))
+        .unwrap();
+    assert!(h.tick().is_empty());
+    assert!(moves(&h).is_empty());
+}
+
+#[test]
+fn a_failed_run_that_had_answered_hands_its_post_to_the_next_brief() {
+    let mut h = threads();
+    let (root, id) = opened(&h);
+    let said = answer(&mut h, id, root);
+    replaced(&h, id, failed(), &job_end(Some("exit 1"), false));
+    let told = brief(&h);
+    assert!(told.contains("# Handed to the normal model"), "{told}");
+    assert!(told.contains(&format!("P-{said}:")), "{told}");
+    assert!(told.contains("say plainly what you correct"), "{told}");
 }

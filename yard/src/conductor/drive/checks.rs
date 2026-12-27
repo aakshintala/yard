@@ -860,9 +860,10 @@ impl Conductor<'_> {
         // so it goes on to the repair with none (t-1226).
         let log = read_report(&result.log);
         let failures = check_repeat::check_failures(&result.output, &log);
+        let branch_text = check_repeat::no_merge_fixes(&failures);
         let local_fix_first = self.local_fix_first(ticket, &result.output, &log);
         let no_merge = local_fix_first
-            || check_repeat::no_merge_fixes(&failures)
+            || branch_text
             || !check_repeat::repeated(facts, &commit, &failures).is_empty()
             || check_repeat::unnamed_too_often(facts, &failures);
         let named = check_repeat::is_named(&failures);
@@ -906,7 +907,8 @@ impl Conductor<'_> {
         // base: the merge's own grant (D-241-1). With that spent it is the
         // repair failing: no second repair and no host ticket. Not for a scan
         // main fails too, unless the ticket is to fix main (t-1531).
-        let mains_scan = check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main;
+        let mains_scan =
+            check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main && !branch_text;
         if facts.merge_grant && facts.head_job.is_some() && !facts.repaired && !mains_scan {
             let (tests, running) = failure_of(&result.output);
             let log = result.log;
@@ -971,12 +973,16 @@ impl Conductor<'_> {
             } => {
                 let suspects = suspects(&result.output);
                 let main_hangs = *base_timed_out;
-                let ours = suspects.is_empty()
+                let ours = branch_text
+                    || suspects.is_empty()
                     || suspects.iter().any(|test| !failed_on_base.contains(test));
                 // A `--recheck` run that fails goes to the repair, whatever
                 // the base says.
                 let rechecked = facts.recheck && facts.head_job.is_some();
-                ((ours && !main_hangs) || rechecked).then(|| failure_of(&result.output))
+                let fixes_main_scan =
+                    ticket.fixes_main && check_repeat::main_fails_the_scan(&result.output);
+                ((ours && !main_hangs) || rechecked || (fixes_main_scan && !main_hangs))
+                    .then(|| failure_of(&result.output))
             }
             _ => None,
         };
@@ -1032,6 +1038,12 @@ impl Conductor<'_> {
                     logs: vec![log],
                 }))
             }
+            Some(_) if branch_text && facts.repaired => Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: self.check_failed_seen(&result.output, true),
+                logs: vec![result.log],
+            })),
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }

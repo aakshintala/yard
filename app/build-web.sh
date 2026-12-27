@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# Builds the web app's release bundle (index.html, app.js, app_bg.wasm) into a directory and prints
-# its size. Usage: ./build-web.sh [DIR], by default `web` in cargo's target directory.
+# Builds the web app bundle (index.html, app.js, app_bg.wasm) and prints its size.
+# Usage: ./build-web.sh [--quick] [DIR], by default a release bundle in cargo's target directory.
 # Needs the wasm32-unknown-unknown target, clang (for `ring`) and the wasm-bindgen command at the
 # version in Cargo.lock.
 set -euo pipefail
 
 app=$(cd "$(dirname "$0")" && pwd)
+mode=release
+if [[ ${1:-} == --quick ]]; then
+    mode=quick
+    shift
+fi
+if [[ $# -gt 1 || ${1:-} == --* ]]; then
+    echo "Usage: $0 [--quick] [DIR]" >&2
+    exit 2
+fi
 out=${1:-}
 [[ -z $out || $out == /* ]] || out=$PWD/$out
 cd "$app"
@@ -18,9 +27,15 @@ if [[ $have != "$want" ]]; then
 fi
 
 # Small over fast to build: a browser downloads this before it shows anything.
-export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
-export CARGO_PROFILE_RELEASE_LTO=fat
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+if [[ $mode == release ]]; then
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+    export CARGO_PROFILE_RELEASE_LTO=fat
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+else
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
+    export CARGO_PROFILE_RELEASE_LTO=false
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+fi
 export CARGO_PROFILE_RELEASE_PANIC=abort
 export CARGO_PROFILE_RELEASE_DEBUG=0
 # The bundle is served to others, so the builder's own directories stay out of its panic messages.

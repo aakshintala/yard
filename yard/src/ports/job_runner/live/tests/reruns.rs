@@ -4,6 +4,40 @@
 use super::*;
 
 #[test]
+fn a_failed_scan_is_not_cleared_by_a_test_only_rerun() {
+    let setup = Setup::new("check-scan-and-flake");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo 'repo-checks.sh: failed: scan:hermetic'\necho 'test widgets::a ... FAILED'\nexit 1\n",
+    );
+    config.check_tests = Some(setup.script(
+        "check-tests.sh",
+        "echo \"args: $*\"\necho 'test widgets::a ... ok'\nexit 0\n",
+    ));
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &spec).unwrap();
+    let state = runner.wait_for(&job, MINUTE).unwrap();
+    let result = runner.result(&job).unwrap();
+    let log = rerun_log(&setup, key);
+    assert_eq!(
+        state,
+        Some(JobState::Failed),
+        "a test-only rerun must not clear a failed scan; rerun={log}; output={:?}",
+        result.output
+    );
+}
+
+#[test]
 fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_failing_there() {
     let setup = Setup::new("check-base");
     let lane = setup.repo();
