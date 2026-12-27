@@ -216,17 +216,46 @@ mod tests {
             price("claude-sonnet-5-5-medium"),
             price("claude-sonnet-5-5")
         );
-        assert_eq!(price("gemini-4-neon-high"), price("gemini-4-neon"));
+        for suffix in ["-low", "-medium", "-high", "-xhigh"] {
+            for base in ["gemini-4-neon", "gemini-helium"] {
+                assert_eq!(
+                    price(&format!("{base}{suffix}")),
+                    price(base),
+                    "{base}{suffix}"
+                );
+            }
+        }
         assert_eq!(price("claude-opus-5-5-unknown"), None);
         assert_eq!(price("gemini-4-neon-unknown"), None);
     }
 
     #[test]
     fn antigravity_gemini_models_are_priced_per_million() {
-        let mut usage = million(|u| &mut u.input);
-        usage.output = 1_000_000;
-        assert_eq!(cost("gemini-4-neon-low", &usage), Some(18.0));
-        assert_eq!(cost("gemini-helium-xhigh", &usage), Some(9.0));
+        // Rates from the ticket's price table, per million tokens.
+        assert_eq!(
+            cost("gemini-4-neon-low", &million(|u| &mut u.input)),
+            Some(3.0)
+        );
+        assert_eq!(
+            cost("gemini-4-neon-low", &million(|u| &mut u.output)),
+            Some(15.0)
+        );
+        assert_eq!(
+            cost("gemini-4-neon-low", &million(|u| &mut u.cache_read)),
+            Some(0.15)
+        );
+        assert_eq!(
+            cost("gemini-helium-xhigh", &million(|u| &mut u.input)),
+            Some(1.5)
+        );
+        assert_eq!(
+            cost("gemini-helium-xhigh", &million(|u| &mut u.output)),
+            Some(7.5)
+        );
+        assert_eq!(
+            cost("gemini-helium-xhigh", &million(|u| &mut u.cache_read)),
+            Some(0.075)
+        );
     }
 
     #[test]
