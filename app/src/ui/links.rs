@@ -960,6 +960,11 @@ mod tests {
     }
 
     #[test]
+    fn p_prefixed_post_number_links_to_the_post() {
+        assert_eq!(l("see P-4469."), "see [P-4469](yard-post:4469).");
+    }
+
+    #[test]
     fn a_post_number_links_to_the_post() {
         assert_eq!(l("see #4469."), "see [#4469](yard-post:4469).");
         assert_eq!(l("(#7)"), "([#7](yard-post:7))");
