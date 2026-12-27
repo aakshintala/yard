@@ -453,7 +453,7 @@ pub struct Store {
     tools_repo: Option<String>,
     /// The config in force as of the last read of the stored settings that
     /// succeeded, kept for a read that fails after it (settings.md).
-    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
+    pub(crate) last_settings: std::cell::RefCell<Option<Arc<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -645,6 +645,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
+        crate::dispatcher::counts::store_opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
