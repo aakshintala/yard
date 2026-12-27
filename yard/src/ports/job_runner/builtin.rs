@@ -1483,6 +1483,28 @@ mod tests {
         assert!(!takes(None));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unchanged_running_log_reads_no_bytes_on_second_look() {
+        let dir = crate::testing::TempDir::new("builtin", "idle-log-bytes");
+        std::fs::write(dir.join(EVENTS), "{\"kind\":\"said\"}\n".repeat(100_000)).unwrap();
+        let (lines, _) = read_events(&dir, 0, u64::MAX).unwrap();
+        let rchar = || -> u64 {
+            std::fs::read_to_string("/proc/self/io")
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("rchar: "))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let before = rchar();
+        let (new, _) = read_events(&dir, lines.len() as u64, u64::MAX).unwrap();
+        let bytes = rchar() - before;
+        assert!(new.is_empty());
+        assert!(bytes < 4096, "idle look read {bytes} bytes");
+    }
+
     /// A line with no newline is left for the next read while the job runs,
     /// and is a line, `unreadable` when it is not JSON, once the job has
     /// ended: nothing more will be written to complete it (D21).
