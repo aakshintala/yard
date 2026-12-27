@@ -248,50 +248,31 @@ fn a_reserved_job_holds_the_job_cap_until_its_job_ends_or_is_stopped() {
     assert!(try_job(&gate, ids[0]));
 }
 
+/// D-340-1: role activations and the console's summary are outside the job
+/// cap, even when a ticket's job is already waiting for a slot.
 #[test]
-fn a_roles_activation_starts_with_the_job_cap_full_and_takes_no_slot() {
-    let jobs = Held::default();
-    let slots = BuildSlots::new(1);
-    slots.set_job_caps(Some(1), Some(1));
-    slots.reserve_job("x", None, other_job());
-    let (store, ids) = claimed(1);
-    let gate = gate(&jobs, &slots, &store, FOREVER);
-    let activation = JobSpec {
-        models: None,
-        ticket: ids[0],
-        ..spec(JobKind::Activation)
-    };
-    gate.start("a1", &activation).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
-    assert_eq!(slots.jobs_in_use(), 1);
-    assert_eq!(slots.in_use(), 0);
-}
-
-/// D-340-1: the console's summary is outside the job cap, as a role's
-/// activation is. It starts with the cap full and takes no slot of any
-/// kind, and the ticket jobs' count does not move.
-#[test]
-fn a_summarise_job_starts_with_the_job_cap_full_and_takes_no_slot() {
-    let jobs = Held::default();
-    let slots = BuildSlots::new(1);
-    slots.set_job_caps(Some(1), Some(1));
-    slots.reserve_job("x", None, other_job());
-    let (store, ids) = claimed(1);
-    let gate = gate(&jobs, &slots, &store, FOREVER);
-    let summary = JobSpec {
-        models: None,
-        ticket: ids[0],
-        ..spec(JobKind::Summarise)
-    };
-    gate.start("s1", &summary).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
-    assert_eq!(slots.jobs_in_use(), 1, "the one held by x, unchanged");
-    assert_eq!(slots.in_use(), 0);
-    // And it is not held behind a ticket's job that waits for the slot.
-    assert!(!try_job(&gate, ids[0]));
-    gate.start("s2", &summary).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
-    assert_eq!(slots.jobs_in_use(), 1);
+fn activations_and_summaries_start_with_the_job_cap_full_and_take_no_slot() {
+    for kind in [JobKind::Activation, JobKind::Summarise] {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        slots.set_job_caps(Some(1), Some(1));
+        slots.reserve_job("x", None, other_job());
+        let (store, ids) = claimed(1);
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        let exempt = JobSpec {
+            models: None,
+            ticket: ids[0],
+            ..spec(kind)
+        };
+        gate.start("a1", &exempt).unwrap();
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+        assert_eq!(slots.jobs_in_use(), 1, "the one held by x, unchanged");
+        assert_eq!(slots.in_use(), 0);
+        assert!(!try_job(&gate, ids[0]));
+        gate.start("a2", &exempt).unwrap();
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+        assert_eq!(slots.jobs_in_use(), 1);
+    }
 }
 
 /// A launch whose call failed with the connection may have reached the

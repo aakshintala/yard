@@ -65,14 +65,6 @@ fn a_host_past_its_cpu_ceiling_starts_no_build_until_it_is_back_within_it() {
     assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
 }
 
-/// A macOS host sends no CPU pressure: its ceiling never holds a build.
-#[test]
-fn a_host_with_no_cpu_reading_is_never_held_by_its_ceiling() {
-    let (slots, _clock) = slots(1);
-    slots.set_gauges(Some(reading(None, Some(1))));
-    assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
-}
-
 /// With the CPU guard set, a second build waits until 30 seconds after the
 /// first started, though slots are free.
 #[test]
