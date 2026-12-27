@@ -429,6 +429,7 @@ fn launch_with_token(
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
+            warm_up: false,
             outputs,
             // A caller's job has no activation: id 0 sets no
             // `YARD_ACTIVATION` in its environment.

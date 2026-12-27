@@ -146,6 +146,7 @@ fn spec(kind: JobKind, worktree: PathBuf) -> JobSpec {
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
+            warm_up: false,
             outputs: None,
             id: 1,
             model: "model-a".to_string(),

@@ -267,6 +267,7 @@ fn refused_round_trips() {
 #[test]
 fn launch_round_trips() {
     let order = Order {
+        warm_up: false,
         outputs: None,
         edit: false,
         kind: JobKind::Check,

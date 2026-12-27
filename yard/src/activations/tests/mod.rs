@@ -45,6 +45,7 @@ mod ticket_wait;
 mod triggers;
 mod unstarted;
 mod wake_models;
+mod warm;
 
 use std::path::Path;
 use std::sync::Arc;

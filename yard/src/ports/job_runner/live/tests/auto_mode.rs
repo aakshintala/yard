@@ -24,6 +24,7 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
         kind,
         brief: "## Subject\n\nTicket t-5 parked.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,

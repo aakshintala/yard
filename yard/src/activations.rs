@@ -30,6 +30,7 @@ pub(crate) mod edit;
 mod helpers;
 mod start_failure;
 mod wake_model;
+mod warm;
 
 pub use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
@@ -105,6 +106,8 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             }
         }
     }
+    // After the starts, so a session started now counts as the cache's use.
+    warm::pass(store, config, jobs);
     Ok(started)
 }
 
@@ -1338,6 +1341,7 @@ fn start(
         worktree,
         text,
         ActivationJob {
+            warm_up: false,
             outputs: None,
             id: row.id,
             model: name.clone(),

@@ -526,6 +526,7 @@ fn an_activations_plain_yard_is_the_running_build() {
     let spec = JobSpec {
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,

@@ -255,6 +255,7 @@ fn an_activations_fixed_part_is_its_system_prompt_and_its_launch_is_stripped() {
         kind: JobKind::Activation,
         brief: format!("{fixed}## Subject\n\n{subject}\n"),
         activation: Some(super::super::super::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,

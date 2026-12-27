@@ -29,6 +29,7 @@ fn activation(setup: &Setup) -> JobSpec {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,
@@ -73,6 +74,21 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
             .unwrap()
             .starts_with("## How an activation works")
     );
+}
+
+/// A cache warm-up (t-2267) sends its one message alone, and reaches `yardd`
+/// as nobody.
+#[test]
+fn a_cache_warm_up_gets_no_section_and_no_token() {
+    let setup = Setup::new("every-job-warm-up");
+    let mut spec = activation(&setup);
+    spec.activation.as_mut().unwrap().warm_up = true;
+    let order = runner(&setup, true).prepare(&spec).unwrap();
+    assert!(order.warm_up);
+    assert_eq!(order.every_job, None);
+    let names: Vec<&str> = order.env.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(!names.contains(&"YARD_TOKEN"), "{names:?}");
+    assert!(!names.contains(&"YARD_ACTIVATION"), "{names:?}");
 }
 
 /// What the harness is sent as its prompt: the stand-in keeps its first

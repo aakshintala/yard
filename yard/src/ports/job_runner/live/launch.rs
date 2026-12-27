@@ -19,7 +19,8 @@ impl LiveJobRunner {
         // run its commands in the foreground (harness.md, section 1). It
         // rides beside the prompt, not in it: a resume replaces the prompt,
         // and the supervisor puts the section first, before the brief and `ending`.
-        if order.prompt.is_some() {
+        // A warm-up sends its one fixed message and nothing beside it.
+        if order.prompt.is_some() && !order.warm_up {
             let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
             // The CPU rule reaches every lane: a repo's `every-job.md`
             // replaces the first file, never this one (t-979).
@@ -71,6 +72,7 @@ impl LiveJobRunner {
             every_job: None,
             system: None,
             role_tools: None,
+            warm_up: false,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
             token_limit: spec.token_limit,
@@ -123,14 +125,21 @@ impl LiveJobRunner {
             order.auto_mode_settings = job.auto_mode_settings.clone();
             order.owner_messages = job.owner_messages.clone();
             order.job_timeout_ms = Some(job.timeout_ms);
-            order.env = vec![
-                ("YARD_ACTIVATION".to_string(), job.id.to_string()),
-                ("YARD_TOKEN".to_string(), job.token.clone()),
-                (
-                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
-                    job.compact_window_tokens.to_string(),
-                ),
-            ];
+            order.warm_up = job.warm_up;
+            order.env = vec![(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                job.compact_window_tokens.to_string(),
+            )];
+            // A warm-up is no activation and reaches `yardd` as nobody.
+            if !job.warm_up {
+                order.env.splice(
+                    0..0,
+                    [
+                        ("YARD_ACTIVATION".to_string(), job.id.to_string()),
+                        ("YARD_TOKEN".to_string(), job.token.clone()),
+                    ],
+                );
+            }
             // The role's output cap, for Claude Code's own limit on the output
             // one command reads back (roles.md section 1); none when unset.
             if let Some(chars) = job.command_output_max_chars {

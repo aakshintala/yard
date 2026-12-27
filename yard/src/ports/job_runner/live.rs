@@ -660,6 +660,10 @@ pub struct Order {
     /// other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// A cache warm-up ([`super::ActivationJob::warm_up`]): no every-job
+    /// brief, and the session takes one turn and is not kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warm_up: bool,
     /// An activation's Claude Code settings, JSON: the owner's auto-mode
     /// rules and the authority file ([`super::ActivationJob::auto_mode_settings`]).
     /// On Claude Code the supervisor writes them to `settings.json` in the

@@ -936,3 +936,27 @@ fn a_roles_account_names_its_runners_socket() {
         assert!(parse(bad).is_err(), "{bad}");
     }
 }
+
+/// t-2267: `keep_cache_warm_minutes` is off unless set, and takes no 0.
+#[test]
+fn keep_cache_warm_minutes_is_off_unless_set_and_refuses_zero() {
+    let full = testing::full("yard.db");
+    let claude = "model = { model = \"claude-role\", family = \"family-a\" }";
+    let parse = |more: &str| {
+        let text = format!("{full}\n[roles.flywheel]\n{claude}\n{more}");
+        crate::config::testing::parse(&text, Path::new(""))
+    };
+    let setting = |more: &str| {
+        parse(more)
+            .unwrap()
+            .role("flywheel")
+            .keep_cache_warm_minutes
+    };
+    assert_eq!(setting(""), None);
+    assert_eq!(setting("keep_cache_warm_minutes = 120\n"), Some(120));
+    let error = parse("keep_cache_warm_minutes = 0\n").unwrap_err();
+    assert!(
+        error.to_string().contains("keep_cache_warm_minutes is 0"),
+        "{error}"
+    );
+}

@@ -121,6 +121,9 @@ pub struct ActivationJob {
     /// The owner's posts the session is given after the brief or the resume
     /// prompt, each a message of its own, framed (roles.md section 10,
     /// "The owner's words"). Empty for a helper job.
+    /// A cache warm-up (roles.md section 1): one request on the fixed part,
+    /// with no token, no job brief added, one turn and no session kept.
+    pub warm_up: bool,
     pub owner_messages: Vec<String>,
 }
 
@@ -133,6 +136,7 @@ impl fmt::Debug for ActivationJob {
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
             .field("compact_window_tokens", &self.compact_window_tokens)
+            .field("warm_up", &self.warm_up)
             .finish()
     }
 }
