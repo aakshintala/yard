@@ -93,7 +93,24 @@ impl Conductor<'_> {
             }
             return Err(save.into());
         }
-        self.append_merge_resolved(ticket, event(head.clone()), resolved, renumbered, None)?;
+        let event = event(head.clone());
+        if let Event::WorkflowCheckCarried { .. } = &event {
+            let mut extra = renumbered;
+            if resolved.is_none() && extra.is_empty() {
+                extra.push(event);
+            }
+            self.append_merge_resolved(
+                ticket,
+                Event::MainMerged {
+                    commit: head.clone(),
+                },
+                resolved,
+                extra,
+                None,
+            )?;
+        } else {
+            self.append_merge_resolved(ticket, event, resolved, renumbered, None)?;
+        };
         Ok(head)
     }
 
@@ -203,13 +220,18 @@ impl Conductor<'_> {
     /// this merge; with that repair spent, or no job's head, it parks
     /// `job_failed`. A merge that conflicts goes to the merge repair. `false`
     /// when an event was appended and the pass ends.
+    ///
+    /// While a merge sent at `pushed` is unresolved, no merge of main starts:
+    /// unless `pushed` already holds `base`, main's head as read before this
+    /// check, the head moves first (`move_head.rs`) and the check runs on the
+    /// new one. A failure on `pushed` itself moves it too, before any repair.
     pub(super) fn merge_check(
         &self,
         ticket: &Ticket,
         run: RunId,
         facts: &Facts,
         pushed: &CommitSha,
-        command: &str,
+        (command, base): (&str, Option<&CommitSha>),
         step: Step,
     ) -> Result<bool, Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
@@ -228,7 +250,22 @@ impl Conductor<'_> {
         // ticket other than this one (t-1228), before any merge is made.
         self.quarantine_gate(ticket, worktree, pushed)?;
         self.settle_overlap(ticket.id)?;
-        let (commit, base) = match self.git.merge_main(worktree)? {
+        // An unresolved merge sent at `pushed` may still land: main is not
+        // merged, and a head without main's moves first.
+        let holds_base = match base {
+            Some(base) if !facts.merges_sent.is_empty() => {
+                self.git.is_ancestor(worktree, base, pushed)?
+            }
+            _ => false,
+        };
+        if !holds_base && self.move_head_first(ticket.id, facts, worktree, pushed)? {
+            return Ok(false);
+        }
+        let merged = match holds_base {
+            true => MergeMain::UpToDate,
+            false => self.git.merge_main(worktree)?,
+        };
+        let (commit, base) = match merged {
             MergeMain::UpToDate => (pushed.clone(), None),
             MergeMain::Merged(commit) => {
                 // A merge that renumbers the branch's migrations is a head GitHub's merge of the pushed one
@@ -355,6 +392,10 @@ impl Conductor<'_> {
                 ),
                 logs: vec![result.log],
             }));
+        }
+        // The failure is not recorded: the check runs again on the new head.
+        if self.move_head_first(ticket.id, facts, worktree, pushed)? {
+            return Ok(false);
         }
         let output = last_lines(&read_report(&result.log), MERGE_CHECK_LINES);
         let mut rows = Vec::new();
@@ -587,7 +628,10 @@ impl Conductor<'_> {
     /// Whether `read`, a `StaleHead` wait, needs the worktree to be judged:
     /// the head GitHub shows is one the record never pushed.
     pub(super) fn stale_needs_worktree(facts: &Facts, read: &PrRead) -> bool {
-        matches!(read, PrRead::Wait(PrWait::StaleHead { seen, .. }) if !facts.pushed_all.contains(seen))
+        // While the head moves, the empty commit is on the PR before it is in
+        // the record: `move_head` judges the branch.
+        !facts.head_moving
+            && matches!(read, PrRead::Wait(PrWait::StaleHead { seen, .. }) if !facts.pushed_all.contains(seen))
     }
 
     /// A `StaleHead` wait whose head the record never pushed is `Moved` when

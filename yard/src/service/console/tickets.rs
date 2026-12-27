@@ -760,6 +760,11 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
                 }
             }
             Event::Fixed { findings, .. } => sent_by_round.push(findings.clone()),
+            Event::VerifyFindingsKept { findings, .. } => {
+                for id in findings {
+                    raised.entry(*id).or_insert(round);
+                }
+            }
             Event::Verified { open, .. } => {
                 // A verify is sent every finding open when it starts: those
                 // raised and not closed yet, and not the ones it adds.
@@ -1315,6 +1320,10 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::PipelineSmell { finding, .. } => {
             format!("Fix answered finding {finding} without quoting the verify's reason")
         }
+        Event::VerifyFindingsKept { findings, .. } => format!(
+            "Verify waits for a build slot: {} kept",
+            plural(findings.len(), "finding")
+        ),
         Event::Verified { open, warning, .. } => {
             let said = match open.len() {
                 0 => "Verified".to_string(),
@@ -1335,6 +1344,12 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             format!("Findings' cause set to {cause} by {by}")
         }
         Event::Merged { .. } => "Merged".to_string(),
+        Event::MergeSent { .. } => "Merge sent".to_string(),
+        Event::MergeAnswered { .. } => "The merge sent did not merge".to_string(),
+        Event::MergeHeadMoving { .. } => {
+            "Moving the branch past a merge with no answer".to_string()
+        }
+        Event::MergeHeadMoved { .. } => "Branch moved past a merge with no answer".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::MigrationRenumbered { from, to, .. } => {
@@ -1439,6 +1454,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
         | Event::CheckMergeRepairGranted { .. }
+        | Event::WorkflowCheckCarried { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }

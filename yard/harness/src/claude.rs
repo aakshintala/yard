@@ -91,6 +91,9 @@ pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
         args.push("--settings".into());
         args.push(file.to_string_lossy().into_owned());
     }
+    if startup.one_shot {
+        args.extend(["--max-turns", "1", "--no-session-persistence"].map(String::from));
+    }
     args
 }
 
@@ -787,8 +790,21 @@ mod tests {
     }
 
     #[test]
+    fn a_one_shot_start_takes_one_turn_and_keeps_no_session() {
+        let once = crate::Startup {
+            one_shot: true,
+            ..crate::Startup::default()
+        };
+        assert_eq!(
+            startup_args(&once)[2..],
+            ["--max-turns", "1", "--no-session-persistence"].map(String::from)
+        );
+    }
+
+    #[test]
     fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
         let fresh = crate::Startup {
+            one_shot: false,
             tools: Some(vec!["Bash".into(), "WebFetch".into()]),
             system_file: Some("/jobs/A-1/system.md".into()),
             settings_file: Some("/jobs/A-1/settings.json".into()),
@@ -810,6 +826,7 @@ mod tests {
         // A resume keeps the system prompt its session started with, and
         // is given its settings again.
         let resumed = crate::Startup {
+            one_shot: false,
             tools: Some(vec!["Bash".into()]),
             system_file: None,
             settings_file: Some("/jobs/A-2/settings.json".into()),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::JobKind;
 use crate::store::testing::store;
 use crate::store::{Caps, DeployStep, NewToken, PostFilter};
 use crate::testing::TempDir;
@@ -56,6 +57,28 @@ fn rig(name: &str) -> Rig {
         deploy,
         install,
     }
+}
+
+/// The drain waits for a started build and not for a started check, which
+/// runs on through the restart (worker.md section 9a, t-2330).
+#[test]
+fn a_drain_does_not_wait_for_a_running_check() {
+    let rig = rig("drain-checks");
+    let text = crate::config::testing::full("yard.db");
+    let config = crate::config::Config::parse(&text, &rig._dir).unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    let id = crate::store::testing::ticket(&rig.store, "work", &[]).id;
+    let run = rig.store.start_run(id, &host).unwrap();
+    let mut keys = Vec::new();
+    for kind in [JobKind::Build, JobKind::Check] {
+        let job = rig.store.new_job(run, id, kind).unwrap();
+        rig.store.set_job_handle(job.id, &job.key).unwrap();
+        keys.push(job.key);
+    }
+    let shared = crate::service::Shared::new(1);
+    let waits = super::run::running_jobs(&rig.store, &config, &shared, &rig.deploy).unwrap();
+    let waits: Vec<_> = waits.into_iter().map(|(_, job)| job.key).collect();
+    assert_eq!(waits, keys[..1]);
 }
 
 /// A result of `action` for request `id`, in the updater's own form.
@@ -351,6 +374,42 @@ fn a_refused_keep_or_undo_waits_for_the_updaters_own_undo() {
         assert!(!rig.held(1), "{action}");
         rig.assert_ended();
     }
+}
+
+#[test]
+fn drain_keeps_a_cross_host_job_when_its_lane_is_excluded() {
+    let (store, _) = store();
+    let dir = TempDir::new("deploy", "cross-host-drain");
+    let config = crate::config::Config::parse(
+        &(crate::config::testing::full("yard.db").replace("lane-host", "box")
+            + "\n[hosts.mac]\nlanes = 1\nbuilds = 1\n"),
+        dir.path(),
+    )
+    .unwrap();
+    assert!(config.hosts.contains_key("mac"));
+    assert!(config.hosts.contains_key("box"));
+    let ticket = store
+        .new_ticket(&crate::store::testing::new_ticket("job", &[]))
+        .unwrap();
+    let lane = store.start_run(ticket.id, "box").unwrap();
+    let job = store
+        .new_job(lane, ticket.id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    store.set_job_host(job.id, "mac").unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let hosts = vec!["mac".to_string(), "box".to_string()];
+    let mut deploy = store.begin_deploy(OTHER, &hosts).unwrap().unwrap();
+    let shared = crate::service::Shared::new(1);
+    let before = super::run::running_jobs(&store, &config, &shared, &deploy).unwrap();
+    assert_eq!(before.len(), 1);
+    deploy.without.push("box".to_string());
+    let after = super::run::running_jobs(&store, &config, &shared, &deploy).unwrap();
+    assert_eq!(
+        after.len(),
+        1,
+        "excluding the disconnected lane must not discard the live job on mac"
+    );
+    assert_eq!(after[0].0, "mac");
 }
 
 #[test]

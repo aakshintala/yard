@@ -306,23 +306,10 @@ fn reply_through(store: &Store, question: i64, text: &str) {
         signed: false,
         signed_writes: false,
     };
-    let limits = crate::store::SummaryLimits {
-        reserve: 1,
-        per_day: 1,
-    };
     let target = Target::Reply(question.to_string());
     let body = json!({ "text": text }).to_string();
     let roles = ["switchyard"];
-    run(
-        store,
-        &roles,
-        "switchyard",
-        &target,
-        body.as_bytes(),
-        by,
-        limits,
-    )
-    .unwrap();
+    run(store, &roles, "switchyard", &target, body.as_bytes(), by).unwrap();
 }
 
 /// The subjects of the activations waiting to start, as role and subject.

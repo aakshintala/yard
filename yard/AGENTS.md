@@ -20,7 +20,7 @@ From `yard/`:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings   # yard's local check runs this: a lane job does not
 cargo test <module>
 cargo test --test suite <file>::   # one file in tests/
 ```

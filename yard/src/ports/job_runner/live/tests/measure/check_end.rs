@@ -82,19 +82,22 @@ fn a_check_ends_a_child_that_left_its_session() {
     );
 }
 
-/// The runner that started a check's supervisor stops: the check and what
-/// it started are killed and the check is recorded `lost`, to run again.
+/// The runner that started a check's supervisor stops: the check runs on to
+/// its own end, which its supervisor records, and leaves nothing running.
 #[test]
-fn a_check_ends_when_its_runner_stops() {
+fn a_check_outlives_its_runner_and_records_its_own_end() {
     let setup = Setup::new("check-runner-stops");
-    let dir = setup.root.join("state").join("t-3-check-1-1");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("kind"), "check").unwrap();
-    fs::write(dir.join("findings"), "[]").unwrap();
+    let dir = bare_dir(&setup);
     let pid = setup.root.join("escaped");
-    let check = format!("{}; sleep 300", escaped_sleeper(&pid, false));
+    let go = setup.root.join("go");
+    let check = format!(
+        "{}; while [ ! -e '{}' ]; do sleep 0.05; done; echo passed",
+        escaped_sleeper(&pid, false),
+        go.display()
+    );
     // A stand-in for the runner: it starts the supervisor, waits for the
-    // check to be under way, and exits.
+    // check to be under way, and exits. One of an earlier build still passes
+    // `--runner`, which no longer ties the check to it.
     let status = crate::testing::command("/bin/sh")
         .arg("-c")
         .arg(
@@ -108,12 +111,18 @@ fn a_check_ends_when_its_runner_stops() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert!(appears(&dir.join("exit")), "the check outlived its runner");
-    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
+    // Longer than the supervisor took to notice, when it still looked.
+    thread::sleep(Duration::from_secs(2));
     assert!(
-        !reap(&pid),
-        "the runner stopped but the check's child still runs"
+        !dir.join("exit").exists(),
+        "the check ended with its runner"
     );
+    fs::write(&go, "").unwrap();
+    assert!(appears(&dir.join("exit")), "the check never ended");
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "0");
+    let log = fs::read_to_string(dir.join("stdout")).unwrap();
+    assert!(log.contains("passed"), "{log}");
+    assert!(!reap(&pid), "the check ended but its child still runs");
 }
 
 /// The job dir of a check a test starts itself, with the inputs the
@@ -233,10 +242,10 @@ fn an_adopted_orphan_in_the_supervisors_group_leaves_no_zombie_either() {
     assert_eq!(fs::read_to_string(&seen).unwrap().trim(), "gone");
 }
 
-/// A runner that ended before its supervisor began, which finds its parent
-/// is not that runner, never starts the check: it ends `lost`.
+/// A runner that ended before its supervisor began does not keep the check
+/// from running.
 #[test]
-fn a_check_whose_runner_ended_before_it_began_never_runs() {
+fn a_check_whose_runner_ended_before_it_began_still_runs() {
     let setup = Setup::new("check-runner-gone");
     let dir = bare_dir(&setup);
     let mut gone = crate::testing::command("true").spawn().unwrap();
@@ -254,33 +263,8 @@ fn a_check_whose_runner_ended_before_it_began_never_runs() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
-    assert!(!ran.exists(), "the check ran for a runner that was gone");
-}
-
-/// The runner exits right after it starts the supervisor, so it may be gone
-/// before the supervisor reads its own parent: the check still ends `lost`
-/// and leaves nothing running, whichever came first.
-#[test]
-fn a_runner_that_exits_at_once_after_starting_a_check_loses_it() {
-    let setup = Setup::new("check-runner-exits");
-    let dir = bare_dir(&setup);
-    let pid = setup.root.join("escaped");
-    let check = format!("{}; sleep 300", escaped_sleeper(&pid, false));
-    let status = crate::testing::command("/bin/sh")
-        .arg("-c")
-        .arg("\"$0\" supervise --dir \"$1\" --runner $$ -- /bin/sh -c \"$2\" & exit 0")
-        .arg(yard_binary())
-        .arg(&dir)
-        .arg(&check)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert!(appears(&dir.join("exit")), "the check outlived its runner");
-    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
-    if pid.exists() {
-        assert!(!reap(&pid), "the check's child outlived its runner");
-    }
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "0");
+    assert!(ran.exists(), "the check did not run");
 }
 
 /// A detached platform binary, whose environment the host may hide, is
