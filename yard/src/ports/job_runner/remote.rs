@@ -455,13 +455,19 @@ impl Connection {
             if let Some(ended) = finished.get(key) {
                 return Ok(Some(ended.state));
             }
+            if !self.alive() {
+                return Ok(None);
+            }
             // An evicted notification is not evidence that a job still runs.
             // Ask without holding the mutex: receive delivers the reply.
             if finished.generation != generation {
                 generation = finished.generation;
                 drop(finished);
-                if let Some(ended) = self.asked_ended(key)? {
-                    return Ok(Some(ended.state));
+                match self.asked_ended(key) {
+                    Ok(Some(ended)) => return Ok(Some(ended.state)),
+                    Ok(None) => {}
+                    Err(_) if !self.alive() => return Ok(None),
+                    Err(error) => return Err(error),
                 }
                 finished = self.lock_finished();
                 continue;
@@ -478,11 +484,16 @@ impl Connection {
         }
     }
 
-    /// How the job ended, or `None` while it runs. Full results live on the
-    /// worker, not in this connection's bounded completion notifications.
+    /// How the job ended, preserving a recent notification's advertised files.
+    /// Review receipts must instead come from a fresh worker answer.
     /// Its `result` answer also carries the nonce and head a review job's
     /// receipt is written from, including a job that ended while yardd was down.
     fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
+        if self.host != REVIEW_WORKER
+            && let Some(ended) = self.lock_finished().get(key).cloned()
+        {
+            return Ok(Some(ended));
+        }
         self.asked_ended(key)
     }
 

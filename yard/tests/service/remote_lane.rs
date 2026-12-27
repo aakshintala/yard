@@ -293,6 +293,43 @@ fn waiting_for_an_uncached_completion_asks_the_worker() {
     world.shared.workers.get("lane-host").unwrap().close();
 }
 
+/// A disconnect during the eviction fallback must leave a job waiting for
+/// reconnection, not fail it as though its work had failed.
+#[test]
+fn disconnect_during_completion_lookup_keeps_waiting() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let world = remote_lane_world("completion-disconnect");
+    let link: Arc<Mutex<Option<Arc<Connection>>>> = Arc::new(Mutex::new(None));
+    let closing = link.clone();
+    let queries = AtomicUsize::new(0);
+    let _lane = world.connect_remote_lane_with(move |message, launched| {
+        if let Message::Result { id, .. } = message {
+            if queries.fetch_add(1, Ordering::Relaxed) == 0 {
+                vec![
+                    Message::Reply {
+                        id,
+                        ok: serde_json::Value::Null,
+                    },
+                    Message::Finished {
+                        key: "another-job".into(),
+                        ended: failed(),
+                    },
+                ]
+            } else {
+                closing.lock().unwrap().as_ref().unwrap().close();
+                Vec::new()
+            }
+        } else {
+            answer(message, launched)
+        }
+    });
+    *link.lock().unwrap() = world.shared.workers.get("lane-host");
+    let runners = world.lanes.remote.lock().unwrap();
+    let runner = runners.as_ref().unwrap();
+    let job = yard::ports::job_runner::JobHandle("still-running".into());
+    assert_eq!(runner.wait_for(&job, Duration::from_secs(5)).unwrap(), None);
+}
+
 /// The harness itself: a claimed ticket's first model job goes to the
 /// remote lane worker, through yardd's own policy and the worker protocol.
 #[test]

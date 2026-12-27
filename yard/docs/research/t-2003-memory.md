@@ -111,26 +111,31 @@ is one connection, not a reproduction of every live worker and job's traffic.
 
 ## The bounded result fix
 
-A connection now retains at most 128 completion notifications, each just
-state, token count and a key. Keys over 4 KiB are not retained. Two bounded
-copies of each key cost at most 1 MiB per connection, plus fixed container
-and scalar overhead. **Retained result-body bytes are zero.** Full output,
-file lists and manifests remain on the worker and are fetched by `result`.
-Old notifications fall back to the worker for waits, sends and tokens too.
-A completion generation prevents an oversized or evicted notification from
-being mistaken for a job still running after the waiter wakes.
+A connection retains at most 128 completion snapshots within an 8 MiB
+conservative accounting budget. Keys over 4 KiB and snapshots over the
+budget are not retained. Accounting traverses fields and collection entries,
+charging 256 bytes per serialized node plus string lengths, without encoding
+or scanning string bodies. This bounds cloned results and their keys while
+leaving most of the 150 MiB allowance for other work. Old results fall back
+to the worker for waits, results, sends and tokens. Recent non-review results
+preserve the original output, file lengths and manifest, so copying a file
+that disappeared or was truncated still uses the advertised snapshot. Review
+receipts always query the worker. A generation change wakes uncached waits;
+a disconnect during that query returns no completion rather than failing work.
 
-An initial 8 MiB wire-size cache passed the retention test but spent time
-serializing every result solely to count bytes (the test file took about
-nine seconds). It was replaced by the fixed metadata cache: no additional
-serialization or result clone on `finished`, and no periodic memory work.
-A result lookup does now need its worker even if its notification is recent.
-That is the same source of truth used for results dropped by eviction.
+The earlier before/after figures above measured the metadata-only variant.
+Review found that variant lost the original file-copy snapshot. The corrected
+bounded snapshot cache avoids the initial wire-size cache's string encoding
+pass (which took about nine seconds in the test file). Its five remote-lane
+tests took 0.25 seconds, retaining 25,776 KiB of anonymous growth with a
+96,708 KiB process peak. These are test-process figures, not a claim that the
+live service's excess has been cured. No allocator policy or trim point changed.
 
-Tests in `service/remote_lane.rs` cover memory growth, retrieval after many
-completions, and a waiter whose completion key is too large to cache. None
-were deleted, skipped or made weaker. The final file passes four tests; the
-expanded daemon file passes its one test. Limits remain 150 and 300 MiB.
+The remote tests cover memory growth, retrieval after eviction, oversized
+completion keys and disconnect during fallback. Existing worker result-copy
+tests cover vanished and truncated files. The daemon fixture waits for observed
+delivery with a deadline rather than sleeping a fixed eight seconds. No tests
+were deleted, skipped or weakened. Limits remain 150 and 300 MiB.
 
 ## Coverage limits and the decision to ship
 

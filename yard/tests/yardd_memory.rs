@@ -385,9 +385,15 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
 
     sample(pid, "started");
     let worker = (!console_only && !no_worker).then(|| Worker::connect(&worker_listen, TOKEN));
-    // Let the real dispatcher, deliverer and worker-link do multiple turns,
-    // including their reads of the seeded running jobs and decision sources.
-    std::thread::sleep(Duration::from_secs(8));
+    // Observe real delivery rather than assuming a fixed number of turns
+    // is enough when the host is busy.
+    if let Some(worker) = &worker {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while worker.sends.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < deadline, "worker received no delivery");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     sample(pid, "dispatcher-deliverer-workers");
     let paths = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
     if !no_console {

@@ -1,32 +1,26 @@
-//! Bounded completion notifications from a worker. Full results stay on
-//! the worker: retaining review bodies here used memory for every past job.
+//! Bounded completion snapshots. Evicted results stay on the worker.
 
 use std::collections::{HashMap, VecDeque};
 
-use super::super::JobState;
+mod size;
 use crate::worker::protocol::Ended;
 
-// A notification is two scalar fields and a key, not a result body. These
-// caps leave the daemon's 150 MiB allowance for the store and live work.
+// Leave most of the daemon's 150 MiB allowance for the store and live work.
+const BYTES: usize = 8 * 1024 * 1024;
 const ITEMS: usize = 128;
 const KEY_BYTES: usize = 4096;
 
-#[derive(Clone, Copy)]
-pub(super) struct Completion {
-    pub state: JobState,
-    pub tokens: Option<u64>,
-}
-
 #[derive(Default)]
 pub(super) struct Finished {
-    results: HashMap<String, Completion>,
+    results: HashMap<String, (Ended, usize)>,
+    bytes: usize,
     order: VecDeque<String>,
     pub generation: u64,
 }
 
 impl Finished {
-    pub fn get(&self, key: &str) -> Option<&Completion> {
-        self.results.get(key)
+    pub fn get(&self, key: &str) -> Option<&Ended> {
+        self.results.get(key).map(|(ended, _)| ended)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -34,7 +28,8 @@ impl Finished {
     }
 
     pub fn remove(&mut self, key: &str) {
-        if self.results.remove(key).is_some() {
+        if let Some((_, bytes)) = self.results.remove(key) {
+            self.bytes -= bytes;
             self.order.retain(|kept| kept != key);
         }
     }
@@ -45,18 +40,19 @@ impl Finished {
         if key.len() > KEY_BYTES {
             return;
         }
-        if self.results.len() >= ITEMS
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.results.remove(&oldest);
+        let bytes = size::bytes(ended).saturating_add(2 * key.len());
+        if bytes > BYTES {
+            return;
+        }
+        while self.results.len() >= ITEMS || self.bytes + bytes > BYTES {
+            if let Some(oldest) = self.order.front().cloned() {
+                self.remove(&oldest);
+            } else {
+                break;
+            }
         }
         self.order.push_back(key.to_string());
-        self.results.insert(
-            key.to_string(),
-            Completion {
-                state: ended.state,
-                tokens: ended.tokens,
-            },
-        );
+        self.results.insert(key.to_string(), (ended.clone(), bytes));
+        self.bytes += bytes;
     }
 }
