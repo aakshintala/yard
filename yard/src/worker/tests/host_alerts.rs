@@ -33,19 +33,7 @@ fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts
         None
     );
 
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Work".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Work")).unwrap().id;
     let placed = serde_json::json!({"host": "lane-host"});
     store
         .append_event(ticket, crate::dispatcher::PLACED, &placed)
@@ -99,19 +87,7 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
         .unwrap()
         .with_routing(crate::store::testing::routing());
     let started = shared.workers.started();
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Work".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Work")).unwrap().id;
     let placed = serde_json::json!({"host": "lane-host"});
     store
         .append_event(ticket, crate::dispatcher::PLACED, &placed)
@@ -560,19 +536,7 @@ fn a_wait_left_open_by_the_last_run_does_not_count_after_a_restart() {
 
 /// A ticket placed on `host`, so it reads as down while no worker is there.
 fn place_ticket_on(store: &Store, host: &str) {
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Work".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Work")).unwrap().id;
     store
         .append_event(
             ticket,
@@ -624,19 +588,7 @@ fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker
         .unwrap()
         .with_routing(config.park_routing());
     let started = shared.workers.started();
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Work".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Work")).unwrap().id;
     let placed = serde_json::json!({"host": "lane-host"});
     store
         .append_event(ticket, crate::dispatcher::PLACED, &placed)

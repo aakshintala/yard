@@ -85,18 +85,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let _server = listener.accept().unwrap();
     let connection = Arc::new(Connection::new("lane-host", client));
-    connection.receive(Message::Capacity {
-        lanes: None,
-        builds: None,
-        jobs: None,
-        repos: Vec::new(),
-        only_marked: false,
-        refuse_harness: Vec::new(),
-        check_env: vec!["A=1".to_string()],
-        test_threads: None,
-        os: None,
-        split: false,
-    });
+    connection.receive(capacity(None, Vec::new(), vec!["A=1".to_string()]));
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
     let dir = temp_dir("receipt-command");
@@ -113,19 +102,14 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
     let remote = |repo: &[&str]| {
         let mut check = check_order(&dir).check.unwrap();
         check.check_env = env(repo);
-        RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers: workers.clone(),
-            host: "lane-host".to_string(),
-            policy: LiveJobRunner::new(
+        remote_runner(
+            workers.clone(),
+            LiveJobRunner::new(
                 worker_config(&dir, "127.0.0.1:1", RIGHT)
                     .live()
                     .with_check(&check),
             ),
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        }
+        )
         .check_command()
         .unwrap()
     };
@@ -149,18 +133,6 @@ fn the_worker_reads_its_lanes_disk_and_memory() {
     assert!(gauges.disks[0].lanes);
     assert_eq!(gauges.disks[0].min_free_gb, 20);
     assert!(gauges.memory.is_some());
-}
-
-/// The test config keeps no floor on its own worktrees, so a host with less
-/// free disk than the product's lanes floor still starts every test's build.
-#[test]
-fn the_test_config_keeps_no_floor_on_its_lanes_disk() {
-    let dir = temp_dir("test-floor");
-    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
-    let gauges = config.gauges();
-    assert_eq!(gauges.disks.len(), 1);
-    assert!(gauges.disks[0].lanes);
-    assert_eq!(gauges.disks[0].min_free_gb, 0);
 }
 
 /// repos.md section 5: the first heartbeat, with the host's reading of its

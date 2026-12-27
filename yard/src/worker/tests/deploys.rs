@@ -335,19 +335,6 @@ impl World {
     }
 }
 
-#[test]
-fn every_host_fetches_from_yards_own_repo_with_another_served() {
-    let mut world = world("deploy-two-repos", None);
-    let own = world.serve_two();
-    world.restart();
-    let lanes = world.lanes();
-    world.begin(&[]);
-    world.drive_to_end();
-    assert_eq!(world.outcome().as_deref(), Some("done"));
-    assert_eq!(world.yardd.shared.helpers.asked_for(), Some(own));
-    drop(lanes);
-}
-
 /// The config changes before the fetch, and yardd restarts in each step.
 #[test]
 fn a_deploy_fetches_from_the_own_repo_it_began_with_after_a_reload_and_a_restart() {

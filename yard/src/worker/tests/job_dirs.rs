@@ -18,22 +18,6 @@ fn ended_job(state: &Path, key: &str, kind: &str, log: bool) -> PathBuf {
     dir
 }
 
-fn new_ticket(store: &Store, title: &str) -> TicketId {
-    store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: title.to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            tier: Tier::Normal,
-            blocked_by: Vec::new(),
-        })
-        .unwrap()
-        .id
-}
-
 #[test]
 fn a_worker_removes_a_closed_tickets_job_dirs_once_their_logs_are_stored() {
     let dir = temp_dir("job-dirs");

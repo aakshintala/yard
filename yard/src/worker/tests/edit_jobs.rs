@@ -7,19 +7,13 @@ const REPO: &str = "example/widgets";
 
 #[test]
 fn plain_helper_runs_in_a_directory_named_like_a_job_worktree() {
-    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    use crate::service::Lanes;
     let lane = Lane::new("plain-helper-job-cwd", "true");
     let cwd = lane.dir.join("outside/job-42");
     fs::create_dir_all(&cwd).unwrap();
     let mut config = lane.config.clone();
     config.service.host = "lane-host".into();
-    let lanes = LiveLanes {
-        config: config.clone().into(),
-        yard: yard_binary(),
-        workers: lane.shared.workers.clone(),
-        tokens: Default::default(),
-        lane_tokens: LaneTokens::default(),
-    };
+    let lanes = live_lanes(&lane, &config);
     let jobs = lanes.activation_jobs().unwrap();
     let helper = crate::activations::run_caller_helper(
         &lane.store,
@@ -50,17 +44,11 @@ fn order_without_an_edit_field_is_not_an_edit() {
 
 #[test]
 fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git() {
-    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    use crate::service::Lanes;
     let lane = Lane::new("edit-service-host", "true");
     let mut config = lane.config.clone();
     config.service.host = "lane-host".into();
-    let lanes = LiveLanes {
-        config: config.clone().into(),
-        yard: yard_binary(),
-        workers: lane.shared.workers.clone(),
-        tokens: Default::default(),
-        lane_tokens: LaneTokens::default(),
-    };
+    let lanes = live_lanes(&lane, &config);
     let jobs = lanes.activation_jobs().unwrap();
     let git = lanes.edit_git(REPO).unwrap();
     let helper = crate::activations::run_edit_helper(
@@ -125,17 +113,11 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
 
 #[test]
 fn remote_finish_records_failed_timed_out_and_missing_worktree_gates() {
-    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    use crate::service::Lanes;
     let lane = Lane::new("edit-service-gate-failures", "true");
     let mut config = lane.config.clone();
     config.service.host = "lane-host".into();
-    let lanes = LiveLanes {
-        config: config.clone().into(),
-        yard: yard_binary(),
-        workers: lane.shared.workers.clone(),
-        tokens: Default::default(),
-        lane_tokens: LaneTokens::default(),
-    };
+    let lanes = live_lanes(&lane, &config);
     let jobs = lanes.activation_jobs().unwrap();
     let git = lanes.edit_git(REPO).unwrap();
     for (command, missing, expected) in [

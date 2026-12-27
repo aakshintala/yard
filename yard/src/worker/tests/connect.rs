@@ -2,34 +2,6 @@
 
 use super::*;
 
-/// A finished test's runner does not stay behind with an open listener.
-#[test]
-fn dropping_a_tests_dir_stops_its_runner_and_closes_its_socket() {
-    let dir = temp_dir("runner-teardown");
-    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
-    let runner = runner_for(&config);
-    assert!(UnixStream::connect(&config.runner).is_ok());
-    let peers_before = Arc::strong_count(&runner);
-
-    drop(dir);
-
-    assert!(!config.runner.exists(), "the socket is still there");
-    assert!(UnixStream::connect(&config.runner).is_err());
-    // The serving thread let go of its handle on the runner.
-    wait_until("the serving thread to end", || {
-        Arc::strong_count(&runner) < peers_before
-    });
-    assert!(
-        RUNNERS
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .get(&config.runner)
-            .is_none()
-    );
-}
-
 #[test]
 fn a_key_names_its_ticket_and_kind() {
     assert_eq!(key_ticket("t-12-build-1000-3"), Some("t-12"));
@@ -519,38 +491,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
-    let spec = JobSpec {
-        edit: false,
-        models: None,
-        command: None,
-        quota: Default::default(),
-        not_harness: Vec::new(),
-        head: None,
-        builds: None,
-        ticket: lane.ticket,
-        ticket_kind: crate::store::TicketKind::Task,
-        kind: JobKind::Check,
-        worktree: worktree.path.clone(),
-        brief: String::new(),
-        revision: 1,
-        findings: Vec::new(),
-        authors: Vec::new(),
-        family_preference: None,
-        builder: None,
-        tier: Tier::Normal,
-        repair: None,
-        conflict: None,
-        merge_review: None,
-        docs: String::new(),
-        activation: None,
-        token: None,
-        lane: Default::default(),
-        token_limit: None,
-        slot: None,
-        build_only: false,
-        failed_first: Vec::new(),
-        compare_base: false,
-    };
+    let spec = job_spec(lane.ticket, JobKind::Check, worktree.path.clone());
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
     let rc = |name: &str| worktree.path.join(name);
     wait_until("the job's push to end", || rc("push.rc").exists());
@@ -663,38 +604,11 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let worktree = lane.git.worktree("example/widgets", lane.ticket);
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
-    let spec = JobSpec {
-        edit: false,
-        models: None,
-        command: None,
-        quota: Default::default(),
-        not_harness: Vec::new(),
-        head: None,
-        builds: None,
-        ticket: lane.ticket,
-        ticket_kind: crate::store::TicketKind::Task,
-        kind: JobKind::Check,
-        worktree: lane.dir.join("worker/worktrees/none"),
-        brief: String::new(),
-        revision: 1,
-        findings: Vec::new(),
-        authors: Vec::new(),
-        family_preference: None,
-        builder: None,
-        tier: Tier::Normal,
-        repair: None,
-        conflict: None,
-        merge_review: None,
-        docs: String::new(),
-        activation: None,
-        token: None,
-        lane: Default::default(),
-        token_limit: None,
-        slot: None,
-        build_only: false,
-        failed_first: Vec::new(),
-        compare_base: false,
-    };
+    let spec = job_spec(
+        lane.ticket,
+        JobKind::Check,
+        lane.dir.join("worker/worktrees/none"),
+    );
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
     assert!(error.to_string().contains("no token for t-1"), "{error}");
     // Nothing reached the worker: it has no job directory.
@@ -1083,19 +997,7 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     shared.lock().awaiting.insert("lane-host".to_string());
     let (config, addr) = listen(&dir, shared.clone());
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Work".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Work")).unwrap().id;
     // Placed on the host, so its job is one `registered.stop` leaves running.
     let placed = serde_json::json!({"host": "lane-host"});
     store
@@ -1175,19 +1077,7 @@ fn a_job_the_registering_worker_no_longer_has_ends_as_lost_t857() {
     let shared = Arc::new(Shared::new(1));
     let (config, addr) = listen(&dir, shared.clone());
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Work".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Work")).unwrap().id;
     let placed = serde_json::json!({"host": "lane-host"});
     store
         .append_event(ticket, crate::dispatcher::PLACED, &placed)

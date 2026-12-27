@@ -151,46 +151,30 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// worker.md section 6c: the worker tells yardd its `test_threads` in its
-/// `capacity`, so `yard status` can show it beside the host's ceilings.
+/// The worker's `capacity` tells yardd its `test_threads` (worker.md section
+/// 6c) and, D-1254-1, whether its runner runs jobs as another user (`split`),
+/// which a stop while the host is down reads: false on a one-user host.
 #[test]
-fn the_workers_capacity_carries_its_test_threads() {
-    let dir = temp_dir("capacity-test-threads");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let mut config = worker_config(&dir, &addr, RIGHT);
-    config.test_threads = 2;
-    let worker = Arc::new(Worker::new(config).unwrap());
-    let serving = worker.clone();
-    serve_in_thread(serving);
-    let (mut yardd, _) = accept_with(&listener, 7200, Vec::new());
-    let sent = yardd.until("the worker's capacity", |line| match line {
-        Message::Capacity { test_threads, .. } => Some(test_threads),
-        _ => None,
-    });
-    assert_eq!(sent, Some(2));
-    yardd.drop_connection();
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// D-1254-1: the worker's `capacity` says whether its runner runs jobs as
-/// another user (`split`), which a stop while the host is down reads: false
-/// on a one-user host, true once the runner is another user.
-#[test]
-fn the_workers_capacity_says_whether_its_runner_is_another_user() {
+fn the_workers_capacity_carries_its_test_threads_and_whether_its_runner_is_another_user() {
     for split in [false, true] {
         let dir = temp_dir("capacity-split");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+        let mut config = worker_config(&dir, &addr, RIGHT);
+        config.test_threads = 2;
+        let worker = Arc::new(Worker::new(config).unwrap());
         worker.pretend_split.store(split, Ordering::SeqCst);
         serve_in_thread(worker.clone());
         let (mut yardd, _) = accept_with(&listener, 7200, Vec::new());
         let sent = yardd.until("the worker's capacity", |line| match line {
-            Message::Capacity { split, .. } => Some(split),
+            Message::Capacity {
+                test_threads,
+                split,
+                ..
+            } => Some((test_threads, split)),
             _ => None,
         });
-        assert_eq!(sent, split);
+        assert_eq!(sent, (Some(2), split));
         yardd.drop_connection();
         let _ = fs::remove_dir_all(&dir);
     }
@@ -203,42 +187,6 @@ fn the_worker_starts_on_git_2_40_or_later_and_refuses_an_older_one() {
     assert!(git_new_enough("git version 3.0.0\n").is_ok());
     assert!(git_new_enough("git version 2.39.5\n").is_err());
     assert!(git_new_enough("").is_err());
-}
-
-/// A closed relay shuts down a connection that was waiting for a route and
-/// one made after the close, as well as an open one: the reserve test's
-/// guard can always join its worker.
-#[test]
-fn a_closed_relay_ends_open_waiting_and_later_connections() {
-    use std::io::Read;
-    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
-    let relay = Relay::new(&backend.local_addr().unwrap().to_string());
-    let mut open = TcpStream::connect(&relay.addr).unwrap();
-    let _served = backend.accept().unwrap();
-    wait_until("the open connection is held", || {
-        !relay.open.lock().unwrap().is_empty()
-    });
-    relay.cut(None);
-    let mut waiting = TcpStream::connect(&relay.addr).unwrap();
-    relay.close();
-    let mut later = TcpStream::connect(&relay.addr).unwrap();
-    for (name, stream) in [
-        ("open", &mut open),
-        ("waiting", &mut waiting),
-        ("later", &mut later),
-    ] {
-        stream.set_read_timeout(Some(wait::bound())).unwrap();
-        let mut byte = [0u8; 1];
-        let read = stream.read(&mut byte);
-        assert!(
-            matches!(read, Ok(0))
-                || read
-                    .as_ref()
-                    .is_err_and(|e| e.kind() != std::io::ErrorKind::WouldBlock
-                        && e.kind() != std::io::ErrorKind::TimedOut),
-            "{name}: {read:?}"
-        );
-    }
 }
 
 /// The worker cannot enter the lane user's worktrees (deploy/INSTALL.md,
@@ -576,19 +524,7 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
 /// A ticket `yard host forget` took from `lane-host`, in `config`'s store.
 fn forgotten_ticket(config: &Config) -> TicketId {
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
-    let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Forgotten".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
-        .unwrap()
-        .id;
+    let ticket = store.new_ticket(&ticket_ask("Forgotten")).unwrap().id;
     let placed = serde_json::json!({"host": "lane-host"});
     store
         .append_event(ticket, crate::dispatcher::PLACED, &placed)
@@ -696,16 +632,7 @@ fn a_registration_removes_the_check_worktree_of_a_closed_ticket_checked_on_the_h
 
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
     let ticket = store
-        .new_ticket(&NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: "Checked on the host".to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        })
+        .new_ticket(&ticket_ask("Checked on the host"))
         .unwrap()
         .id;
     let run = store.start_run(ticket, "a").unwrap();

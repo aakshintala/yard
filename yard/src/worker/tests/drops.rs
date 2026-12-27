@@ -84,18 +84,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     });
     // A worker sends its `capacity` first; a connection without one launches
     // nothing.
-    connection.receive(Message::Capacity {
-        lanes: None,
-        builds: None,
-        jobs: None,
-        repos: Vec::new(),
-        only_marked: false,
-        refuse_harness: Vec::new(),
-        check_env: Vec::new(),
-        test_threads: None,
-        os: None,
-        split: false,
-    });
+    connection.receive(capacity(None, Vec::new(), Vec::new()));
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
@@ -122,15 +111,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             cache_ttl_minutes: None,
         },
     );
-    let runner = RemoteJobRunner {
-        lane_token: no_lane_token(),
-        workers,
-        host: "lane-host".to_string(),
-        policy: LiveJobRunner::new(config),
-        review: None,
-        order_review: None,
-        send_mid_run: true,
-    };
+    let runner = remote_runner(workers, LiveJobRunner::new(config));
 
     let error = runner
         .result(&JobHandle("t-1-check-1000-1".to_string()))
@@ -138,40 +119,13 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
-        edit: false,
-        models: None,
-        command: None,
-        quota: Default::default(),
-        not_harness: Vec::new(),
-        head: None,
-        builds: None,
-        token: None,
-        ticket: TicketId(1),
-        ticket_kind: crate::store::TicketKind::Task,
-        kind: JobKind::Build,
-        worktree: dir.join("worktrees/t-1"),
         brief: "Add the widget".to_string(),
-        revision: 1,
-        findings: Vec::new(),
-        authors: Vec::new(),
-        family_preference: None,
-        builder: None,
-        tier: Tier::Normal,
         repair: Some(CheckFailure {
             tests: vec!["x".to_string()],
             log: named,
             running: None,
         }),
-        conflict: None,
-        merge_review: None,
-        activation: None,
-        docs: String::new(),
-        lane: Default::default(),
-        token_limit: None,
-        slot: None,
-        build_only: false,
-        failed_first: Vec::new(),
-        compare_base: false,
+        ..job_spec(TicketId(1), JobKind::Build, dir.join("worktrees/t-1"))
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(wait::bound()).unwrap();
@@ -245,15 +199,7 @@ impl crate::service::Lanes for DroppingLanes {
             &Default::default(),
         )
         .unwrap();
-        let remote = RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers: self.workers.clone(),
-            host: "lane-host".to_string(),
-            policy: live.jobs,
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        };
+        let remote = remote_runner(self.workers.clone(), live.jobs);
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
             workers: self.workers.clone(),
@@ -379,18 +325,7 @@ impl ScriptedWorker {
     }
 
     fn capacity(&mut self, builds: Option<u32>) {
-        let capacity = Message::Capacity {
-            lanes: None,
-            builds,
-            jobs: None,
-            repos: Vec::new(),
-            only_marked: false,
-            refuse_harness: Vec::new(),
-            check_env: Vec::new(),
-            test_threads: None,
-            os: None,
-            split: false,
-        };
+        let capacity = capacity(builds, Vec::new(), Vec::new());
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
 
@@ -444,19 +379,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
         let shared = Arc::new(Shared::new(1));
         let (config, addr) = listen(&dir, shared.clone());
         let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
-        let ticket = store
-            .new_ticket(&NewTicket {
-                github_issue: None,
-                repo: "example/widgets".to_string(),
-                title: "Add the widget".to_string(),
-                body: String::new(),
-                kind: TicketKind::Task,
-                internal: false,
-                blocked_by: Vec::new(),
-                tier: Tier::Normal,
-            })
-            .unwrap()
-            .id;
+        let ticket = store.new_ticket(&ticket_ask("Add the widget")).unwrap().id;
         let lease = Duration::from_secs(3600);
         store.claim(ticket, "run@h", lease).unwrap();
         let earlier = reconnect.then(|| {
@@ -476,15 +399,10 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             worker
         });
         let worker: std::cell::RefCell<Option<ScriptedWorker>> = Default::default();
-        let remote = RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers: shared.workers.clone(),
-            host: "lane-host".to_string(),
-            policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        };
+        let remote = remote_runner(
+            shared.workers.clone(),
+            LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
+        );
         let jobs = ConnectAtStart {
             jobs: &remote,
             connect: std::cell::RefCell::new(Some(Box::new(|| {
@@ -523,38 +441,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             host_check: None,
             paused: &|| None,
         };
-        let spec = crate::ports::job_runner::JobSpec {
-            edit: false,
-            models: None,
-            command: None,
-            quota: Default::default(),
-            not_harness: Vec::new(),
-            head: None,
-            builds: None,
-            token: None,
-            ticket,
-            ticket_kind: TicketKind::Task,
-            kind: JobKind::Check,
-            worktree: dir.join("lane"),
-            brief: String::new(),
-            revision: 1,
-            findings: Vec::new(),
-            authors: Vec::new(),
-            family_preference: None,
-            builder: None,
-            tier: Tier::Normal,
-            repair: None,
-            conflict: None,
-            merge_review: None,
-            activation: None,
-            docs: String::new(),
-            lane: Default::default(),
-            token_limit: None,
-            slot: None,
-            build_only: false,
-            failed_first: Vec::new(),
-            compare_base: false,
-        };
+        let spec = job_spec(ticket, JobKind::Check, dir.join("lane"));
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);
         assert!(
@@ -601,15 +488,10 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection.clone()));
     let dir = temp_dir("host-down-call");
-    let runner = RemoteJobRunner {
-        lane_token: no_lane_token(),
-        workers: workers.clone(),
-        host: "lane-host".to_string(),
-        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
-        review: None,
-        order_review: None,
-        send_mid_run: true,
-    };
+    let runner = remote_runner(
+        workers.clone(),
+        LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+    );
     let down = PortError::HostDown {
         host: "lane-host".to_string(),
     };

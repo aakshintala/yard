@@ -275,6 +275,100 @@ impl FakeYardd {
     }
 }
 
+/// A ticket of `example/widgets` as a test files it.
+fn ticket_ask(title: &str) -> NewTicket {
+    NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        tier: Tier::Normal,
+        blocked_by: Vec::new(),
+    }
+}
+
+fn new_ticket(store: &Store, title: &str) -> TicketId {
+    store.new_ticket(&ticket_ask(title)).unwrap().id
+}
+
+/// The spec of a first job of `kind`, with nothing a test does not set.
+fn job_spec(ticket: TicketId, kind: JobKind, worktree: PathBuf) -> JobSpec {
+    JobSpec {
+        edit: false,
+        models: None,
+        command: None,
+        quota: Default::default(),
+        not_harness: Vec::new(),
+        head: None,
+        builds: None,
+        token: None,
+        ticket,
+        ticket_kind: TicketKind::Task,
+        kind,
+        worktree,
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        family_preference: None,
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
+        slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
+        compare_base: false,
+    }
+}
+
+/// yardd's runner for lane-host's worker, with no lane token.
+fn remote_runner(workers: Arc<Workers>, policy: LiveJobRunner) -> RemoteJobRunner {
+    RemoteJobRunner {
+        lane_token: no_lane_token(),
+        workers,
+        host: "lane-host".to_string(),
+        policy,
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    }
+}
+
+/// A worker's `capacity` with nothing but what a test sets.
+fn capacity(builds: Option<u32>, refuse_harness: Vec<String>, check_env: Vec<String>) -> Message {
+    Message::Capacity {
+        lanes: None,
+        builds,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness,
+        check_env,
+        test_threads: None,
+        os: None,
+        split: false,
+    }
+}
+
+/// yardd's lanes over `lane`'s workers, as `config` sets them.
+fn live_lanes(lane: &Lane, config: &Config) -> crate::service::LiveLanes {
+    crate::service::LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: Default::default(),
+    }
+}
+
 /// A check order that marks its lane with `ran` and then sleeps.
 fn check_order(lane: &Path) -> Order {
     Order {
@@ -669,19 +763,7 @@ impl Lane {
         let store = Store::open(&config.database, Arc::new(SystemClock))
             .unwrap()
             .with_routing(config.park_routing());
-        let ticket = store
-            .new_ticket(&NewTicket {
-                github_issue: None,
-                repo: "example/widgets".to_string(),
-                title: "Add the widget".to_string(),
-                body: String::new(),
-                kind: TicketKind::Task,
-                internal: false,
-                blocked_by: Vec::new(),
-                tier: Tier::Normal,
-            })
-            .unwrap()
-            .id;
+        let ticket = store.new_ticket(&ticket_ask("Add the widget")).unwrap().id;
         let live = crate::cli::live_ports(
             &config,
             &yard_binary(),
@@ -696,15 +778,7 @@ impl Lane {
             main: "main".to_string(),
             home: live.git,
         };
-        let jobs = RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers,
-            host: "lane-host".to_string(),
-            policy: live.jobs,
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        };
+        let jobs = remote_runner(workers, live.jobs);
         Lane {
             spacing,
             worker,

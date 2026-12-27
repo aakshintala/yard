@@ -204,11 +204,9 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
         now.jobs.briefs = lane.config.jobs.briefs.clone();
         now.harness = lane.config.harness.clone();
         let now = &now;
-        let runner = RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers: lane.shared.workers.clone(),
-            host: "lane-host".to_string(),
-            policy: crate::cli::live_ports(
+        let runner = remote_runner(
+            lane.shared.workers.clone(),
+            crate::cli::live_ports(
                 now,
                 &yard_binary(),
                 Some("example/widgets"),
@@ -216,10 +214,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
             )
             .unwrap()
             .jobs,
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        };
+        );
         launch(&EndsItself {
             jobs: &runner,
             store: &lane.store,

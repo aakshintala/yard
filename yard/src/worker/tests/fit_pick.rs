@@ -2,7 +2,6 @@
 //! own refusals, whatever review trust routes the review to.
 
 use super::*;
-use crate::service::tokens::LaneTokens;
 use crate::service::{Lanes, LiveLanes};
 
 /// With review trust on and the review worker refusing nothing, a lane host
@@ -20,26 +19,9 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
         .workers
         .get("lane-host")
         .unwrap()
-        .receive(Message::Capacity {
-            lanes: None,
-            builds: None,
-            jobs: None,
-            repos: Vec::new(),
-            only_marked: false,
-            refuse_harness: vec![harness.clone()],
-            check_env: Vec::new(),
-            test_threads: None,
-            os: None,
-            split: false,
-        });
+        .receive(capacity(None, vec![harness.clone()], Vec::new()));
     lane.store.trust_reviews("owner").unwrap();
-    let lanes = LiveLanes {
-        config: crate::config::Live::from(lane.config.clone()),
-        yard: yard_binary(),
-        workers: lane.shared.workers.clone(),
-        tokens: Default::default(),
-        lane_tokens: LaneTokens::default(),
-    };
+    let lanes = live_lanes(&lane, &lane.config);
 
     let gap = lanes.harness_gap(lane.ticket, "lane-host", JobKind::Review, Tier::Normal);
     assert_eq!(gap, Some(true), "the lane host refuses {harness}");
@@ -70,13 +52,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
 #[test]
 fn an_admission_pick_reads_the_stored_lists() {
     let lane = Lane::new("fit-pick-stored", "true");
-    let lanes = LiveLanes {
-        config: lane.config.clone().into(),
-        yard: yard_binary(),
-        workers: lane.shared.workers.clone(),
-        tokens: Default::default(),
-        lane_tokens: LaneTokens::default(),
-    };
+    let lanes = live_lanes(&lane, &lane.config);
     let chosen = |lanes: &LiveLanes| {
         lanes
             .fit_pick(
