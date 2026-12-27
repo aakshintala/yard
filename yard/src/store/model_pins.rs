@@ -33,6 +33,7 @@ impl Store {
         guard: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
         let refused = |reason| StoreError::Refused { ticket, reason };
+        let snapshot = self.workflow_snapshot(ticket)?;
         let tx = self.join()?;
         if why.is_some_and(|why| why.trim().is_empty()) {
             return Err(StoreError::BlankWhy);
@@ -47,6 +48,7 @@ impl Store {
             by,
             (false, why.map(str::trim)),
             Some((step, &model)),
+            Some(snapshot),
             || Ok(()),
         )?;
         if let Some(tx) = tx {

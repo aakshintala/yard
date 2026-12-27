@@ -21,8 +21,8 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; the job's `RUST_TEST_THREADS`, `TMPDIR` and session mark in the session's
-//! environment through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
+//! an [`Outcome`]; the job's selected environment, including pinned tools,
+//! through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
 //! lane's session compacts at as `compaction.tokens`; [`answers`], which says
@@ -183,16 +183,20 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
 /// The pairs `start` sets in the session's tool environment, each when the
 /// job's environment sets it: the host's `RUST_TEST_THREADS` (worker.md
 /// section 6c), an activation's `TMPDIR` (roles.md section 7), the mark by
-/// which yard ends what the session started (worker.md section 7), and what
-/// its `yard` commands need (harness.md, "One harness refused"). The hub
-/// logs these pairs in plain text, so `YARD_TOKEN` is always sent empty,
-/// which `yard` reads as unset. The hub builds every session's environment
-/// itself and takes nothing else of the job's.
+/// which yard ends what the session started (worker.md section 7), the pinned
+/// tools environment (section 9), and what its `yard` commands need
+/// (harness.md, "One harness refused"). The hub logs these pairs in plain
+/// text, so `YARD_TOKEN` is always sent empty, which `yard` reads as unset.
+/// The hub builds every session's environment itself and takes nothing else
+/// of the job's.
 fn session_env(spec: &Spec) -> Vec<String> {
     [
         "RUST_TEST_THREADS",
         "TMPDIR",
         "YARD_FIBER_SESSION",
+        "YARD_TOOLS",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
         "YARD_URL",
         "YARD_CONFIG",
         "YARD_TOKEN_FILE",

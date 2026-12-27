@@ -384,37 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn migration_backfills_existing_topics() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        for (name, sql) in crate::store::MIGRATIONS {
-            if *name == "202612212011_topic_pages" {
-                break;
-            }
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.execute_batch("INSERT INTO posts (id, at, sender, addressee, kind, body) VALUES (1, 1, 'owner', 'all', 'post', 'Root');
-            INSERT INTO topic_roots VALUES (1);
-            INSERT INTO posts (id, at, sender, addressee, kind, body, topic) VALUES (2, 2, 'role', 'all', 'post', 'Reply', 1);
-            INSERT INTO posts (id, at, sender, addressee, kind, body, topic, detail) VALUES (3, 3, 'yardd', 'all', 'event', 'Resolved', 1, 'card resolved');
-            INSERT INTO reads (topic, post, at) VALUES (1, 2, 4);
-            INSERT INTO posts (id, at, sender, addressee, kind, body) VALUES (4, 4, 'owner', 'all', 'post', 'Empty');
-            INSERT INTO topic_roots VALUES (4);").unwrap();
-        let (_, sql) = crate::store::MIGRATIONS
-            .iter()
-            .find(|(name, _)| *name == "202612212011_topic_pages")
-            .unwrap();
-        conn.execute_batch(sql).unwrap();
-        let rows: Vec<(i64, Option<i64>, i64)> = conn
-            .prepare("SELECT last_id, closed_id, read_id FROM topic_last ORDER BY root")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(rows, vec![(2, Some(3), 2), (4, None, 0)]);
-    }
-
-    #[test]
     fn reading_joins_one_snapshot_and_rolls_back_errors() {
         let (store, _) = crate::store::testing::store();
         assert!(store.conn.is_autocommit());

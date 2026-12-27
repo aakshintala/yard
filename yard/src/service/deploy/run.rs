@@ -19,6 +19,7 @@ use crate::config::{Config, Live};
 use crate::dispatcher::apply_caps;
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
+use crate::ports::job_runner::JobKind;
 use crate::service::Shared;
 use crate::service::deploy::Helpers;
 use crate::store::{
@@ -535,14 +536,15 @@ pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec
 /// ended. A job counts from when it holds its slot, because its handle is
 /// recorded only some time after its start; a queued one has neither. One
 /// whose worker, its host's or the review worker, is left out and not
-/// connected cannot be waited on.
+/// connected cannot be waited on. A check is never waited on: it runs on
+/// through the restart, and the new build collects its result (t-2330).
 pub(super) fn running_jobs(
     store: &Store,
     config: &Config,
     shared: &Shared,
     deploy: &Deploy,
 ) -> Result<Vec<(String, UnfinishedJob)>, StoreError> {
-    // A check or a review may hold its slot on another host than its run's.
+    // A review may hold its slot on another host than its run's.
     let slots: Vec<_> = config
         .hosts
         .keys()
@@ -554,10 +556,11 @@ pub(super) fn running_jobs(
     let gone =
         |at: &str| deploy.without.iter().any(|left| left == at) && shared.workers.get(at).is_none();
     for host in config.hosts.keys() {
-        let running = store.unfinished_jobs_on(host)?;
+        let running = store.unfinished_jobs_placed_on(host)?;
         jobs.extend(
             running
                 .into_iter()
+                .filter(|job| job.kind != JobKind::Check)
                 .filter(|job| {
                     !gone(if job.to_review_worker {
                         REVIEW_WORKER

@@ -124,6 +124,14 @@ impl JobRunner for PlacedRouter {
         self.by_key(&job.0).start_test(job, slot, threads)
     }
 
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).needs_token(job)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.by_key(&job.0).give_token(job, token)
+    }
+
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.home.ends_through_tool(kind)
     }

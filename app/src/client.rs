@@ -16,6 +16,7 @@ pub(crate) mod needs_you;
 pub(crate) mod picture;
 pub(crate) mod push;
 pub(crate) mod reactions;
+pub(crate) mod recent;
 pub(crate) mod reports;
 pub(crate) mod roles;
 pub(crate) mod rounds;

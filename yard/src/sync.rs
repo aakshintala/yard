@@ -329,6 +329,15 @@ fn ticketed(
         {
             store.reopen_quiet(id, YARDD)?;
         }
+        if found.state == IssueState::Open {
+            for comment in &new {
+                if settings.sighting_logins.contains(&comment.author)
+                    && store.reopen_merged_sighting(id, comment.created_at)?
+                {
+                    break;
+                }
+            }
+        }
         outside_topic(store, settings, triage, &store.ticket(id)?, issue, &new)
     })?;
     let mut ticket = store.ticket(id)?;

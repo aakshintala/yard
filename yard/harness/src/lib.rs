@@ -19,8 +19,10 @@ pub mod claude;
 pub mod codex;
 pub mod fiber;
 pub mod grok;
+#[cfg(test)]
+#[path = "../../src/testing/hermetic.rs"]
+pub(crate) mod hermetic;
 mod inbox;
-pub mod muse;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -211,9 +213,6 @@ pub enum Driver {
     /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
     /// not get the job's environment.
     Fiber,
-    /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
-    /// runs take no message mid-run, so a send is `held`.
-    Muse,
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
@@ -285,16 +284,6 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
-            Driver::Muse => RoleCapabilities {
-                reviewer: false,
-                compaction: Compaction::Reported,
-                resume_by_id: true,
-                clean_start: false,
-                environment: false,
-                system_text: true,
-                rules: false,
-                hooks: false,
-            },
             Driver::Grok | Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
@@ -313,34 +302,33 @@ impl Driver {
         match name {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
-            "muse" => Some(Driver::Muse),
             "grok" => Some(Driver::Grok),
             "antigravity" => Some(Driver::Antigravity),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "grok", "antigravity"];
+    pub const NAMES: [&str; 4] = ["claude", "fiber", "grok", "antigravity"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
-    /// harness that takes none: a Fiber session gets no environment, and Muse
-    /// has no such variable, nor has Grok Build.
+    /// harness that takes none: a Fiber session gets no environment, and
+    /// Grok Build has no such variable.
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds. Claude Code writes an hour's cache;
-    /// Fiber, Muse and Grok use the existing half-hour estimate, and
+    /// Fiber and Grok use the existing half-hour estimate, and
     /// Antigravity and unknown tools use five minutes until measured.
     pub fn default_cache_ttl_secs(name: &str) -> u64 {
         match Self::named(name) {
             Some(Driver::Claude) => 60 * 60,
-            Some(Driver::Fiber | Driver::Muse | Driver::Grok) => 30 * 60,
+            Some(Driver::Fiber | Driver::Grok) => 30 * 60,
             Some(Driver::Antigravity) | None => 5 * 60,
         }
     }
@@ -348,8 +336,7 @@ impl Driver {
     /// The directory this harness keeps the files of the sessions run in
     /// `cwd` in, on this host, as the user `var` reads the environment of.
     /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
-    /// in its hub, Muse's are found by session id (`muse::session_log`), and
-    /// Grok Build's stay in its own store.
+    /// in its hub, and Grok Build's stay in its own store.
     pub fn sessions_dir(
         self,
         cwd: &std::path::Path,
@@ -357,7 +344,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
@@ -481,7 +468,7 @@ pub struct Spec {
     /// "An activation's launch"): none of the startup material a role does
     /// not use, and the brief's fixed part in the system prompt, where it
     /// is cached across sessions. None for every other job, and ignored by
-    /// Fiber and Muse.
+    /// Fiber.
     pub startup: Option<Startup>,
     /// Whether the session `resume` names last ran at this spec's model and
     /// effort, as the job that left it was ordered. A resumed Fiber session
@@ -518,10 +505,6 @@ mod role_capability_tests {
         assert!(Driver::Claude.role_capabilities().reviewer);
         assert_eq!(
             Driver::Fiber.role_capabilities().compaction,
-            Compaction::Reported
-        );
-        assert_eq!(
-            Driver::Muse.role_capabilities().compaction,
             Compaction::Reported
         );
         for driver in [Driver::Grok, Driver::Antigravity] {
@@ -617,6 +600,9 @@ mod role_capability_tests {
 /// How Claude Code starts an activation ([`Spec::startup`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
+    /// One request and no more: a single turn, and no session file kept
+    /// (`--max-turns 1 --no-session-persistence`).
+    pub one_shot: bool,
     /// The file whose text is appended to Claude Code's system prompt: the
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
@@ -706,8 +692,8 @@ impl Handle {
     /// Claude Code takes it on its standard input while a turn runs: `sent`
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
-    /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
-    /// or a Grok Build run takes none mid-run, so its answer is always `held`. A held
+    /// its turn runs: `sent` once the hub applies it, else `held`. A Grok
+    /// Build run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)
@@ -903,7 +889,7 @@ pub fn version(driver: Driver, program: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::muse::hermetic;
+    use crate::hermetic;
 
     #[test]
     fn a_reaper_pass_excludes_spawning_the_next_attempt() {

@@ -539,6 +539,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -683,6 +684,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -1028,6 +1030,8 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     let job = dir.join("worker-jobs").join(key);
     fs::create_dir_all(&job).unwrap();
     fs::write(job.join("kind"), "check").unwrap();
+    let order = r#"{"kind":"check","worktree":"/","findings":[]}"#;
+    fs::write(job.join("order.json"), order).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());

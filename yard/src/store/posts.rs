@@ -1037,9 +1037,10 @@ mod edits;
 pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
 mod direct_migration;
+#[cfg(test)]
+pub(crate) use direct_migration::moved_conversation;
 mod direct_recent;
 mod names;
-pub(super) use names::index_stored;
 mod nav;
 pub(crate) use nav::TopicNav;
 mod pages;
@@ -1069,7 +1070,3 @@ mod template_tests;
 /// The board, Subscriptions and "Who gets a post").
 #[cfg(test)]
 mod subscription_tests;
-
-/// The t-695 migration: fewer kinds, the headline in the body, no closing.
-#[cfg(test)]
-mod kinds_migration_tests;

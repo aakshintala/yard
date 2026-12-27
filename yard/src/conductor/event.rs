@@ -350,9 +350,10 @@ pub enum Event {
     /// the next loss parks with `environment`.
     ///
     /// `token_lost`: the check failed, but ran with a lane token its runner
-    /// lost in a restart, so it had no base run. It runs again once as a new
-    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]; a
-    /// second such loss in a row on the head parks with `job_failed` (D-497-1).
+    /// lost in a restart, and could be given no new one, so it had no base
+    /// run (t-2330). It runs again once as a new job with a fresh token, and
+    /// does not count toward [`LOST_CHECKS`]; a second such loss in a row on
+    /// the head parks with `job_failed` (D-497-1).
     ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
@@ -604,6 +605,13 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// A clean first-push workflow merge carries a passed local check from
+    /// `before` to `commit`; CI still checks the resulting PR head.
+    #[serde(rename = "workflow_merge.check_carried")]
+    WorkflowCheckCarried {
+        before: CommitSha,
+        commit: CommitSha,
+    },
     /// Merging main commit `main` into the branch conflicted in `files` at the
     /// CI wait, the merge step or before a rerun after a failed check. The
     /// merge is left in progress in the worktree and a fix job is sent to
@@ -797,6 +805,18 @@ pub enum Event {
         finding: FindingId,
         ticket: TicketId,
     },
+    /// The verify job `job` on `commit` waits for a build slot, so it has
+    /// no `verify.done` and runs again; `findings` are the new and branch
+    /// findings it raised, open and sent to that next verify. `node` is the
+    /// `review` node the verify is the job of.
+    #[serde(rename = "verify.findings_kept")]
+    VerifyFindingsKept {
+        job: JobId,
+        commit: CommitSha,
+        findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// A verify saw the defect `text` in code the fix did not touch, and
     /// `ticket` was filed for it. Filed once per `text` across every record; it
     /// joins no round.
@@ -910,7 +930,8 @@ pub enum Event {
         why: String,
     },
     /// The verify job `job` judged the open findings on `commit`. `open` are
-    /// the finding ids still open, including any the verify added. `surveyor`
+    /// all finding ids still open, including findings not sent to this verify
+    /// and any the verify added. `surveyor`
     /// are those of `open` held `UNDECIDED` for surveyor, whose proposed doc
     /// line changes what a user sees; empty when absent. `causes` maps finding
     /// id to cause for every finding whose cause the verify set: each it
@@ -961,6 +982,9 @@ pub enum Event {
         /// it toward `finding_stuck` (D-819-1). Absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refused: Vec<FindingId>,
+        /// Of `open`, findings another review raised that this verify was not sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -1013,6 +1037,36 @@ pub enum Event {
     /// The PR `pr` merged; `commit` is the merge commit.
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// Yard is about to ask GitHub to merge `pr` at `head`: recorded before
+    /// every send, so whoever holds the ticket next knows a request is out.
+    /// It is unresolved until its own answer is recorded (`merge.done`, or
+    /// `merge.answered`), the PR reads merged or closed, or a new head is
+    /// recorded (`merge.head_moved`, `head.adopted`). An open PR at `head`
+    /// and a later request's answer leave it unresolved (code-hosts.md
+    /// section 1, "An answer that never comes"; t-1847).
+    #[serde(rename = "merge.sent")]
+    MergeSent { pr: PrNumber, head: CommitSha },
+    /// The newest `merge.sent` for `pr` at `head` did not merge, and cannot:
+    /// GitHub refused it, or it was never sent. Settles that one request and
+    /// no earlier one. A refusal's own event (`merge.refused`, a park)
+    /// follows it.
+    #[serde(rename = "merge.answered")]
+    MergeAnswered { pr: PrNumber, head: CommitSha },
+    /// Work that can add commits is due while a merge at `head` is
+    /// unresolved: yard pushes an empty commit onto `head` before anything
+    /// else. Recorded before the push, so a pass that dies or gets no answer
+    /// is finished by the next.
+    #[serde(rename = "merge.head_moving")]
+    MergeHeadMoving { pr: PrNumber, head: CommitSha },
+    /// `pr` read open at `commit`, the empty commit pushed onto `from`: no
+    /// merge sent at `from` can land. `commit` is the pushed head now, not
+    /// checked and not reviewed.
+    #[serde(rename = "merge.head_moved")]
+    MergeHeadMoved {
+        pr: PrNumber,
+        from: CommitSha,
+        commit: CommitSha,
+    },
     /// GitHub refused to merge the PR at `commit` as it stands (405), saying
     /// `message`. The pass ends as a wait at the merge step and the next reads
     /// the PR again. When that read says the branch is behind its base
@@ -1352,10 +1406,12 @@ pub enum Event {
     /// `Store::end_job_with_form`, while the job runs, not by the conductor. It
     /// refuses, writing nothing, a token minted for another job or for none
     /// (the token's scope names its job's key), a job of another lane's ticket,
-    /// a job that has ended or already recorded a handoff, and a form with a
-    /// fault, one line per fault naming its field. Only the lane running the
-    /// job, or a review or verify by the reviewer job's token minted for it,
-    /// may run it.
+    /// a job that has ended without a recorded handoff, and a form with a
+    /// fault, one line per fault naming its field. An identical repeat for the
+    /// same job, outcome and leak-scanned JSON form returns the recorded
+    /// handoff without appending an event; a different outcome or form is
+    /// refused. Only the lane running the job, or a review or verify by the
+    /// reviewer job's token minted for it, may run it.
     ///
     /// The `--form` file must sit outside the job's worktree (yard sets
     /// `YARD_WORKTREE` in a model job's environment), normally under `$TMPDIR`
@@ -1718,6 +1774,7 @@ impl Event {
                         | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
+                        | "verify.findings_kept"
                         | "command.done"
                         | "command.failed"
                         | "ticket.placed"
@@ -1958,15 +2015,26 @@ mod tests {
             warning: None,
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");
         assert_eq!(payload["outcome"], "approved");
+        assert!(payload.get("unsent").is_none());
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), verify);
         // One with no node is the first review node's, as before.
         let old = row("verify.done", json!({"job": 5, "commit": "c2", "open": []}));
         let event = Event::from_row(&old).unwrap();
         assert_eq!(event.mark().unwrap().node, "code_review");
+        assert!(matches!(event, Event::Verified { unsent, .. } if unsent.is_empty()));
+        let mut scoped = verify;
+        if let Event::Verified { open, unsent, .. } = &mut scoped {
+            open.push(FindingId(9));
+            unsent.push(FindingId(9));
+        }
+        let (name, payload) = scoped.to_record().unwrap();
+        assert_eq!(payload["unsent"], json!([9]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), scoped);
     }
 
     #[test]

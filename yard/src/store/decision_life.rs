@@ -1339,24 +1339,6 @@ mod tests {
         assert!(sent[0].1.contains("--life standing"), "{}", sent[0].1);
     }
 
-    /// Every open of the store asks whether an old record is left: the
-    /// records that have a life cost it nothing (t-1989).
-    #[test]
-    fn asking_for_old_records_reads_no_record_that_has_a_life() {
-        let (mut store, _clock) = store();
-        crate::store::testing::seed_settled_rows(&store, 2_000);
-        let work = crate::store::testing::count_work(&mut store);
-        store.alert_old_records().unwrap();
-        let steps = work.taken().1;
-        assert!(steps < 2, "{steps}k steps with no old record");
-        let plan = crate::store::testing::query_plan(&store, OLD_RECORDS_PENDING);
-        assert!(
-            plan.iter()
-                .any(|line| line.contains("decisions_old_records")),
-            "{plan:?}"
-        );
-    }
-
     /// A record whose life runs out before it is confirmed is `expired`, not
     /// `pending`: an `until` one past its time, a `once` one on a ticket
     /// that closed. Neither can be confirmed, so no alert goes out.

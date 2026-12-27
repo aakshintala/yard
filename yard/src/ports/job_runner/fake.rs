@@ -55,6 +55,8 @@ pub struct FakeJobRunner {
     session_stops: RefCell<Vec<String>>,
     session_stop: RefCell<Option<SessionStop>>,
     fail_result: std::cell::Cell<bool>,
+    /// What `keep_slot` answers.
+    keep_slot: std::cell::Cell<Option<bool>>,
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
     fail_wait: RefCell<Option<Box<dyn FnOnce() + Send>>>,
@@ -169,6 +171,7 @@ impl FakeJobRunner {
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
             test_halves: RefCell::new(HashMap::new()),
+            keep_slot: std::cell::Cell::new(None),
             awaiting_tests: RefCell::new(std::collections::HashSet::new()),
             limits: RefCell::new(None),
             began: RefCell::new(HashMap::new()),
@@ -686,6 +689,14 @@ impl Drop for FakeJobRunner {
     }
 }
 
+impl FakeJobRunner {
+    /// Have a slot order that keeps a build slot for each ticket that waits
+    /// for one, or for none.
+    pub fn keep_slots(&self, keeps: bool) {
+        self.keep_slot.set(Some(keeps));
+    }
+}
+
 impl Default for FakeJobRunner {
     fn default() -> FakeJobRunner {
         FakeJobRunner::new()
@@ -809,6 +820,10 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn keep_slot(&self, _: &str, _: &JobSpec) -> Option<bool> {
+        self.keep_slot.get()
+    }
+
     fn ready(&self, _key: &str) -> Result<(), PortError> {
         match self.unreachable.get() {
             true => Err(PortError::Failed {

@@ -130,6 +130,13 @@ pub struct Facts {
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
     pub(crate) pushed_all: Vec<CommitSha>,
+    /// The heads of the merges sent and not resolved, oldest first, one for
+    /// each request (`merge.sent`): any of them may still land, so nothing
+    /// may add commits to the branch until its head has moved.
+    pub(crate) merges_sent: Vec<CommitSha>,
+    /// The head is being moved past `merges_sent` (`merge.head_moving`):
+    /// this comes before any other step.
+    pub(crate) head_moving: bool,
     pub pr: Option<PrNumber>,
     /// The commit CI was last asked to rerun failed jobs on.
     pub rerun: Option<CommitSha>,

@@ -709,6 +709,18 @@ fn two_lines(t: El, k: &Kit) -> El {
 /// One unread thread's latest post, with its writer, place and time. The row keeps the
 /// existing thread or Direct conversation action and accessible name (app.md, Inbox rows).
 pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
+    latest_entry(u, Some(nav), k, true, false, false)
+}
+
+/// The same row on Recent, which also lists read threads and threads needing the owner.
+pub(super) fn latest_entry(
+    u: &Unread,
+    nav: Option<&Nav>,
+    k: &Kit,
+    unread: bool,
+    needs_you: bool,
+    show_sign: bool,
+) -> El {
     type Open = dyn Fn(&mut State);
     let id = u.id;
     let (place, label, open): (String, String, Box<Open>) = match u.direct() {
@@ -741,11 +753,16 @@ pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
     let press = home::press_row(format!("unread-{id}"), label, open)
         .items_start()
         .py(12.0);
-    let press = match unread_menu(u) {
+    let menu = unread_menu(u);
+    let press = match menu {
         Some((tid, title, inside)) => {
             let of = RowThread {
                 inside,
-                unread: u.last_id,
+                unread: if !show_sign || unread {
+                    u.last_id
+                } else {
+                    None
+                },
             };
             home::with_thread_menu(press, tid, title, of)
         }
@@ -774,7 +791,9 @@ pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
     } else {
         format!("in {place}")
     };
-    let name_text = text(writer).font(k.ty.ui_medium).color(k.c.text_base);
+    let name_text = text(writer)
+        .font(if unread { k.ty.ui_medium } else { k.ty.ui })
+        .color(k.c.text_base);
     let place_text = text(place).font(k.ty.small).color(k.c.text_muted);
     let time = text(super::when(u.last_at))
         .font(k.ty.small)
@@ -802,10 +821,18 @@ pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
             .child(time)
     };
     press
+        .children((unread && show_sign).then(|| {
+            el().key(format!("recent-unread-{id}"))
+                .w(6.0)
+                .h(6.0)
+                .radius(3.0)
+                .fill(k.c.text_base)
+                .label("Unread")
+        }))
         .child(
             super::mark::view(
-                nav.mark(&u.last.by),
-                nav.picture(&u.last.by),
+                nav.and_then(|n| n.mark(&u.last.by)),
+                nav.and_then(|n| n.picture(&u.last.by)),
                 &u.last.by,
                 36.0,
                 false,
@@ -820,8 +847,26 @@ pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
                 .min_w(0.0)
                 .gap(2.0)
                 .child(header)
+                .children(needs_you.then(|| {
+                    el().key(format!("recent-needs-you-{id}"))
+                        .px(6.0)
+                        .py(1.0)
+                        .radius(4.0)
+                        .fill(k.c.warning.bg)
+                        .child(
+                            text("needs you")
+                                .font(k.ty.small_medium)
+                                .color(k.c.warning.fg),
+                        )
+                }))
                 .child(two_lines(
-                    text(latest.clone()).font(k.ty.ui).color(k.c.text_base),
+                    text(latest.clone())
+                        .font(if unread && show_sign {
+                            k.ty.ui_medium
+                        } else {
+                            k.ty.ui
+                        })
+                        .color(k.c.text_base),
                     k,
                 ))
                 .children(reply.map(|title| {

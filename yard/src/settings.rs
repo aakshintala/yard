@@ -12,7 +12,9 @@
 //!
 //! Edit it for: A key joining the list, a bound.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -811,6 +813,40 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
     Ok(config)
 }
 
+/// A merged config and what it was built from: the file and the stored rows.
+type Built = (Config, Vec<SettingRow>, Arc<Config>);
+
+/// The merged configs built in this process, by database, newest last, for
+/// every store to share (settings.md). More than one is kept for a database
+/// so a pass still on the file from before a reload does not rebuild at
+/// each turn with the dispatcher.
+static BUILT: LazyLock<Mutex<HashMap<PathBuf, Vec<Built>>>> = LazyLock::new(Mutex::default);
+
+/// How many merged configs are kept for one database.
+const KEPT: usize = 4;
+
+/// [`merged`] over the rows in use, built once for a given `file` and `rows`.
+/// A merge that fails is not kept.
+fn built(file: &Config, rows: Vec<SettingRow>) -> Result<Arc<Config>, String> {
+    // Held over the build, so two stores asking at once share one.
+    let mut all = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = all.entry(file.database.clone()).or_default();
+    if let Some((.., config)) = kept
+        .iter()
+        .find(|(was, read, _)| *read == rows && was == file)
+    {
+        return Ok(config.clone());
+    }
+    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
+    crate::dispatcher::counts::config_built();
+    let config = Arc::new(merged(file, &used).map_err(|(_, why)| why)?);
+    if kept.len() == KEPT {
+        kept.remove(0);
+    }
+    kept.push((file.clone(), rows, config.clone()));
+    Ok(config)
+}
+
 /// The config in force: `file` with every stored value start did not
 /// ignore. A read of the stored values that fails keeps the config of the
 /// last read that succeeded and says so on stderr; with none yet, the error
@@ -819,6 +855,23 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
 /// or the file's, is used.
 #[inline(never)]
 pub(crate) fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    read_in_force(file, store, || Arc::new(file.clone())).map(Arc::unwrap_or_clone)
+}
+
+/// [`in_force`] with no copy of the config, for a caller that only reads it.
+pub(crate) fn in_force_shared(
+    file: &Arc<Config>,
+    store: &Store,
+) -> Result<Arc<Config>, StoreError> {
+    read_in_force(file, store, || file.clone())
+}
+
+/// `own` is `file` as the caller shares it, used when no value applies.
+fn read_in_force(
+    file: &Config,
+    store: &Store,
+    own: impl Fn() -> Arc<Config>,
+) -> Result<Arc<Config>, StoreError> {
     let rows = match store.settings() {
         Ok(rows) => rows,
         Err(error) => {
@@ -827,24 +880,20 @@ pub(crate) fn in_force(file: &Config, store: &Store) -> Result<Config, StoreErro
                     eprintln!(
                         "yardd: reading the set values: {error}; the last read's are in force"
                     );
-                    Ok(*last)
+                    Ok(last)
                 }
                 None => Err(error),
             };
         }
     };
-    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
-    let config = match used.is_empty() {
-        true => file.clone(),
-        false => match merged(file, &used) {
-            Ok(config) => config,
-            Err((_, why)) => {
-                eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
-                file.clone()
-            }
-        },
+    let config = match rows.iter().all(|row| row.ignored.is_some()) {
+        true => own(),
+        false => built(file, rows).unwrap_or_else(|why| {
+            eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
+            own()
+        }),
     };
-    remember(store, &config);
+    *store.last_settings.borrow_mut() = Some(config.clone());
     Ok(config)
 }
 
@@ -858,11 +907,6 @@ pub(crate) fn file_limits(file: &Config, store: &Store) -> crate::store::FileLim
             file.file_limits()
         }
     }
-}
-
-#[inline(never)]
-fn remember(store: &Store, config: &Config) {
-    *store.last_settings.borrow_mut() = Some(Box::new(config.clone()));
 }
 
 /// At start: check each stored value alone against the file, then those
@@ -2036,6 +2080,32 @@ mod tests {
     }
 
     #[test]
+    fn two_stores_on_one_database_share_one_build_of_the_merged_config() {
+        use crate::dispatcher::counts;
+        let dir = crate::testing::TempDir::new("settings", "shared-build");
+        let mut file = file(POOL);
+        file.database = dir.path().join("yard.db");
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let one = Store::open(&file.database, clock.clone()).unwrap();
+        let two = Store::open(&file.database, clock).unwrap();
+        set(
+            &file,
+            &one,
+            "jobs.job_timeout_secs",
+            Some("7200"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+
+        let before = counts::now().configs_built;
+        for store in [&one, &two] {
+            assert_eq!(in_force(&file, store).unwrap().jobs.job_timeout_secs, 7200);
+        }
+        assert_eq!(counts::now().configs_built - before, 1);
+    }
+
+    #[test]
     fn a_failed_read_with_no_read_before_it_reaches_the_caller() {
         let (store, _) = store();
         crate::store::testing::break_settings(&store);
@@ -2455,6 +2525,36 @@ mod tests {
     }
 
     #[test]
+    fn chief_can_change_its_own_setting() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.roles
+            .as_mut()
+            .unwrap()
+            .get_mut("flywheel")
+            .unwrap()
+            .chief = true;
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn chief_values_are_held_from_all_roles_and_preserve_events() {
         let (store, _) = store();
         let mut file = file("");
@@ -2475,15 +2575,47 @@ mod tests {
         .unwrap();
         let rows = store.settings().unwrap();
         let events = store.setting_events().unwrap();
-        for actor in ["flywheel", "another-role"] {
-            for value in [Some("30"), None] {
-                let why = refusal(set(&file, &store, "waits.ci_minutes", value, actor, "w"));
-                assert!(why.contains("set by flywheel"), "{why}");
-                assert_eq!(store.settings().unwrap(), rows);
-                assert_eq!(store.setting_events().unwrap().len(), events.len());
-            }
+        for value in [Some("30"), None] {
+            let why = refusal(set(
+                &file,
+                &store,
+                "waits.ci_minutes",
+                value,
+                "another-role",
+                "w",
+            ));
+            assert!(why.contains("set by flywheel"), "{why}");
+            assert_eq!(store.settings().unwrap(), rows);
+            assert_eq!(store.setting_events().unwrap(), events);
         }
-        set(&file, &store, "waits.ci_minutes", None, ADMIN, "w").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        assert_eq!(store.settings().unwrap()[0].by, "flywheel");
+        let rows = store.settings().unwrap();
+        let events = store.setting_events().unwrap();
+        for value in [Some("45"), None] {
+            let why = refusal(set(
+                &file,
+                &store,
+                "waits.ci_minutes",
+                value,
+                "another-role",
+                "w",
+            ));
+            assert!(why.contains("set by flywheel"), "{why}");
+            assert_eq!(store.settings().unwrap(), rows);
+            assert_eq!(store.setting_events().unwrap(), events);
+        }
+        set(&file, &store, "waits.ci_minutes", None, "flywheel", "w").unwrap();
+        assert!(store.settings().unwrap().is_empty());
+        assert_eq!(store.setting_events().unwrap().len(), events.len() + 1);
         set(
             &file,
             &store,
@@ -2493,6 +2625,76 @@ mod tests {
             "w",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn chief_model_overlap_respects_each_holder() {
+        let mut file = file_with_pool();
+        file.roles
+            .as_mut()
+            .unwrap()
+            .get_mut("flywheel")
+            .unwrap()
+            .chief = true;
+        for holder in [ADMIN, crate::store::OWNER] {
+            for (held, requested) in [
+                ("models.review", "models.review"),
+                ("models.review", "models.review.deep"),
+                ("models.review.deep", "models.review"),
+            ] {
+                let (store, _) = store();
+                set(&file, &store, held, Some("[\"claude-x\"]"), holder, "w").unwrap();
+                for value in [Some("[\"model-b\"]"), None] {
+                    let why = refusal(set(&file, &store, requested, value, "flywheel", "w"));
+                    assert!(why.contains(&format!("set by {holder}")), "{why}");
+                }
+            }
+            // A chief row sorted before the protected row must not mask it.
+            let (store, _) = store();
+            set(
+                &file,
+                &store,
+                "models.review",
+                Some("[\"claude-x\"]"),
+                "flywheel",
+                "w",
+            )
+            .unwrap();
+            set(
+                &file,
+                &store,
+                "models.review.deep",
+                Some("[\"model-b\"]"),
+                holder,
+                "w",
+            )
+            .unwrap();
+            let why = refusal(set(
+                &file,
+                &store,
+                "models.review",
+                Some("[\"model-b\"]"),
+                "flywheel",
+                "w",
+            ));
+            assert!(why.contains(&format!("set by {holder}")), "{why}");
+        }
+        for (held, requested) in [
+            ("models.review", "models.review.deep"),
+            ("models.review.deep", "models.review"),
+        ] {
+            let (store, _) = store();
+            set(&file, &store, held, Some("[\"claude-x\"]"), "flywheel", "w").unwrap();
+            set(
+                &file,
+                &store,
+                requested,
+                Some("[\"model-b\"]"),
+                "flywheel",
+                "w",
+            )
+            .unwrap();
+        }
     }
 
     #[test]

@@ -173,7 +173,7 @@ pub(crate) struct Deployed {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Draining {
-    /// The started jobs the deploy waits for, checks and a review worker's jobs included.
+    /// The started jobs the deploy waits for: a review worker's jobs too, and no check.
     pub(crate) jobs: u32,
 }
 

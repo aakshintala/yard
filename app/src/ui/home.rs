@@ -249,13 +249,7 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
 
 /// Puts the channel `slug` just opened into the nav Home has, with the values it was made with,
 /// until the next read gives it.
-pub(super) fn add_work(
-    st: &mut State,
-    slug: &str,
-    name: &str,
-    scope: &str,
-    keeper: Option<&str>,
-) {
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str) {
     if let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -266,9 +260,9 @@ pub(super) fn add_work(
             slug: slug.to_owned(),
             name: name.to_owned(),
             scope: scope.to_owned(),
-            keeper: keeper.map(str::to_owned),
-            // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
-            kind: if keeper.is_some() { "stream" } else { "work" }.to_owned(),
+            // A channel made here has no keeper: the nav calls it a work (console-api.md, The nav read).
+            keeper: None,
+            kind: "work".to_owned(),
             open: 0,
             needs_you: 0,
             unread: 0,
@@ -540,6 +534,7 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         },
         Screen::System(_) => "system".to_owned(),
         Screen::Needs(_) => "inbox".to_owned(),
+        Screen::Recent(_) => "recent".to_owned(),
         Screen::Tickets(_) => "tickets".to_owned(),
         _ => return,
     };
@@ -591,6 +586,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     };
     match kept.as_str() {
         "system" => super::system::open(st),
+        "recent" => super::recent::open(st),
         "inbox" if lists.needs.is_some() => open_needs(st),
         // Its read failed: show General for now, and keep Inbox as the place to open next time.
         "inbox" => {
@@ -1133,6 +1129,8 @@ pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
+                .child(press_row("recent".into(), "Recent".into(), super::recent::open)
+                    .child(text("Recent").font(k.ty.ui).color(k.c.text_base)))
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))

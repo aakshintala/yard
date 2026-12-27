@@ -1,10 +1,10 @@
 //! A thread's ⋯ (console-api.md, Screens, The thread's bar, row "⋯"): Mark unread or Mark read,
-//! Rename, Move, Summarise and Subscribe or Unsubscribe (whichever the owner's follow of the thread
+//! Rename, Move and Subscribe or Unsubscribe (whichever the owner's follow of the thread
 //! is), from the thread's bar or a long press or right click on a thread's row in a list. A menu on the Mac and a sheet
 //! on iPhone (app.md). Threads never close: there is no Mark done, Reopen, Mute or Close.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
@@ -33,8 +33,6 @@ pub(crate) struct ThreadMenu {
     moving: Option<u64>,
     /// Set when a list row opened the menu: what the row's data says of its thread.
     row: Option<RowThread>,
-    /// The threads whose summary is shown under the bar.
-    summary: HashSet<u64>,
     /// The owner's follow of each thread the menu read itself, for a menu opened where no thread
     /// screen holds its read (a row in a list). Absent until that read lands.
     follow: HashMap<u64, Follow>,
@@ -50,7 +48,7 @@ pub(crate) struct ThreadMenu {
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct RowThread {
     /// It is inside a Direct conversation, so the menu holds no Thread details and offers
-    /// neither Rename, Summarise nor Subscribe (D-1517-1).
+    /// neither Rename nor Subscribe (D-1517-1).
     pub(crate) inside: bool,
     /// When the row is unread, its newest post: the menu says Mark read, which sends it.
     pub(crate) unread: Option<u64>,
@@ -90,15 +88,8 @@ impl ThreadMenu {
 }
 
 thread_local! {
-    /// The threads whose summary is shown, for the bar's view, which gets no state.
-    static SUMMARIES: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     /// Whether the window, not the thread's own column, is 900 points or wider, likewise.
     static WIDE_WINDOW: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Keeps what the views draw of the summaries for this frame.
-pub(in crate::ui) fn show(st: &State) {
-    SUMMARIES.with(|s| s.borrow_mut().clone_from(&st.acts.thread.summary));
 }
 
 /// Keeps the window's width for the bar's ⋯, as this frame's layout reads it.
@@ -197,7 +188,7 @@ fn known(st: &State, id: u64) -> Option<Follow> {
     }
 }
 
-/// Whether thread `id` is a message's thread inside a Direct conversation. Its title, summary and
+/// Whether thread `id` is a message's thread inside a Direct conversation. Its title and
 /// subscription are the conversation's, so its menu offers none of them (D-998-1). Until a read
 /// says so, it is not known to be one, and the menu offers them.
 fn in_conversation(st: &State, id: u64) -> bool {
@@ -287,11 +278,6 @@ fn standing(th: &client::Thread) -> bool {
     th.direct_role.is_some() && th.direct_in.is_none() && !th.direct_split
 }
 
-/// What Summarise reads: "Hide summary" while the summary is shown.
-fn summary_label(st: &State, id: u64) -> &'static str {
-    if st.acts.thread.summary.contains(&id) { "Hide summary" } else { "Summarise" }
-}
-
 fn start_rename(st: &mut State, tx: &mut Tx, id: u64, title: &str) {
     let t = &mut st.acts.thread;
     t.close();
@@ -306,21 +292,6 @@ fn start_rename(st: &mut State, tx: &mut Tx, id: u64, title: &str) {
 fn start_move(st: &mut State, id: u64) {
     st.acts.thread.close();
     st.acts.thread.moving = Some(id);
-}
-
-/// Summarise: with the summary shown it hides it. Else the summary is shown, and asked for first
-/// when none covers the thread's newest post (console-api.md, "The thread's bar").
-fn summarise(st: &mut State, id: u64) {
-    st.acts.thread.close();
-    if st.acts.thread.summary.remove(&id) {
-        return;
-    }
-    match ready(st, id) {
-        Some(th) if th.summary_current() => {
-            st.acts.thread.summary.insert(id);
-        }
-        _ => send(st, id, "summary", json!({}), "Summary asked for", After::Summary),
-    }
 }
 
 /// Subscribes the owner to thread `id`, or unsubscribes. The label changes once the console takes
@@ -430,13 +401,7 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
                 );
             }
             if whole {
-                menu = menu
-                    .item(
-                        MenuItem::new(summary_label(st, id))
-                            .key("thread-summarise")
-                            .on_select(move |st: &mut State| summarise(st, id)),
-                    )
-                    .item(follow_item(known(st, id), id));
+                menu = menu.item(follow_item(known(st, id), id));
             }
             menu.build_overlay(k, layer);
         }
@@ -509,11 +474,7 @@ fn actions_sheet(
         rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| start_move(st, id)));
     }
     if whole {
-        rows = rows
-            .child(sheet_row("thread-summarise", summary_label(st, id), k, move |st, _| {
-                summarise(st, id)
-            }))
-            .child(follow_row(known(st, id), id, k));
+        rows = rows.child(follow_row(known(st, id), id, k));
     }
     Sheet::new("thread-actions-sheet", &st.acts.thread.sheet)
         .label("Thread actions")
@@ -521,34 +482,6 @@ fn actions_sheet(
         .on_close(|st: &mut State| st.acts.thread.close())
         .child(rows)
         .build(k, cx, layer);
-}
-
-/// The summary under the bar while it is shown: its text and when it was made, "Summarising…"
-/// until a job has made one, or why it failed.
-pub(super) fn summary_block(id: u64, thread: &client::Thread, k: &Kit) -> Option<El> {
-    if !SUMMARIES.with(|s| s.borrow().contains(&id)) {
-        return None;
-    }
-    let sum = &thread.summary;
-    let (line, note) = match (&sum.text, &sum.error) {
-        (Some(words), _) => (
-            words.clone(),
-            sum.at.map(|at| format!("Summary as of {}", crate::ui::when(at))),
-        ),
-        (None, Some(why)) => (why.clone(), None),
-        (None, None) => ("Summarising…".to_owned(), None),
-    };
-    let mut block = col()
-        .key("thread-summary")
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(4.0)
-        .child(text(line).font(k.ty.ui).color(k.c.text_base));
-    if let Some(note) = note {
-        block = block.child(text(note).font(k.ty.small).color(k.c.text_muted));
-    }
-    Some(block)
 }
 
 /// Whether `title` can be a thread's: not empty, one line, at most 120 bytes.
@@ -640,8 +573,6 @@ enum After {
     Nothing,
     /// The thread's title, shown on every screen of it.
     Title(String),
-    /// The summary is shown, and the thread read again for it.
-    Summary,
     /// The owner follows the thread (`true`) or not: the menu's row and the open reads agree.
     Follow(bool),
     /// The thread holds the owner's mark: its screen, if on top, closes as by the bar's Close.
@@ -706,10 +637,6 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                 match &after {
                     After::Nothing => {}
                     After::Title(title) => retitle(st, id, title),
-                    After::Summary => {
-                        st.acts.thread.summary.insert(id);
-                        super::refresh(st, id);
-                    }
                     After::Follow(on) => set_followed(st, id, *on),
                     After::Unread => {
                         if matches!(st.top(), Screen::Thread(t) if t.id == id) {
@@ -764,7 +691,7 @@ mod tests {
     use crate::ui::thread::tests::opened;
     use crate::ui::{Screen, State, home};
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, element, has, home_settled, kept, read, rect, runtime, texts, until,
+        KEPT, PHONE, WIDE, compare, element, has, home_settled, kept, read, runtime, texts, until,
     };
 
     /// The console's fixtures, with thread 90 an ordinary thread: the fixture's is a role's
@@ -809,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn the_threads_menu_holds_rename_move_summarise_and_unsubscribe_and_never_closes() {
+    fn the_threads_menu_holds_rename_move_and_unsubscribe_and_never_closes() {
         let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         // What reads "Close" on screen, under any key. From 900 points the bar has its own
@@ -826,7 +753,7 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
-        for item in ["Rename", "Move", "Summarise", "Unsubscribe"] {
+        for item in ["Rename", "Move", "Unsubscribe"] {
             assert!(shown.iter().any(|t| t == item), "no {item}: {shown:?}");
         }
         for gone in ["Mark done", "Reopen", "Mute", "Unmute", "Done"] {
@@ -876,11 +803,9 @@ mod tests {
     }
 
     #[test]
-    fn summarise_and_unsubscribe_write() {
+    fn unsubscribe_writes() {
         let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
-        pick(&mut rt, "thread-summarise");
-        assert_eq!(wrote(&mut rt, &fake, "summary"), json!({}));
         pick(&mut rt, "thread-unsubscribe");
         assert_eq!(wrote(&mut rt, &fake, "unsubscribe"), json!({}));
     }
@@ -903,27 +828,13 @@ mod tests {
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
             assert!(shown.iter().any(|t| t == "Move"), "no Move: {shown:?}");
-            for gone in ["Rename", "Summarise", "Unsubscribe", "Subscribe"] {
+            for gone in ["Rename", "Unsubscribe", "Subscribe"] {
                 assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
             }
-            for key in ["thread-rename", "thread-summarise", "thread-unsubscribe", "thread-subscribe"] {
+            for key in ["thread-rename", "thread-unsubscribe", "thread-subscribe"] {
                 assert!(!has(&rt, key), "{key}");
             }
         }
-    }
-
-    /// Thread 90 with a summary made up to post `upto` (its newest post is 91).
-    fn summarised(fake: &Fake, upto: u64) {
-        let mut body: Value =
-            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
-        body["summary"] = json!({"text": "Short summary", "upto": upto, "at": 1_796_209_900_000_i64,
-            "pending": false, "error": null});
-        body["direct_role"] = Value::Null;
-        fake.serve("/api/topics/90", body.to_string());
-    }
-
-    fn summaries(fake: &Fake) -> usize {
-        fake.written().into_iter().filter(|(_, u, _)| u.ends_with("/summary")).count()
     }
 
     fn title(rt: &mut Runtime<State>) -> String {
@@ -936,58 +847,6 @@ mod tests {
                 })
                 .unwrap_or_default()
         })
-    }
-
-    #[test]
-    fn summarise_with_a_summary_that_covers_the_newest_post_shows_it_without_asking_and_hides_it() {
-        let fake = ordinary();
-        summarised(&fake, 91);
-        let mut rt = opened(&fake, WIDE, 90);
-        assert!(!has(&rt, "thread-summary"));
-        pick(&mut rt, "thread-summarise");
-        rt.frame(1.0 / 60.0);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(summaries(&fake), 0, "{:?}", fake.written());
-        assert!(has(&rt, "thread-summary"));
-        let shown = texts(&rt);
-        assert!(shown.iter().any(|t| t == "Short summary"), "{shown:?}");
-        assert!(shown.iter().any(|t| t.starts_with("Summary as of ")), "{shown:?}");
-        // The item now hides it.
-        crate::ui_tests::tap(&mut rt, "thread-more");
-        rt.frame(1.0 / 60.0);
-        assert!(texts(&rt).iter().any(|t| t == "Hide summary"));
-        crate::ui_tests::tap(&mut rt, "thread-summarise");
-        rt.frame(1.0 / 60.0);
-        rt.frame(1.0 / 60.0);
-        assert!(!has(&rt, "thread-summary"));
-        assert_eq!(summaries(&fake), 0);
-    }
-
-    /// console-api.md, "A card": the header's line is under the 52-point header, so a summary
-    /// shown under the bar sits below the line and not between the header and it.
-    #[test]
-    fn a_shown_summary_sits_under_the_headers_line_not_above_it() {
-        let fake = ordinary();
-        summarised(&fake, 91);
-        let mut rt = opened(&fake, WIDE, 90);
-        pick(&mut rt, "thread-summarise");
-        rt.frame(1.0 / 60.0);
-        rt.frame(1.0 / 60.0);
-        assert!(has(&rt, "thread-summary"));
-        let (card, bar) = (rect(&rt, "side-card"), rect(&rt, "thread-bar"));
-        let (rule, summary) = (rect(&rt, "side-rule"), rect(&rt, "thread-summary"));
-        assert_eq!(rule[1], bar[1] + bar[3], "the line is right under the header: {rule:?} {bar:?}");
-        assert_eq!(rule[1] - card[1], 52.0, "the header is 52 tall");
-        assert!(summary[1] >= rule[1] + rule[3], "the summary is under the line: {summary:?} {rule:?}");
-    }
-
-    #[test]
-    fn summarise_with_a_summary_behind_the_newest_post_asks_for_a_new_one() {
-        let fake = ordinary();
-        summarised(&fake, 90);
-        let mut rt = opened(&fake, WIDE, 90);
-        pick(&mut rt, "thread-summarise");
-        assert_eq!(wrote(&mut rt, &fake, "summary"), json!({}));
     }
 
     #[test]
@@ -1035,7 +894,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let keys: Vec<String> = crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.key).collect();
         assert!(keys.iter().any(|k| k.contains("sheet")), "{keys:?}");
-        for k in ["thread-rename", "thread-move", "thread-summarise", "thread-unsubscribe"] {
+        for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
             assert!(has(&rt, k), "no {k}");
         }
         crate::ui_tests::tap(&mut rt, "thread-unsubscribe");
@@ -1258,7 +1117,7 @@ mod tests {
             let mut rt = home_only(&fake, size);
             open_from_a_row(&mut rt);
             until(&mut rt, |st| !st.acts.thread.asked.contains_key(&90));
-            for key in ["thread-rename", "thread-move", "thread-summarise", "thread-unsubscribe"] {
+            for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
                 assert!(has(&rt, key), "no {key} at {size:?}");
             }
             assert!(!has(&rt, "thread-subscribe"), "Subscribe after a failed read at {size:?}");
@@ -1382,7 +1241,7 @@ mod tests {
                 assert_eq!(has(&rt, "thread-details"), details, "{case}");
                 assert_eq!(has(&rt, "thread-subscriber-1"), subscribed, "{case}");
                 for key in
-                    ["thread-rename", "thread-move", "thread-summarise", "thread-unsubscribe"]
+                    ["thread-rename", "thread-move", "thread-unsubscribe"]
                 {
                     assert!(!has(&rt, key), "{key}");
                 }

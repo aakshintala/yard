@@ -239,7 +239,14 @@ impl Conductor<'_> {
                 self.store.append_event(ticket.id, CI_REQUEUED, &ended)?;
                 continue;
             }
-            github.rerun_run(&ticket.repo, run)?;
+            if let Some(cache) = github.main_run_cache() {
+                cache.forget(&ticket.repo, &head.0);
+            }
+            let answer = github.rerun_run(&ticket.repo, run);
+            if let Some(cache) = github.main_run_cache() {
+                cache.forget(&ticket.repo, &head.0);
+            }
+            answer?;
             self.store.append_event(ticket.id, CI_REQUEUED, payload)?;
         }
         Ok(())

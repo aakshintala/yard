@@ -2,8 +2,7 @@
 //! it has a quarantine entry file, in either workspace's folder, whose path
 //! main's history deleted.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 

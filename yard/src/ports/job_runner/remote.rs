@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
+use super::live::{LiveJobRunner, Order, ReviewOrder, check_key, job_log};
 use super::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop,
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, NO_CHECK_LOG, Pick,
+    SessionStop, UNSENT_CHECK_LOG, check_log_line,
 };
 use crate::ports::PortError;
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, Store};
@@ -474,12 +475,20 @@ impl Connection {
     /// How the job ended, asked of its worker now: the files it has now,
     /// not those its `finished` listed.
     fn asked_ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
+        let check = key_kind(key) == Some(JobKind::Check);
         let key = key.to_string();
         match self.call(|id| Message::Result { id, key })? {
             Message::Reply { ok, .. } if ok.is_null() => Ok(None),
-            Message::Reply { ok, .. } => serde_json::from_value(ok)
-                .map(Some)
-                .map_err(|e| failed(format!("a result: {e}"))),
+            Message::Reply { ok, .. } => match serde_json::from_value(ok) {
+                Ok(ended) => Ok(Some(ended)),
+                // Another build's worker may answer what this one cannot
+                // read: a check then counts as lost and runs again (t-2330).
+                Err(error) if check => {
+                    eprintln!("yardd: a check's result from {}: {error}", self.host);
+                    Ok(Some(Ended::lost_check()))
+                }
+                Err(error) => Err(failed(format!("a result: {error}"))),
+            },
             other => Err(failed(format!("unexpected reply to result: {other:?}"))),
         }
     }
@@ -1073,6 +1082,14 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).start_test(job, slot, threads)
     }
 
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).needs_token(job)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.by_key(&job.0).give_token(job, token)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.by_kind(Some(spec.kind)).pick(spec)
     }
@@ -1256,6 +1273,37 @@ impl RemoteJobRunner {
         self.connection().map(|c| refused(&c)).unwrap_or_default()
     }
 
+    /// `yardd`'s paths to a failed check's log name nothing on the host. The
+    /// first log that can be read goes in the order for the host to write and
+    /// name in place of [`UNSENT_CHECK_LOG`] (`Order::check_log`), the
+    /// repair's before the group's. Any other is not available.
+    fn send_check_log(&self, order: &mut Order, spec: &JobSpec) {
+        let repair = spec.repair.as_ref().map(|failure| failure.log.as_str());
+        for path in repair.into_iter().chain(spec.check_log.as_deref()) {
+            let Some(prompt) = order.prompt.as_mut() else {
+                return;
+            };
+            if path.is_empty() || !prompt.contains(path) {
+                continue;
+            }
+            let log = match order.check_log {
+                Some(_) => None,
+                None => job_log(self.policy.state(), path)
+                    .and_then(|log| whole(&log, SENT_LOG))
+                    .ok(),
+            };
+            let named = match log {
+                Some(_) => UNSENT_CHECK_LOG,
+                None => NO_CHECK_LOG,
+            };
+            // A repo's own brief may word the path its own way.
+            *prompt = prompt
+                .replace(&check_log_line(path), named)
+                .replace(path, "(not available)");
+            order.check_log = order.check_log.take().or(log);
+        }
+    }
+
     /// The connection to launch a job on. Until yardd has read this
     /// connection's first `capacity`, the host's own ceiling is unknown: a
     /// build slot taken on the caps of a moment before (the host down, or
@@ -1295,6 +1343,24 @@ impl RemoteJobRunner {
     }
 }
 
+/// The largest check log sent to another host. A larger one is not cut: the
+/// brief says it is not available. A worker reads `yardd`'s lines whole, so
+/// this bounds what one `launch` holds the link for.
+const SENT_LOG: u64 = 16 << 20;
+
+/// The whole file at `path`, or an error when it is over `most` bytes.
+fn whole(path: &Path, most: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(most + 1)
+        .read_to_end(&mut bytes)?;
+    match bytes.len() as u64 > most {
+        true => Err(std::io::Error::other("it is too large to send")),
+        false => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+    }
+}
+
 /// The harnesses `connection`'s host refuses.
 fn refused(connection: &Connection) -> Vec<String> {
     connection
@@ -1315,6 +1381,14 @@ impl RemoteJobRunner {
             Message::Reply { ok, .. } => Ok(ok),
             other => Err(failed(format!("unexpected reply to test: {other:?}"))),
         }
+    }
+
+    /// Forget the `finished` this side took in for `job`, which goes on.
+    fn goes_on(&self, job: &JobHandle) -> Result<(), PortError> {
+        let connection = self.connection()?;
+        connection.lock_finished().remove(&job.0);
+        connection.changed.notify_all();
+        Ok(())
     }
 }
 
@@ -1349,6 +1423,7 @@ impl JobRunner for RemoteJobRunner {
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.pin_tools = self.workers.pinning();
         self.for_review(&mut order, spec, key)?;
+        self.send_check_log(&mut order, spec);
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {
@@ -1418,6 +1493,7 @@ impl JobRunner for RemoteJobRunner {
         }
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec, key)?;
+        self.send_check_log(&mut order, spec);
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {
@@ -1515,10 +1591,22 @@ impl JobRunner for RemoteJobRunner {
         threads: Option<u32>,
     ) -> Result<(), PortError> {
         self.test_call(job, TestCall::Start { slot, threads })?;
-        let connection = self.connection()?;
-        connection.lock_finished().remove(&job.0);
-        connection.changed.notify_all();
-        Ok(())
+        self.goes_on(job)
+    }
+
+    /// A worker that predates the call says no: its check ends failed with
+    /// `token_lost`, and runs again as a new job.
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.test_call(job, TestCall::NeedsToken)
+            .ok()
+            .and_then(|ok| ok.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// The worker waits on the check again, as after [`Self::start_test`].
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.test_call(job, TestCall::GiveToken { token })?;
+        self.goes_on(job)
     }
 
     /// The worker writes the message to the job's supervisor and answers

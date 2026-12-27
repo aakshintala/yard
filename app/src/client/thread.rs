@@ -70,7 +70,7 @@ pub(crate) fn reply(
 }
 
 /// A write from the thread's ⋯ (console-api.md, Screens, "The thread's bar"): `POST
-/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place`, `summary` and
+/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place` and
 /// `unsubscribe`. The console's line for it, when it gives one.
 pub(crate) fn act(
     fetch: &dyn Fetch,
@@ -232,9 +232,6 @@ pub(crate) struct Thread {
     /// Each ticket the thread names or filed (console-api.md, `refs[]`), for its rail.
     #[serde(default)]
     pub(crate) refs: Vec<Ref>,
-    /// The thread's summary (console-api.md, the thread read's `summary`).
-    #[serde(default)]
-    pub(crate) summary: Summary,
     /// The items on its channel's shelf that came from it (console-api.md, `shelf[]`), oldest
     /// first, for its rail.
     #[serde(default)]
@@ -267,23 +264,6 @@ pub(crate) struct StandupSummary {
     pub(crate) unread: bool,
 }
 
-/// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
-/// covers.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub(crate) struct Summary {
-    #[serde(default)]
-    pub(crate) text: Option<String>,
-    #[serde(default)]
-    pub(crate) upto: Option<u64>,
-    /// When it was made, in milliseconds.
-    #[serde(default)]
-    pub(crate) at: Option<i64>,
-    #[serde(default)]
-    pub(crate) pending: bool,
-    #[serde(default)]
-    pub(crate) error: Option<String>,
-}
-
 impl Thread {
     /// The post a list entry's text is from: the one the entry names (`Row::text_post`), as a
     /// stand-up's does; else the thread's first. None for a stand-up's entry that names none.
@@ -293,11 +273,6 @@ impl Thread {
             None if self.standup.is_none() => self.posts.into_iter().next(),
             None => None,
         }
-    }
-
-    /// Whether the summary has text and covers the newest post.
-    pub(crate) fn summary_current(&self) -> bool {
-        self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
     }
 }
 

@@ -405,6 +405,8 @@ fn ended_check(setup: &Setup, key: &str, check: (&str, &str), base: (&str, &str)
         let dir = setup.root.join("state").join(dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("kind"), "check").unwrap();
+        let order = r#"{"kind":"check","worktree":"/","findings":[]}"#;
+        fs::write(dir.join("order.json"), order).unwrap();
         fs::write(dir.join("stdout"), log).unwrap();
         fs::write(dir.join("exit"), exit).unwrap();
     }

@@ -11,9 +11,10 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
    - Expected: "Inbox", "<n> need you, <m> unread"; Needs you first, then Unread (console-api.md, Inbox; Needs you; Unread). The bar's count is Needs you's alone (console-api.md, Inbox). Drawing: `inbox-unread.txt`, `needs-select.txt`.
 3. Tap the Unread entry of "Inbox thread", then `back` (shot).
    - Expected: opening the thread clears its Unread mark (console-api.md, Unread), so it has left Unread; its Needs you entry stays until answered.
-4. `size mac`, then tap the left column's Inbox (shot).
+4. `tap bar-recent` (shot): find "Inbox thread" again, now read, in latest-activity order; opening it and `back` returns to Recent at the same scroll position (console-api.md, Recent).
+5. `size mac`, then tap the left column's Inbox (shot).
    - Expected: Inbox as a card from 900 points (app.md, On the Mac). Drawing: `needs-select-mac.txt`.
-5. On a channel with an unread entry: the unread pill and Mark all read (console-api.md, A channel and a role's page).
+6. On a channel with an unread entry: the unread pill and Mark all read (console-api.md, A channel and a role's page).
 
 ## 2. A channel
 
@@ -28,7 +29,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 1. From flow 2, `swipe entry-<id> 100` to Reply (shot).
    - Expected: "Thread" with its place in a pill, Back and ⋯ (console-api.md, The phone, under 900px); posts, the rail and the reply box (console-api.md, The thread; The thread's rail). Drawing: `thread-390.txt`, `thread-rail-iphone.txt`.
-2. `tap thread-more` (shot): Rename, Move, Summarise and Unsubscribe as a sheet of rows (app.md, Thread and post controls; console-api.md, The thread's bar). `back`.
+2. `tap thread-more` (shot): Rename, Move and Unsubscribe as a sheet of rows (app.md, Thread and post controls; console-api.md, The thread's bar). `back`.
 3. `store note <id> A reply from flywheel`, `frames 620`.
    - Expected: the reply shows in the open thread without reopening it.
 4. `type reply-box Thanks\n` (shot).
@@ -81,7 +82,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 3. `back`: Escape closes the thread first.
 4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
 5. Each pane once: Inbox, Tickets, System, Reports, Settings, each as a card (app.md, On the Mac; Tickets in the app; Reports in the app). Drawing: `tickets-wide.txt`, `system-1200.txt`, `reports-wide.txt`.
-6. `size ipad`: a window narrower than 900 points, so the panes are not cards (app.md, On the Mac). Drawing: `pane-899-channel.txt`, `pane-899-thread.txt`.
+6. `size ipad`: the iPad is drawn as a real iPad is, its device the iOS one (`device.phone` true) at 834 by 1194 points, so it is laid out as on iPhone and answers touch; the panes are not cards (app.md, On the Mac). The Mac under 900 points is not reachable here (`size mac` is 1100 points); its drawings are `pane-899-channel.txt` and `pane-899-thread.txt`, which the tests in `src/ui/card_tests.rs` compare.
 
 ## 8. A narrow iPhone
 

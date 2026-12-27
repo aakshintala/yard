@@ -3,8 +3,7 @@
 //! its first backup's compression included (t-1568).
 #![cfg(target_os = "linux")]
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -48,11 +47,13 @@ WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
 INSERT INTO posts (id, at, sender, addressee, kind, body, title)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
        replace(hex(zeroblob(500)), '0', 'a'), 'thread ' || i FROM n;
-INSERT INTO topic_roots (root) SELECT id FROM posts;
 WITH RECURSIVE n(i) AS (VALUES (4001) UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
 INSERT INTO posts (id, at, sender, addressee, kind, body, topic, reply_to)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
        replace(hex(zeroblob(400)), '0', 'a'), 1 + i % 4000, 1 + i % 4000 FROM n;
+-- Populate the roots after the replies: their triggers then compute each
+-- thread's final page once, rather than recomputing it on every reply.
+INSERT INTO topic_roots (root) SELECT id FROM posts WHERE topic IS NULL;
 INSERT INTO owner_credentials (id, credential_id, passkey, label, created_at)
 VALUES (1, 'x', '{}', 'm', unixepoch() * 1000);
 COMMIT;
@@ -116,6 +117,18 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
     drop(Store::open(&config.database, Arc::new(SystemClock)).unwrap());
     let db = rusqlite::Connection::open(&config.database).unwrap();
     db.execute_batch(ROWS).unwrap();
+    // The bulk order must still leave the same page cursors as incremental
+    // inserts. The endpoint reads these cached facts under load below.
+    let stale: i64 = db
+        .query_row(
+            "SELECT count(*) FROM topic_last t JOIN topic_page_facts f ON f.root = t.root \
+             WHERE t.last_id != f.last_id OR t.closed_id IS NOT f.closed_id \
+                OR t.read_id != f.read_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale, 0, "fixture page cursors are stale");
     let session: String = ring::digest::digest(&ring::digest::SHA256, b"sess")
         .as_ref()
         .iter()

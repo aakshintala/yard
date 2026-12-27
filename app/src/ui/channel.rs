@@ -16,11 +16,11 @@ use rune_kit::{Button, Kit};
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
 use super::{Device, Screen, State, card, home, mac_box, mark, rich};
+use crate::client::ReadError;
 use crate::client::nav::Nav;
-use crate::client::works::Change;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
-use crate::client::ReadError;
+use crate::client::works::Change;
 use entry::{day, day_line, entry, hm};
 
 pub(in crate::ui) use unread::{dwell, nav_landed, seek};
@@ -35,8 +35,8 @@ pub(in crate::ui) use entry::mark_of;
 pub(super) use head::head;
 #[cfg(test)]
 use send::now_ms;
-use send::{Check, Proof, Unsure, prove};
 pub(super) use send::send;
+use send::{Check, Proof, Unsure, prove};
 
 /// Where the screen is: a channel, or the threads between the owner and a role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,8 +142,6 @@ pub(crate) struct Channel {
     pub(crate) sending: bool,
     /// Why the last send failed.
     pub(crate) line: Option<String>,
-    /// A line that says no failure, drawn quiet while `line` still holds it (`quiet`).
-    quiet: Option<String>,
     /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
     pub(super) hiding: bool,
     /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
@@ -230,7 +228,6 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
-            quiet: None,
             hiding: false,
             shelf_open: false,
             about_open: false,
@@ -297,7 +294,9 @@ impl Channel {
 
     /// A send got no answer and no read has yet found that it did not go through.
     pub(super) fn checking(&self) -> bool {
-        self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
+        self.unsure
+            .as_ref()
+            .is_some_and(|u| u.check != Check::Missing)
     }
 
     /// The line under the page's list: why the last send failed, or that one may not have gone.
@@ -342,22 +341,6 @@ pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
             c.names = names_of(&c.place, Some(nav));
         }
     }
-}
-
-/// Puts `words`, which report no failure, on the line of the page `id`, if it is open and is a
-/// channel's or a role's; true when it is.
-pub(super) fn quiet(st: &mut State, id: u64, words: &str) -> bool {
-    if !st.nav.entries().contains(&id) {
-        return false;
-    }
-    let page = st.screens.iter_mut().find_map(|(i, s)| match s {
-        Screen::Channel(c) if *i == id => Some(c),
-        _ => None,
-    });
-    let Some(c) = page else { return false };
-    c.line = Some(words.to_owned());
-    c.quiet = Some(words.to_owned());
-    true
 }
 
 /// Where the open channel's list is, when it has been laid out.
@@ -580,7 +563,14 @@ fn load(st: &mut State, before: Option<i64>) {
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
     if spawned.is_err() {
-        landed(st, &place, before, round, Err(ReadError::NoAnswer), Proof::default());
+        landed(
+            st,
+            &place,
+            before,
+            round,
+            Err(ReadError::NoAnswer),
+            Proof::default(),
+        );
     }
 }
 
@@ -629,7 +619,10 @@ fn landed(
                 Ok(_) if proof.standing.as_ref().is_some_and(|s| u.said(&s.posts)) => sent = true,
                 // A thread that may be it, or the standing topic, could not be read: the answer
                 // is not known, so the send is not offered again.
-                Ok(_) if proof.failed || proof.standing.as_ref().is_some_and(|s| s.posts.is_err()) => {
+                Ok(_)
+                    if proof.failed
+                        || proof.standing.as_ref().is_some_and(|s| s.posts.is_err()) =>
+                {
                     u.check = Check::Failed
                 }
                 Ok(_) => u.check = Check::Missing,
@@ -846,32 +839,44 @@ fn pick(st: &mut State, named: Named) {
 fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     let nav = c.nav.as_ref();
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
-    let mut rows = col().w_full().max_w(CHAT).grow(1.0).justify_end().pb(8.0).child(
-        // The top of the list: once it is on screen, the page of older threads is read.
-        el().key("channel-top").w_full().h(1.0).on_layout(
-            |st: &mut State, [_, y, _, _]: [f32; 4]| {
-                let shown = find(st)
-                    .filter(|c| c.laid >= 2)
-                    .and_then(|c| c.view)
-                    .is_some_and(|[_, top, _, h]| y >= top - 1.0 && y <= top + h);
-                // Its own move counts as a layout: the list's rect may not change again once it
-                // has stuck to the bottom, and the top is reached by scrolling.
-                if let Some(c) = find(st) {
-                    c.laid = c.laid.saturating_add(1);
-                }
-                if shown && find(st).is_some_and(|c| {
-                    c.seek_scrolled();
-                    c.seek_due.is_none()
-                }) {
-                    top_shown(st);
-                }
-            },
-        ),
-    );
+    let mut rows = col()
+        .w_full()
+        .max_w(CHAT)
+        .grow(1.0)
+        .justify_end()
+        .pb(8.0)
+        .child(
+            // The top of the list: once it is on screen, the page of older threads is read.
+            el().key("channel-top").w_full().h(1.0).on_layout(
+                |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                    let shown = find(st)
+                        .filter(|c| c.laid >= 2)
+                        .and_then(|c| c.view)
+                        .is_some_and(|[_, top, _, h]| y >= top - 1.0 && y <= top + h);
+                    // Its own move counts as a layout: the list's rect may not change again once it
+                    // has stuck to the bottom, and the top is reached by scrolling.
+                    if let Some(c) = find(st) {
+                        c.laid = c.laid.saturating_add(1);
+                    }
+                    if shown && find(st).is_some_and(|c| {
+                        c.seek_scrolled();
+                        c.seek_due.is_none()
+                    }) {
+                        top_shown(st);
+                    }
+                },
+            ),
+        );
     if c.pull_busy {
-        rows = rows.child(row().w_full().justify_center().py(8.0).child(
-            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("channel-pull-spinner"),
-        ));
+        rows = rows.child(
+            row().w_full().justify_center().py(8.0).child(
+                rune_kit::Spinner::new()
+                    .size(18.0)
+                    .color(k.c.text_muted)
+                    .build(k)
+                    .key("channel-pull-spinner"),
+            ),
+        );
     }
     match c.read {
         Read::Loading => {
@@ -925,7 +930,15 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 rows = rows.child(match item {
                     direct::Item::Thread(r) => {
                         let thumbs = matches!(c.place, Place::Channel(..));
-                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone, thumbs)
+                        entry(
+                            r,
+                            c.whole.get(&r.id),
+                            &c.origin,
+                            nav,
+                            k,
+                            device.phone,
+                            thumbs,
+                        )
                     }
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
@@ -940,24 +953,24 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     }
     let reach = Rc::clone(&c.reach);
     card::follow(
-    col()
-        .key("channel-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .items_center()
-        .scroll(ScrollSpec::stick_bottom())
-        .always_bounce_y(true)
-        .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
-        .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
-        .on_layout(|st: &mut State, rect: [f32; 4]| {
-            if let Some(c) = find(st) {
-                c.view = Some(rect);
-                c.laid = c.laid.saturating_add(1);
-            }
-            direct::check(st);
-        })
-        .child(rows),
+        col()
+            .key("channel-list")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .items_center()
+            .scroll(ScrollSpec::stick_bottom())
+            .always_bounce_y(true)
+            .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
+            .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
+            .on_layout(|st: &mut State, rect: [f32; 4]| {
+                if let Some(c) = find(st) {
+                    c.view = Some(rect);
+                    c.laid = c.laid.saturating_add(1);
+                }
+                direct::check(st);
+            })
+            .child(rows),
         device,
     )
 }
@@ -975,7 +988,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         .on_drop_files(|st: &mut State, paths, tx| {
             attach::dropped(st, Some(Target::NewThread), paths, tx)
         });
-    if let Some(line) = c.said().filter(|line| c.quiet.as_ref() != Some(line)) {
+    if let Some(line) = c.said() {
         out = out.child(
             text(line)
                 .font(k.ty.small)
@@ -1030,24 +1043,12 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
 }
 
 pub(crate) fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
-    // The line that says no failure is read under the header; a failure is said at the foot. A
-    // send that may not have gone is said there too, and does not hide this one.
-    let quiet = c.line.clone().filter(|line| c.quiet.as_ref() == Some(line));
     col()
         .key("channel")
         .w_full()
         .h_full()
         .child(super::hide::head(c, back, k, device))
         .child(card::rule(device, k))
-        .children(quiet.map(|line| {
-            text(line)
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap()
-                .px(16.0)
-                .pt(8.0)
-                .key("channel-line")
-        }))
         .child(
             // The pill floats over the top of the list.
             col()

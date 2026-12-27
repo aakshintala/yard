@@ -211,6 +211,7 @@ fn start(
         // The step's small list: a summary is a small job.
         tier: Tier::Small,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

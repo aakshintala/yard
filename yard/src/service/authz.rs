@@ -882,11 +882,13 @@ pub(crate) fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
-        Command::Search(crate::cli::SearchArgs { .. }) | Command::Query(_) => match who {
-            Owner | Admin => Ok(()),
-            _ if role => Ok(()),
-            _ => refuse("search or query the store: only a role, the owner or admin may"),
-        },
+        Command::Search(crate::cli::SearchArgs { .. }) | Command::Query(_) | Command::Find(_) => {
+            match who {
+                Owner | Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("search or query the store: only a role, the owner or admin may"),
+            }
+        }
         // The session log (harness.md section 3): the owner, admin and the
         // roles, and a lane, whose reads the store holds to the job its
         // token names: an author-side job its own ticket's runs, any other
@@ -1114,6 +1116,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
         | Command::Archive { .. }
         | Command::Search(_)
         | Command::Query(_)
+        | Command::Find(_)
         | Command::Settings
         | Command::Export(ExportArgs {
             topic: Some(_),
@@ -1307,6 +1310,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             // New with search and query (roles.md, section 10): the same.
             | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query(_)
+            | Command::Find(_)
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).
             | Command::Session {

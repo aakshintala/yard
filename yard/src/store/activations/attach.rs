@@ -9,7 +9,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{ATTACH_STALE_SECS, Activation};
-use crate::store::lessons::{Subject, SubjectKind};
+use crate::store::lessons::{Subject, SubjectKind, Wake};
 use crate::store::{NewPost, Post, PostKind, Store, StoreError};
 use crate::types::TicketId;
 
@@ -51,7 +51,9 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let roots: Vec<i64> = match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => vec![id],
-            (SubjectKind::Post, Some(id)) => {
+            (SubjectKind::Post, Some(id)) | (SubjectKind::Due, Some(id))
+                if subject.kind == SubjectKind::Post || subject.wake == Some(Wake::Post) =>
+            {
                 let post = self.post(id)?;
                 vec![post.topic.unwrap_or(post.id)]
             }
@@ -118,6 +120,8 @@ impl Store {
                  OR (subject_kind = 'post'
                      AND CAST(subject_id AS INTEGER) IN
                          (SELECT id FROM posts WHERE id = ?2 OR topic = ?2))
+                 OR (subject_kind = 'due' AND subject_id IN
+                         (SELECT 'P-' || id FROM posts WHERE id = ?2 OR topic = ?2))
                  OR (subject_kind = 'park' AND ticket = ?3 AND role = ?4))",
             params![
                 topic.root.id.to_string(),

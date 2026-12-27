@@ -6,8 +6,6 @@
 
 use rusqlite::{OptionalExtension, params};
 
-#[cfg(test)]
-use super::commitments::YARDD;
 use super::{NewPost, OWNER, Post, PostKind, Store, StoreError};
 
 /// The line `restore` ends with after a compaction of a `dm` session
@@ -123,12 +121,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MIGRATIONS;
-    use super::super::standing_migration::legacy_standing_topic;
     use super::super::testing::store;
     use super::*;
-
-    const FIX: &str = "202612141600_standing_topic_sender";
 
     fn note(from: &str, to: &str) -> NewPost {
         NewPost {
@@ -243,50 +237,6 @@ mod tests {
         assert!(
             recipient,
             "the role is recorded as a recipient of the reply"
-        );
-    }
-
-    #[test]
-    fn the_migration_leaves_no_standing_topic_opened_by_the_owner() {
-        let (store, _) = store();
-        let roots = ["flywheel", "surveyor"].map(|role| legacy_standing_topic(&store, role));
-        // As the first build wrote them, beside a note the owner wrote.
-        store
-            .conn
-            .execute("UPDATE posts SET sender = ?1", [OWNER])
-            .unwrap();
-        let note = store
-            .outside_standing(|| {
-                store.new_post(&NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: Some("flywheel".to_string()),
-                    kind: PostKind::Post,
-                    ticket: None,
-                    reply_to: None,
-                    body: "the owner's own".to_string(),
-                })
-            })
-            .unwrap()
-            .id;
-        let (_, sql) = MIGRATIONS.iter().find(|(name, _)| *name == FIX).unwrap();
-        store.conn.execute_batch(sql).unwrap();
-        for root in roots {
-            assert_eq!(store.post(root).unwrap().sender, YARDD);
-        }
-        let opened_by_owner: i64 = store
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM posts p JOIN standing_topics s ON s.topic = p.id
-                 WHERE p.sender = ?1",
-                [OWNER],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(opened_by_owner, 0);
-        assert_eq!(
-            store.post(note).unwrap().sender,
-            OWNER,
-            "the owner's own post stays"
         );
     }
 }

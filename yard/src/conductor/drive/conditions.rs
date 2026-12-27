@@ -858,7 +858,8 @@ impl Conductor<'_> {
                 source,
             })
         };
-        rows.into_iter().map(read).collect()
+        let events = rows.into_iter().map(read).collect::<Result<Vec<_>, _>>()?;
+        Ok(events)
     }
 
     /// Save the worktree to `refs/yard/wip/<branch>` after a job and record

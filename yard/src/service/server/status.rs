@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::actor::{self};
 use super::super::authz;
+use super::super::gate::BuildSlots;
 use super::super::{Shared, holder};
 use crate::cli::{CliError, Output};
 use crate::config::Config;
@@ -361,14 +362,14 @@ pub(crate) fn status(
     // A job sent to the review worker runs under its slots, so a lane whose
     // review or verify job runs there is not waiting either.
     let review_running = shared.slots(crate::store::REVIEW_WORKER).job_tickets();
-    let waiting = |taking: &[crate::types::TicketId], slots: &super::super::gate::BuildSlots| {
+    let waiting = |taking: &[crate::types::TicketId], slots: &BuildSlots| {
         let running = slots.job_tickets();
         taking
             .iter()
             .filter(|id| !running.contains(id) && !review_running.contains(id))
             .count()
     };
-    let jobs_text = |slots: &super::super::gate::BuildSlots, cap: Option<u32>| match cap {
+    let jobs_text = |slots: &BuildSlots, cap: Option<u32>| match cap {
         Some(cap) => format!("{} of {cap}", slots.jobs_in_use()),
         None => slots.jobs_in_use().to_string(),
     };
@@ -443,6 +444,7 @@ pub(crate) fn status(
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
             "held": held_json,
+            "kept": kept_json(&host_slots),
             "worker_token": super::super::workers::TokenState::json(token),
             "worker": worker_json(&worker),
             "serves": serves,
@@ -491,6 +493,7 @@ pub(crate) fn status(
             host_lines.push(format!("\n  {}", sizes.join("; ")));
         }
         host_lines.extend(held_line);
+        host_lines.extend(kept_line(&host_slots));
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected, and when
@@ -512,6 +515,7 @@ pub(crate) fn status(
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
             "held": review_held,
+            "kept": kept_json(&review_slots),
             "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
@@ -527,6 +531,7 @@ pub(crate) fn status(
             worker_line(&worker)
         ));
         host_lines.extend(review_held_line);
+        host_lines.extend(kept_line(&review_slots));
     }
     let unplaced: Vec<_> = state
         .unplaced
@@ -907,6 +912,24 @@ pub(super) fn age(minutes: i64) -> String {
         m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
         m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
     }
+}
+
+/// The build slot kept for a ticket that waited for one, with the seconds
+/// left once its job started (worker.md section 6); null when none is.
+fn kept_json(slots: &BuildSlots) -> Value {
+    match slots.kept() {
+        Some((ticket, left)) => json!({"ticket": ticket, "left_secs": left}),
+        None => Value::Null,
+    }
+}
+
+/// [`kept_json`] as a text line.
+fn kept_line(slots: &BuildSlots) -> Option<String> {
+    let (ticket, left) = slots.kept()?;
+    Some(match left {
+        Some(left) => format!("\n  kept: a build slot for {ticket}, {left}s left"),
+        None => format!("\n  kept: a build slot for {ticket}, whose job is starting"),
+    })
 }
 
 /// Each slot `host`'s builds hold, with its holder: ticket, job, when its

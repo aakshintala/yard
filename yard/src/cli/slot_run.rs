@@ -18,7 +18,10 @@
 //! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
 //! harness's tool timeout never kills a build that only waited. A yardd that
 //! gives no answer to the take or the claim, as when it restarts, is asked
-//! again until the cap; an error yardd answers ends the run at once.
+//! again until the cap; a transient SQLite lock is retried too, while other
+//! errors yardd answers end the run. A slot claimed within the cap keeps it
+//! while its directory is made ready, for up to [`PREPARE_GRACE_SECS`] past
+//! the cap (t-2282).
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -52,6 +55,13 @@ pub(crate) const EXIT_NO_SLOT: i32 = 75;
 /// The cap on the wait before the command starts when the caller sets none:
 /// under a harness's ~600 s tool timeout, with room for the command's start.
 pub(crate) const MAX_WAIT_SECS: u64 = 540;
+/// How far past the wait's cap the making of a claimed slot's directory may
+/// end: with [`MAX_WAIT_SECS`], still under a harness's ~600 s tool timeout.
+pub(crate) const PREPARE_GRACE_SECS: u64 = 45;
+/// Why [`out_of_time`] ends a run whose slot's directory took too long.
+const NOT_READY: &str = "the slot's directory was not ready in time";
+/// The slot-wait cause recorded for such a run.
+const PREPARE_CAUSE: &str = "prepare";
 /// The descriptor the guard reads to see the caller die: the read end of a
 /// pipe whose write end only `yard slot run` holds.
 const LIVENESS_FD: i32 = 3;
@@ -115,7 +125,10 @@ const STAGED_EXECUTABLE_ENV: &str = "YARD_SLOT_STAGED_EXECUTABLE";
 /// The line `yard slot run` ends with when no slot came within `secs`,
 /// naming what it was still waiting on.
 pub(crate) fn no_slot_line(secs: u64, why: &str) -> String {
-    format!("yard: no build slot within {secs} s; run it again (still waiting: {why})")
+    format!(
+        "yard: no build slot within {secs} s; the machine is fine, run the same command again \
+         (still waiting: {why})"
+    )
 }
 
 /// `yard slot run`: take a slot through `ask`, waiting while every slot is
@@ -154,6 +167,11 @@ const ANSWER_GRACE: Duration = Duration::from_millis(300);
 /// How long `yard slot run` waits before it takes again from a yardd that
 /// gave no answer.
 const UNREACHABLE_PAUSE: Duration = Duration::from_secs(2);
+
+fn store_locked(error: &CliError) -> bool {
+    matches!(error, CliError::Service(_) | CliError::Store(_))
+        && error.to_string().contains("sqlite: database is locked")
+}
 
 /// Where the calling job records its slot waits.
 fn slot_waits_dir() -> Option<PathBuf> {
@@ -275,6 +293,21 @@ fn run_with(
                 );
                 continue;
             }
+            Err(ref error) if store_locked(error) && left() == Some(Duration::ZERO) => {
+                eprintln!("{}", no_slot_line(max_wait, "yardd's store is locked"));
+                return Ok(no_slot("yardd"));
+            }
+            Err(error) if store_locked(&error) => {
+                let why = error.to_string();
+                if said.as_ref() != Some(&why) {
+                    eprintln!("yard: waiting for yardd's store: {why}");
+                    said = Some(why);
+                }
+                std::thread::sleep(
+                    left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
+                );
+                continue;
+            }
             Err(error) => return Err(error),
         };
         match answer["held"].as_str() {
@@ -321,7 +354,11 @@ fn run_with(
         let until_ms = until
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        taken["max_wait"] = serde_json::json!({ "secs": max_wait, "until_ms": until_ms });
+        taken["max_wait"] = serde_json::json!({
+            "secs": max_wait,
+            "until_ms": until_ms,
+            "prepare_until_ms": until_ms.saturating_add(PREPARE_GRACE_SECS * 1_000),
+        });
     }
     let field = |name: &str| {
         taken[name]
@@ -860,7 +897,8 @@ fn wall_ms() -> u64 {
 }
 
 /// Whether the cap `yard slot run` put in its answer to the take
-/// (`max_wait`) has passed; when it has, say so, naming `why`.
+/// (`max_wait`) has passed, or for [`NOT_READY`] its `prepare_until_ms`
+/// (else the cap and [`PREPARE_GRACE_SECS`] more); when it has, say so, naming `why`.
 fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
     out_of_time_at(taken, why, wall_ms())
 }
@@ -874,10 +912,25 @@ fn out_of_time_at(taken: &std::ffi::OsStr, why: &str, now_ms: u64) -> bool {
     ) else {
         return false;
     };
-    if now_ms < until_ms {
+    let preparing = why == NOT_READY;
+    let end_ms = if preparing {
+        taken["max_wait"]["prepare_until_ms"]
+            .as_u64()
+            .unwrap_or_else(|| until_ms.saturating_add(PREPARE_GRACE_SECS * 1_000))
+    } else {
+        until_ms
+    };
+    if now_ms < end_ms {
         return false;
     }
-    eprintln!("{}", no_slot_line(secs, why));
+    if preparing {
+        eprintln!(
+            "yard: {why} ({PREPARE_GRACE_SECS} s past the {secs} s wait); the machine is fine, \
+             run the same command again"
+        );
+    } else {
+        eprintln!("{}", no_slot_line(secs, why));
+    }
     true
 }
 
@@ -928,6 +981,7 @@ fn claim_waiting(
             Ok(()) => return Claimed::Taken,
             Err(error)
                 if matches!(error, CliError::Unreachable(_))
+                    || store_locked(&error)
                     || error.to_string().contains(CPU_HELD) =>
             {
                 if gone() {
@@ -1321,7 +1375,13 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     },
                 )
             },
-            late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
+            late: &|| {
+                let late = out_of_time(taken, NOT_READY);
+                if late {
+                    record_prepare_wait(config, &job);
+                }
+                late
+            },
             env: &|| {
                 let (env, made, paths) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
@@ -1417,6 +1477,23 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     slot_copy.code(code)
 }
 
+/// Record that `job`'s run ended with its slot's directory not ready, so a
+/// job that stops on it waits for a slot instead of parking. A failure is
+/// printed; the run still exits 75.
+fn record_prepare_wait(config: &std::ffi::OsStr, job: &str) {
+    let (config, job) = (config.to_os_string(), job.to_string());
+    // Short: it follows the preparation's limit, inside the tool timeout.
+    let recorded = within(Duration::from_secs(5), move || {
+        let extra = ["--job".to_string(), job];
+        slot_call(&config, "waited", PREPARE_CAUSE, &extra)
+            .inspect_err(|error| eprintln!("yard: could not record slot wait: {error}"))
+            .is_ok()
+    });
+    if !recorded {
+        eprintln!("yard: the slot wait was not recorded");
+    }
+}
+
 /// Write the guard file of `key` under the lane's worktrees root; whether it
 /// was written. A guard that cannot write it, or cannot find the root, is not
 /// one a restart can tell is running.
@@ -1473,8 +1550,8 @@ struct Steps<'a> {
     /// it built (D-1171-1), before the slot is freed.
     built: &'a dyn Fn(),
     free: &'a dyn Fn(),
-    /// The cap has passed: asked after the environment is made, before the
-    /// command starts.
+    /// The preparation's limit has passed: asked after the environment is
+    /// made, before the command starts.
     late: &'a dyn Fn() -> bool,
 }
 
@@ -1514,7 +1591,7 @@ fn run_guarded(
             return 1;
         }
     };
-    // The directory's making counts against the cap too (D-646-1).
+    // The directory's making has its own limit past the cap (t-2282).
     if (steps.late)() {
         (steps.free)();
         return EXIT_NO_SLOT;
@@ -1764,7 +1841,8 @@ mod tests {
         assert!(runs.windows(2).all(|pair| pair[0] == pair[1]), "{runs:?}");
         assert_eq!(
             no_slot_line(1, "both slots are held"),
-            "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"
+            "yard: no build slot within 1 s; the machine is fine, run the same command again \
+             (still waiting: both slots are held)"
         );
     }
 
@@ -2026,7 +2104,68 @@ mod tests {
         assert!(matches!(early, Err(CliError::Service(_))));
     }
 
-    /// A setup that took the rest of the cap runs nothing: the slot is freed
+    #[test]
+    fn late_granted_slot_keeps_command_after_directory_preparation() {
+        let now_ms = std::cell::Cell::new(539_000_u64);
+        let taken = std::ffi::OsString::from(
+            serde_json::json!({"max_wait": {"secs": 540, "until_ms": 540_000}}).to_string(),
+        );
+        let started = std::cell::Cell::new(false);
+        let (_alive, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("true");
+        let code = run_guarded(
+            &mut command,
+            None,
+            &caller_gone,
+            &Steps {
+                record: &|| true,
+                claim: &|| {
+                    assert!(now_ms.get() < 540_000);
+                    Claimed::Taken
+                },
+                env: &|| {
+                    // Two seconds of preparation after a grant with one second left.
+                    now_ms.set(now_ms.get() + 2_000);
+                    Ok(vec![])
+                },
+                started: &|_| {
+                    started.set(true);
+                    true
+                },
+                ended: &|| {},
+                built: &|| {},
+                free: &|| {},
+                late: &|| {
+                    out_of_time_at(
+                        &taken,
+                        "the slot's directory was not ready in time",
+                        now_ms.get(),
+                    )
+                },
+                dir: &|| None,
+            },
+        );
+        assert_eq!(
+            code, 0,
+            "a granted slot must survive preparation past the wait deadline"
+        );
+        assert!(started.get());
+    }
+
+    /// The directory has [`PREPARE_GRACE_SECS`] past the wait's cap, and the
+    /// two end before a harness's ~600 s tool timeout.
+    #[test]
+    fn preparation_has_its_own_limit_past_the_wait() {
+        let answer = std::ffi::OsString::from(
+            serde_json::json!({ "max_wait": { "secs": 540, "until_ms": 540_000 } }).to_string(),
+        );
+        let end = 540_000 + PREPARE_GRACE_SECS * 1_000;
+        assert!(!out_of_time_at(&answer, NOT_READY, end - 1));
+        assert!(out_of_time_at(&answer, NOT_READY, end));
+        const { assert!(MAX_WAIT_SECS + PREPARE_GRACE_SECS < 600) };
+    }
+
+    /// A setup that took longer than its limit runs nothing: the slot is freed
     /// and the guard exits 75.
     #[test]
     fn a_directory_made_past_the_cap_runs_nothing_and_exits_75() {

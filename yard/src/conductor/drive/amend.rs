@@ -286,11 +286,18 @@ pub(super) fn answered_park(
         .into_iter()
         .find(|decision| decision.name() == ruling);
     let holds = match &ruled {
-        Some(decision) if decision.kind == crate::store::DecisionKind::OwnerSession => store
-            .holding_decisions(ticket)?
-            .0
-            .iter()
-            .any(|held| held.name() == decision.name()),
+        Some(decision)
+            if matches!(
+                decision.kind,
+                crate::store::DecisionKind::Owner | crate::store::DecisionKind::OwnerSession
+            ) =>
+        {
+            store
+                .holding_decisions(ticket)?
+                .0
+                .iter()
+                .any(|held| held.name() == decision.name())
+        }
         _ => true,
     };
     let head = format!(

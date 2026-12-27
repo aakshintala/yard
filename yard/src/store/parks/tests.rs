@@ -1659,19 +1659,6 @@ fn the_migration_lists_the_open_park_threads_of_an_old_store() {
     assert_eq!(open.len(), 2);
     store.resolve_topic(open[0], YARDD, Some("done")).unwrap();
     assert_eq!(listed(), open[1..], "a settled thread leaves the list");
-    // The list as the migration makes it, from the same posts.
-    store
-        .conn
-        .execute("DELETE FROM open_park_roots", [])
-        .unwrap();
-    let (_, sql) = crate::store::MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == "202612251120_hot_reads")
-        .unwrap();
-    let fill = &sql[sql.find("INSERT INTO open_park_roots").unwrap()..];
-    let fill = &fill[..=fill.find(';').unwrap()];
-    store.conn.execute_batch(fill).unwrap();
-    assert_eq!(listed(), open[1..]);
 
     store.resolve_stale_parks().unwrap();
     assert_eq!(open_park_roots(&store, closed), 0);

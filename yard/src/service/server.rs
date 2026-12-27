@@ -45,9 +45,7 @@ mod status;
 mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
-pub(crate) use failure::Failure;
-#[cfg(test)]
-pub(crate) use failure::FailureCode;
+pub use failure::{Failure, FailureCode};
 pub(crate) use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;

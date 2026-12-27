@@ -94,6 +94,7 @@ mod progress;
 pub(crate) use progress::LONG_TICK_MINUTES;
 pub(crate) use progress::TickProgress;
 use progress::TickRunning;
+pub(crate) use progress::counts;
 mod quarantine_read;
 mod reserve;
 mod serving;

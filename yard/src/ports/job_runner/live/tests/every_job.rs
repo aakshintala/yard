@@ -5,14 +5,18 @@
 use super::*;
 
 /// `every-job.md` then `host-cpu.md`, as a session is sent them.
-fn section(setup: &Setup) -> String {
+fn section(setup: &Setup, author: bool) -> String {
     let shared = &setup.config().briefs.shared;
     let read = |name: &str| fs::read_to_string(shared.join(name)).unwrap();
-    format!(
+    let mut text = format!(
         "{}\n\n{}",
         read(EVERY_JOB_BRIEF).trim_end(),
         read(HOST_CPU_BRIEF).trim_end()
-    )
+    );
+    if author {
+        text.push_str(&format!("\n\n{}", read(JOB_WORKTREE_BRIEF).trim_end()));
+    }
+    text
 }
 
 fn runner(setup: &Setup, carries_env: bool) -> LiveJobRunner {
@@ -29,6 +33,7 @@ fn activation(setup: &Setup) -> JobSpec {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,
@@ -51,7 +56,7 @@ fn activation(setup: &Setup) -> JobSpec {
 #[test]
 fn every_model_sessions_order_carries_the_foreground_rule() {
     let setup = Setup::new("every-job");
-    let section = section(&setup);
+    let section = section(&setup, true);
     assert!(section.contains("in the foreground"), "{section}");
     assert!(
         section.contains("never end a turn waiting on a background task or monitor"),
@@ -73,6 +78,21 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
             .unwrap()
             .starts_with("## How an activation works")
     );
+}
+
+/// A cache warm-up (t-2267) sends its one message alone, and reaches `yardd`
+/// as nobody.
+#[test]
+fn a_cache_warm_up_gets_no_section_and_no_token() {
+    let setup = Setup::new("every-job-warm-up");
+    let mut spec = activation(&setup);
+    spec.activation.as_mut().unwrap().warm_up = true;
+    let order = runner(&setup, true).prepare(&spec).unwrap();
+    assert!(order.warm_up);
+    assert_eq!(order.every_job, None);
+    let names: Vec<&str> = order.env.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(!names.contains(&"YARD_TOKEN"), "{names:?}");
+    assert!(!names.contains(&"YARD_ACTIVATION"), "{names:?}");
 }
 
 /// What the harness is sent as its prompt: the stand-in keeps its first
@@ -107,7 +127,7 @@ fn the_prompt_the_harness_gets_starts_with_the_section_on_every_harness() {
         } else {
             "every-job-no-env"
         });
-        let head = format!("{}\n\n", section(&setup));
+        let head = format!("{}\n\n", section(&setup, true));
         setup.record("DONE", "Done.");
         let runner = runner(&setup, carries_env);
         let mut build = setup.spec(JobKind::Build);
@@ -153,7 +173,10 @@ fn the_prompt_the_harness_gets_starts_with_the_section_on_every_harness() {
             // The harness adds its status-line instruction after the prompt.
             let sent = delivered(&setup, 3);
             assert!(
-                sent.starts_with(&format!("{head}## How an activation works")),
+                sent.starts_with(&format!(
+                    "{}\n\n## How an activation works",
+                    section(&setup, false)
+                )),
                 "{sent}"
             );
         }
@@ -178,10 +201,73 @@ fn a_repo_may_own_the_section_and_a_check_gets_none() {
     assert!(sent.starts_with("OWN RULE\n\n"), "{sent}");
     assert!(!sent.contains("in the foreground"), "{sent}");
     assert!(sent.contains("Never load its CPU on purpose"), "{sent}");
+    assert!(sent.contains("nobody else's work is in them"), "{sent}");
     assert!(sent.ends_with("\n"), "{sent}");
     let check = repo.prepare(&setup.spec(JobKind::Check)).unwrap();
     assert_eq!(check.prompt, None);
     assert_eq!(check.every_job, None);
+}
+
+#[test]
+fn worktree_permission_only_reaches_ticket_authors() {
+    let setup = Setup::new("job-worktree-permission");
+    let mut config = setup.harnessed(&[]);
+    let model = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    for kind in [JobKind::Diagnose, JobKind::Fix, JobKind::Plan] {
+        config.models.insert((kind, Tier::Normal), model.clone());
+    }
+    for kind in [
+        JobKind::Behaviour,
+        JobKind::Questions,
+        JobKind::Verify,
+        JobKind::PlanVerify,
+    ] {
+        config.models.insert((kind, Tier::Normal), reviewer.clone());
+    }
+    let runner = LiveJobRunner::new(config);
+    let permission =
+        fs::read_to_string(setup.config().briefs.shared.join(JOB_WORKTREE_BRIEF)).unwrap();
+    for kind in [
+        JobKind::Build,
+        JobKind::Fix,
+        JobKind::Diagnose,
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Questions,
+        JobKind::Verify,
+        JobKind::Plan,
+        JobKind::PlanVerify,
+    ] {
+        let order = runner.prepare(&setup.spec(kind)).unwrap();
+        let section = order.every_job.unwrap();
+        assert_eq!(
+            section.contains(permission.trim_end()),
+            matches!(kind, JobKind::Build | JobKind::Fix | JobKind::Diagnose),
+            "{kind:?}: {section}"
+        );
+    }
+    let merge = JobSpec {
+        conflict: Some(MergeConflict {
+            main: CommitSha("abc123".to_string()),
+            files: vec!["src/lib.rs".to_string()],
+            generated: Vec::new(),
+        }),
+        ..setup.spec(JobKind::Fix)
+    };
+    let order = runner.prepare(&merge).unwrap();
+    assert!(order.prompt.unwrap().contains("# Finish the merge"));
+    assert!(order.every_job.unwrap().contains(permission.trim_end()));
+    let text = permission.replace('\n', " ");
+    for rule in [
+        "keep any earlier work the ticket still needs",
+        "Never push",
+        "git directory this worktree shares with its clone",
+        "not credentials",
+        "not downloading and running a program",
+    ] {
+        assert!(text.contains(rule), "{rule}: {text}");
+    }
 }
 
 /// A lane shares its host with other lanes' builds (t-979): the section
@@ -190,7 +276,7 @@ fn a_repo_may_own_the_section_and_a_check_gets_none() {
 #[test]
 fn the_section_forbids_loading_the_hosts_cpu() {
     let setup = Setup::new("every-job-cpu");
-    let section = section(&setup).replace('\n', " ");
+    let section = section(&setup, false).replace('\n', " ");
     for rule in [
         "Never load its CPU on purpose: no busy loop, no stress tool, and no spawning one process per core",
         "run the test inside `yard slot run` with a higher `RUST_TEST_THREADS` or run it repeatedly there",

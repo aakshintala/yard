@@ -677,7 +677,9 @@ mod tests {
                 return false;
             }
             rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            // The fake client reads on a worker thread; yield it time to reply
+            // without imposing a five-millisecond delay on every drawn frame.
+            std::thread::sleep(std::time::Duration::from_millis(1));
             n += 1;
             true
         };

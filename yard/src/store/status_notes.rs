@@ -661,8 +661,6 @@ fn one_line(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod pack_tests;
 #[cfg(test)]
-mod prep_migration_tests;
-#[cfg(test)]
 mod prep_tests;
 #[cfg(test)]
 mod tests;

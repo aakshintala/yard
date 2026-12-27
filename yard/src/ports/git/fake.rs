@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, PatchCommit, Remerged, Renumber, Renumbered, Resolution, Start, Undone,
-    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, DirFile, EmptyPush, FileLines, FollowUp, Git, Located, MergeMain, MergeTree,
+    Migrations, MovedLines, OnMain, PatchCommit, Remerged, Renumber, Renumbered, Resolution, Start,
+    Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -29,6 +29,8 @@ pub struct FakeGit {
     head: RefCell<Option<CommitSha>>,
     /// Each commit's parent. `BASE` has none.
     parents: RefCell<HashMap<CommitSha, CommitSha>>,
+    /// The empty commit `push_empty` made on each head.
+    empties: RefCell<HashMap<CommitSha, CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
@@ -295,6 +297,7 @@ impl FakeGit {
             commits: Cell::new(0),
             head: RefCell::new(None),
             parents: RefCell::new(HashMap::new()),
+            empties: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             commit_messages: RefCell::new(Vec::new()),
@@ -1782,6 +1785,44 @@ impl Git for FakeGit {
     ) -> Result<(), PortError> {
         self.set_head(to.clone());
         Ok(())
+    }
+
+    /// The remote is at the last push here unless a test set its head.
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError> {
+        let tracked = self.tracking.borrow().get(&worktree.branch).cloned();
+        let branch = tracked.unwrap_or_else(|| worktree.branch.clone());
+        if self.missing.borrow().contains(&branch) {
+            return Err(PortError::BranchMissing {
+                port: "git",
+                message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
+        if self.fail_push.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git push failed: network error".to_string(),
+            });
+        }
+        let made = self.empties.borrow().get(on).cloned();
+        let remote = self.remote_head.borrow().clone();
+        match (made, remote) {
+            (made, Some(remote)) if remote != *on && made.as_ref() != Some(&remote) => {
+                return Ok(EmptyPush::Other(remote));
+            }
+            (Some(made), _) => return Ok(EmptyPush::Pushed(made)),
+            _ => {}
+        }
+        let commit = self.new_commit();
+        let tree = self.trees.borrow().get(on).cloned();
+        let tree = tree.unwrap_or_else(|| format!("tree-{}", on.0));
+        self.trees.borrow_mut().insert(commit.clone(), tree);
+        self.parents.borrow_mut().insert(commit.clone(), on.clone());
+        self.empties.borrow_mut().insert(on.clone(), commit.clone());
+        self.pushed.borrow_mut().push(commit.clone());
+        if self.remote_head.borrow().is_some() {
+            *self.remote_head.borrow_mut() = Some(commit.clone());
+        }
+        Ok(EmptyPush::Pushed(commit))
     }
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.

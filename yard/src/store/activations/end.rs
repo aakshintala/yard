@@ -335,8 +335,9 @@ impl Store {
                         .collect();
                     return Ok((!open.is_empty()).then(|| {
                         format!(
-                            "still open: {}: reply to each alert, and mark each reminder done \
-                             or drop it with yard commitment",
+                            "still open: {}: unpark, answer or close each stopped ticket, \
+                             reply to each alert, and mark each reminder done or drop it \
+                             with yard commitment",
                             open.join(", ")
                         )
                     }));

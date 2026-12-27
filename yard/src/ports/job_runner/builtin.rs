@@ -134,6 +134,50 @@ fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// Forward a pin without leaking the supervisor's PATH to unpinned jobs.
+/// Fiber keeps its initial environment across resumes, so its session link
+/// points through the current job's tools link, not directly to a version.
+fn pinned_tools_env(
+    get: impl Fn(&str) -> Option<String>,
+    fiber_mark: Option<&Path>,
+) -> io::Result<Vec<(String, String)>> {
+    let Some(tools) = get("YARD_TOOLS") else {
+        return Ok(Vec::new());
+    };
+    let original = Path::new(&tools);
+    let session_link = fiber_mark.map(|mark| mark.join("fiber-tools"));
+    if let Some(link) = &session_link {
+        crate::worker::tools::replace_link(original, link)?;
+    }
+    let effective = session_link.as_deref().unwrap_or(original);
+    let mut env = vec![(
+        "YARD_TOOLS".into(),
+        effective.to_string_lossy().into_owned(),
+    )];
+    if let Some(path) = get("PATH") {
+        let path = if session_link.is_some() {
+            let entries = std::env::split_paths(&path).map(|entry| {
+                if entry == original.join("bin") {
+                    effective.join("bin")
+                } else {
+                    entry
+                }
+            });
+            std::env::join_paths(entries)
+                .map_err(io::Error::other)?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path
+        };
+        env.push(("PATH".into(), path));
+    }
+    if let Some(value) = get("PYTHONDONTWRITEBYTECODE") {
+        env.push(("PYTHONDONTWRITEBYTECODE".into(), value));
+    }
+    Ok(env)
+}
+
 /// Run the job in `dir` on its builtin harness and return how it ended, as
 /// `exit` records it: `0` when the harness ran to its end (the record
 /// says how it went), [`TIMED_OUT`], [`LOST`] or [`STOPPED`].
@@ -181,53 +225,6 @@ pub(crate) fn run(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut spec = harness::Spec {
-        driver,
-        program: picked.program.clone(),
-        cwd: order.worktree.clone(),
-        model: picked.model.clone(),
-        effort: picked.effort.clone(),
-        prompt: fs::read_to_string(dir.join("prompt.md"))?,
-        env: {
-            let mut env = vec![
-                ("DELEGATE_JOB_ID".into(), key.clone()),
-                ("DELEGATE_JOB_CHAIN".into(), key),
-            ];
-            // The host's limit (worker.md section 6c) is in the
-            // supervisor's environment. A Fiber session does not get that
-            // environment, so the driver reads it here.
-            if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
-                env.push(("RUST_TEST_THREADS".into(), threads));
-            }
-            // An activation's own temp dir (t-1691), for the same reason. A
-            // resumed Fiber session keeps the path it was started with, so
-            // that path is made to lead to this activation's dir.
-            if order.kind == super::JobKind::Activation
-                && let Ok(tmp) = std::env::var("TMPDIR")
-            {
-                let tmp = match picked.carries_env {
-                    true => tmp,
-                    false => {
-                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
-                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
-                    }
-                };
-                env.push(("TMPDIR".into(), tmp));
-            }
-            env
-        },
-        resume,
-        idle: Duration::from_secs(picked.idle_secs),
-        tool_idle: Duration::from_secs(picked.tool_idle_secs),
-        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
-        grace: GRACE,
-        owner_messages: order.owner_messages.clone(),
-        keep_days: order.session_keep_days,
-        compact_tokens: order.compact_window_tokens,
-        resume_same_level,
-        status: reports_status(order.kind, &|name| std::env::var(name).ok()),
-        startup: None,
-    };
     if order.kind == super::JobKind::Activation {
         // Hooks live in the activation worktree rather than in the order.
         // Treat any nonempty hooks object as material that must not be lost.
@@ -264,6 +261,63 @@ pub(crate) fn run(
             )));
         }
     }
+    let fiber_mark = if driver == harness::Driver::Fiber {
+        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+        record_fiber_mark(dir, from.as_deref())?
+    } else {
+        None
+    };
+    let mut spec = harness::Spec {
+        driver,
+        program: picked.program.clone(),
+        cwd: order.worktree.clone(),
+        model: picked.model.clone(),
+        effort: picked.effort.clone(),
+        prompt: fs::read_to_string(dir.join("prompt.md"))?,
+        env: {
+            let mut env = vec![
+                ("DELEGATE_JOB_ID".into(), key.clone()),
+                ("DELEGATE_JOB_CHAIN".into(), key),
+            ];
+            env.extend(pinned_tools_env(
+                |name| std::env::var(name).ok(),
+                fiber_mark.as_deref().map(Path::new),
+            )?);
+            // The host's limit (worker.md section 6c) is in the
+            // supervisor's environment. A Fiber session does not get that
+            // environment, so the driver reads it here.
+            if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
+                env.push(("RUST_TEST_THREADS".into(), threads));
+            }
+            // An activation's own temp dir (t-1691), for the same reason. A
+            // resumed Fiber session keeps the path it was started with, so
+            // that path is made to lead to this activation's dir.
+            if order.kind == super::JobKind::Activation
+                && let Ok(tmp) = std::env::var("TMPDIR")
+            {
+                let tmp = match picked.carries_env {
+                    true => tmp,
+                    false => {
+                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
+                    }
+                };
+                env.push(("TMPDIR".into(), tmp));
+            }
+            env
+        },
+        resume,
+        idle: Duration::from_secs(picked.idle_secs),
+        tool_idle: Duration::from_secs(picked.tool_idle_secs),
+        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
+        grace: GRACE,
+        owner_messages: order.owner_messages.clone(),
+        keep_days: order.session_keep_days,
+        compact_tokens: order.compact_window_tokens,
+        resume_same_level,
+        status: reports_status(order.kind, &|name| std::env::var(name).ok()),
+        startup: None,
+    };
     // An activation on Claude Code starts with none of the startup
     // material a role does not use, and its fixed part in the system
     // prompt, which Claude Code caches across sessions; another harness
@@ -295,6 +349,7 @@ pub(crate) fn run(
             None => None,
         };
         spec.startup = Some(harness::Startup {
+            one_shot: order.warm_up,
             tools: order.role_tools.clone(),
             system_file,
             settings_file,
@@ -312,11 +367,8 @@ pub(crate) fn run(
         spec.env.push(window);
     }
     // What a Fiber session starts is known by this mark at the job's end.
-    if driver == harness::Driver::Fiber {
-        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
-        if let Some(mark) = record_fiber_mark(dir, from.as_deref())? {
-            spec.env.push((FIBER_MARK.into(), mark));
-        }
+    if let Some(mark) = fiber_mark {
+        spec.env.push((FIBER_MARK.into(), mark));
     }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
@@ -1325,6 +1377,67 @@ fn job_deadline(start: Instant, limit: Duration, dir: &Path) -> harness::Deadlin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_tools_are_forwarded_and_follow_resumes_and_retools() {
+        let root = crate::testing::TempDir::new("builtin", "fiber-tools");
+        let first = root.join("first");
+        let second = root.join("second");
+        let v1 = root.join("v1");
+        let v2 = root.join("v2");
+        for dir in [&first, &second, &v1, &v2] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(v1.join("tool"), "v1").unwrap();
+        fs::write(v2.join("tool"), "v2").unwrap();
+        let pin1 = first.join("tools");
+        let pin2 = second.join("tools");
+        std::os::unix::fs::symlink(&v1, &pin1).unwrap();
+        std::os::unix::fs::symlink(&v1, &pin2).unwrap();
+        let values = |pin: &Path| {
+            vec![
+                ("YARD_TOOLS", pin.to_string_lossy().into_owned()),
+                ("PATH", format!("{}:/usr/bin", pin.join("bin").display())),
+                ("PYTHONDONTWRITEBYTECODE", "1".to_string()),
+            ]
+        };
+        let initial = values(&pin1);
+        let env = pinned_tools_env(
+            |name| {
+                initial
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.clone())
+            },
+            Some(&first),
+        )
+        .unwrap();
+        let alias = first.join("fiber-tools");
+        assert!(env.contains(&("YARD_TOOLS".into(), alias.to_string_lossy().into_owned())));
+        assert!(env.contains(&(
+            "PATH".into(),
+            format!("{}:/usr/bin", alias.join("bin").display())
+        )));
+        assert!(env.contains(&("PYTHONDONTWRITEBYTECODE".into(), "1".into())));
+        let resumed = values(&pin2);
+        pinned_tools_env(
+            |name| {
+                resumed
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.clone())
+            },
+            Some(&first),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(alias.join("tool")).unwrap(), "v1");
+        crate::worker::tools::replace_link(&v2, &pin2).unwrap();
+        fs::remove_dir_all(&v1).unwrap();
+        assert_eq!(fs::read_to_string(alias.join("tool")).unwrap(), "v2");
+        let unpinned =
+            pinned_tools_env(|name| (name == "PATH").then(|| "/usr/bin".into()), None).unwrap();
+        assert!(unpinned.is_empty());
+    }
 
     /// The supervisor's clock, read with no job and no time passing: a wait
     /// recorded after the launch moves it, by at most the limit.

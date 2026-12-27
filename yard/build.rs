@@ -126,7 +126,11 @@ impl Version {
         let Some(commit) = git(&["rev-parse", "--short=12", "HEAD"]) else {
             return Version {
                 text: format!("{package}+{}", source_hash(dir)),
-                watch: SOURCES.iter().map(|name| dir.join(name)).collect(),
+                watch: SOURCES
+                    .iter()
+                    .map(|name| dir.join(name))
+                    .filter(|path| path.exists())
+                    .collect(),
             };
         };
         let git_path = |name: &str| Some(dir.join(git(&["rev-parse", "--git-path", name])?));
@@ -137,14 +141,18 @@ impl Version {
         // this script on every build.
         watch.extend(git_path("HEAD"));
         watch.extend(git_path("packed-refs").filter(|path| path.exists()));
-        if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]).and_then(|name| git_path(&name))
+        if let Some(log) = git_path("logs/HEAD").filter(|path| path.exists()) {
+            // This worktree's reflog moves with its HEAD, even with packed refs.
+            watch.push(log);
+        } else if let Some(branch) =
+            git(&["symbolic-ref", "-q", "HEAD"]).and_then(|name| git_path(&name))
         {
-            // A branch whose ref is packed has no file of its own until it
-            // moves, and moving it changes neither `HEAD` nor `packed-refs`.
-            // The nearest directory that exists sees the file made.
+            // Reflogs can be disabled; retain the existing fallback in that case.
             let mut path = branch;
             while !path.exists() && path.pop() {}
-            watch.push(path);
+            if path.exists() {
+                watch.push(path);
+            }
         }
         Version {
             text: format!("{package}+{commit}"),
@@ -199,15 +207,7 @@ fn stamp_build(manifest: &Path) {
             .filter(|out| out.status.success())?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
-    // A new commit moves the branch's ref, not HEAD: watch both.
-    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo:rerun-if-changed={head}");
-    }
-    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"])
-        && let Some(path) = git(&["rev-parse", "--git-path", &branch])
-    {
-        println!("cargo:rerun-if-changed={path}");
-    }
+    // `version()` registers the Git paths for both build stamps.
     let from_env = std::env::var("YARD_BUILD").ok().filter(|b| !b.is_empty());
     let Some(build) = from_env.or_else(|| git(&["rev-parse", "--short=12", "HEAD"])) else {
         return;

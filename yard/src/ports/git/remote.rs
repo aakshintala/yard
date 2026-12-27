@@ -10,9 +10,9 @@ use serde::de::DeserializeOwned;
 use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
-    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, PatchCommit, Renumbered, Resolution, Start, WorkflowFiles, Worktree,
-    WorktreeState,
+    ClosedWorkflows, DirFile, EmptyPush, FileLines, FollowUp, Git, Located, MergeMain, MergeTree,
+    Migrations, MovedLines, OnMain, PatchCommit, Renumbered, Resolution, Start, WorkflowFiles,
+    Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -261,6 +261,11 @@ impl Git for RemoteGit {
             from,
             to,
         })
+    }
+
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError> {
+        let on = on.clone();
+        self.in_worktree(worktree, |worktree| GitCall::PushEmpty { worktree, on })
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {

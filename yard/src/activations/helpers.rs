@@ -420,6 +420,7 @@ fn launch_with_token(
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -429,6 +430,7 @@ fn launch_with_token(
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
+            warm_up: false,
             outputs,
             // A caller's job has no activation: id 0 sets no
             // `YARD_ACTIVATION` in its environment.

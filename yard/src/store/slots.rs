@@ -54,8 +54,8 @@ impl SlotHold {
 /// A ticket's timeout and consecutive waits, across steps and heads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotWait {
-    pub(crate) job: String,
-    pub(crate) cause: String,
+    pub job: String,
+    pub cause: String,
     pub count: u32,
     pub since_ms: Option<i64>,
 }
