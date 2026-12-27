@@ -172,3 +172,47 @@ impl Store {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::store::testing::{count_operation, store};
+
+    #[test]
+    fn claiming_unremoved_edits_does_not_scan_ended_job_history() {
+        let (mut store, _) = store();
+        store
+            .conn
+            .execute(
+                "INSERT INTO jobs (kind, key, started_at, caller, edit, edit_result)
+             VALUES ('helper', 'edit', 0, 'chief',
+                     '{\"repo\":\"repo\",\"base\":\"main\",\"worktree\":\"worktree\"}',
+                     '{\"unremoved\":true}')",
+                [],
+            )
+            .unwrap();
+        let add_history = |store: &super::Store, from: usize, to: usize| {
+            let mut insert = store
+                .conn
+                .prepare(
+                    "INSERT INTO jobs (kind, key, started_at, ended_at, state, caller)
+                 VALUES ('check', ?1, 0, 1, 'succeeded', 'chief')",
+                )
+                .unwrap();
+            for n in from..to {
+                insert.execute([format!("old-{n}")]).unwrap();
+            }
+        };
+        let claim = |store: &mut super::Store| {
+            let work = count_operation(store);
+            let claimed = store.claim_unremoved_edits(i64::MAX).unwrap();
+            assert_eq!(claimed.len(), 1);
+            assert_eq!(claimed[0].1.repo, "repo");
+            work.taken().steps
+        };
+        add_history(&store, 0, 200);
+        let small = claim(&mut store);
+        add_history(&store, 200, 2_000);
+        let large = claim(&mut store);
+        assert!(large * 5 <= small * 6, "SQL steps grew: {small} to {large}");
+    }
+}

@@ -7,7 +7,8 @@ CREATE INDEX jobs_unremoved_slots ON jobs (id)
 
 CREATE INDEX jobs_live ON jobs (id) WHERE state IS NULL;
 
-CREATE INDEX jobs_ended_edits ON jobs (id)
-    WHERE edit IS NOT NULL AND edit_result IS NULL AND state IS NOT NULL;
+CREATE INDEX jobs_unremoved_edits ON jobs (id)
+    WHERE edit IS NOT NULL AND edit_result IS NOT NULL
+      AND json_extract(edit_result, '$.unremoved') = 1;
 
 CREATE INDEX jobs_model_run ON jobs (run_id) WHERE kind != 'check';
