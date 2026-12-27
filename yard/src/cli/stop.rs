@@ -467,3 +467,35 @@ pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
         *by = Some(name.to_string());
     }
 }
+
+/// The log of a check a placement ended.
+const SUPERSEDED: &str = "discarded: the ticket was placed back at a step that writes code";
+
+/// End each check of `ticket` a placement superseded that has not ended.
+/// `withdraw` takes its key out of the build queues and says whether it holds
+/// a slot: one that never started is only ended. `stop` stops any other where
+/// it runs; one it cannot stop is left unfinished and goes to `failed`.
+/// Returns the checks found, whose slots the caller frees. No `job.stopped`
+/// is written, so nothing parks.
+pub(crate) fn end_superseded_checks(
+    store: &Store,
+    ticket: TicketId,
+    withdraw: &dyn Fn(&str) -> bool,
+    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+    failed: &dyn Fn(&str, &ConductorError),
+) -> Result<Vec<crate::store::Job>, StoreError> {
+    let superseded = store.superseded_checks(ticket)?;
+    let mut checks = store.unfinished_jobs(ticket)?;
+    checks.retain(|job| superseded.contains(&job.id));
+    for job in &checks {
+        let held = withdraw(&job.key);
+        if (held || job.handle.is_some())
+            && let Err(error) = stop(&job.key)
+        {
+            failed(&job.key, &error);
+            continue;
+        }
+        store.end_job_unfenced(&job.key, SUPERSEDED, (None, Default::default()))?;
+    }
+    Ok(checks)
+}

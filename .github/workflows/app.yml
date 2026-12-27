@@ -28,11 +28,16 @@ jobs:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR that changes nothing under app/ ends here: the job still runs and reports, so the
-      # required check is never missing, and uploads an empty report (below), so the yard/ci
-      # verdict never reads a skipped job's missing artifact as a failure (t-1125). The app's tests read yard/console/fixtures/ and build and
-      # start yardd from yard/ (live_tests.rs), and this file decides the job, so a change to any
-      # of them runs it too.
+      # A PR skips the job's steps when it changes nothing under app/, yard/ or this file, or
+      # when every changed file is documentation (the `docs` pattern of yard.yml's scope step,
+      # t-1445). The job still runs and reports, so the required check is never missing, and
+      # uploads an empty report (below), so the yard/ci verdict never reads a skipped job's
+      # missing artifact as a failure (t-1125). Never skipped, because the app's tests or build
+      # read them: yard/docs/design/app.md (app/tests/design_lines.rs), settings.md (a test in
+      # yard/src/settings.rs), yard/briefs/ (compiled into yardd) and yard/console/ (the fixtures
+      # the app's tests read). A PR that mixes documentation with another file runs, as does one
+      # whose changed files cannot be listed or are none. Pushes to main always run. This file
+      # decides the job, so a change to it runs the job too.
       - id: scope
         working-directory: .
         env:
@@ -40,12 +45,20 @@ jobs:
         run: |
           skip=false
           diff_ok=false
-          if files=$(git diff --name-only HEAD^1 HEAD); then
+          # --no-renames lists a moved file under its old path too (t-1445).
+          if files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ]; then
             diff_ok=true
           fi
+          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
+          read_by_job='^(yard/docs/design/(app|settings)\.md|yard/(briefs|console)/)'
           if [ "$EVENT" = pull_request ] && [ "$diff_ok" = true ] \
-            && ! printf '%s\n' "$files" | grep -qE '^(app/|yard/|\.github/workflows/app\.yml$)'; then
-            skip=true
+            && ! grep -qE "$read_by_job" <<< "$files"; then
+            if ! grep -qvE "$docs" <<< "$files"; then
+              skip=true
+            elif ! grep -qE "$docs" <<< "$files" \
+              && ! grep -qE '^(app/|yard/|\.github/workflows/app\.yml$)' <<< "$files"; then
+              skip=true
+            fi
           fi
           release=true
           if [ "$EVENT" = pull_request ] && [ "$skip" = false ] && [ "$diff_ok" = true ] \

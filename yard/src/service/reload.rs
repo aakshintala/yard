@@ -87,6 +87,8 @@ fn reload_held_with_ignored(
         .clone()
         .ok_or("yardd's config was not read from a file, so there is none to read again")?;
     let (new, file) = Config::load_with_file(&path).map_err(|error| error.to_string())?;
+    // SAFETY: geteuid has no preconditions.
+    new.check_daemon_role_uid(unsafe { libc::geteuid() })?;
     let fixed = fixed_changed(&old, &new);
     if !fixed.is_empty() {
         return Err(format!(

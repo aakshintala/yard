@@ -88,8 +88,8 @@ pub struct Console {
     /// [`crate::config::Config::triage`].
     #[serde(default)]
     pub triage: Option<String>,
-    /// The tokens a Summarise press takes from the day's cap, and the most
-    /// its job may use before `yardd` stops it (console-api.md, Summarise).
+    /// Read by nothing: left from the removed thread summary feature until
+    /// its settings go.
     #[serde(default = "summary_reserve_tokens")]
     pub summary_reserve_tokens: u64,
     /// The tokens summary jobs started in one day of the owner's time

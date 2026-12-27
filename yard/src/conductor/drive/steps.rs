@@ -332,12 +332,7 @@ impl Conductor<'_> {
             // running its checks has not shown the failure gone, and
             // one whose failed checks are all outside `main_checks`
             // is not red (repos.md section 4).
-            let (red, running) = self.main_read(ticket)?;
-            if running || red.is_some() {
-                let what = red.map_or_else(
-                    || "the checks still running on main".to_string(),
-                    |red| red.what(),
-                );
+            if let Some(what) = self.main_red_wait(ticket, facts)? {
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
             if self.merge_main_before_rerun(
@@ -675,7 +670,14 @@ impl Conductor<'_> {
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let github = self.code_host.for_ticket(ticket.id);
-        match github.rerun_failed(&ticket.repo, &commit)? {
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
+        let answer = github.rerun_failed(&ticket.repo, &commit);
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
+        match answer? {
             Rerun::Requested { runs, tests } => {
                 let event = Event::RerunRequested {
                     commit,
