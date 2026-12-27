@@ -258,6 +258,12 @@ const AN_OWNED_PARK_HOLDS: Invariant = Invariant {
 /// The parks the fold holds until their unpark.
 const OWNED_PARKS: [ParkReason; 2] = [ParkReason::MergeConflict, ParkReason::MergeRefused];
 
+thread_local! {
+    /// Converted rows for the last checked prefix; the generator normally
+    /// extends it by one event, or checks it again with another PR read.
+    static DISPATCH_ROWS: RefCell<(Vec<Event>, Vec<EventRow>)> = RefCell::default();
+}
+
 /// Every park, whoever wrote it, stops the ticket in the dispatcher until
 /// an unpark or a close request.
 const THE_DISPATCHER_HOLDS_EVERY_PARK: Invariant = Invariant {
@@ -271,28 +277,33 @@ const THE_DISPATCHER_HOLDS_EVERY_PARK: Invariant = Invariant {
         else {
             return Ok(());
         };
-        let rows = case
-            .events
-            .iter()
-            .enumerate()
-            .map(|(index, event)| {
+        DISPATCH_ROWS.with_borrow_mut(|(events, rows)| {
+            let shared = events
+                .iter()
+                .zip(case.events)
+                .take_while(|(a, b)| a == b)
+                .count();
+            events.truncate(shared);
+            rows.truncate(shared);
+            for event in &case.events[shared..] {
                 let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
-                Ok(EventRow {
-                    seq: index as i64 + 1,
+                rows.push(EventRow {
+                    seq: rows.len() as i64 + 1,
                     ticket: TicketId(1),
                     name,
                     payload,
                     at: Timestamp(0),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        match dispatcher::stopped(&rows) {
-            Some(_) => Ok(()),
-            None => Err(format!(
-                "the record parked with {:?} at {:?} and the dispatcher reads no stop",
-                report.reason, report.step
-            )),
-        }
+                });
+                events.push(event.clone());
+            }
+            match dispatcher::stopped(rows) {
+                Some(_) => Ok(()),
+                None => Err(format!(
+                    "the record parked with {:?} at {:?} and the dispatcher reads no stop",
+                    report.reason, report.step
+                )),
+            }
+        })
     },
 };
 
@@ -614,12 +625,18 @@ fn read_back(store: &Store, events: &[Event]) -> Result<Vec<Event>, String> {
         })
         .map_err(|error| error.to_string())?
         .id;
-    for event in events {
-        let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
-        store
-            .append_event(ticket, &name, &payload)
-            .map_err(|error| error.to_string())?;
-    }
+    let rows = events
+        .iter()
+        .map(|event| event.to_row().map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    store
+        .atomically(|| {
+            for (name, payload) in &rows {
+                store.append_event(ticket, name, payload)?;
+            }
+            Ok::<_, yard::store::StoreError>(())
+        })
+        .map_err(|error| error.to_string())?;
     let rows = store.events(ticket).map_err(|error| error.to_string())?;
     rows.iter()
         .map(|row| Event::from_row(row).map_err(|error| format!("{}: {error}", row.name)))

@@ -58,7 +58,7 @@ const REFUSED: &str = "
     release_hold release_hold.events release_hold.jobs release_hold.workflow
     report report.owner report.title
     red_main_holds_merges flake ci_verdict
-    ci_test_jobs ci_test_jobs.artifact ci_test_jobs.job
+    ci_test_jobs ci_test_jobs.artifact ci_test_jobs.job ci_test_jobs.parts
     rerun_failed_checks pull_requests
     second_review second_review.check_paths second_review.paths
     second_review.role

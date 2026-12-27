@@ -28,7 +28,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 1. From flow 2, `swipe entry-<id> 100` to Reply (shot).
    - Expected: "Thread" with its place in a pill, Back and ⋯ (console-api.md, The phone, under 900px); posts, the rail and the reply box (console-api.md, The thread; The thread's rail). Drawing: `thread-390.txt`, `thread-rail-iphone.txt`.
-2. `tap thread-more` (shot): Rename, Move, Summarise and Unsubscribe as a sheet of rows (app.md, Thread and post controls; console-api.md, The thread's bar). `back`.
+2. `tap thread-more` (shot): Rename, Move and Unsubscribe as a sheet of rows (app.md, Thread and post controls; console-api.md, The thread's bar). `back`.
 3. `store note <id> A reply from flywheel`, `frames 620`.
    - Expected: the reply shows in the open thread without reopening it.
 4. `type reply-box Thanks\n` (shot).
