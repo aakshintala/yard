@@ -4,11 +4,14 @@
 //! Holds: The `finds` table, and whether the asking session then read a
 //! source of its answer anyway, from its session log.
 //!
-//! Edit it for: What is recorded of a find, or what counts as reading its
-//! source again.
+//! Edit it for: What is recorded of a find. What counts as reading its source
+//! again is `finds/reads.rs`.
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+mod reads;
 
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
@@ -27,6 +30,10 @@ pub struct FindSource {
 pub struct NewFind {
     /// The harness session that asked, when a session did.
     pub session: Option<String>,
+    /// The activation that asked, whose session log is found by its job
+    /// where the harness names no session.
+    #[serde(default)]
+    pub activation: Option<i64>,
     pub ticket: Option<TicketId>,
     pub repo: Option<String>,
     pub question: String,
@@ -56,8 +63,8 @@ impl Store {
     pub fn record_find(&self, find: &NewFind) -> Result<i64, StoreError> {
         self.conn.execute(
             "INSERT INTO finds (at, by, session, ticket, repo, question, answer, chars,
-                                cost_micro_usd, ms, sources)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                cost_micro_usd, ms, sources, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 self.now().0,
                 self.caller.as_deref().unwrap_or("admin"),
@@ -70,6 +77,7 @@ impl Store {
                 find.cost_micro_usd,
                 find.ms,
                 serde_json::to_string(&find.sources).unwrap_or_else(|_| "[]".to_string()),
+                find.activation,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -84,7 +92,7 @@ impl Store {
             .filter(|name| !matches!(*name, super::OWNER | "admin"));
         let mut statement = self.conn.prepare(
             "SELECT id, at, by, session, ticket, repo, question, answer, chars,
-                    cost_micro_usd, ms, sources
+                    cost_micro_usd, ms, sources, activation
              FROM finds WHERE ?1 IS NULL OR by = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let mut finds = statement
@@ -96,6 +104,7 @@ impl Store {
                     by: row.get(2)?,
                     find: NewFind {
                         session: row.get(3)?,
+                        activation: row.get(12)?,
                         ticket: row.get::<_, Option<_>>(4)?.map(TicketId),
                         repo: row.get(5)?,
                         question: row.get(6)?,
@@ -116,72 +125,40 @@ impl Store {
     }
 
     fn find_reread(&self, find: &Find) -> Result<Option<bool>, StoreError> {
-        let Some(session) = &find.find.session else {
+        let (session, activation) = (&find.find.session, find.find.activation);
+        if session.is_none() && activation.is_none() {
             return Ok(None);
-        };
+        }
         let mut statement = self.conn.prepare(
-            "SELECT e.at, e.text FROM session_events e
+            "SELECT e.at, e.text, e.meta FROM session_events e
              JOIN session_runs r ON r.id = e.run
-             WHERE r.session_id = ?1 AND e.kind = 'tool'",
+             WHERE e.kind = 'tool' AND (r.session_id = ?1
+                 OR r.job = (SELECT key FROM activations WHERE id = ?2))",
         )?;
         let calls = statement
-            .query_map([session], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            .query_map(params![session, activation], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if calls.is_empty() {
             return Ok(None);
         }
-        Ok(Some(calls.iter().any(|(at, call)| {
+        Ok(Some(calls.iter().any(|(at, input, meta)| {
+            let meta: Value = serde_json::from_str(meta).unwrap_or_default();
+            let tool = meta["name"].as_str().unwrap_or_default();
             *at > find.at.0
-                && !call.contains("yard find")
                 && find
                     .find
                     .sources
                     .iter()
-                    .any(|source| reads(call, &source.reference))
+                    .any(|source| reads::reads(tool, input, &source.reference))
         })))
     }
 }
 
-/// Whether the tool input `call` reads what `reference` names.
-fn reads(call: &str, reference: &str) -> bool {
-    if let Some((_, id)) = reference.split_once(':')
-        && (reference.starts_with("post:") || reference.starts_with("decision:"))
-    {
-        return call.contains("yard read") && holds_word(call, id);
-    }
-    if reference.parse::<TicketId>().is_ok() {
-        return (call.contains("yard ticket show") || call.contains("yard read"))
-            && holds_word(call, reference);
-    }
-    let path = reference
-        .rsplit_once(':')
-        .map_or(reference, |(path, _)| path);
-    !path.is_empty() && call.contains(path)
-}
-
-/// Whether `word` stands in `text` with no letter or digit on either side.
-fn holds_word(text: &str, word: &str) -> bool {
-    !word.is_empty()
-        && text.match_indices(word).any(|(start, _)| {
-            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-            edge(text[..start].chars().next_back())
-                && edge(text[start + word.len()..].chars().next())
-        })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::reads;
-
-    #[test]
-    fn a_source_is_read_again_by_a_command_that_opens_it() {
-        assert!(reads(r#"{"file_path":"/w/src/a.rs"}"#, "src/a.rs:4"));
-        assert!(reads(r#"{"command":"yard ticket show t-7"}"#, "t-7"));
-        assert!(reads(r#"{"command":"yard read --id 12"}"#, "post:12"));
-        assert!(!reads(r#"{"command":"yard ticket show t-70"}"#, "t-7"));
-        assert!(!reads(r#"{"command":"yard post --ticket t-7"}"#, "t-7"));
-        assert!(!reads(r#"{"command":"yard read --id 120"}"#, "post:12"));
-    }
-}
+mod tests;

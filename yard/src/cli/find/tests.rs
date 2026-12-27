@@ -65,13 +65,14 @@ fn the_finder_runs_on_haiku_with_reads_only_and_reports_its_cost() {
     let program = dir.0.join("claude");
     std::fs::write(
         &program,
-        "#!/bin/sh\ncat >/dev/null\nprintf '%s ' \"$@\" >args\necho \"$YARD_DELEGATED\" >>args\n\
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s ' \"$@\" >args\necho \"$YARD_CONFIG $YARD_DELEGATED\" >>args\n\
          echo '{\"total_cost_usd\":0.0123,\"structured_output\":\
          {\"found\":true,\"answer\":\"yes\",\"sources\":[]}}'\n",
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let reply = run(&program, &dir.0, "q").unwrap();
+    let config = Some(Path::new("yard.toml"));
+    let reply = run(&program, config, &dir.0, "q").unwrap();
     assert_eq!(reply.cost_micro_usd, Some(12_300));
     assert!(reply.found.found);
     let args = std::fs::read_to_string(dir.0.join("args")).unwrap();
@@ -84,7 +85,11 @@ fn the_finder_runs_on_haiku_with_reads_only_and_reports_its_cost() {
     ] {
         assert!(args.contains(part), "{part}: {args}");
     }
-    assert!(args.ends_with("1\n"), "{args}");
+    let config = std::env::current_dir().unwrap().join("yard.toml");
+    assert!(
+        args.ends_with(&format!("{} 1\n", config.display())),
+        "{args}"
+    );
 }
 
 #[test]
@@ -102,12 +107,16 @@ fn a_find_clones_main_and_not_the_work_in_progress() {
     at(&["checkout", "-qb", "work"]);
     std::fs::write(dir.0.join("a"), "work\n").unwrap();
     at(&["commit", "-qam", "two"]);
-    let source = source(&dir.0, None, None).unwrap().unwrap();
+    let source = source(&dir.0, None, &[]).unwrap().unwrap();
     let (clone, _) = source.at_main().unwrap();
     assert_eq!(
         std::fs::read_to_string(clone.0.join("a")).unwrap(),
         "main\n"
     );
+    // With no commit of the base branch here, the work is not read for it.
+    at(&["branch", "-qD", "main"]);
+    let refused = source.at_main().map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("no commit of main to read"), "{refused}");
 }
 
 #[test]
@@ -124,6 +133,7 @@ fn a_use_is_recorded_listed_to_its_asker_and_marked_when_its_source_is_read() {
         may: false,
         record: Some(Box::new(NewFind {
             session: Some("s-1".to_string()),
+            activation: None,
             ticket: None,
             repo: None,
             question: "what is N?".to_string(),
@@ -139,15 +149,28 @@ fn a_use_is_recorded_listed_to_its_asker_and_marked_when_its_source_is_read() {
         ..args.clone()
     };
     assert!(may.only_reads() && !may.asks() && !args.only_reads());
-    assert_eq!(stored(&store, &may).unwrap().text, "yes");
-    stored(&store, &args).unwrap();
+    // yardd says where its repositories are, for a caller with no config.
+    let clones = Scratch::new().unwrap();
+    let yardds = Known {
+        name: "o/only".to_string(),
+        base: "trunk".to_string(),
+        clone: clones.0.clone(),
+    };
+    let said = stored(&store, std::slice::from_ref(&yardds), &may).unwrap();
+    let repos: Vec<Known> = serde_json::from_value(said.value).unwrap();
+    let outside = Scratch::new().unwrap();
+    for repo in [None, Some("o/only")] {
+        let source = source(&outside.0, repo, &repos).unwrap().unwrap();
+        assert_eq!((source.main.as_str(), &source.path), ("trunk", &clones.0));
+    }
+    stored(&store, &[], &args).unwrap();
     let list = FindArgs {
         uses: true,
         record: None,
         ..args
     };
     assert!(list.only_reads());
-    let text = stored(&store, &list).unwrap().text;
+    let text = stored(&store, &[], &list).unwrap().text;
     assert!(
         text.ends_with("$0.0123 40ms 1 chars, no session log: what is N?"),
         "{text}"

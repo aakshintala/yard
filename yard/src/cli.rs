@@ -1934,7 +1934,7 @@ pub fn execute_store_on(
             schema,
             full,
         }) => search::query(store, select.as_deref(), *schema, *full),
-        Command::Find(args) => find::stored(store, args),
+        Command::Find(args) => find::stored(store, &find::known(config), args),
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),

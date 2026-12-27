@@ -69,14 +69,37 @@ impl FindArgs {
     }
 }
 
-/// yardd's half: record a use, or list them.
-pub(super) fn stored(store: &Store, args: &FindArgs) -> Result<Output, CliError> {
+/// A repository yardd's config names: what a caller with no config of its
+/// own, a role, needs to clone it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Known {
+    name: String,
+    base: String,
+    clone: PathBuf,
+}
+
+/// The repositories of yardd's config.
+pub(super) fn known(config: &Config) -> Vec<Known> {
+    config
+        .repos
+        .iter()
+        .map(|(name, repo)| Known {
+            name: name.clone(),
+            base: repo.base_branch.clone(),
+            clone: config.clones.join(name),
+        })
+        .collect()
+}
+
+/// yardd's half: say who may ask and where the repositories are, record a
+/// use, or list them.
+pub(super) fn stored(store: &Store, repos: &[Known], args: &FindArgs) -> Result<Output, CliError> {
     if let Some(find) = &args.record {
         let id = store.record_find(find)?;
         return Output::new(id, format!("recorded find {id}"));
     }
     if args.may {
-        return Output::new(true, "yes".to_string());
+        return Output::new(repos, "yes".to_string());
     }
     if !args.uses {
         return Err(CliError::Usage(
@@ -137,12 +160,13 @@ pub(super) fn ask(
         super::run_in(&cli, env)
     };
     // A caller yardd refuses, a lane's, is refused before anything runs.
-    send(FindArgs {
+    let may = send(FindArgs {
         may: true,
         ..args.clone()
     })?;
+    let repos: Vec<Known> = serde_json::from_value(may.value)?;
     let here = std::env::current_dir().map_err(CliError::Exe)?;
-    let source = source(&here, args.repo.as_deref(), config)?;
+    let source = source(&here, args.repo.as_deref(), &repos)?;
     let (scratch, commit) = match &source {
         Some(source) => {
             let (scratch, commit) = source.at_main()?;
@@ -159,7 +183,12 @@ pub(super) fn ask(
             |harness| harness.program.clone().into(),
         );
     let started = Instant::now();
-    let run = run(&program, dir, &prompt(question, args.ticket, commit));
+    let run = run(
+        &program,
+        cli.config.as_deref(),
+        dir,
+        &prompt(question, args.ticket, commit),
+    );
     let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let (answer, sources, cost, failed) = match run {
         Ok(reply) => {
@@ -170,6 +199,7 @@ pub(super) fn ask(
     };
     let find = NewFind {
         session: env("CLAUDE_CODE_SESSION_ID"),
+        activation: env("YARD_ACTIVATION").and_then(|id| id.parse().ok()),
         ticket: args.ticket,
         repo: source.map(|source| source.name),
         question: question.to_string(),
@@ -220,18 +250,11 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// The clone `dir` is in when it is `repo`'s (any repo's when none is
-/// named), else yardd's clone of `repo`, or of the config's only repo.
+/// named), else yardd's clone of `repo`, or of its only repo.
 /// `None`: the records alone are read.
-fn source(
-    dir: &Path,
-    repo: Option<&str>,
-    config: Option<&Config>,
-) -> Result<Option<Source>, CliError> {
-    let main_of = |name: &str| {
-        config
-            .and_then(|config| config.repos.get(name))
-            .map_or_else(|| "main".to_string(), |repo| repo.base_branch.clone())
-    };
+fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Source>, CliError> {
+    let of = |name: &str| repos.iter().find(|known| known.name == name);
+    let main_of = |name: &str| of(name).map_or_else(|| "main".to_string(), |k| k.base.clone());
     if let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) {
         let top = PathBuf::from(top);
         let origin = git(&top, &["remote", "get-url", "origin"]).unwrap_or_default();
@@ -253,21 +276,21 @@ fn source(
             }));
         }
     }
-    let name = repo.map(str::to_string).or_else(|| {
-        let repos = &config?.repos;
-        (repos.len() == 1).then(|| repos.keys().next().cloned())?
+    let name = repo.map(str::to_string).or_else(|| match repos {
+        [only] => Some(only.name.clone()),
+        _ => None,
     });
     let Some(name) = name else {
         return Ok(None);
     };
-    match config.map(|config| config.clones.join(&name)) {
+    match of(&name).map(|known| known.clone.clone()) {
         Some(path) if path.is_dir() => Ok(Some(Source {
             main: main_of(&name),
             name,
             path,
         })),
         _ => Err(CliError::Usage(format!(
-            "no clone of {name} here or in the config's clones"
+            "no clone of {name} here or in yardd's clones"
         ))),
     }
 }
@@ -298,19 +321,20 @@ impl Source {
     fn at_main(&self) -> Result<(Scratch, String), CliError> {
         let failed = |what: &str| CliError::Service(format!("{}: {what}", self.name));
         let _ = git(&self.path, &["fetch", "-q", "origin", &self.main]);
-        let commit = [
-            format!("origin/{}", self.main),
-            self.main.clone(),
-            "HEAD".into(),
-        ]
-        .iter()
-        .find_map(|name| {
-            git(
-                &self.path,
-                &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
-            )
-        })
-        .ok_or_else(|| failed("no commit to read"))?;
+        let commit = [format!("origin/{}", self.main), self.main.clone()]
+            .iter()
+            .find_map(|name| {
+                git(
+                    &self.path,
+                    &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
+                )
+            })
+            .ok_or_else(|| {
+                failed(&format!(
+                    "no commit of {0} to read: neither origin/{0} nor {0} is there",
+                    self.main
+                ))
+            })?;
         let scratch = Scratch::new()?;
         let from = self.path.display().to_string();
         let into = scratch.0.display().to_string();
@@ -362,7 +386,8 @@ struct Reply {
 
 /// Run the finder in `dir` with tools that only read: no shell but the
 /// `yard` reads, and `YARD_DELEGATED`, so `yard` itself refuses a write.
-fn run(program: &Path, dir: &Path, prompt: &str) -> Result<Reply, String> {
+/// Those reads use the caller's `config`, when it has one.
+fn run(program: &Path, config: Option<&Path>, dir: &Path, prompt: &str) -> Result<Reply, String> {
     let schema = serde_json::json!({
         "type": "object",
         "required": ["found", "answer", "sources"],
@@ -401,6 +426,11 @@ fn run(program: &Path, dir: &Path, prompt: &str) -> Result<Reply, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(config) = config {
+        // The child runs in the clone, so the path is made absolute here.
+        let config = std::path::absolute(config).map_err(|error| error.to_string())?;
+        command.env("YARD_CONFIG", config);
+    }
     // The finder is no part of the asking job or session.
     for name in [
         "YARD_JOB",
