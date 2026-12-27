@@ -13,6 +13,17 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
+        let events = self.store.events(ticket.id)?;
+        if build_start_head(&events, "questions.start_head").is_none() {
+            let head = self.git.current_head(worktree)?;
+            self.append(
+                ticket.id,
+                &Event::Other {
+                    name: "questions.start_head".to_string(),
+                    payload: json!({"head": head}),
+                },
+            )?;
+        }
         let (job, result) =
             self.step_job(at, JobKind::Questions, worktree, brief, Vec::new(), None)?;
         let JobOutput::Questions {

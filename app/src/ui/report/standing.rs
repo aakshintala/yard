@@ -20,6 +20,7 @@ pub(in crate::ui) struct Standing {
     pub(super) repo: String,
     title: String,
     pub(super) read: Read<Box<reports::Standing>>,
+    pub(super) reading: bool,
     /// The findings (`finding-<i>`) and detail rows (`report-detail-<i>`) opened.
     opened: BTreeSet<String>,
 }
@@ -30,6 +31,7 @@ impl Standing {
             repo: repo.to_owned(),
             title: title.to_owned(),
             read: Read::Loading,
+            reading: false,
             opened: BTreeSet::new(),
         }
     }

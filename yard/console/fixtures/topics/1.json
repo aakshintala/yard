@@ -241,13 +241,6 @@
     "owner",
     "surveyor"
   ],
-  "summary": {
-    "at": null,
-    "error": null,
-    "pending": false,
-    "text": null,
-    "upto": null
-  },
   "ticket": "t-49",
   "ticket_repo": "example/fiber",
   "ticket_title": "Renamed panes",
