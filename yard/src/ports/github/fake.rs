@@ -7,10 +7,10 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog,
-    FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable,
-    NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
-    RunAttempt, RunJob, Squash, WorkflowRun,
+    ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, ExternalIssue,
+    FailedLog, FailedRuns, FinishedMainRun, GitHub, Issue, IssueClose, IssueComment, IssueState,
+    IssueWrite, Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -87,6 +87,8 @@ pub struct FakeCodeHost {
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
     base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
+    /// What [`GitHub::last_finished_run`] answers.
+    last_finished: RefCell<Option<Vec<FinishedMainRun>>>,
     /// Heads [`GitHub::base_head`] answers first, one per call, before the
     /// one `set_main_red` gave.
     base_heads: RefCell<std::collections::VecDeque<Option<CommitSha>>>,
@@ -94,6 +96,9 @@ pub struct FakeCodeHost {
     required: RefCell<Vec<String>>,
     issues: RefCell<Vec<Issue>>,
     issue_comments: RefCell<Vec<(IssueNumber, IssueComment)>>,
+    /// Other repos' issues, and every read of one as `(as_repo, name)`.
+    externals: RefCell<Vec<(String, ExternalIssue)>>,
+    external_reads: RefCell<Vec<(String, String)>>,
     issue_states: RefCell<Vec<(IssueNumber, IssueState)>>,
     /// Who closed an issue, as GitHub names them.
     closers: RefCell<Vec<(IssueNumber, String)>>,
@@ -221,11 +226,14 @@ impl FakeCodeHost {
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
+            last_finished: RefCell::new(None),
             base_heads: RefCell::new(Default::default()),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
             issues: RefCell::new(Vec::new()),
             issue_comments: RefCell::new(Vec::new()),
+            externals: RefCell::new(Vec::new()),
+            external_reads: RefCell::new(Vec::new()),
             issue_states: RefCell::new(Vec::new()),
             closers: RefCell::new(Vec::new()),
             updated: RefCell::new(Vec::new()),
@@ -497,6 +505,20 @@ impl FakeCodeHost {
     pub fn add_comment(&self, issue: IssueNumber, comment: IssueComment) {
         self.issue_comments.borrow_mut().push((issue, comment));
         self.touch(issue);
+    }
+
+    /// What `external_issue` answers for `name` (`owner/repo#n`); one never
+    /// set cannot be read.
+    pub fn set_external(&self, name: &str, found: ExternalIssue) {
+        self.externals
+            .borrow_mut()
+            .retain(|(known, _)| known != name);
+        self.externals.borrow_mut().push((name.to_string(), found));
+    }
+
+    /// Every `external_issue` call so far, as `(as_repo, name)`.
+    pub fn external_reads(&self) -> Vec<(String, String)> {
+        self.external_reads.borrow().clone()
     }
 
     /// The state `issue_state` reads for `issue`. An issue set closed leaves
@@ -959,6 +981,24 @@ impl FakeCodeHost {
             conclusion: CheckState::Failed.conclusion(),
         });
         *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
+    }
+
+    /// Make main's last finished push run, run 9 at `commit`, one that
+    /// failed the checks named: none for a run that passed.
+    pub fn set_finished_main(&self, commit: &str, failed: &[&str]) {
+        let failed = failed.iter().map(|name| Check {
+            name: name.to_string(),
+            state: CheckState::Failed,
+            run: Some(RunAttempt { run: 9, attempt: 1 }),
+            queued: false,
+            platform: None,
+            conclusion: CheckState::Failed.conclusion(),
+        });
+        *self.last_finished.borrow_mut() = Some(vec![FinishedMainRun {
+            commit: CommitSha(commit.to_string()),
+            run: Some(9),
+            failed: failed.collect(),
+        }]);
     }
 
     /// Make `name` a required check, as the ruleset's list does: `merge`
@@ -1587,6 +1627,18 @@ impl GitHub for FakeCodeHost {
         Ok(logs)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = self.ended_failed_logs(repo, commit)?;
+        logs.retain(|log| log.run == run);
+        Ok(logs)
+    }
+
     fn workflow_runs(
         &self,
         _repo: &str,
@@ -1798,6 +1850,10 @@ impl GitHub for FakeCodeHost {
             .unwrap_or_default())
     }
 
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(self.last_finished.borrow().clone())
+    }
+
     /// The failed checks [`FakeCodeHost::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(self.base_failed.borrow().1.clone())
@@ -1845,6 +1901,24 @@ impl GitHub for FakeCodeHost {
     }
 
     /// As if the list were 100 a page.
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        let name = format!("{repo}#{number}");
+        self.external_reads
+            .borrow_mut()
+            .push((as_repo.to_string(), name.clone()));
+        self.externals
+            .borrow()
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, found)| found.clone())
+            .ok_or_else(|| failed(format!("{name}: GitHub answered 404")))
+    }
+
     fn repo_comments(
         &self,
         _repo: &str,

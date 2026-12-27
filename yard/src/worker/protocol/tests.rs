@@ -240,6 +240,7 @@ fn refused_round_trips() {
         action,
         commit: "2".repeat(40),
         token: token.map(|token| LaneToken(token.to_string())),
+        review_left_out: false,
     };
     let update = Some(order(OrderKind::Previous, Some("ghs_x")));
     let refused = Message::Refused {
@@ -267,6 +268,7 @@ fn refused_round_trips() {
 #[test]
 fn launch_round_trips() {
     let order = Order {
+        warm_up: false,
         outputs: None,
         check_log: None,
         edit: false,

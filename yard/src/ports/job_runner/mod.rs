@@ -68,11 +68,6 @@ pub enum JobKind {
     /// the activation, its parent, and writes nothing to the store. A row
     /// in `jobs` with no run.
     Helper,
-    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for, its prompt the thread's
-    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
-    /// cap (D-340-1): it takes no job slot and no build slot.
-    Summarise,
 }
 
 /// Collection limits resolved by yardd, in MiB as for the jobs config.
@@ -122,6 +117,9 @@ pub struct ActivationJob {
     /// The owner's posts the session is given after the brief or the resume
     /// prompt, each a message of its own, framed (roles.md section 10,
     /// "The owner's words"). Empty for a helper job.
+    /// A cache warm-up (roles.md section 1): one request on the fixed part,
+    /// with no token, no job brief added, one turn and no session kept.
+    pub warm_up: bool,
     pub owner_messages: Vec<String>,
 }
 
@@ -134,6 +132,7 @@ impl fmt::Debug for ActivationJob {
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
             .field("compact_window_tokens", &self.compact_window_tokens)
+            .field("warm_up", &self.warm_up)
             .finish()
     }
 }
@@ -271,8 +270,7 @@ pub struct JobSpec {
     /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
     pub lane: LaneJob,
     /// The most input plus output tokens the job may use: its supervisor
-    /// stops it once its turns reach this (a summary job's reserve,
-    /// `console-api.md`, Summarise). `None`: no limit.
+    /// stops it once its turns reach this. `None`: no limit.
     pub token_limit: Option<u64>,
     /// For a check the gate splits across two slots (ci-throughput.md
     /// section 5): run the repo's `check_build` alone and keep its archive,

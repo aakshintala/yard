@@ -108,6 +108,11 @@ impl World {
         self.lanes.stops.lock().unwrap().push_back(answer);
     }
 
+    /// What the jobs' runner was asked, in order.
+    pub(super) fn asked_jobs(&self) -> Vec<String> {
+        self.lanes.jobs.lock().unwrap().clone()
+    }
+
     /// Send `args` as admin.
     pub(super) fn send(&self, args: &[&str]) -> Result<Output, Failure> {
         self.send_as(actor::Actor::Admin, args)

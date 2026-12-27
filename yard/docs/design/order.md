@@ -126,6 +126,8 @@ For a verdict or local-test comparison, each read still lists main's commits, so
 
 Main's state is read on the head of the base branch: its checks once every push workflow run on that commit has finished. While one is queued, waiting or running, main is pending and keeps what it had, as with a check still running (repos.md section 4). Under yard's own light-gate trial a push to main waits for the run before it, and its jobs, and so their checks, do not exist until then; the head lists only the other workflows' checks, which may all have passed. So main's state is decided by the push run of the head commit once it has run, and not by checks of a workflow that finished while the run of the suite waited (t-717). A red read holds merges, so the head stays the same until a fix lands, and the run on it decides.
 
+With `red_main_holds_merges = false` merges go on, so a new commit often arrives before the head's runs finish and main seldom reads red. There a local check's comparison, its wait, and the "main's known failing tests" list read instead the newest finished, non-cancelled push run of each workflow, as the outside-main alert below does, counting the failed checks in `main_checks`. A newer unfinished run changes nothing. The conductor uses what the dispatcher last read and asks GitHub for nothing more; until a first read, the head decides. The wait is for the tests the local check failed: it ends when the newest finished runs' logs fail none of them, whatever the head's runs are doing and whatever else main fails. A check that failed them when the wait began, and now fails with no test named, keeps the wait. A finished run's failed logs are read once. The colour of main, its alerts and the merge hold are read from the head as above (t-2532).
+
 Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Page 1 is read each minute; older pages, up to page 10 and stopping at a short page, are read at yardd's start and once an hour. Between those scans the newest finished run per workflow stays in memory; its failed checks are kept by run id and attempt, so a new completed attempt is read again. Cancelled runs give no result and are skipped; the alert names its commit and run. Failures with no known Actions run are also read on the head once no push run there is unfinished, including a head with no Actions runs; these alerts name the commit without a run. Each repo's main is read at most once a minute: one head, then its push runs, then its checks, shared by colour, failure details and alerts. The outside-main read does not decide main's colour or hold merges (repos.md section 4).
 
 ### Steady GitHub request budget (t-2080)
@@ -166,13 +168,13 @@ With `false`, main is still red by `main_checks` (repos.md section 4), and every
 - the `main_red` wait, and the fix job's brief naming main's red commit;
 - a fix for red main going first in the ready order (section 3).
 
-Only the merge hold is off. A ticket whose head is green merges while main is red. This serves a repo that fixes main forward: it keeps the `main_red` wait, so no ticket spends a fix round on main's own break, and holds no merge.
+Only the merge hold is off, and the local check reads main by its finished runs ("Which run decides main"). A ticket whose head is green merges while main is red. This serves a repo that fixes main forward: it keeps the `main_red` wait, so no ticket spends a fix round on main's own break, and holds no merge.
 
 `release_hold` is separate: a repo can hold merges on a red release run and not on a red main.
 
 It is a file key, so it changes with `yard config reload` and no release (settings.md). `yard status` shows a red main as `red, merges not held` when the key is `false`.
 
-yard's own repo sets `ci_verdict` and `red_main_holds_merges = false` (ci-throughput.md section 1): its PRs' CI is yardd's `yard/ci` verdict, which forgives a test only when main fails it now, so a red main holds no merge there, and the `main_red` wait does not apply to it. Main is still red by `main_checks`, with its alert and its fix first in the order.
+yard's own repo sets `ci_verdict` and `red_main_holds_merges = false` (ci-throughput.md section 1): its PRs' CI is yardd's `yard/ci` verdict, which forgives a test only when main fails it now, so a red main holds no merge there, and the `main_red` wait of a pushed head does not apply to it. The wait of a failed local check does, read from main's finished runs. Main is still red by `main_checks`, with its alert and its fix first in the order.
 
 ### Work goes on while main is red
 

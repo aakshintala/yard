@@ -86,6 +86,7 @@ fn approving_an_old_permissions_card_does_not_cancel_the_current_head() {
 fn new_held_head_withdraws_the_old_question() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
+    let store = store.with_branch_heads(Arc::new(|_, _| Ok(Some(CommitSha("head-3".into())))));
     let lease = std::time::Duration::from_secs(600);
     store.claim(id, "lane", lease).unwrap();
     let held = Held {
@@ -112,6 +113,32 @@ fn new_held_head_withdraws_the_old_question() {
         Err(StoreError::Settled(_))
     ));
     assert!(store.refuse_settled(second).is_ok());
+
+    let safe = WorkflowEdits {
+        permissions: vec![],
+        ..edits
+    };
+    assert!(
+        store
+            .hold_push(held, &CommitSha("head-3".into()), "branch", None, &safe)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.refuse_settled(second),
+        Err(StoreError::Settled(_))
+    ));
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step": "push", "reason": "workflow_edit", "seen": "held", "logs": []}),
+        )
+        .unwrap();
+    let unpark = store
+        .unpark_why(id, "switchyard", false, None, || Ok(()))
+        .unwrap();
+    assert_eq!(unpark.name, "unparked");
 }
 
 #[test]
