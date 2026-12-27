@@ -1261,7 +1261,8 @@ class Helper:
 
     def put_back(self):
         operation = self.state["operation"]
-        self.stop_services()
+        ignored = REVIEW_SERVICES if operation["request"].get("review_left_out") else ()
+        self.stop_services(ignored)
         if operation["from"] is not None:
             if operation["to"] is None:
                 self.step("undoing", to=int(self.clock.time()))
@@ -1288,7 +1289,8 @@ class Helper:
             self.result(operation["final"], "working",
                         "the old build is back; its services are starting",
                         operation["old"], operation)
-            self.start_services()
+            ignored = REVIEW_SERVICES if operation["request"].get("review_left_out") else ()
+            self.start_services(ignored=ignored)
         self.result(operation["final"], "restored", operation["reason"],
                     operation["old"], operation)
         self.state["installed"] = operation["old"]
