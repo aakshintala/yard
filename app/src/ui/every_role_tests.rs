@@ -230,6 +230,28 @@ fn a_direct_reply_box_offers_no_all() {
     }
 }
 
+#[test]
+fn a_direct_reply_keeps_another_roles_name_plain_text() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/500", json!({
+            "id": 500, "title": "T", "state": "open", "posts": [],
+            "members": ["owner", "design"], "direct_role": "design",
+            "direct_split": true,
+        }).to_string());
+        let mut rt = thread_opened(&fake, size, 500);
+        crate::ui_tests::tap(&mut rt, "reply");
+        frame(&mut rt);
+        write(&mut rt, "@surveyor look");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        crate::ui_tests::tap(&mut rt, "send");
+        until(&mut rt, |_| !sent(&fake, "/api/topics/500/reply").is_empty());
+        let body = sent(&fake, "/api/topics/500/reply").remove(0);
+        assert_eq!(body["text"], json!("@surveyor look"), "{size:?} {body}");
+        assert_eq!(body["tags"], json!([]), "{size:?} {body}");
+    }
+}
+
 /// A console whose nav is the fixture's as `change` leaves it.
 fn with_nav(change: impl FnOnce(&mut Value)) -> Arc<Fake> {
     let fake = Arc::new(Fake::console());
