@@ -71,6 +71,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

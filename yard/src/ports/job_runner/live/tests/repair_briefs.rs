@@ -263,6 +263,112 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
         let prompt = order.prompt.unwrap();
         assert!(!prompt.contains("SECRET"), "{log:?}: {prompt}");
         assert!(prompt.contains("outside yard's job dirs"), "{n}: {prompt}");
+        assert!(prompt.contains(NO_CHECK_LOG), "{n}: {prompt}");
         assert!(prompt.contains("- `widgets::holds_three`\n"));
+    }
+}
+
+/// The host's half of a repair on another host: the log that came with the
+/// order is written into the job's dir, and the brief names it there.
+#[test]
+fn a_repair_sent_a_check_log_reads_it_at_the_path_its_brief_gives() {
+    let setup = Setup::new("repair-sent-log");
+    let runner = setup.runner();
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.prompt = Some(format!("## The local check failed\n\n{UNSENT_CHECK_LOG}"));
+    order.check_log = Some("why it failed\n".to_string());
+    runner.write_order("t-3-build-2-2", &order).unwrap();
+
+    let dir = setup.root.join("state/t-3-build-2-2");
+    let prompt = fs::read_to_string(dir.join("prompt.md")).unwrap();
+    let path = dir.join(CHECK_LOG);
+    assert!(
+        prompt.contains(&check_log_line(path.to_str().unwrap())),
+        "{prompt}"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "why it failed\n");
+}
+
+#[test]
+fn a_repair_on_yardds_host_is_given_the_checks_own_log() {
+    let setup = Setup::new("repair-own-log");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "why it failed\n").unwrap();
+    let path = log.display().to_string();
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: Vec::new(),
+            log: path.clone(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let order = setup.runner().prepare(&spec).unwrap();
+    let prompt = order.prompt.unwrap();
+    assert!(prompt.contains(&check_log_line(&path)), "{prompt}");
+    assert_eq!(order.check_log, None);
+}
+
+#[test]
+fn a_repair_is_not_named_a_log_that_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new("repair-closed-log");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "why it failed\n").unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    let path = log.display().to_string();
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["x".to_string()],
+            log: path.clone(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    // Under `sudo`, as CI also runs this, `yardd` reads its briefs from a
+    // copy it owns: the checkout's parents may be closed to other users.
+    let mut config = setup.config();
+    let briefs = setup.root.join("briefs");
+    fs::create_dir_all(&briefs).unwrap();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), briefs.join(entry.file_name())).unwrap();
+        }
+    }
+    config.briefs = briefs.into();
+    let runner = LiveJobRunner::new(config);
+    let prompt = std::thread::scope(|scope| {
+        let closed = scope.spawn(|| {
+            obey_file_modes();
+            assert!(fs::File::open(&log).is_err(), "the log still opens");
+            runner.prepare(&spec).unwrap().prompt.unwrap()
+        });
+        closed.join().unwrap()
+    });
+    assert!(prompt.contains(NO_CHECK_LOG), "{prompt}");
+    assert!(!prompt.contains(&check_log_line(&path)), "{prompt}");
+}
+
+/// Makes file modes stop this thread even as root, by giving up the two
+/// capabilities that pass over them. Linux keeps capabilities per thread.
+fn obey_file_modes() {
+    #[cfg(target_os = "linux")]
+    {
+        // _LINUX_CAPABILITY_VERSION_3 and this thread; then two
+        // {effective, permitted, inheritable} sets.
+        let mut header: [u32; 2] = [0x2008_0522, 0];
+        let mut sets = [[0u32; 3]; 2];
+        // SAFETY: both point at buffers of the sizes this version reads and writes.
+        let got =
+            unsafe { libc::syscall(libc::SYS_capget, header.as_mut_ptr(), sets.as_mut_ptr()) };
+        assert_eq!(got, 0, "capget: {}", std::io::Error::last_os_error());
+        // CAP_DAC_OVERRIDE is bit 1, CAP_DAC_READ_SEARCH bit 2.
+        sets[0][0] &= !((1 << 1) | (1 << 2));
+        // SAFETY: as above.
+        let set = unsafe { libc::syscall(libc::SYS_capset, header.as_mut_ptr(), sets.as_ptr()) };
+        assert_eq!(set, 0, "capset: {}", std::io::Error::last_os_error());
     }
 }
