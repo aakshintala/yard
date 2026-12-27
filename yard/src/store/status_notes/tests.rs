@@ -485,6 +485,24 @@ fn cost_of(store: &Store, activation: i64) -> String {
 }
 
 #[test]
+fn repo_helper_spend_is_included_in_status_cost() {
+    let (store, clock) = activating();
+    let now = store.now().0;
+    ordinary_week(&store, &clock, now, 1);
+    work(&store, &clock, now - 2 * HOUR_MS, "build", 10.0, true);
+    execute(
+        &store,
+        "INSERT INTO jobs (run_id, caller, kind, key, model, started_at, ended_at, cost_usd, slot_repo)
+         VALUES (NULL, 'test', 'helper', 'helper-cost', 'opus', ?1, ?1, 30.0, ?2)",
+        rusqlite::params![now - HOUR_MS, REPO],
+    );
+    clock.step(Timestamp(now));
+    let cost = cost_now(&store);
+    assert!(cost.starts_with("News:"), "{cost}");
+    assert!(cost.contains("Last 24 hours: $40.00 spent"), "{cost}");
+}
+
+#[test]
 fn a_wasteful_day_gives_both_periods_and_what_added_most() {
     let (store, clock) = activating();
     let now = store.now().0;
