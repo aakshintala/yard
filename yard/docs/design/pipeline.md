@@ -423,7 +423,7 @@ Session files. A lane's session file must outlast the waits between its jobs, so
 One function, `session_age::decide` (`src/session_age.rs`), decides resume or fresh for every session yard resumes: a lane's author session here and a role's session (roles.md section 10). It is given the session's last turn (its model, harness, when it ended and its transcript size) and the next turn's model and harness, and checks in this order:
 
 1. A different model or harness from the last turn: fresh.
-2. Inside the harness's cache TTL, measured from the end of the session's last turn: resume, whatever the size. The TTL is `[harness.<name>] cache_ttl_minutes`; unset, claude is 60, codex 30, and any other harness (pi among them) 5 until measured. For a role's session whose last activation recorded `prompt_cache` `5m` (roles.md section 1) the TTL is 5 minutes, not the harness's, whatever the role sets now; one that recorded `1h`, as every Claude Code activation of a role without the key does, keeps the harness's.
+2. Inside the harness's cache TTL, measured from the end of the session's last turn: resume, whatever the size. The TTL is `[harness.<name>] cache_ttl_minutes`; unset, claude is 60; fiber, muse and grok 30; antigravity and any unknown harness 5. For a role's session whose last activation recorded `prompt_cache` `5m` (roles.md section 1) the TTL is 5 minutes, not the harness's, whatever the role sets now; one that recorded `1h`, as every Claude Code activation of a role without the key does, keeps the harness's.
 3. Past the TTL: resume when the transcript is under the session's limit: `[jobs] resume_max_tokens` (default 100,000) for a lane's author session, `[jobs] role_resume_max_tokens` (default 40,000) for a role's session (roles.md section 10). A lane between the two limits resumes; a role between them starts fresh.
 4. Past the TTL and over the limit: a fresh session sent a handoff, the session's own final text whole and the PR's unsettled findings (the ticket's open findings), in place of the 1,500-byte tail an earlier activation's final text is otherwise cut to. A role's brief leaves that tail out when the handoff carries the same text whole, so it is not sent twice (roles.md section 3, "A returning subject"). A lane's new session already carries the newest form of each earlier author node whole and adds the findings.
 
@@ -510,6 +510,8 @@ A receipt is never written for a failure, and never read across repos. `yard che
 ### A failed check goes back to its author
 
 `check` `fail` leads to a `job` node with `session = "continue"`: the session that wrote the code is resumed with the failed tests and the log. This replaces the fresh check-repair job and `briefs/check-repair.md`, whose rules on what a repair may not do move into the prompt of section 4. The limits on repairs per head are today's.
+
+The full log a repair, or a group's fix, is named is a file the job can read on its own host (t-2292). On `yardd`'s host it is the check's own log. For a job on another host `yardd` sends the whole log in the order, never a part of it, and that host writes it as `check.log` in the job dir and names it in the brief. One log goes per job, the repair's before the group's. Where a log cannot be read or sent (one over 16 MiB is not sent), or the host's worker predates this, the brief says the full log is not available and gives no path.
 
 ### File size never gates
 

@@ -1,8 +1,7 @@
 //! `deploy/copy-role-conversations.py` (t-1998): runs its Python tests, and
 //! holds its name for a project folder to the harness layer's.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 
