@@ -388,6 +388,8 @@ pub struct Store {
     /// Which store this is in the process: what tells two stores in memory
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
+    /// Waiters shared by connections to this store for this process's lifetime.
+    merge_waiters: Arc<std::sync::Mutex<claims::MergeWaiters>>,
     clock: Arc<dyn Clock>,
     /// The histories kept while a dispatcher pass runs
     /// ([`Store::keep_histories`]).
@@ -694,9 +696,12 @@ impl Store {
         let mut conn = conn;
         #[cfg(test)]
         work::install(&mut conn);
+        let instance = next_instance();
+        let merge_waiters = claims::merge_waiters(&conn, instance);
         let store = Store {
             conn,
-            instance: next_instance(),
+            instance,
+            merge_waiters,
             clock,
             histories: Default::default(),
             ending: Default::default(),
