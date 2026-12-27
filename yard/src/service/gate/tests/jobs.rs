@@ -756,6 +756,9 @@ fn a_blocked_waiter_keeps_no_free_job_slot() {
     store.block(first, blocker).unwrap();
     slots.free_key("x");
     assert!(try_job(&gate, second), "blocked waiter held a free slot");
+    slots.free_key(&format!("b{}", second.0));
+    store.close_ticket(blocker).unwrap();
+    assert!(try_job(&gate, first), "unblocked ticket can ask again");
 }
 
 /// A waiter whose ticket was stopped does not keep a free slot from a
