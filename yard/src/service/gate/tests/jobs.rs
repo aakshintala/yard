@@ -1015,6 +1015,7 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
         | HeldBack::MainFix { .. }
+        | HeldBack::Urgent { .. }
         | HeldBack::Queued { .. }
         | HeldBack::Marked { .. }
         | HeldBack::Stopped => held.cause(),
@@ -1274,10 +1275,10 @@ fn a_marked_build_or_check_goes_before_an_unmarked_check_for_a_slot() {
 /// with the mark, so a level that changes follows the same path.
 #[test]
 fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
-    use crate::types::Priority::Normal;
+    use crate::types::Priority::{Normal, Urgent};
     type State = (bool, crate::types::Priority);
     // (state of ticket 1 and 2 at first, and as the slot frees, the winner)
-    let cases: [([State; 2], [State; 2], i64); 2] = [
+    let cases: [([State; 2], [State; 2], i64); 3] = [
         (
             [(false, Normal), (false, Normal)],
             [(false, Normal), (true, Normal)],
@@ -1286,6 +1287,11 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
         (
             [(true, Normal), (false, Normal)],
             [(false, Normal), (true, Normal)],
+            2,
+        ),
+        (
+            [(false, Normal), (false, Normal)],
+            [(false, Normal), (false, Urgent)],
             2,
         ),
     ];

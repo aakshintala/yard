@@ -264,6 +264,17 @@ impl Taken {
         {
             return Some(HeldBack::MainFix { ticket: fix.ticket });
         }
+        if need.level != crate::types::Priority::Urgent
+            && let Some(urgent) = self
+                .waiting
+                .values()
+                .filter(|waits| waits.level == crate::types::Priority::Urgent)
+                .find(|waits| self.fits(cap, waits).is_none())
+        {
+            return Some(HeldBack::Urgent {
+                ticket: urgent.ticket,
+            });
+        }
         // A waiting build marked for this host goes before unmarked ones of
         // its level or below, a host check included; an urgent build is not
         // held by it (DECISION-1102-1).
@@ -289,17 +300,24 @@ impl Taken {
         let running = || self.keys.values().chain(beside.iter().copied());
         // A merge check's reserved slot is kept from every build but the
         // checks and a red main's fix, which goes ahead of them too.
-        let kept = if need.first || need.fix {
+        let kept = if need.first || need.fix || need.level == crate::types::Priority::Urgent {
             0
         } else if need.marked {
             // An unmarked check does not keep a slot from a marked build:
             // it is itself held until the marked one has gone.
             self.waiting
                 .values()
-                .filter(|waits| waits.first && waits.marked)
+                .filter(|waits| {
+                    waits.first && waits.marked && waits.level != crate::types::Priority::Urgent
+                })
                 .count()
         } else {
-            self.first_queued
+            self.first_queued.saturating_sub(
+                self.waiting
+                    .values()
+                    .filter(|waits| waits.first && waits.level == crate::types::Priority::Urgent)
+                    .count(),
+            )
         };
         if self.restoring {
             return Some(HeldBack::Restoring);

@@ -106,6 +106,7 @@ impl Conductor<'_> {
                     | "queued"
                     | "repo_full"
                     | "main_fix"
+                    | "urgent"
                     | "marked"
                     | "restoring"
                     | "prepare"

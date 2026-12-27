@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::types::Priority;
 
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
@@ -45,6 +46,114 @@ fn waiting(
     };
     slots.until_queued(queued);
     taking
+}
+
+/// Urgency outranks merge checks and host marks, but not a red main's fix.
+#[test]
+fn urgent_build_takes_the_next_fitting_slot() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("occupied", None);
+    let ordinary = waiting(&slots, "ordinary", check(), 1);
+    let merge = waiting(
+        &slots,
+        "merge",
+        Need {
+            first: true,
+            ..check()
+        },
+        2,
+    );
+    let urgent = waiting(
+        &slots,
+        "urgent",
+        Need {
+            level: Priority::Urgent,
+            ..run()
+        },
+        3,
+    );
+    let fix = waiting(
+        &slots,
+        "fix",
+        Need {
+            fix: true,
+            ..check()
+        },
+        4,
+    );
+    slots.free_key("occupied");
+    assert_eq!(fix.join().unwrap(), Ok(1));
+    slots.free_key("fix");
+    assert_eq!(urgent.join().unwrap(), Ok(1));
+    slots.free_key("urgent");
+    assert_eq!(merge.join().unwrap(), Ok(1));
+    slots.free_key("merge");
+    assert_eq!(ordinary.join().unwrap(), Ok(1));
+}
+
+/// Urgent checks use first wait even when a later one is a merge check.
+#[test]
+fn urgent_builds_keep_first_wait_order() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..check()
+    };
+    let merge = Need {
+        first: true,
+        ticket: Some(TicketId(2)),
+        ..urgent.clone()
+    };
+    assert!(ask(&slots, "older", &urgent).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "merge", &merge).is_err());
+    slots.free_key("occupied");
+    assert_eq!(ask(&slots, "merge", &merge), QUEUED);
+    assert_eq!(ask(&slots, "older", &urgent), Ok(1));
+}
+
+/// A retained urgent check explains why a lower-ranked build waits.
+#[test]
+fn urgent_wait_has_a_distinct_cause() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    assert!(ask(&slots, "ordinary", &check()).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(
+        ask(
+            &slots,
+            "urgent",
+            &Need {
+                level: Priority::Urgent,
+                ..check()
+            }
+        )
+        .is_err()
+    );
+    slots.free_key("occupied");
+    let held = ask(&slots, "ordinary", &check()).unwrap_err();
+    assert_eq!(held.cause(), "urgent");
+    assert!(held.to_string().contains("urgent ticket"));
+}
+
+/// An urgent build that exceeds its repo ceiling leaves a slot for others.
+#[test]
+fn urgent_build_that_does_not_fit_does_not_block() {
+    let slots = Arc::new(BuildSlots::new(2));
+    slots.reserve_with("occupied", None, need("large", 0, 0));
+    let urgent = Need {
+        level: Priority::Urgent,
+        builds: Some(1),
+        ..need("large", 0, 0)
+    };
+    let waiting_slots = slots.clone();
+    let waiter = std::thread::spawn(move || {
+        waiting_slots.take("urgent", Duration::from_millis(200), &urgent)
+    });
+    slots.until_queued(1);
+    assert_eq!(ask(&slots, "other", &check()), Ok(2));
+    assert!(waiter.join().unwrap().is_err());
 }
 
 const QUEUED: Result<u32, HeldBack> = Err(HeldBack::Queued {
