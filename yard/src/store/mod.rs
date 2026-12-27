@@ -878,7 +878,7 @@ pub(crate) mod testing {
         ).unwrap();
     }
 
-    pub(crate) use super::work::count_operation;
+    pub(crate) use super::work::{Taken, count_operation};
 
     /// Replace the clock on an in-memory fixture.
     pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
