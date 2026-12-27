@@ -613,10 +613,6 @@ fn a_note_goes_only_to_a_role_the_config_names() {
                 signed: false,
                 signed_writes: false,
             },
-            crate::store::SummaryLimits {
-                reserve: 1,
-                per_day: 1,
-            },
         )
     };
     assert!(note("coordinator").is_ok());

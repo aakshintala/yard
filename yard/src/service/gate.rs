@@ -37,10 +37,7 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 /// is outside the cap too (D-340-1): the owner waits for it, it is short,
 /// and its own daily cap bounds what it spends.
 pub fn takes_a_job(kind: JobKind) -> bool {
-    !matches!(
-        kind,
-        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise
-    )
+    !matches!(kind, JobKind::Check | JobKind::Activation | JobKind::Helper)
 }
 
 /// Where `ticket` stands for a job slot of `host` and what it asks, given
