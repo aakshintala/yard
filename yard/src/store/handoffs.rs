@@ -33,6 +33,9 @@ pub enum Reader {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
     Text,
+    /// Text, or a list of strings, which is joined with newlines before it
+    /// is checked and stored (t-2520).
+    Joined,
     /// One of the words given.
     Word(&'static [&'static str]),
     /// Any JSON; each string and object key in it is leak-scanned.
@@ -93,6 +96,19 @@ const fn text(
     }
 }
 
+/// A text field that also takes a list of strings, joined with newlines.
+const fn joined(
+    name: &'static str,
+    need: Need,
+    max_lines: Option<usize>,
+    readers: &'static [Reader],
+) -> Field {
+    Field {
+        shape: Shape::Joined,
+        ..text(name, need, max_lines, readers)
+    }
+}
+
 const fn json_field(name: &'static str, need: Need, readers: &'static [Reader]) -> Field {
     shaped(name, Shape::Json, need, readers)
 }
@@ -134,10 +150,13 @@ const BRANCH: [Field; 4] = [
     text("left_out", Need::Present, None, &[Pr, Reviewer]),
     text("weakened", Need::Filled, None, &[Pr, Reviewer]),
 ];
-const APPROACH: Field = text("approach", Need::No, Some(20), &[Author]);
-const REJECTED: Field = text("rejected", Need::No, None, &[Author]);
-const TRAPS: Field = text("traps", Need::No, None, &[Author]);
-const STATE: Field = text("state", Need::No, None, &[Author]);
+const APPROACH: Field = joined("approach", Need::No, Some(20), &[Author]);
+const REJECTED: Field = joined("rejected", Need::No, None, &[Author]);
+const TRAPS: Field = joined("traps", Need::No, None, &[Author]);
+const STATE: Field = joined("state", Need::No, None, &[Author]);
+/// The fields a list of strings may stand for (t-2520): the four author
+/// fields of the shipped forms, whose stored value is always a string.
+const JOINED_FIELDS: [&str; 4] = ["approach", "rejected", "traps", "state"];
 /// The fields an author form carries with a `question` or `blocked` outcome.
 const ENDS: [Field; 5] = [
     text("question", Need::No, None, &[Role]),
@@ -313,7 +332,7 @@ pub fn node_of(kind: JobKind) -> Option<&'static str> {
         JobKind::Verify => Some("verify"),
         JobKind::Plan => Some("plan"),
         JobKind::PlanVerify => Some("plan-verify"),
-        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise => None,
+        JobKind::Check | JobKind::Activation | JobKind::Helper => None,
     }
 }
 
@@ -355,7 +374,12 @@ pub fn configured_form(name: &str, spec: &crate::conductor::pipeline_load::FormS
     };
     let own = spec.iter().map(|(field, given)| Field {
         name: leak(field),
-        shape: Shape::Text,
+        // The four author fields take a list here too (t-2520).
+        shape: if JOINED_FIELDS.contains(&field.as_str()) {
+            Shape::Joined
+        } else {
+            Shape::Text
+        },
         need: if given.required {
             Need::Filled
         } else {
@@ -400,11 +424,19 @@ pub fn validate_against(
             shape.outcomes.join(", ")
         ));
     }
-    let given: Map<String, Value> = match serde_json::from_str(form_text) {
+    let mut given: Map<String, Value> = match serde_json::from_str(form_text) {
         Ok(Value::Object(map)) => map,
         Ok(_) => return Err(vec!["the form is not a JSON object".to_string()]),
         Err(error) => return Err(vec![format!("the form is not JSON: {error}")]),
     };
+    join_lists(
+        &mut given,
+        shape
+            .fields
+            .iter()
+            .filter(|field| field.shape == Shape::Joined)
+            .map(|field| field.name),
+    );
     for name in given.keys() {
         if !shape.fields.iter().any(|field| field.name == name) {
             faults.push(format!("`{name}`: not a field of the {} form", shape.name));
@@ -419,7 +451,7 @@ pub fn validate_against(
             continue;
         };
         match field.shape {
-            Shape::Text => {
+            Shape::Text | Shape::Joined => {
                 let Some(text) = value.as_str() else {
                     faults.push(format!("`{name}`: must be a string"));
                     continue;
@@ -474,6 +506,36 @@ pub fn validate_against(
         true => Ok(Value::Object(given)),
         false => Err(faults),
     }
+}
+
+/// The joined string of a list of strings, its items on lines of their own;
+/// `None` for anything else.
+fn joined_list(value: &Value) -> Option<Value> {
+    let texts = value
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()?;
+    Some(Value::String(texts.join("\n")))
+}
+
+/// `given` with each of `names` that is a list of strings replaced by its
+/// joined string. Any other value is left as it is, to be refused as before.
+fn join_lists<'a>(given: &mut Map<String, Value>, names: impl IntoIterator<Item = &'a str>) {
+    for name in names {
+        if let Some(joined) = given.get(name).and_then(joined_list) {
+            given.insert(name.to_string(), joined);
+        }
+    }
+}
+
+/// `form` with its joined-list fields joined, as `validate_against` stores it.
+fn joined_form(form: Value) -> Value {
+    let Value::Object(mut map) = form else {
+        return form;
+    };
+    join_lists(&mut map, JOINED_FIELDS);
+    Value::Object(map)
 }
 
 /// What is wrong with a plan verify's `findings` for `outcome`: a
@@ -957,7 +1019,7 @@ impl Store {
             if handoff.outcome == outcome
                 && serde_json::from_str::<Value>(form_text)
                     .ok()
-                    .map(|form| self.scanned(form))
+                    .map(|form| self.scanned(joined_form(form)))
                     .as_ref()
                     == Some(&handoff.form)
             {
@@ -1348,6 +1410,28 @@ mod tests {
             ended.payload,
             json!({"job": job.0, "outcome": "done", "handoff": handoff.id})
         );
+    }
+
+    /// t-2520: a list in a job end's author fields is stored as its joined
+    /// string, and the same list sent again is the same result.
+    #[test]
+    fn a_list_form_is_stored_joined_and_its_retry_is_the_same_result() {
+        let (store, _) = store();
+        let (ticket, job, key) = running(&store, "work");
+        let mut form: Value = serde_json::from_str(GOOD).unwrap();
+        form["rejected"] = json!(["a retry loop", "a lock"]);
+        let form = form.to_string();
+
+        let handoff = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", &form)
+            .unwrap();
+
+        assert_eq!(handoff.form["rejected"], json!("a retry loop\na lock"));
+        assert_eq!(store.handoff(job).unwrap(), Some(handoff.clone()));
+        let again = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", &form)
+            .unwrap();
+        assert_eq!(again, handoff);
     }
 
     #[test]
@@ -1773,6 +1857,50 @@ mod tests {
         }
     }
 
+    /// t-2520: a list of strings in `approach`, `rejected`, `traps` or
+    /// `state` is stored as its items joined with newlines, and the limits
+    /// apply to that string; any other list, or a list in another text
+    /// field, is refused.
+    #[test]
+    fn a_list_of_strings_is_joined_in_the_four_author_fields() {
+        let form = json!({
+            "verdict": "not_found", "symptoms": "x", "ruled_out": ["the parser"],
+            "rejected": ["a retry loop", "a lock"], "traps": ["the cache lies"],
+            "state": [],
+        });
+        let stored = validate("diagnose", "done", &form.to_string()).unwrap();
+        assert_eq!(stored["rejected"], json!("a retry loop\na lock"));
+        assert_eq!(stored["traps"], json!("the cache lies"));
+        assert_eq!(stored["state"], json!(""));
+        let mut approach =
+            json!({"changed": "x", "check": "x", "left_out": "", "weakened": "none"});
+        let twenty: Vec<String> = (1..=20).map(|n| format!("step {n}")).collect();
+        approach["approach"] = json!(twenty);
+        assert!(validate("build", "done", &approach.to_string()).is_ok());
+        let mut twenty_one = twenty.clone();
+        twenty_one.push("step 21".to_string());
+        approach["approach"] = json!(twenty_one);
+        assert!(
+            faults("build", "done", &approach)
+                .iter()
+                .any(|line| line == "`approach`: 21 lines, at most 20")
+        );
+        let mut numbered = form.clone();
+        numbered["traps"] = json!(["the cache lies", 7]);
+        assert!(
+            faults("diagnose", "done", &numbered)
+                .iter()
+                .any(|line| line == "`traps`: must be a string")
+        );
+        let listed =
+            json!({"changed": ["a", "b"], "check": "x", "left_out": "", "weakened": "none"});
+        assert!(
+            faults("build", "done", &listed)
+                .iter()
+                .any(|line| line == "`changed`: must be a string")
+        );
+    }
+
     #[test]
     fn a_diagnosis_form_needs_what_its_verdict_needs() {
         let confirmed = json!({
@@ -1963,8 +2091,10 @@ mod tests {
     fn a_job_node_s_configured_form_is_what_its_end_is_checked_against() {
         let (mut store, _) = store();
         let spec: crate::conductor::pipeline_load::FormSpec =
-            toml::from_str("[summary]\nrequired = true\nmax_lines = 1\n[notes]\nmax_bytes = 5\n")
-                .unwrap();
+            toml::from_str(
+                "[summary]\nrequired = true\nmax_lines = 1\n[notes]\nmax_bytes = 5\n[traps]\nmax_lines = 1\n",
+            )
+            .unwrap();
         store.forms.insert("short".to_string(), spec);
         let (ticket, key) = running_of(&store, JobKind::Build);
         let job = store.jobs(ticket).unwrap()[0].id;
@@ -1981,9 +2111,26 @@ mod tests {
         ));
         assert!(reason.contains("`summary`: required"), "{reason}");
         assert!(reason.contains("`notes`: 8 bytes, at most 5"), "{reason}");
-        store
-            .end_job_with_form(ticket, Some(&key), &key, "done", r#"{"summary": "ok"}"#)
+        // A list in a configured `traps` is joined, and its limit applies to
+        // the joined text (t-2520).
+        let reason = refusal(store.end_job_with_form(
+            ticket,
+            Some(&key),
+            &key,
+            "done",
+            r#"{"summary": "ok", "traps": ["one", "two"]}"#,
+        ));
+        assert!(reason.contains("`traps`: 2 lines, at most 1"), "{reason}");
+        let handoff = store
+            .end_job_with_form(
+                ticket,
+                Some(&key),
+                &key,
+                "done",
+                r#"{"summary": "ok", "traps": ["one"]}"#,
+            )
             .unwrap();
+        assert_eq!(handoff.form["traps"], json!("one"));
     }
 
     /// A configured form's `pr` readers choose the fields a PR body gets.

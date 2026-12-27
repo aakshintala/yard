@@ -91,6 +91,7 @@ mod own_samples;
 mod passes;
 mod progress;
 use progress::TickRunning;
+pub(crate) use progress::counts;
 pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
@@ -623,8 +624,6 @@ impl Dispatcher {
         self.store.set_runner_up(true); // Activations use yardd's local runner, not a lane worker.
         progress.step("removing old check worktrees");
         self.sweep_check_worktrees();
-        progress.step("running the console's summary jobs");
-        self.summarise();
         progress.step("closing tickets whose repo left the config");
         self.close_without_repos();
         progress.step("reading the wait conditions");
