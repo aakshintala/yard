@@ -1977,6 +1977,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 ### Text cut short
 
 - A long post shows its first 2,000 bytes and "Show more"; a code excerpt under "The whole change" shows its first lines and "<n> more lines"; an entry shows its first eight lines and "Show more".
+- On open, nothing on screen moves and the text grows downwards.
 - The control that closes sits at the foot of the opened text. While the text is open nothing is drawn above it; while it is closed, "Show more" or "<n> more lines" sits after the first part.
 - It reads "Show less", for posts and code excerpts alike.
 - On close, "Show more" (or "<n> more lines") is brought fully into the part of the thread that the sticky header and the composer do not cover, by the least scroll, at once and never smoothly; when it is already fully there nothing scrolls. It then has focus.

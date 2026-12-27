@@ -178,6 +178,11 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
     move |st: &mut State, tx: &mut Tx| {
         let Some(c) = find(st) else { return };
         if c.whole.remove(&id).is_some() {
+            if c.whole.is_empty() {
+                c.blank = None;
+            }
+            // Holding the entry across the close lets a list left at its foot follow it again.
+            tx.keep_on_screen(format!("entry-{id}"));
             tx.focus_when_shown(format!("more-{id}"), true);
             return;
         }
@@ -200,6 +205,11 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
                 match root {
                     Some(p) => {
                         c.whole.insert(id, Some(p));
+                        // The post grows downwards: the list stops following its foot, and a
+                        // short list keeps the blank over its rows.
+                        let top = c.view.map_or(c.start, |v| v[1]);
+                        c.blank.get_or_insert((c.start - top).max(0.0));
+                        tx.release_stick_bottom("channel-list");
                     }
                     None => {
                         c.whole.remove(&id);
@@ -1142,6 +1152,168 @@ mod tests {
         let words = texts(&rt);
         assert!(words.contains(&crate::ui::home::name("yardd")), "{words:?}");
         assert!(words.contains(&super::hm(OPENED)), "{words:?}");
+    }
+
+    #[test]
+    fn show_more_keeps_the_entry_top_at_the_channel_foot() {
+        let mut rt = cut_root_whole(&"The whole post has more words. ".repeat(120));
+        let top = element(&rt, "entry-500").unwrap().rect[1];
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let after = element(&rt, "entry-500").unwrap().rect[1];
+        assert!((top - after).abs() <= 1.0, "entry top moved from {top} to {after}");
+    }
+
+    /// The channel's page of `count` threads, ids 500 up, with `cut`'s root cut short.
+    fn page_of(count: u64, cut: u64) -> String {
+        let row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        let rows: Vec<Value> = (500..500 + count)
+            .map(|id| {
+                let mut row = row.clone();
+                row["id"] = id.into();
+                row["root_text"] = format!("Root {id}").into();
+                row["root_more"] = (id == cut).into();
+                row["replies"] = 0.into();
+                row
+            })
+            .collect();
+        crate::fixtures::topics::page(&json!({ "topics": rows }).to_string(), "work=eval")
+    }
+
+    fn top_of(rt: &Runtime<State>, id: u64) -> f32 {
+        element(rt, &format!("entry-{id}")).unwrap().rect[1]
+    }
+
+    #[test]
+    fn show_more_holds_a_long_channel_still_until_the_owner_returns_to_its_foot() {
+        // The cut root's place from the last, and whether the owner scrolls up first.
+        for (size, back, up) in [
+            (PHONE, 0, false),
+            (PHONE, 1, false),
+            (MAC, 0, false),
+            (MAC, 1, false),
+            (PHONE, 1, true),
+            (MAC, 0, true),
+        ] {
+            let case = format!("{size:?}, {back} from the last, scrolled up {up}");
+            let fake = Arc::new(Fake::console());
+            // Rows are drawn oldest first: the highest id is at the foot.
+            let cut = 529 - back;
+            fake.serve(EVAL, page_of(30, cut));
+            let mut thread: Value =
+                serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+            thread["id"] = cut.into();
+            thread["posts"][0]["text"] = "The whole post has more words. ".repeat(120).into();
+            let path = format!("/api/topics/{cut}");
+            fake.serve(&path, thread.to_string());
+            let mut rt = opened(&fake, size, "channel-eval");
+            rt.frame(1.0 / 60.0);
+            // Positive is up, towards the older posts.
+            let scroll = |rt: &mut Runtime<State>, by: f32| {
+                rt.wheel(size.0 - 100.0, 400.0, by);
+                for _ in 0..60 {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            if up {
+                scroll(&mut rt, 40.0);
+            }
+            let top = top_of(&rt, cut);
+            fake.hold_reads(&path);
+            // The pointer's own events: `rt.click` settles the screen first, which lands a
+            // list near its foot back on it.
+            let [x, y, w, h] = element(&rt, &format!("more-{cut}")).unwrap().rect;
+            rt.pointer_move(x + w / 2.0, y + h / 2.0);
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            assert!((top_of(&rt, cut) - top).abs() <= 1.0, "moved on the press: {case}");
+            // A scroll before the text lands wins.
+            if up {
+                scroll(&mut rt, 30.0);
+            }
+            let top = top_of(&rt, cut);
+            fake.release_reads();
+            until(&mut rt, |st| {
+                st.screens.iter().any(|(_, s)| {
+                    matches!(s, Screen::Channel(c) if c.whole.values().any(Option::is_some))
+                })
+            });
+            assert!((top_of(&rt, cut) - top).abs() <= 1.0, "moved on landing: {case}");
+
+            // A new post does not move the list.
+            let top = top_of(&rt, cut);
+            fake.serve(EVAL, page_of(31, cut));
+            let arrive = |rt: &mut Runtime<State>, rows: usize| {
+                for _ in 0..100 {
+                    rt.frame(10.1);
+                    if channel(rt, move |c| c.rows.len() == rows) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(channel(rt, move |c| c.rows.len() == rows));
+                rt.frame(1.0 / 60.0);
+            };
+            arrive(&mut rt, 31);
+            assert!((top_of(&rt, cut) - top).abs() <= 1.0, "followed a new post: {case}");
+
+            // Back at the foot, the next one is followed.
+            scroll(&mut rt, -1.0e6);
+            fake.serve(EVAL, page_of(32, cut));
+            arrive(&mut rt, 32);
+            let [at, max] = channel(&mut rt, |c| c.reach.get().unwrap());
+            assert!((max - at).abs() <= 1.0, "left {at} of {max}: {case}");
+        }
+    }
+
+    #[test]
+    fn show_less_that_leaves_a_channel_at_its_foot_follows_the_next_post() {
+        for size in [PHONE, MAC] {
+            let fake = Arc::new(Fake::console());
+            fake.serve(EVAL, page_of(30, 527));
+            let mut thread: Value =
+                serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+            thread["id"] = 527.into();
+            thread["posts"][0]["text"] = "One.\n\nTwo.\n\nThree.".into();
+            fake.serve("/api/topics/527", thread.to_string());
+            let mut rt = opened(&fake, size, "channel-eval");
+            rt.frame(1.0 / 60.0);
+            rt.click("more-527");
+            until(&mut rt, |st| {
+                st.screens.iter().any(|(_, s)| {
+                    matches!(s, Screen::Channel(c) if c.whole.values().any(Option::is_some))
+                })
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.scroll_at_bottom("channel-list"), Some(false), "{size:?}");
+            // The pointer's own events, as below: `rt.click` would land the list on its foot.
+            let [x, y, w, h] = element(&rt, "more-527").unwrap().visible;
+            rt.pointer_move(x + w / 2.0, y + h / 2.0);
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            fake.serve(EVAL, page_of(31, 527));
+            for _ in 0..100 {
+                rt.frame(10.1);
+                if channel(&mut rt, |c| c.rows.len() == 31) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(channel(&mut rt, |c| c.rows.len() == 31));
+            rt.frame(1.0 / 60.0);
+            let at = rt.scroll_offset_f64("channel-list").unwrap().1;
+            let max = rt.scroll_max_f64("channel-list").unwrap().1;
+            assert!((max - at).abs() <= 1.0, "{size:?}: left {at} of {max}");
+        }
     }
 
     #[test]
