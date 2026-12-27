@@ -8,12 +8,12 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'deploy/macos/install-users.sh'
-STUB = r'''#!/usr/bin/env python3
+STUB = r'''#!/usr/bin/env -S python3 -S
 import json, os, sys
-from pathlib import Path
-p = Path(os.environ['STATE'])
-s = json.loads(p.read_text())
-cmd = Path(sys.argv[0]).name
+p = os.environ['STATE']
+with open(p) as state:
+    s = json.load(state)
+cmd = os.path.basename(sys.argv[0])
 a = sys.argv[1:]
 s['calls'].append([cmd] + a)
 rc = 0
@@ -55,7 +55,8 @@ elif cmd == 'sudo':
 elif cmd == 'perl':
     user, group, mode, path = a[-4:]
     s['dirs'][path] = ['-o', user, '-g', group, '-m', mode]
-p.write_text(json.dumps(s, sort_keys=True))
+with open(p, 'w') as state:
+    json.dump(s, state, sort_keys=True)
 sys.exit(rc)
 '''
 
@@ -171,9 +172,17 @@ class Installer(unittest.TestCase):
         target = self.path / 'target'
         target.mkdir(mode=0o755)
         stub = STUB.replace("for path in a[7:]: s['dirs'][path] = a[1:7]",
-                            "for path in a[7:]:\n        s['dirs'][path] = a[1:7]\n        if Path(path).is_symlink(): os.chmod(path, int(a[6], 8))")
+                            "for path in a[7:]:\n        s['dirs'][path] = a[1:7]\n        if os.path.islink(path): os.chmod(path, int(a[6], 8))")
         (self.path / 'install').write_text(stub)
         env = dict(os.environ, STATE=str(self.state), PATH=str(self.path) + os.pathsep + os.environ['PATH'])
+        probe = review / 'probe'
+        probe.symlink_to(target, target_is_directory=True)
+        result = subprocess.run([str(self.path / 'install'), '-d', '-o', 'owner', '-g', 'group',
+                                 '-m', '0700', str(probe)], env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+        probe.unlink()
+        target.chmod(0o755)
         for name in ('clones', 'worktrees', 'jobs', 'tmp'):
             with self.subTest(name=name):
                 link = review / name

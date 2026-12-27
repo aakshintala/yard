@@ -376,7 +376,7 @@ Turning it on or off needs the owner's yes, in either direction (repo-policy.md 
 |---|---|
 | `[github]`, with its App ids, keys, `api` and `issue_poll_secs` | Stays, as the GitHub adapter's own section. A second host adds a section of its own beside it |
 | A repo's `code_host` key | Comes with a second host, and absent means GitHub. Not built in 1.0: with one host it could hold one value |
-| `limits.github_timeout_secs` | Stays. It is the GitHub adapter's time limit for one request, and stored overrides name it |
+| `limits.github_timeout_secs` | Stays. It is meant as the GitHub adapter's time limit for one request (not read yet: a constant of 30 s is in force), and stored overrides name it |
 | The alert conditions `github` and `github:<repo>` | Stay. A condition is named after the adapter, so a second host raises its own |
 | `release_hold.events` | Stays, in the host's own words |
 

@@ -1293,14 +1293,14 @@ fn asking_which_tickets_close_or_are_started_reads_no_ticket_record() {
     event(stopped, "close.requested", serde_json::json!({}));
     event(built, "build.done", serde_json::json!({}));
     store
-        .atomically(|| {
-            for n in 0..2_000 {
-                for id in [plain, closing, stopped, built] {
-                    store.append_event(id, "other", &serde_json::json!({ "n": n }))?;
-                }
-            }
-            Ok::<_, StoreError>(())
-        })
+        .conn
+        .execute(
+            "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 1999),
+         ids(id) AS (VALUES (?1), (?2), (?3), (?4))
+         INSERT INTO events (ticket_id, name, payload, at)
+         SELECT id, 'other', json_object('n', x), ?5 FROM n CROSS JOIN ids",
+            rusqlite::params![plain.0, closing.0, stopped.0, built.0, store.now().0],
+        )
         .unwrap();
     event(closing, "parked", serde_json::json!({ "step": "build" }));
     event(
