@@ -274,6 +274,31 @@ impl JobRunner for Gated<'_> {
         self.slots.number(key)
     }
 
+    fn keep_slot(&self, ticket: TicketId, host: &str, kind: JobKind) -> Option<bool> {
+        let slots = match host {
+            crate::store::REVIEW_WORKER => self.review_slots?,
+            _ if host == self.host() => self.slots,
+            _ => return None,
+        };
+        // A failed read leaves the cap the slots have.
+        if let Err(error) = (self.apply_caps)() {
+            eprintln!("yardd: reading the build cap of {host}: {error}");
+        }
+        let need = (self.need)(ticket).on_host(self.store, host);
+        // With no job slot free its job could not start, so no slot that
+        // comes free is held for it.
+        let can_start = !takes_a_job(kind) || self.pool(self.to_review(kind)).job_slot_free();
+        let kept = can_start && slots.keep_for(ticket, &need);
+        if !kept {
+            // It still waits for its job slot, behind the build slot.
+            self.slots.keep_job_waiter(ticket);
+            if let Some(review) = self.review_slots {
+                review.keep_job_waiter(ticket);
+            }
+        }
+        Some(kept)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.launch(key, spec, |spec, route| {
             self.jobs.start_routed(key, spec, route)
@@ -710,8 +735,14 @@ impl Gated<'_> {
         };
         match started {
             Ok(handle) => {
+                // A build slot kept for the ticket is its job's to claim.
+                if job {
+                    for slots in [Some(self.slots), self.review_slots].into_iter().flatten() {
+                        slots.keep_until(spec.ticket, key);
+                        slots.bind(key, &handle);
+                    }
+                }
                 self.slots.bind(key, &handle);
-                job_slots.bind(key, &handle);
                 if build_only {
                     self.slots
                         .mark_split(&handle, key, (self.need)(spec.ticket));

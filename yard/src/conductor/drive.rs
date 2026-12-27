@@ -1099,6 +1099,10 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 /// open PR, else empty.
 pub const EXISTING_WORK_BRIEF: &str = "existing-work.md";
 
+/// The section a model job's brief gets when a build slot is kept for it
+/// (worker.md section 6), in the briefs dir.
+pub const SLOT_KEPT_BRIEF: &str = "slot-kept.md";
+
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
 /// How the `no_result` retry of an author's job is asked to end, after
