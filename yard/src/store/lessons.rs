@@ -14,7 +14,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::posts::check_sender;
-use super::{Store, StoreError, TEXT_MAX_BYTES, parsed, text};
+use super::{Store, StoreError, SweepItem, TEXT_MAX_BYTES, parsed, text};
 use crate::types::{TicketId, Timestamp};
 
 /// The scope forms a lesson may name, as the refusal of any other lists
@@ -81,7 +81,7 @@ pub struct Subject {
     pub id: Option<i64>,
     /// For a `due` subject: the record a `wake_on` trigger matched, written
     /// `due:E-<seq>`, `due:P-<id>` or `due:F-<id>`, or a sweep's reminder
-    /// batch, `due:R-<id>`. None for one commitment and for
+    /// batch, `due:R-<id>`, or the shared sweep's, `due:S-<id>`. None for one commitment and for
     /// every other kind.
     pub wake: Option<Wake>,
 }
@@ -99,6 +99,9 @@ pub enum Wake {
     Fire,
     /// A sweep's batch of timed reminders, written `R-<id>`.
     Reminders,
+    /// One part of the shared sweep's batch of stops, reminders and alerts, written
+    /// `S-<id>` (roles.md section 2a).
+    Sweep,
 }
 
 impl Subject {
@@ -121,6 +124,7 @@ impl Subject {
             Some(Wake::Ticket) => format!("t-{id}"),
             Some(Wake::Fire) => format!("F-{id}"),
             Some(Wake::Reminders) => format!("R-{id}"),
+            Some(Wake::Sweep) => format!("S-{id}"),
             None => id.to_string(),
         })
     }
@@ -140,7 +144,7 @@ impl Subject {
             (SubjectKind::Improve, None) => None,
             (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
             (_, Some(id)) => {
-                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-", "R-"]
+                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-", "R-", "S-"]
                     .iter()
                     .find_map(|prefix| id.strip_prefix(prefix).map(|digits| (*prefix, digits)))
                     .unwrap_or(("", id));
@@ -151,6 +155,7 @@ impl Subject {
                         "t-" => Some(Wake::Ticket),
                         "F-" => Some(Wake::Fire),
                         "R-" => Some(Wake::Reminders),
+                        "S-" => Some(Wake::Sweep),
                         _ => None,
                     };
                 }
@@ -250,7 +255,7 @@ impl Scope {
             Scope::Repo(repo) => facts.repo.as_deref() == Some(repo.as_str()),
             Scope::Tool(name) => whole_word(&facts.text, name),
             Scope::Kind(kind) => facts.kind == *kind,
-            Scope::Park(reason) => facts.park_reason.as_deref() == Some(reason.as_str()),
+            Scope::Park(reason) => facts.park_reasons.contains(reason),
             Scope::Ticket(ticket) => facts.ticket == Some(*ticket),
         }
     }
@@ -271,7 +276,7 @@ impl fmt::Display for Scope {
 
 /// Whether `word` appears in `text` with no letter, digit, `_`, `-` or `.`
 /// joined to either side: `gh` is in "run gh pr view" and not in "gh-ci".
-fn whole_word(text: &str, word: &str) -> bool {
+pub(crate) fn whole_word(text: &str, word: &str) -> bool {
     let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "_-.".contains(c));
     text.match_indices(word).any(|(at, _)| {
         !joins(text[..at].chars().next_back()) && !joins(text[at + word.len()..].chars().next())
@@ -394,9 +399,8 @@ struct SubjectFacts {
     repo: Option<String>,
     /// The subject's text, for `tool:` scopes.
     text: String,
-    /// The park's reason, for `park:` scopes; none unless the subject is a
-    /// park.
-    park_reason: Option<String>,
+    /// The reason of each stop the subject is or holds, for `park:` scopes.
+    park_reasons: Vec<String>,
 }
 
 const COLUMNS: &str = "id, role, kind, text, evidence, created_at, created_by, activation, \
@@ -837,7 +841,7 @@ impl Store {
         // The repo of a `post` subject with no ticket that is a `repo`
         // decision: the post's own.
         let mut post_repo = None;
-        let mut park_reason = None;
+        let mut park_reasons = Vec::new();
         let (ticket, text) = match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
                 let topic = self.topic(id)?;
@@ -869,12 +873,19 @@ impl Store {
                     return Err(StoreError::NoParkEvent(seq));
                 }
                 let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
-                park_reason = super::parks::stop_reason(&name, &parsed);
+                park_reasons.extend(super::parks::stop_reason(&name, &parsed));
                 let ticket = self.ticket(TicketId(ticket))?;
                 let text = format!("{}\n{}\n{payload}", ticket.title, ticket.body);
                 (Some(ticket.id), text)
             }
             (SubjectKind::Due, Some(_)) if subject.wake.is_some() => {
+                if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
+                    for item in self.current_sweep_items(batch)? {
+                        if let SweepItem::Stop { reason, .. } = item {
+                            park_reasons.push(reason);
+                        }
+                    }
+                }
                 let (ticket, text) = self.woken_by(subject)?;
                 (ticket, text)
             }
@@ -913,7 +924,7 @@ impl Store {
             ticket,
             repo,
             text,
-            park_reason,
+            park_reasons,
         })
     }
 }

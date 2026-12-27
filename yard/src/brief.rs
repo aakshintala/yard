@@ -23,6 +23,7 @@ mod owner;
 mod prompts;
 mod reminders;
 mod status_prep;
+mod sweeps;
 mod unstarted;
 
 use decisions::decisions;
@@ -40,19 +41,22 @@ pub use owner::{OwnerMessage, Owners};
 pub(crate) use prompts::met_part;
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
 pub use reminders::reminders_over;
+pub use sweeps::sweep_over;
 pub(crate) use unstarted::UNSTARTED_PART;
 
 use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, OwnerAnswer, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, Wake,
-    always_part_len, render_always,
+    Matched, OwnerAnswer, Post, PostKind, RepoDecision, Store, StoreError, Subject, SubjectKind,
+    Wake, always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
 /// Part 1's file, in the briefs dir.
 pub const PREAMBLE_FILE: &str = "activation.md";
+/// Part 1's heading.
+pub const PREAMBLE_HEADING: &str = "How an activation works";
 
 /// What a triage brief says to do (console-api.md ticket 16), in the briefs
 /// dir; shown in its subject part.
@@ -468,6 +472,20 @@ struct About {
     /// The root of the thread the subject's posts are in, if it has one.
     thread: Option<i64>,
     repo: Option<String>,
+    /// The subject is a post or thread `yardd` opened as an alert.
+    alert: bool,
+}
+
+/// How much of the role's other business a brief gives (roles.md section 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// A park, post or thread: what touches the subject, and a count of the
+    /// rest.
+    Focused,
+    /// A triage pass or an alert post: everything.
+    Whole,
+    /// Every other subject.
+    Usual,
 }
 
 /// Build the brief `role` would get for `subject`. `preamble` is
@@ -531,8 +549,13 @@ pub fn build_carrying(
     }
     let about = about(store, subject)?;
     let note = triage_note(store, name, subject)?;
-    let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
+    let context = match subject.kind {
+        _ if note.is_some() || about.alert => Context::Whole,
+        SubjectKind::Park | SubjectKind::Post | SubjectKind::Topic => Context::Focused,
+        _ => Context::Usual,
+    };
+    let preamble_part = whole(PREAMBLE_HEADING, preamble, PREAMBLE_MAX_BYTES);
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
     }
     let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
@@ -558,7 +581,9 @@ pub fn build_carrying(
         hold(always_part),
     ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
-    parts.push(hold(commitments(store, name, role, subject, &about)?));
+    parts.push(hold(commitments(
+        store, name, role, subject, &about, context,
+    )?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let mut shown_event = None;
     let subject_part = hold(match &note {
@@ -592,7 +617,7 @@ pub fn build_carrying(
     // A reminder batch lists its members in its subject and names no other
     // live reminder, one the role lately added included.
     let skip = match subject.wake {
-        Some(Wake::Reminders) => live_commitments(store, name)?
+        Some(Wake::Reminders | Wake::Sweep) => live_commitments(store, name)?
             .iter()
             .map(|commitment| commitment.name())
             .collect(),
@@ -621,8 +646,10 @@ pub fn build_carrying(
         Some(session) => Some(session.key.clone()),
         None => crate::store::session_of(about.ticket, subject.kind, subject.id),
     };
-    parts.push(hold(journal(store, name, role, key.as_deref())?));
-    parts.push(hold(factory(store, name, role, &about)?));
+    let touching = (context == Context::Focused).then_some(&about);
+    parts.push(hold(journal(store, name, role, key.as_deref(), touching)?));
+    let narrowed = about.ticket.filter(|_| context != Context::Whole);
+    parts.push(hold(factory(store, name, role, narrowed)?));
     let kept = kept_helpers(store, name, subject)?;
     parts.push(match note {
         Some(_) => triage_ask(subject, &kept),
@@ -702,7 +729,7 @@ fn restore_subject(
     // A reminder batch's list, and a preparation run's, is in no other part,
     // so it is put back whole.
     let header_max = match subject.wake {
-        Some(Wake::Reminders) => role.subject_max_bytes,
+        Some(Wake::Reminders | Wake::Sweep) => role.subject_max_bytes,
         _ if subject.kind == SubjectKind::StatusPrep => role.subject_max_bytes,
         _ => SUBJECT_HEADER_MAX,
     };
@@ -908,6 +935,11 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         topic,
         thread: prompts::thread_of(store, subject)?,
         repo,
+        alert: match (subject.kind, subject.id) {
+            (SubjectKind::Post, Some(id)) => store.post(id)?.kind == PostKind::Alert,
+            (SubjectKind::Topic, Some(id)) => store.topic(id)?.root.kind == PostKind::Alert,
+            _ => false,
+        },
     })
 }
 
@@ -1246,6 +1278,13 @@ fn subject_part(
                 format!("events left out; `yard events {}`", ticket.id),
             )
         }
+        SubjectKind::Due if subject.wake == Some(Wake::Sweep) => (
+            sweeps::lead(store, id)?,
+            sweeps::entries(store, id)?,
+            // A start gives these a further part first (`sweep_over`), so
+            // only a preview prints this.
+            "items left out; they go to a further run".to_string(),
+        ),
         SubjectKind::Due if subject.wake == Some(Wake::Reminders) => (
             reminders::lead(id),
             reminders::entries(store, id)?,
@@ -1409,15 +1448,28 @@ fn journal_entry(line: &crate::store::JournalLine, now: Timestamp) -> String {
     )
 }
 
+/// Whether a journal line touches the subject: written on its ticket, thread
+/// or session, or naming its ticket.
+fn touches(line: &crate::store::JournalLine, about: &About, session: Option<&str>) -> bool {
+    let ticket = about.ticket.is_some_and(|ticket| {
+        line.ticket == Some(ticket) || crate::store::whole_word(&line.text, &ticket.to_string())
+    });
+    let topic = about.thread.is_some() && line.topic == about.thread;
+    ticket || topic || (session.is_some() && line.session_id.as_deref() == session)
+}
+
 /// The journal part (section 10): the role's newest open lines, whole,
 /// within `journal_max_bytes`, heading included; then the newest open lines
 /// written on `session` that the first list left out, within
-/// `journal_session_max_bytes`, which also holds the left-out line.
+/// `journal_session_max_bytes`, which also holds the left-out line. With
+/// `touching`, only the lines that touch that subject are listed; the
+/// left-out line counts the rest too.
 fn journal(
     store: &Store,
     name: &str,
     role: &Role,
     session: Option<&str>,
+    touching: Option<&About>,
 ) -> Result<Part, BriefError> {
     let part = "Your journal";
     let now = store.now();
@@ -1432,7 +1484,11 @@ fn journal(
         });
     }
     let mut shown = vec![false; lines.len()];
+    let listed = |line| touching.is_none_or(|about| touches(line, about, session));
     for (index, line) in lines.iter().enumerate() {
+        if !listed(line) {
+            continue;
+        }
         let entry = journal_entry(line, now);
         if text.len() + entry.len() > role.journal_max_bytes {
             break;
@@ -1476,20 +1532,26 @@ fn journal(
     })
 }
 
-fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part, BriefError> {
+/// The factory part, narrowed to `ticket` when the brief is about one.
+fn factory(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    ticket: Option<TicketId>,
+) -> Result<Part, BriefError> {
     let mut lines: Vec<String> = store
-        .factory_lines(about.ticket)?
+        .factory_lines(ticket)?
         .into_iter()
         .map(|line| format!("- {line}\n"))
         .collect();
     // With a ticket the last line counts what the part leaves out: it keeps
     // its room whatever the budget cuts.
-    let counts = about.ticket.and_then(|_| lines.pop()).unwrap_or_default();
+    let counts = ticket.and_then(|_| lines.pop()).unwrap_or_default();
     for activation in store
         .earlier_activations(name, None, None)?
         .iter()
         .take(ACTIVATIONS_CAP)
-        .filter(|activation| about.ticket.is_none() || activation.ticket == about.ticket)
+        .filter(|activation| ticket.is_none() || activation.ticket == ticket)
     {
         lines.push(format!(
             "- activation A-{} on {}: {}\n",
@@ -1866,6 +1928,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
         ),
         // A repeating commitment stays open through its fires: `done` is
         // refused, and a clean exit settles the fire.
+        SubjectKind::Due if subject.wake == Some(Wake::Sweep) => sweeps::ASK.to_string(),
         SubjectKind::Due if subject.wake == Some(Wake::Reminders) => reminders::ASK.to_string(),
         SubjectKind::Due if repeating => format!(
             "A repeating commitment of yours fired ({}){ticket}: do what its `due` post asks. \

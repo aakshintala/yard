@@ -848,19 +848,34 @@ impl Store {
 
     /// The tokens of the activations a commitment's fires started, by its
     /// id, by a fire's `due` post, which opens with the commitment's name, or
-    /// by a sweep's batch, whose tokens its members share equally:
+    /// by a sweep's batch, whose tokens its members share equally (a shared
+    /// sweep's part: the members its run was launched with):
     /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
     pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM((COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
                                  + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))
+                 -- One share for each of its matches in a sweep's part.
+                 * MAX(1, (SELECT count(*) FROM role_batch_members m
+                           WHERE 'S-' || m.batch = subject_id AND m.launched = 1
+                             AND ((m.kind = 'reminder' AND m.item = ?4)
+                               OR (m.kind = 'fire'
+                                   AND (SELECT body FROM posts WHERE id = m.item) LIKE ?3))))
                  / MAX(1, (SELECT count(*) FROM reminder_batch_members
-                           WHERE 'R-' || batch = subject_id))), 0)
+                           WHERE 'R-' || batch = subject_id),
+                          (SELECT count(*) FROM role_batch_members
+                           WHERE 'S-' || batch = subject_id AND launched = 1))), 0)
              FROM activations
              WHERE role = ?1 AND subject_kind = 'due'
                AND (subject_id = ?2
                     OR subject_id IN (SELECT 'R-' || batch FROM reminder_batch_members
                                       WHERE commitment = ?4)
+                    OR subject_id IN (SELECT 'S-' || m.batch FROM role_batch_members m
+                                      WHERE m.launched = 1
+                                        AND ((m.kind = 'reminder' AND m.item = ?4)
+                                          OR (m.kind = 'fire'
+                                              AND (SELECT body FROM posts WHERE id = m.item)
+                                                  LIKE ?3)))
                     OR (subject_id LIKE 'F-%'
                         AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
                             LIKE ?3))",
@@ -1388,8 +1403,9 @@ impl Store {
             },
             _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
-        // A timed reminder waits for the role's next sweep.
-        if wake && !self.wait_for_sweep(commitment.id, at)? {
+        // A reminder waits for the role's next sweep, unless it is urgent.
+        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
+        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
             self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         }
         Ok(Some(post))

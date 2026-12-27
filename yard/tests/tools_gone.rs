@@ -2,8 +2,7 @@
 //! section 9) parks its ticket `job_failed` naming the version, whether the
 //! job is a first start or a resume, and not as an anonymous `pass_failed`.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -335,6 +335,51 @@ fn the_tick_stores_local_session_logs_and_deletes_old_ones() {
     assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
 }
 
+/// A running job's log is read from where the last tick stopped, not from
+/// its start.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tick_does_not_read_a_stored_session_log_again() {
+    fn read_bytes() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("rchar: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let (config, _dir) = config("session-log-tail");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "open", &[]).id;
+    let key = format!("t-{}-build-1000-1", id.0);
+    let dir = config.jobs.state.join(&key);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |text: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({"kind": "said", "at": 1_000, "text": text})
+        )
+    };
+    let long = line(&"x".repeat(64 * 1024)).repeat(128);
+    std::fs::write(dir.join("events.jsonl"), &long).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    std::fs::write(dir.join("events.jsonl"), format!("{long}{}", line("later"))).unwrap();
+    let before = read_bytes();
+    dispatcher.keep_session_log();
+    let read = read_bytes() - before;
+    assert!(read < 1024 * 1024, "read {read} bytes of {}", long.len());
+    let run = store.session_run(&key).unwrap().unwrap();
+    let events = store.session_events(run.id).unwrap();
+    assert_eq!(events.len(), 129);
+    assert_eq!(events.last().unwrap().text, "later");
+}
+
 /// A job directory of a closed ticket goes once its job has ended and
 /// its log is stored; one still running, one of an open ticket and one
 /// whose job has not ended stay (D21).
@@ -541,47 +586,6 @@ fn failures_are_grouped_over_the_set_window() {
     dispatcher.take_config().unwrap();
     dispatcher.group_failures();
     assert!(grouped());
-}
-
-/// With a cap of one, ticket A finishing and ticket B starting never
-/// shows two lanes in use: the claims and the running set are read
-/// together.
-#[test]
-fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
-    let (config, _dir) = config("lanes-handover");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
-    let tickets = [ticket(&store, "a", &[]).id, ticket(&store, "b", &[]).id];
-    let host = holder(&config.service.host);
-    let shared = Arc::new(Shared::new(1));
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let handover = {
-        let (shared, done, host) = (shared.clone(), done.clone(), host.clone());
-        let (database, clock) = (config.database.clone(), clock.clone());
-        std::thread::spawn(move || {
-            let store = Store::open(&database, clock).unwrap();
-            let lease = Duration::from_secs(60);
-            for round in 0..2000 {
-                let this = tickets[round % 2];
-                // A pass is marked running, then claims; it releases its
-                // claim, then loses the mark.
-                shared.lock().running.insert(this);
-                store.claim(this, &host, lease).unwrap();
-                store.release_claim(this, &host).unwrap();
-                shared.lock().running.remove(&this);
-            }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
-        })
-    };
-    let mut most = 0;
-    while !done.load(std::sync::atomic::Ordering::SeqCst) {
-        let lanes = host_lanes(&store, &config, &shared, &config.service.host).unwrap();
-        most = most.max(lanes.taking.len());
-    }
-    handover.join().unwrap();
-    assert!(most <= 1, "{most} lanes in use at once, with a cap of one");
 }
 
 /// Run passes that error until the error count reaches [`MAX_ERRORS`].

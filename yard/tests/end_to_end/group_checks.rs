@@ -5,6 +5,7 @@
 use super::group::{GROUPED, at, fails_the_check, finds, grouped_world, world_of};
 use super::*;
 use yard::conductor::ParkReport;
+use yard::ports::job_runner::{JobSpec, check_log_line};
 
 const TEST: &str = "widgets::holds_three";
 const FINDING: &str = "The widget drops its fourth item.";
@@ -22,6 +23,16 @@ fn check_fails_with_a_log(world: &World) {
     let output = local_failure(&[TEST], &[]);
     let log = format!("{DIAGNOSTIC}\n");
     (world.jobs).script_text(JobKind::Check, JobState::Failed, output, &log);
+}
+
+/// The fix is handed the log its brief names, for a runner on another host
+/// to send (t-2292).
+fn assert_names_its_log(fix: &JobSpec) {
+    let log = fix.check_log.as_deref().expect("a check log");
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(text.contains(DIAGNOSTIC), "{text}");
+    let line = check_log_line(log);
+    assert!(fix.brief.contains(&line), "{}", fix.brief);
 }
 
 /// The next check passes.
@@ -100,6 +111,7 @@ fn a_failed_check_and_the_findings_go_to_one_fix_counted_as_one_round() {
         "{brief}"
     );
     assert!(brief.contains(DIAGNOSTIC), "{brief}");
+    assert_names_its_log(&fixes[0]);
     assert!(!brief.contains("There are no findings"), "{brief}");
     // It is round 1, and the only one.
     assert_eq!(times(&world, ticket, "fix.done"), 1);
@@ -134,12 +146,35 @@ fn a_failed_check_alone_gets_a_fix_that_is_no_round() {
         "{brief}"
     );
     assert!(brief.contains(DIAGNOSTIC), "{brief}");
+    assert_names_its_log(&fixes[0]);
     assert!(brief.contains("There are no findings"), "{brief}");
     assert_eq!(times(&world, ticket, "fix.done"), 0);
     let record = world.record(ticket);
     let after = &record[at(&record, "check.fixed")..];
     assert!(at(after, "check.done") < at(after, "push.done"));
     assert_eq!(world.git.pushed(), [sha("c2")]);
+}
+
+#[test]
+fn a_check_only_fix_keeps_its_custom_node_name() {
+    let pipeline = GROUPED
+        .replace("rounds_node = \"fix\"", "rounds_node = \"mend\"")
+        .replace("fail = \"fix\"", "fail = \"mend\"")
+        .replace("[pipeline.grouped.fix]", "[pipeline.grouped.mend]");
+    let world = world_of(&pipeline);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    check_fails_with_a_log(&world);
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(times(&world, ticket, "check.fixed"), 1);
+    assert_eq!(times(&world, ticket, "parked"), 0);
+    let events = world.store.events(ticket).unwrap();
+    let fixed = events
+        .iter()
+        .find(|event| event.name == "check.fixed")
+        .unwrap();
+    assert_eq!(fixed.payload["node"], "mend");
 }
 
 #[test]
@@ -518,6 +553,29 @@ fn a_format_failure_on_a_branch_behind_main_goes_to_a_check_only_fix_with_no_mer
     assert!(!before.contains(&MERGED.to_string()), "{record:?}");
     assert_eq!(count(&world, JobKind::Fix), 1);
     assert_no_repair(&world, ticket);
+}
+
+#[test]
+fn a_shared_scan_does_not_exempt_grouped_formatting() {
+    for red in [false, true] {
+        let world = grouped_world();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.code_host.set_base(BaseCi::Green);
+        if red {
+            world.code_host.set_main_red("m-red", &["ci"]);
+        }
+        let log = "local-check: fmt: cargo fmt --check\nDiff in /lane/yard/src/widgets.rs:12:\n-\nlocal-check: fmt failed 2s\n";
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["scan:hermetic"], &["scan:hermetic"]),
+            log,
+        );
+        let outcome = world.run(ticket);
+        assert_eq!(outcome, done());
+        assert_eq!(times(&world, ticket, "check.fixed"), 1);
+        assert_eq!(count(&world, JobKind::Fix), 1);
+    }
 }
 
 /// The PR conflicts with main, and a merge repair resolves it.

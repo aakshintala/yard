@@ -92,6 +92,10 @@ pub struct Repo {
     /// is; the local check does not read it.
     #[serde(default)]
     pub fix_first_pattern: Option<crate::ports::github::TestPatterns>,
+    /// Failed local test output lines that only a branch repair can clear.
+    /// Unset: the local check takes its usual path.
+    #[serde(default)]
+    pub local_fix_first_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check
@@ -577,6 +581,8 @@ pub enum CiVerdict {
 pub struct TestJob {
     pub job: String,
     pub artifact: String,
+    #[serde(default)]
+    pub parts: Vec<String>,
 }
 
 /// What the conductor reads of a repo's verdict settings: `None` when
@@ -1330,6 +1336,20 @@ impl Repo {
     /// How long a PR at the pushed head may wait with no check started on it.
     pub fn ci_start(&self) -> Duration {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
+    }
+
+    /// Part names must identify exactly one report job and never a job itself.
+    pub fn check_ci_test_parts(&self) -> Result<(), String> {
+        let mut parts = std::collections::BTreeSet::new();
+        for part in self.ci_test_jobs.iter().flat_map(|job| &job.parts) {
+            if !parts.insert(part) {
+                return Err(format!("ci_test_jobs part {part:?} is named twice"));
+            }
+            if self.ci_test_jobs.iter().any(|job| job.job == *part) {
+                return Err(format!("ci_test_jobs part {part:?} is also a test job"));
+            }
+        }
+        Ok(())
     }
 
     /// What `ci_verdict` needs beside it. Without `ci_test_jobs` no test
