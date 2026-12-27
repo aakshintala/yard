@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-25 (t-1995). Nothing here is built. Written against `4d13419f8`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt release design is not planned. The rule that no record is lost when an update is undone remains wanted (t-2055).
+
 This page says how a release is numbered, what it must pass before it is published, how an update keeps a person's data, and which guides 1.0 comes with. How the archives are made and fetched is setup.md section 1 and worker.md section 9a. Section 7 lists the tickets.
 
 Two kinds of install differ throughout:
@@ -22,8 +24,8 @@ Open tickets build most of this. The right column is what this page adds.
 | Install and interview on clean Ubuntu | t-1919, t-1920 | Any tool but Claude Code, and ARM (section 4) |
 | Install and interview on a clean Mac | t-1938, t-1939, t-1941 | Any tool but Claude Code (section 4) |
 | One tool's role session | t-1820, t-1821 | All seven together, a lane's job, and what the result does to a release (section 3) |
-| Checks by hand | t-1862, t-1791, t-1792, t-1894, t-1789 | One list that says they are all done for one build (section 4) |
-| Guides | t-1893 (rented machines), t-1937 (a Mac by hand) | Every other guide (section 6) |
+| Checks by hand | t-1862, t-1791, t-1792, ticket 1894, t-1789 | One list that says they are all done for one build (section 4) |
+| Guides | ticket 1893 (rented machines), t-1937 (a Mac by hand) | Every other guide (section 6) |
 
 Three groups of tickets are not filed yet, so this page names them as waits and does not list them: the build of t-1994's design (repo-policy.md section 5), the last two steps of the interview (setup.md section 4), and step 5 of the unattended run (setup.md section 7), which comes with those two.
 
@@ -148,7 +150,7 @@ It runs once, on the last candidate, when everything else on the 1.0 list is mer
 | 6 | An update from `rc.1`, its undo, and a restore from a backup | Clean Ubuntu and a clean Mac |
 | 7 | Sleep, and a restart with FileVault on (t-1939, setup.md section 7) | A real Mac |
 | 8 | The apps by hand: web in Safari (t-1791) and in Chrome on Android (t-1792), Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices, and Android's emulator |
-| 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
+| 9 | A rented machine takes a real ticket (ticket 1894) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
 Steps already done by hand for an earlier build count only if nothing they cover has changed since. The row then names that build.
@@ -300,9 +302,9 @@ The reader runs yard and doesn't write its code.
 | Start here | What yard is, what it costs to run, which machines, the one-line install on Ubuntu and a Mac, the interview, what to do if it stops | t-1917, t-1918, t-1940, the interview's last two steps |
 | Agent tools | Each of the seven: account, login, what it can do in yard, its limits, where it does not run | t-1822 to t-1831, t-1921 to t-1926, t-1942 |
 | Repos and their rules | Adding a repo, its tests, review and who merges; the merge card; a free private repo; removing one | The tickets of repo-policy.md section 5, t-1788 |
-| Every day | Asking for work, tickets, threads, answering a question, parks and holds in plain words, the apps and notifications | t-1783, t-1852 to t-1861, t-1907, t-1908, t-1976 to t-1978 |
+| Every day | Asking for work, tickets, threads, answering a question, parks and holds in plain words, the apps and notifications | t-1783, t-1852 to t-1861, ticket 1907, ticket 1908, t-1976 to t-1978 |
 | Updates, backups and when something breaks | What a release's question means, going back, restoring a copy, moving to a new machine; yard won't start, a full disk, a bad update | t-1913, t-1916, t-1920, rows 2 to 4 |
-| Rented machines | | Is t-1893 |
+| Rented machines | | Is ticket 1893 |
 | All of yard on one Mac, by hand | | Is t-1937 |
 
 ### For people who extend yard
@@ -313,7 +315,7 @@ The reader writes Rust and wants yard to work with one more host, tool or servic
 |---|---|---|---|
 | Adding a code host | The interface, what the host reports and what yard judges, what a host may lack, recording its replies, the config, trying it on a scratch repo. GitLab and Forgejo as worked examples on paper (code-hosts.md section 6) | One set of tests over the interface, run on the fake and on the GitHub adapter over recorded replies. A new adapter adds itself to the list and brings its replies | The last step of code-hosts.md section 7 (t-1834 to t-1847) |
 | Adding an agent tool | The driver, reading its stream, resume, limits, the reviewer and hooks, what a role needs, logins and environment, the canary and the activation check | `harness/tests/contract.rs`, changed so that a driver that lacks one of the required recorded streams fails by name; today each test lists its drivers by hand | t-1817 to t-1820, and the first new driver of t-1822 to t-1831, as the worked example |
-| Adding a machine provider | The two interfaces of machines.md, the questions its section 6 asks of a service, keys and what they may reach, cost, sleep and wake, deletion | One set of tests over the `Rental` interface, run on the fake and on the boat.dev adapter over recorded replies: a machine is never made twice, a spent limit stops it, deletion is seen to have worked | t-1881 to t-1892: the interfaces and the boat.dev adapter |
+| Adding a machine provider | The two interfaces of machines.md, the questions its section 6 asks of a service, keys and what they may reach, cost, sleep and wake, deletion | One set of tests over the `Rental` interface, run on the fake and on the boat.dev adapter over recorded replies: a machine is never made twice, a spent limit stops it, deletion is seen to have worked | t-1881 to ticket 1892: the interfaces and the boat.dev adapter |
 
 The fake runs the same tests as the real adapters. Otherwise yard's own suite, which runs on the fakes, would prove nothing about them.
 
@@ -339,11 +341,11 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. "Waits for"
 | 10 | Guide: start here, with the guides' index and a new top for the repo's README, which today says yard is not a product | `docs/guides/README.md`+, `docs/guides/start.md`+, the repo's `README.md` | t-1917, t-1918, t-1940, the interview's last two steps |
 | 11 | Guide: agent tools | `docs/guides/tools.md`+ | 10, t-1822 to t-1831, t-1921 to t-1926, t-1942 |
 | 12 | Guide: repos and their rules | `docs/guides/repos.md`+ | 10, t-1788, the tickets of repo-policy.md section 5 |
-| 13 | Guide: every day | `docs/guides/every-day.md`+ | 10, t-1783, t-1852 to t-1861, t-1907, t-1908, t-1976 to t-1978 |
+| 13 | Guide: every day | `docs/guides/every-day.md`+ | 10, t-1783, t-1852 to t-1861, ticket 1907, ticket 1908, t-1976 to t-1978 |
 | 14 | Guide: updates, backups and when something breaks | `docs/guides/updates.md`+, `deploy/UPDATE.md` | 2, 3, 4, 10, t-1916, t-1920 |
 | 15 | Adding a code host: the shared tests, the guide, and "Sending a change" | `src/ports/code_host/contract_tests.rs`+, `src/ports/github/live/tests/`, `docs/guides/add-code-host.md`+, `docs/guides/sending-a-change.md`+ | 10, the last of t-1834 to t-1847 |
 | 16 | Adding an agent tool: required streams per driver, and the guide | `harness/tests/contract.rs`, `harness/tests/streams/`, `docs/guides/add-agent-tool.md`+ | 10, 15 for the shared page, t-1817 to t-1820, one of t-1822 to t-1831 |
-| 17 | Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to t-1892 |
+| 17 | Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to ticket 1892 |
 
 `+` marks a new file. Row 9 is cut in two when it is filed: the squash merges before `rc.1`, and the round needs both candidates. Rows 3 and 5 are the ones to start early: row 3 waits for nothing and protects the team's own store as well, and after the tag a missing row 5 can't be made up.
 
@@ -357,9 +359,9 @@ Checked against the open tickets as t-1995 lists them. The nearest ones, and why
 | 6 | t-1920 | It breaks an upgrade in the interview's machine. It doesn't start from an older release's data |
 | 7 | t-1820, t-1821 | They check a role on one tool. Row 7 calls that, adds a lane's job, and decides about a release |
 | 8 | t-1920, t-1921 to t-1926 | The first runs Claude Code only. The rest make a tool work as host, and don't add it to the test |
-| 9 | t-1939, t-1862, t-1791, t-1792, t-1894, t-1789 | Row 9 collects their results for one build and doesn't redo them |
-| 10 to 14 | t-1893, t-1937 | Those two guides are linked, not written again |
-| 15 to 17 | t-1834 to t-1847, t-1817 to t-1831, t-1881 to t-1892 | They build the interfaces and adapters. None has shared tests or a guide in its summary |
+| 9 | t-1939, t-1862, t-1791, t-1792, ticket 1894, t-1789 | Row 9 collects their results for one build and doesn't redo them |
+| 10 to 14 | ticket 1893, t-1937 | Those two guides are linked, not written again |
+| 15 to 17 | t-1834 to t-1847, t-1817 to t-1831, t-1881 to ticket 1892 | They build the interfaces and adapters. None has shared tests or a guide in its summary |
 
 ## 8. Rejected
 

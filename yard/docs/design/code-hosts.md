@@ -2,6 +2,8 @@
 
 Status: design. Nothing here is built. Written against `cae4c95de964`; every count below was taken there.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt design is not planned except section 7 step 1 (the rename, t-1834) and section 1’s “An answer that never comes” (t-1847), which remain planned.
+
 A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today. This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
 
 What is settled:

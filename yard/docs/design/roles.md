@@ -1351,7 +1351,7 @@ A run already going keeps its model. A cheaper one hands its subject to `model`,
 
 #### Owner threads
 
-With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
+With `owner_threads` set, a role starts the owner's new threads on a cheaper model (ticket 1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
 
 - A thread new to the role takes the entry `start` names, and its session holds the key `owner.<entry>`. `start = "opus"` is `model`.
 - A thread that already had a session of the role before the setting was turned on keeps that session and `model`. A Direct message from before threads had sessions of their own has none, so it is new when the owner next replies.

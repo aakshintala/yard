@@ -1,5 +1,7 @@
 # The Yard app: Mac and iPhone
 
+Not planned since 2026-12-25: yard is built only for its owner. Unbuilt plans for the web version and Linux app are kept for reference; what is built stays true.
+
 `console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
