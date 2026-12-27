@@ -271,7 +271,7 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `github` | GitHub refused, limited or did not answer a call, or its read of the pull request is stale | `Wait::RateLimited`, `Pr`, `PrNotRead`, `StaleConflict` |
 | `main_red` | A merge held while main is red | `Wait::MainRed` |
 | `merge` | GitHub refused the merge for another reason. Also `cause` `owner_approval` and `owner_declined`: the owner has not approved it (repo-policy.md section 4; not built) | `Wait::MergeRefused` |
-| `merge_lock` | Another ticket holds the repo's merge lock (contracts.md, the merge step; t-473). `cause` is that ticket, `detail` the repo | `Wait::Held` |
+| `merge_lock` | Another ticket holds the repo's merge lock or is ahead for its next turn (contracts.md, the merge step; t-473, t-2573). `cause` is that ticket, `detail` the repo | `Wait::Held` |
 | `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
 | `no_model` | No model on the step's list can be used | `Wait::NoModel` |
 | `pass` | Another pass of the ticket is still running | `Wait::PassRunning` |
