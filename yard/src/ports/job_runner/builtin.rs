@@ -221,6 +221,42 @@ pub fn run(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if order.kind == super::JobKind::Activation {
+        // Hooks live in the activation worktree rather than in the order.
+        // Treat any nonempty hooks object as material that must not be lost.
+        let hook_file = order.worktree.join(crate::activations::HOOK_SETTINGS);
+        let hooks = match fs::read_to_string(&hook_file) {
+            Ok(text) => {
+                let settings: Value = serde_json::from_str(&text)
+                    .map_err(|e| invalid(format!("activation hooks: {e}")))?;
+                settings.get("hooks").is_some_and(|hooks| {
+                    hooks.as_object().is_none_or(|entries| !entries.is_empty())
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        driver
+            .role_capabilities()
+            .check(
+                &picked.name,
+                harness::RoleMaterial {
+                    system_text: order.system.is_some(),
+                    rules: order.auto_mode_settings.is_some(),
+                    hooks,
+                    environment: true,
+                },
+            )
+            .map_err(invalid)?;
+        // Capability declarations do not enable a new role launch. Account
+        // isolation and the config checks arrive in a later ticket.
+        if driver != harness::Driver::Claude {
+            return Err(invalid(format!(
+                "{} cannot start an activation yet",
+                picked.name
+            )));
+        }
+    }
     let fiber_mark = if driver == harness::Driver::Fiber {
         let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
         record_fiber_mark(dir, from.as_deref())?
@@ -278,42 +314,6 @@ pub fn run(
         status: reports_status(order.kind, &|name| std::env::var(name).ok()),
         startup: None,
     };
-    if order.kind == super::JobKind::Activation {
-        // Hooks live in the activation worktree rather than in the order.
-        // Treat any nonempty hooks object as material that must not be lost.
-        let hook_file = order.worktree.join(crate::activations::HOOK_SETTINGS);
-        let hooks = match fs::read_to_string(&hook_file) {
-            Ok(text) => {
-                let settings: Value = serde_json::from_str(&text)
-                    .map_err(|e| invalid(format!("activation hooks: {e}")))?;
-                settings.get("hooks").is_some_and(|hooks| {
-                    hooks.as_object().is_none_or(|entries| !entries.is_empty())
-                })
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error),
-        };
-        driver
-            .role_capabilities()
-            .check(
-                &picked.name,
-                harness::RoleMaterial {
-                    system_text: order.system.is_some(),
-                    rules: order.auto_mode_settings.is_some(),
-                    hooks,
-                    environment: true,
-                },
-            )
-            .map_err(invalid)?;
-        // Capability declarations do not enable a new role launch. Account
-        // isolation and the config checks arrive in a later ticket.
-        if driver != harness::Driver::Claude {
-            return Err(invalid(format!(
-                "{} cannot start an activation yet",
-                picked.name
-            )));
-        }
-    }
     // An activation on Claude Code starts with none of the startup
     // material a role does not use, and its fixed part in the system
     // prompt, which Claude Code caches across sessions; another harness
