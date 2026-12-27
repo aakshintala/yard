@@ -1,10 +1,12 @@
 //! What a ticket shows of the members of a `group` node: the one park their
 //! parks make, its reason and `seen` (parks.md section 1b), and the members
-//! still to end (console-api.md, "Running members").
+//! running (console-api.md, "Running members").
 
 use super::{Facts, Shape, environment_seen, spec_gap_seen, stuck_seen};
 use crate::conductor::pipeline::NodeType;
 use crate::conductor::step::{ParkReason, ParkReport, Step};
+use crate::ports::job_runner::JobKind;
+use crate::store::ReviewKind;
 
 /// One park of a group's members on the head.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,19 +130,40 @@ fn word(reason: ParkReason) -> String {
     }
 }
 
-/// The members of the group a ticket at `step` runs that have not ended on
-/// the head, in `members` order, as words: `check, code review`. `None` when
-/// the step is no group's.
-pub fn members_at(shape: Shape, facts: &Facts, step: Step) -> Option<String> {
+/// The members of the group a ticket at `step` runs whose job is started and
+/// not ended, in `members` order, as words: `check, code review`. `running`
+/// is each such job's kind and the node that produced it. `None` when the
+/// step is no group's, or the jobs running are none of a member's; empty
+/// when no job of the ticket runs, so each member still waits to start.
+pub fn members_at(
+    shape: Shape,
+    facts: &Facts,
+    step: Step,
+    running: &[(JobKind, Option<String>)],
+) -> Option<String> {
     let due = shape.pipeline.group_due(shape, facts);
     if due.first()?.0 != step {
         return None;
     }
     let names: Vec<String> = due
         .iter()
+        .filter(|(step, node)| {
+            let behaviour = node.kind == NodeType::Review(ReviewKind::Behaviour);
+            running.iter().any(|(kind, producer)| match step {
+                Step::Check => *kind == JobKind::Check,
+                Step::Verify => *kind == JobKind::Verify,
+                _ => {
+                    matches!(kind, JobKind::Review | JobKind::Behaviour)
+                        && match producer {
+                            Some(name) => *name == node.name,
+                            None => (*kind == JobKind::Behaviour) == behaviour,
+                        }
+                }
+            })
+        })
         .map(|(_, node)| node.name.replace('_', " "))
         .collect();
-    Some(names.join(", "))
+    (running.is_empty() || !names.is_empty()).then(|| names.join(", "))
 }
 
 /// Where `reason` comes among the reasons of several parked members.

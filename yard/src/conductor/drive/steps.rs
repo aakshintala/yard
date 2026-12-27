@@ -1036,6 +1036,7 @@ impl Conductor<'_> {
                     facts,
                     SECOND_REVIEW,
                     JobKind::Review,
+                    None,
                 )?);
                 return self.second_review_step(at, brief, asked);
             }
@@ -1046,7 +1047,8 @@ impl Conductor<'_> {
             _ => JobKind::Review,
         };
         if kind != ReviewKind::Merge {
-            brief.push_str(&self.placed_review(ticket, facts, &review_node, job_kind)?);
+            let member = at.member.map(|member| member.node.as_str());
+            brief.push_str(&self.placed_review(ticket, facts, &review_node, job_kind, member)?);
         }
         // A review left behind by a pass that died is the review of
         // the commit it started on: on another head it is discarded,
@@ -1185,6 +1187,7 @@ impl Conductor<'_> {
         facts: &Facts,
         node: &str,
         kind: JobKind,
+        member: Option<&str>,
     ) -> Result<String, Halt> {
         let pipeline = self.shape(ticket).pipeline;
         let owing: Vec<_> = pipeline.owing(node, facts).collect();
@@ -1192,7 +1195,7 @@ impl Conductor<'_> {
             return Ok(String::new());
         }
         let after = owing.iter().filter_map(|placed| placed.after).max();
-        while let Some(job) = self.store.unfinished_job(ticket.id, kind)?
+        while let Some(job) = self.store.unfinished_job_of(ticket.id, kind, member)?
             && Some(job.id) <= after
         {
             self.jobs.stop(&job.key)?;
@@ -1683,7 +1686,12 @@ impl Conductor<'_> {
             None => None,
         };
         let ci_alone = ci.is_some_and(|ci| ci.alone);
-        let findings = self.store.open_findings(ticket.id)?;
+        let mut findings = self.store.open_findings(ticket.id)?;
+        // A group's review may raise findings beside this verify: no fix has
+        // answered them.
+        if at.member.is_some() {
+            findings.retain(|finding| !facts.beside.contains(&finding.id));
+        }
         let diff = match base == &commit {
             _ if ci_alone && findings.is_empty() => format!(
                 "`git diff {base}..{commit}`: the CI fix and any repair of it. The section \

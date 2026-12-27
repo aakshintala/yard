@@ -402,6 +402,14 @@ impl Store {
                     .collect();
                 kept.extend(deferred);
             }
+            // A finding raised beside this verify was not sent to it, and
+            // stays open.
+            let beside: Vec<FindingId> = still
+                .iter()
+                .map(|finding| finding.id)
+                .filter(|id| !sent.contains(id) && !kept.contains(id))
+                .collect();
+            kept.extend(beside);
             for finding in sent.iter().filter(|id| !kept.contains(id) && is_open(id)) {
                 self.conn.execute(
                     "UPDATE findings SET state = ?2 WHERE id = ?1",

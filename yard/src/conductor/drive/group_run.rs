@@ -33,8 +33,10 @@ pub(super) struct Member {
     /// What its review reads; `None` for a check.
     pub(super) review: Option<ReviewKind>,
     step: Step,
-    /// The kind of job it runs: two members of one kind take turns.
+    /// The kind of job it runs.
     kind: JobKind,
+    /// A review that has read the change, run for a merge's resolution.
+    reread: bool,
     /// The record as it stood when the member started.
     facts: Box<Facts>,
     running: RefCell<Option<Box<Running>>>,
@@ -65,6 +67,7 @@ impl Member {
             review,
             step,
             kind,
+            reread: step == Step::Review && read,
             facts: Box::new(facts.clone()),
             running: RefCell::default(),
             ended: RefCell::default(),
@@ -89,14 +92,18 @@ impl Member {
         Some((self.running.borrow_mut().take()?, ended))
     }
 
-    /// Whether the two may not run at once: they would be the same kind of
-    /// job, or one is the verify that judges every open finding, which a
-    /// review beside it may add to.
-    fn excludes(&self, other: &Member) -> bool {
-        let reads = |kind| matches!(kind, JobKind::Review | JobKind::Behaviour);
-        self.kind == other.kind
-            || (self.kind == JobKind::Verify && reads(other.kind))
-            || (other.kind == JobKind::Verify && reads(self.kind))
+    /// Whether the two are one job: a check is one run whatever node asks,
+    /// one verify judges every open finding, and one review reads a merge's
+    /// resolution.
+    fn same_job(&self, other: &Member) -> bool {
+        (self.kind == other.kind && matches!(self.kind, JobKind::Check | JobKind::Verify))
+            || (self.reread && other.reread)
+    }
+
+    /// Whether it reads the change for the first time, which reads a merge's
+    /// resolution too.
+    fn reads_first(&self) -> bool {
+        self.step == Step::Review && !self.reread
     }
 }
 
@@ -220,7 +227,9 @@ impl Conductor<'_> {
                 && first.check_main_red.is_some()
                 && first.check_main_red == first.head;
             let held = (group.waiting[..at].iter().chain(&group.running))
-                .any(|other| member.excludes(other))
+                .any(|other| member.same_job(other))
+                || (member.reread
+                    && (group.waiting.iter().chain(&group.running)).any(Member::reads_first))
                 || (last && group.waiting.len() + group.running.len() > 1);
             if held || !ready(member) {
                 at += 1;

@@ -954,6 +954,18 @@ fn ticket_show_names_the_running_members_of_a_group() {
             .unwrap()
             .text
     };
+    assert!(!show().contains("\nrunning: "), "{}", show());
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    let start = |kind| {
+        let job = world.store.new_job(run, id, kind).unwrap();
+        world.store.set_job_handle(job.id, &job.key).unwrap();
+    };
+    // The check still waits for its slot while the reviews run.
+    start(crate::ports::job_runner::JobKind::Review);
+    start(crate::ports::job_runner::JobKind::Behaviour);
+    let line = "\nrunning: code review, behaviour review";
+    assert!(show().contains(line), "{}", show());
+    start(crate::ports::job_runner::JobKind::Check);
     let line = "\nrunning: check, code review, behaviour review";
     assert!(show().contains(line), "{}", show());
 

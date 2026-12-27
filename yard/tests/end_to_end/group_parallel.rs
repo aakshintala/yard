@@ -2,9 +2,11 @@
 //! what is running at once, and what a member's end, park, stop or restart
 //! does to the others.
 
-use super::group::{at, finds, grouped_world};
+use super::group::{GROUPED, at, finds, grouped_world, world_of};
 use super::*;
+use std::time::Instant;
 use yard::conductor::ParkReport;
+use yard::service::gate::{BuildSlots, Gated, Need, Starts};
 
 /// The members' jobs, in `members` order.
 const MEMBERS: [JobKind; 3] = [JobKind::Check, JobKind::Review, JobKind::Behaviour];
@@ -94,8 +96,9 @@ fn shown(world: &World, ticket: TicketId) -> Option<String> {
         pipeline: world.pipelines.loaded.get("grouped").unwrap(),
         ..yard::conductor::Shape::from(&world.store.ticket(ticket).unwrap())
     };
-    yard::conductor::members_at(shape, &facts, Step::Check)
-        .or_else(|| yard::conductor::members_at(shape, &facts, Step::Review))
+    let running = world.store.started_jobs(ticket).unwrap();
+    yard::conductor::members_at(shape, &facts, Step::Check, &running)
+        .or_else(|| yard::conductor::members_at(shape, &facts, Step::Review, &running))
 }
 
 fn parked(outcome: Outcome) -> ParkReport {
@@ -172,6 +175,158 @@ fn a_member_whose_job_cannot_start_yet_does_not_hold_back_the_others() {
     assert_eq!(counts(&world), [1, 1, 1]);
     let record = world.record(ticket);
     assert!(at(&record, "review.done") < at(&record, "check.done"));
+}
+
+/// The production gate, with its one build slot held: the check's start has
+/// to come back at once, not queue for the slot in front of the reviews.
+#[test]
+fn a_member_queued_for_a_build_slot_does_not_hold_back_the_others() {
+    let world = grouped_world();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let slots = BuildSlots::new(1);
+    slots
+        .take("other", Duration::ZERO, &Need::default())
+        .unwrap();
+    let starts = Starts::default();
+    let started = Mutex::new(Vec::new());
+    let start = |kind| {
+        if MEMBERS.contains(&kind) {
+            started.lock().unwrap().push(kind);
+        }
+        Ok(())
+    };
+    let (both, seen) = std::sync::mpsc::channel();
+    let began = Instant::now();
+    // The reviews run until the check has started, and no longer than this.
+    let look = |kind| {
+        let started = started.lock().unwrap();
+        if matches!(kind, JobKind::Review | JobKind::Behaviour) && started.len() == 2 {
+            both.send(()).ok();
+        }
+        Ok(!matches!(kind, JobKind::Review | JobKind::Behaviour)
+            || started.contains(&JobKind::Check)
+            || began.elapsed() > Duration::from_secs(90))
+    };
+    let jobs = Watched {
+        inner: &world.jobs,
+        look: &look,
+        start: &start,
+    };
+    let gated = Gated {
+        jobs: &jobs,
+        slots: &slots,
+        review_slots: None,
+        starts: &starts,
+        apply_caps: &|| Ok(()),
+        clear: &|| {},
+        need: &|_| Need::default(),
+        store: &world.store,
+        holder: "lane-a",
+        lease: LEASE,
+        // Far past the test's own bound: a start that queues is seen.
+        queue: Duration::from_secs(600),
+        retry: Duration::from_secs(5),
+        spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+        host_check: None,
+        paused: &|| None,
+    };
+
+    let (report, in_time) = std::thread::scope(|scope| {
+        // Frees the slot once both reviews run, or at the bound.
+        let (started, slots) = (&started, &slots);
+        let release = scope.spawn(move || {
+            let in_time = seen.recv_timeout(Duration::from_secs(30)).is_ok();
+            let first = started.lock().unwrap().clone();
+            slots.free_key("other");
+            (in_time, first)
+        });
+        let report = world.conductor_over("lane-a", &gated).run(ticket).unwrap();
+        (report, release.join().unwrap())
+    });
+
+    assert_eq!(report, done());
+    let (in_time, before_release) = in_time;
+    assert!(in_time, "the reviews did not start while the slot was held");
+    assert_eq!(before_release, [JobKind::Review, JobKind::Behaviour]);
+    assert_eq!(*started.lock().unwrap(), MEMBERS_CHECK_LAST);
+}
+
+const MEMBERS_CHECK_LAST: [JobKind; 3] = [JobKind::Review, JobKind::Behaviour, JobKind::Check];
+
+#[test]
+fn two_reviews_of_one_kind_run_at_once_each_with_its_own_job() {
+    let world = world_of(&GROUPED.replace(r#"kind = "behaviour""#, r#"kind = "code""#));
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    finds(&world, JobKind::Review, "The widget drops its fourth item.");
+    finds(&world, JobKind::Review, "The widget shows no count.");
+    let together = Cell::new(false);
+    let began = Instant::now();
+    let look = |kind| {
+        let running = unfinished(&world, ticket);
+        let reviews = running.iter().filter(|kind| **kind == JobKind::Review);
+        together.set(together.get() || reviews.count() == 2);
+        // Bounded, so that reviews run one at a time fail and do not hang.
+        Ok(kind != JobKind::Review || together.get() || began.elapsed() > Duration::from_secs(30))
+    };
+
+    assert_eq!(watched(&world, ticket, &look).unwrap(), done());
+
+    assert!(together.get());
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(times(&world, ticket, "review.done"), 2);
+    assert_eq!(jobs_of(&world, JobKind::Fix)[0].findings.len(), 2);
+}
+
+#[test]
+fn a_verify_runs_beside_a_full_review_and_leaves_its_findings_open() {
+    let two = GROUPED
+        .replace(r#""code_review", "behaviour_review"]"#, r#""code_review"]"#)
+        .replace(
+            "[pipeline.grouped.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"\n",
+            "",
+        );
+    let mut world = world_of(&two);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    finds(&world, JobKind::Review, "The widget drops its fourth item.");
+    // The first pass ends after the fix, with the verify still to start.
+    let start = |kind| match kind {
+        JobKind::Verify => Err(PortError::HostDown {
+            host: "mac".to_string(),
+        }),
+        _ => Ok(()),
+    };
+    started_and_watched(&world, ticket, &start, &|_| Ok(true)).unwrap();
+    assert_eq!(count(&world, JobKind::Fix), 1);
+    assert_eq!(count(&world, JobKind::Verify), 0);
+
+    // The repo gains a review that has not read the change.
+    world.pipelines.loaded = yard::conductor::pipeline_load::load(GROUPED).unwrap();
+    finds(&world, JobKind::Behaviour, "The screen shows no count.");
+    let together = Cell::new(false);
+    let look = |kind| {
+        let running = unfinished(&world, ticket);
+        together.set(
+            together.get()
+                || (running.contains(&JobKind::Verify) && running.contains(&JobKind::Behaviour)),
+        );
+        // The review's finding is recorded before the verify ends.
+        Ok(kind != JobKind::Verify || !running.contains(&JobKind::Behaviour))
+    };
+
+    assert_eq!(watched(&world, ticket, &look).unwrap(), done());
+
+    assert!(together.get());
+    let verified = &jobs_of(&world, JobKind::Verify)[0].findings;
+    assert_eq!(verified.len(), 1);
+    assert!(
+        verified[0]
+            .body
+            .starts_with("The widget drops its fourth item.")
+    );
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    assert_eq!(fixes[1].findings.len(), 1);
+    assert_eq!(fixes[1].findings[0].body, "The screen shows no count.");
 }
 
 #[test]

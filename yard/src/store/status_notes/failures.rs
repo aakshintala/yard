@@ -228,7 +228,7 @@ impl Store {
                 format!(
                     "- {id} {}: {}, for {}; failed rounds: {}",
                     one_line(&ticket.title, LINE_MAX),
-                    doing_of(shape(), &facts),
+                    doing_of(shape(), &facts, &self.started_jobs(ticket.id)?),
                     span(now - since.0),
                     reasons.len()
                 ),

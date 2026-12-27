@@ -1092,13 +1092,15 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             };
         }
     }
-    // The members of its group still to end (console-api.md, "Running
-    // members"), when no park holds it.
+    // The running members of its group (console-api.md, "Running members"),
+    // when no park holds it.
     let place = conductor::place(store.shape(&ticket), &facts, None).position;
     if let conductor::Position::Run(step) = place
         && store.is_claimed(id)?
         && store.open_park(id)?.is_none()
-        && let Some(members) = conductor::members_at(store.shape(&ticket), &facts, step)
+        && let Some(members) =
+            conductor::members_at(store.shape(&ticket), &facts, step, &store.started_jobs(id)?)
+        && !members.is_empty()
     {
         text += &format!("\nrunning: {members}");
     }

@@ -242,6 +242,10 @@ pub struct Facts {
     /// A fix was made since the findings were last judged.
     /// Never set with no `fix_base`: a verify needs one (t-1696).
     pub fix_unverified: bool,
+    /// Findings a review raised while a fix waited on its verify, not yet
+    /// sent to a fix: that verify does not judge them (pipeline.md section
+    /// 1, "Groups").
+    pub beside: Vec<FindingId>,
     /// The CI fixes among what the verify owed at `fix_base` reads. It
     /// lasts as long as that base does, and means nothing while
     /// `fix_unverified` is not set.

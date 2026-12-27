@@ -69,6 +69,9 @@ struct Read {
     /// For a ticket in flight: the host whose `host:<name>:harness` wait it
     /// holds (D-164-1).
     harness_wait: Option<String>,
+    /// For an open ticket on a pipeline with a `group` node: its started
+    /// jobs, which name the members that run.
+    running: Vec<(JobKind, Option<String>)>,
 }
 
 fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, StoreError> {
@@ -118,8 +121,14 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             .find_map(|name| crate::store::harness_host(name).map(String::from)),
         _ => None,
     };
+    let shape = store.shape(&ticket);
+    let running = match shape.pipeline.has_group() && ticket.state != TicketState::Closed {
+        true => store.started_jobs(ticket.id)?,
+        false => Vec::new(),
+    };
     Ok(Read {
-        shape: store.shape(&ticket),
+        shape,
+        running,
         ticket,
         rows,
         events,
@@ -1113,15 +1122,22 @@ pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
 }
 
 /// The words for where a record puts its ticket in flight.
-pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
+pub(crate) fn doing_of(
+    shape: Shape,
+    facts: &Facts,
+    running: &[(JobKind, Option<String>)],
+) -> String {
     let position = place(shape, facts, None).position;
     if let Position::Park(report) = &position {
         return format!("parking: {}", park_reason(report.reason));
     }
     let step = step_in(&position);
     if let Position::Run(_) = position
-        && let Some(members) = members_at(shape, facts, step)
+        && let Some(members) = members_at(shape, facts, step, running)
     {
+        if members.is_empty() {
+            return "waiting to start".to_string();
+        }
         return members;
     }
     match step {
@@ -1151,7 +1167,7 @@ pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
 }
 
 fn doing(read: &Read) -> String {
-    doing_of(read.shape, &read.facts)
+    doing_of(read.shape, &read.facts, &read.running)
 }
 
 fn plural(n: usize, noun: &str) -> String {

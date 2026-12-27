@@ -399,7 +399,7 @@ Why: the full list was 721 KB and up to 3.7 s, nearly all of it closed tickets w
 | `tickets[].host` | string or null | The host of its newest run while `state` is `running`; `null` otherwise | runs.host |
 | `tickets[].park` | object or null | While `state` is `parked`: `{taker, reason, cause, since}`, the role or owner that takes it, the reason in words, the park alert's Cause and when it parked; `null` otherwise or with no open park | parks |
 | `tickets[].updated_at` | integer (ms) | The time of its latest event, for the "recently updated" sort; its filing time with none | events.at |
-| `tickets[].position` | string | Where it is, in a few words; the members still to end while a group runs (Running members) | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
+| `tickets[].position` | string | Where it is, in a few words; the running members while a group runs (Running members) | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (`questions`, `surveyor`); `good`: done |
 | `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
 | `tickets[].priority` | `urgent`, `normal`, `low` | The ticket's own level (order.md section 2) | tickets.priority |
@@ -630,7 +630,7 @@ The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`
 
 ### Running members
 
-A ticket whose `group` members run at the same time (pipeline.md section 1, "Groups") stays one entry in every list, and no field is added (t-1739, D-1736-1). `position` and `running[].step` name each member that has not ended on the head, in `members` order, node names with spaces: `check, code review`. A member still waiting for its slot is named; one that ended drops out. `running[].host` is the lane's host and `running[].since` the start of the newest job still running, as for one job. `running` in the `yard status` payload stays a list of ids; the command's text adds the names (`running: t-1 (check, code review), t-2`), and `yard ticket show` has a line `running: check, code review` while the ticket is claimed and not parked.
+A ticket whose `group` members run at the same time (pipeline.md section 1, "Groups") stays one entry in every list, and no field is added (t-1739, D-1736-1). `position` and `running[].step` name each member whose job is started and not ended, in `members` order, node names with spaces: `check, code review`. A member still waiting for its slot is not named, and one that ended drops out; before any member's job starts they say `waiting to start`, `yard status` lists the id alone and `yard ticket show` has no `running:` line. `running[].host` is the lane's host and `running[].since` the start of the newest job still running, as for one job. `running` in the `yard status` payload stays a list of ids; the command's text adds the names (`running: t-1 (check, code review), t-2`), and `yard ticket show` has a line `running: check, code review` while the ticket is claimed and not parked.
 
 ### GET /api/system
 
@@ -733,7 +733,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host, and each waiting on GitHub's checks without one | the lane cap's own count, as `hosts[].lanes_busy`, with `hosts[].lanes_released` |
 | `running[].title` | string | Its title | tickets.title |
 | `running[].group` | string | Its group (System, "A group"): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
-| `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight; every member of a group that has not ended (Running members) | `position()` |
+| `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight; every running member of a group (Running members) | `position()` |
 | `running[].host` | string | The host it runs on | slots.host |
 | `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
 | `running[].stuck` | bool | A job of the ticket that has not ended started over an hour ago: the ticket `stuck` counts. The page names it in Needs attention and opens it | jobs: no `state` yet, `started_at` over an hour before now |

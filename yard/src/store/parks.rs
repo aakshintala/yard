@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::commitments::YARDD;
 use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Post, PostKind, Store, StoreError};
+use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Timestamp};
 
 /// The event a role appends to hand a park to another taker: `yard park move
@@ -553,8 +554,22 @@ impl Store {
         shape.on(loaded.for_kind(setting, ticket.kind))
     }
 
-    /// Where `ticket` is, in words that name the members of a `group` node
-    /// still to end; `None` when it is at no group.
+    /// The kind and producing node of each job of `ticket` that is started
+    /// and has not ended.
+    pub fn started_jobs(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Vec<(JobKind, Option<String>)>, StoreError> {
+        self.unfinished_jobs(ticket)?
+            .into_iter()
+            .filter(|job| job.handle.is_some())
+            .map(|job| Ok((job.kind, self.job_producer(job.id)?)))
+            .collect()
+    }
+
+    /// The running members of the `group` node `ticket` is at, as
+    /// [`crate::conductor::members_at`] words them; `None` when it is at no
+    /// group.
     pub fn members_at(&self, ticket: &super::Ticket) -> Result<Option<String>, StoreError> {
         let shape = self.shape(ticket);
         if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
@@ -565,7 +580,8 @@ impl Store {
         Ok(
             match crate::conductor::place(shape, &facts, None).position {
                 crate::conductor::Position::Run(step) => {
-                    crate::conductor::members_at(shape, &facts, step)
+                    let running = self.started_jobs(ticket.id)?;
+                    crate::conductor::members_at(shape, &facts, step, &running)
                 }
                 _ => None,
             },

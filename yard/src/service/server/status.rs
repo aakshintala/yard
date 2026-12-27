@@ -771,10 +771,10 @@ pub fn status(
     }
     let mut running = Vec::new();
     for id in &state.running {
-        // One entry a ticket, naming its group's members that have not ended.
+        // One entry a ticket, naming its group's running members.
         running.push(match store.members_at(&store.ticket(*id)?)? {
-            Some(members) => format!("{id} ({members})"),
-            None => id.to_string(),
+            Some(members) if !members.is_empty() => format!("{id} ({members})"),
+            _ => id.to_string(),
         });
     }
     text += &format!("\nrunning: {}", list(running));

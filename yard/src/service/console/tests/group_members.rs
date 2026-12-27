@@ -1,5 +1,5 @@
 //! A ticket whose group runs its members at the same time is one entry
-//! naming each that has not ended (console-api.md, "Running members").
+//! naming each that runs (console-api.md, "Running members").
 
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
@@ -41,7 +41,7 @@ fn shown(world: &World, id: TicketId) -> [String; 4] {
 }
 
 #[test]
-fn a_ticket_is_one_entry_naming_the_members_still_to_end() {
+fn a_ticket_is_one_entry_naming_the_running_members() {
     let text = crate::config::testing::own_roles(&crate::config::testing::grouped("yard.db"));
     let world = world_from("group-members", Duration::from_secs(5), None, None, &text);
     let id = crate::store::testing::ticket(&world.store, "Grouped", &[]).id;
@@ -73,16 +73,29 @@ fn a_ticket_is_one_entry_naming_the_members_still_to_end() {
         ],
     );
     let run = world.store.start_run(id, "lane-host").unwrap();
-    for kind in [JobKind::Behaviour, JobKind::Review, JobKind::Check] {
-        world.store.new_job(run, id, kind).unwrap();
-    }
+    let [behaviour, code, check] = [JobKind::Behaviour, JobKind::Review, JobKind::Check]
+        .map(|kind| world.store.new_job(run, id, kind).unwrap());
+    let start = |job: &crate::store::Job| {
+        world.store.set_job_handle(job.id, &job.key).unwrap();
+    };
     let says = |members: &str| {
         let line = format!("{id} ({members})");
         assert_eq!(shown(&world, id), [members, members, members, &line]);
     };
+    // No job is started yet: no member is named.
+    let line = id.to_string();
+    let waiting = "waiting to start";
+    assert_eq!(shown(&world, id), [waiting, waiting, waiting, &line]);
+    // The check still waits for its slot while the reviews run.
+    start(&behaviour);
+    start(&code);
+    says("code review, behaviour review");
+    start(&check);
     says("check, code review, behaviour review");
 
     // The first to end drops out, and the others stay in `members` order.
+    let state = crate::ports::job_runner::JobState::Succeeded;
+    world.store.finish_job(code.id, state, "log", None).unwrap();
     append(
         &world,
         id,

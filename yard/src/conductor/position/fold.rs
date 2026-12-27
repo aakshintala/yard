@@ -1025,6 +1025,9 @@ impl Facts {
                         }
                     }
                     facts.raise(node, findings);
+                    if facts.fix_unverified {
+                        facts.beside.extend(findings.iter().copied());
+                    }
                     facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
@@ -1148,6 +1151,7 @@ impl Facts {
                     // A group's failed check went to this fix too, unless
                     // main has all of it.
                     facts.fix_of_check(commit, false);
+                    facts.beside.retain(|id| !findings.contains(id));
                     let before = facts.head.replace(commit.clone());
                     if !facts.fix_unverified {
                         facts.ci_fix_verify = None;
@@ -1287,6 +1291,7 @@ impl Facts {
                         .iter()
                         .copied()
                         .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .filter(|id| !facts.beside.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings

@@ -45,9 +45,15 @@ impl Conductor<'_> {
 
     /// Keep the mutable job inputs off `run_job`'s stack.
     #[inline(never)]
-    fn filled_job(&self, spec: &JobSpec, step: Step, run: RunId) -> Result<Box<JobSpec>, Halt> {
+    fn filled_job(
+        &self,
+        spec: &JobSpec,
+        step: Step,
+        run: RunId,
+        node: Option<&str>,
+    ) -> Result<Box<JobSpec>, Halt> {
         let mut filled = Box::new(spec.clone());
-        self.fill_pick(&mut filled, step, run)?;
+        self.fill_pick(&mut filled, step, run, node)?;
         Ok(filled)
     }
 
@@ -148,7 +154,8 @@ impl Conductor<'_> {
                 .map_err(|error| self.wait_failed(step, spec, running.job, &running.key, error))?;
             return self.ended_job(step, &running, on, retry, state).map(Some);
         }
-        let Some(running) = self.start_job(step, run, spec, on, read, member.is_some())? else {
+        let node = member.map(|member| member.node.as_str());
+        let Some(running) = self.start_job(step, run, spec, on, read, node)? else {
             return Ok(None);
         };
         if let Some(member) = member {
@@ -160,8 +167,9 @@ impl Conductor<'_> {
     }
 
     /// Reserve and start `spec`'s job, or take up the one a dead pass left:
-    /// the first half of [`Self::run_job_read`]. `now` asks for a build
-    /// slot without waiting for one.
+    /// the first half of [`Self::run_job_read`]. A job of `member`, a group's
+    /// node, asks for a build slot without waiting for one, and two review
+    /// nodes of one kind each have their own job.
     #[inline(never)]
     fn start_job(
         &self,
@@ -170,10 +178,12 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
         read: Option<u32>,
-        now: bool,
+        member: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
+        let now = member.is_some();
         self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
+        let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
         // A job whose result this runner cannot give is not started: the
         // ticket stays at this step for `yardd` (D-474-1).
         if !self.jobs.reads_result(kind) {
@@ -186,7 +196,7 @@ impl Conductor<'_> {
         // job's start, and never before a step of yardd's (parks.md section
         // 3, t-747).
         self.restore_kept_save(spec)?;
-        let mut filled = self.filled_job(spec, step, run)?;
+        let mut filled = self.filled_job(spec, step, run, node)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
         // A `command` node runs in the lane's worktree, the tree whose
@@ -204,8 +214,8 @@ impl Conductor<'_> {
         // first left uncommitted and the way to end. On a `continue` node the
         // retry resumes the lane's session when it can and the note goes with
         // what is new (pick.rs).
-        let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
-            || self.last_retried_for(spec, CUT, None)?;
+        let unfinished_before = self.node_retried_for(spec, NO_RESULT, None, node)?
+            || self.node_retried_for(spec, CUT, None, node)?;
         if is_reviewer(kind) && self.ends_through_tool(spec) && unfinished_before {
             filled.brief.push_str(
                 "\n\n## The last turn recorded no result\n\nThe last job sent this review \
@@ -242,7 +252,7 @@ impl Conductor<'_> {
             let (job, left_behind) = loop {
                 let held = self.held(spec.ticket);
                 let reserved = match read {
-                    Some(read) => self.store.reserve_review_job(held, run, kind, read)?,
+                    Some(read) => self.store.reserve_review_job(held, run, kind, node, read)?,
                     None => Some(self.store.reserve_job(held, run, kind)?),
                 };
                 let Some((job, left_behind)) = reserved else {
@@ -727,6 +737,7 @@ impl Conductor<'_> {
         ticket: TicketId,
         run: RunId,
         kind: JobKind,
+        node: Option<&str>,
     ) -> Result<(std::collections::BTreeSet<String>, Option<String>), Halt> {
         let retried: std::collections::BTreeMap<JobId, String> = self
             .events(ticket)?
@@ -737,7 +748,7 @@ impl Conductor<'_> {
             })
             .collect();
         Ok(retry_chain_of(
-            self.store.jobs(ticket)?,
+            self.jobs_of_node(ticket, node)?,
             &retried,
             run,
             kind,
@@ -1442,18 +1453,54 @@ impl Conductor<'_> {
         }
     }
 
+    /// The ticket's jobs, without those another `node` produced.
+    fn jobs_of_node(
+        &self,
+        ticket: TicketId,
+        node: Option<&str>,
+    ) -> Result<Vec<crate::store::Job>, Halt> {
+        let mut jobs = Vec::new();
+        for job in self.store.jobs(ticket)? {
+            let other = match node {
+                Some(node) => self
+                    .store
+                    .job_producer(job.id)?
+                    .is_some_and(|producer| producer != node),
+                None => false,
+            };
+            if !other {
+                jobs.push(job);
+            }
+        }
+        Ok(jobs)
+    }
+
     /// Whether the newest job of `spec`'s kind ended with a `job.retried`
     /// under `rule`; with `before`, the newest one older than that job, so a
-    /// job already reserved for the retry is not the one asked about.
+    /// job already reserved for the retry is not the one asked about, and
+    /// only jobs of the review node that job is for.
     pub(super) fn last_retried_for(
         &self,
         spec: &JobSpec,
         rule: &str,
         before: Option<JobId>,
     ) -> Result<bool, Halt> {
+        let node = match before {
+            Some(job) if is_reviewer(spec.kind) => self.store.job_producer(job)?,
+            _ => None,
+        };
+        self.node_retried_for(spec, rule, before, node.as_deref())
+    }
+
+    fn node_retried_for(
+        &self,
+        spec: &JobSpec,
+        rule: &str,
+        before: Option<JobId>,
+        node: Option<&str>,
+    ) -> Result<bool, Halt> {
         let last = self
-            .store
-            .jobs(spec.ticket)?
+            .jobs_of_node(spec.ticket, node)?
             .into_iter()
             .rev()
             .find(|job| job.kind == spec.kind && before.is_none_or(|before| job.id < before));
