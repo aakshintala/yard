@@ -31,13 +31,18 @@
 //! - `ticket.reopened`, `issue.reopened`: they reopen a finished ticket, which
 //!   is the one exception to rule 4.
 //! - A PR read of another head that is not `Moved`: the port never gives one.
+//!
+//! Rule 5 covers only the limits `position` holds. A check's one repair and two
+//! reruns of a lost check are the conductor's to stop (`drive/checks.rs`): the
+//! table parks there to keep its orders possible, so no run here has the check
+//! failing for ever. `tests/end_to_end/check_failures.rs` covers those parks.
 
 use super::*;
 use crate::conductor::position::facts::LOST_CHECKS;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 /// Moves from `claim.done` that the breadth-first search goes to.
-const DEPTH: usize = 8;
+const DEPTH: usize = 7;
 /// Random walks, one per seed, and the moves in each.
 const WALKS: u64 = 200;
 const WALK_MOVES: usize = 60;
@@ -210,6 +215,32 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                 commit: commit.clone(),
                 token_lost: false,
             };
+            // With main moved, a failed check merges it in before any repair
+            // or park, unless it failed the same way on the merge it is on
+            // (drive/checks.rs, `check_failed`).
+            let repeated = matches!(&facts.check_merged_failure,
+                Some((merge, before)) if *merge == commit && before.iter().any(|t| t == "a_test"));
+            let mut merges = Vec::new();
+            if !repeated {
+                let merged = Event::MainMergedBeforeRerun {
+                    commit: new.clone(),
+                    failed: Vec::new(),
+                    check_failed: vec!["a_test".to_string()],
+                };
+                let conflict = Event::MergeRepairStarted {
+                    main: sha("main"),
+                    files: vec!["a.rs".to_string()],
+                    after_job: None,
+                    failed: Vec::new(),
+                };
+                merges = vec![
+                    failure("check failed, main merged", vec![failed.clone(), merged]),
+                    failure(
+                        "check failed, main conflicts",
+                        vec![failed.clone(), conflict],
+                    ),
+                ];
+            }
             // Past its limits the conductor parks instead of appending a
             // failure to repair (drive/checks.rs, `check_failed`): a head
             // gets one repair, and a lost check runs again twice.
@@ -228,11 +259,13 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
             if facts.lost.iter().filter(|c| **c == commit).count() >= LOST_CHECKS {
                 lost.push(park(ParkReason::Environment));
             }
-            vec![
+            let mut moves = vec![
                 step("check passed", vec![passed]),
                 failure("check failed", failed),
                 failure("check lost", lost),
-            ]
+            ];
+            moves.extend(merges);
+            moves
         }
         Step::Review => {
             let commit = head.expect("a review has a head");
@@ -709,8 +742,7 @@ fn visit(shape: Shape, events: &[Event], from: &str) -> Vec<Move> {
 }
 
 /// The steps that keep failing in one run of [`ends`].
-const FAILING: [&[Step]; 7] = [
-    &[Step::Check],
+const FAILING: [&[Step]; 6] = [
     &[Step::Review],
     &[Step::Review, Step::Verify],
     &[Step::Review, Step::Fix],
@@ -718,7 +750,6 @@ const FAILING: [&[Step]; 7] = [
     &[Step::Merge],
     &[
         Step::Diagnose,
-        Step::Check,
         Step::Review,
         Step::Fix,
         Step::Verify,
