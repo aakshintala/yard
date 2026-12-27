@@ -1,7 +1,6 @@
 //! The debug clock across real processes.
 #![cfg(debug_assertions)]
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 #[path = "support/test_clock.rs"]
 mod test_clock;
 use std::process::{Child, Stdio};
@@ -69,7 +68,7 @@ fn clock_skips_and_rejects_invalid_files() {
     let mut clock = test_clock::TestClock::new(&dir);
     let probe = || {
         let mut c = hermetic::command(std::env::current_exe().unwrap());
-        c.args(["--exact", "clock_probe", "--nocapture"]);
+        c.args(["--exact", "process_clock::clock_probe", "--nocapture"]);
         c
     };
     let mut unset = probe();
