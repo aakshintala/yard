@@ -9,7 +9,7 @@ use yard::conductor::{Event, Outcome, ParkReason};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::types::TicketId;
 
-use crate::world::*;
+use super::world::*;
 
 #[test]
 fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {

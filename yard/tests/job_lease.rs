@@ -1,8 +1,7 @@
 //! A job that runs longer than the claim's lease: the conductor waits in
 //! slices of half the lease and renews its claim between them.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::cell::Cell;
 use std::sync::Arc;
