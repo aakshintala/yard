@@ -1,8 +1,7 @@
 //! A job that runs longer than the claim's lease: the conductor waits in
 //! slices of half the lease and renews its claim between them.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -211,6 +210,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
         [
             "placed",
             "claim.done",
+            "questions.start_head",
             "job.started",
             "wip.saved",
             "questions.done",

@@ -59,10 +59,18 @@ fn yardds_own_host_fetches_installs_and_puts_back_under_the_deploys_ids() {
             "fetched",
             OLD,
         ),
-        (Action::Install { commit }, "installed", NEW),
+        (
+            Action::Install {
+                commit,
+                review_left_out: false,
+            },
+            "installed",
+            NEW,
+        ),
         (
             Action::Previous {
                 commit: OLD.to_string(),
+                review_left_out: false,
             },
             "installed",
             OLD,
@@ -99,7 +107,13 @@ fn a_previous_refused_on_yardds_own_host_ends_the_deploy_and_installs_nothing() 
     let commit = OLD.to_string();
     let id = store.deploy_request(deploy.id).unwrap().unwrap();
     helpers
-        .request_own(&id, &Action::Previous { commit })
+        .request_own(
+            &id,
+            &Action::Previous {
+                commit,
+                review_left_out: false,
+            },
+        )
         .unwrap();
     let answer = ended(&helpers, &id);
     assert_eq!(answer.outcome, "refused");
@@ -138,7 +152,13 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
     let commit = NEW.to_string();
     let id = store.deploy_request(deploy.id).unwrap().unwrap();
     helpers
-        .request_own(&id, &Action::Install { commit })
+        .request_own(
+            &id,
+            &Action::Install {
+                commit,
+                review_left_out: false,
+            },
+        )
         .unwrap();
     let mut last = ended(&helpers, &id);
     let order = UpdateOrder {
@@ -146,6 +166,7 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
         action: OrderKind::Install,
         commit: NEW.to_string(),
         token: None,
+        review_left_out: false,
     };
     // yardd as it starts again, over the same store.
     let restarted = |last: &Answer| {

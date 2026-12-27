@@ -27,6 +27,7 @@ fn back(token: Option<&str>) -> UpdateOrder {
         action: OrderKind::Previous,
         commit: OLD.to_string(),
         token: token.map(|token| LaneToken(token.to_string())),
+        review_left_out: false,
     }
 }
 
@@ -51,11 +52,15 @@ fn a_request_has_the_fields_its_action_takes_and_only_its_owner_reads_it() {
         (
             Action::Install {
                 commit: commit.clone(),
+                review_left_out: false,
             },
             json!({"id": "deploy-1-1", "action": "install", "commit": NEW}),
         ),
         (
-            Action::Previous { commit },
+            Action::Previous {
+                commit,
+                review_left_out: false,
+            },
             json!({"id": "deploy-1-1", "action": "previous", "commit": NEW}),
         ),
         (Action::Keep, json!({"id": "deploy-1-1", "action": "keep"})),
@@ -114,6 +119,7 @@ fn an_answered_request_is_not_made_again() {
     let fake = FakeHelper::start(&dir, Host::on(OLD, None), |_| {});
     let install = Action::Install {
         commit: NEW.to_string(),
+        review_left_out: false,
     };
     let first = fake.helper.ask("deploy-1-1", &install).unwrap();
     assert_eq!(first.outcome, "refused");
@@ -123,6 +129,22 @@ fn an_answered_request_is_not_made_again() {
 
 #[test]
 fn only_a_previous_that_names_the_wrong_build_falls_back() {
+    let order = UpdateOrder {
+        review_left_out: true,
+        ..back(Some("ghs_x"))
+    };
+    assert!(matches!(
+        order
+            .next(Some(&answer("deploy-3-2-fetch", "fetched", "")))
+            .unwrap(),
+        Some((
+            _,
+            Action::Install {
+                review_left_out: true,
+                ..
+            }
+        ))
+    ));
     let order = back(Some("ghs_x"));
     let next = |last: Answer| {
         order

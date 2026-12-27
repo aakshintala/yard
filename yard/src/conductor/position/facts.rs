@@ -28,8 +28,8 @@ pub struct CancelledRun {
 
 impl CancelledRun {
     /// A failed check of `run` with `conclusion` gives no verdict: an
-    /// attempt before the one cancelled is still showing, or the attempt
-    /// cancelled or a later one ended `cancelled`. A later attempt that
+    /// attempt before or at the one cancelled is still showing, or a later
+    /// attempt ended `cancelled`. A later attempt that
     /// failed on its own is a real failure.
     pub fn hides(&self, run: RunAttempt, conclusion: Option<&str>) -> bool {
         if run.run != self.run {
@@ -37,7 +37,7 @@ impl CancelledRun {
         }
         let cancelled = conclusion == Some("cancelled");
         match self.attempt {
-            Some(attempt) => run.attempt < attempt || cancelled,
+            Some(attempt) => run.attempt <= attempt || cancelled,
             None => cancelled,
         }
     }
@@ -120,6 +120,9 @@ pub struct Facts {
     /// (`check.main_red`): once main is green it is merged in and the check
     /// runs again.
     pub check_main_red: Option<CommitSha>,
+    /// The tests and main's checks that wait is for (`check.main_red`).
+    pub main_red_tests: Vec<String>,
+    pub main_red_checks: Vec<String>,
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,
@@ -130,6 +133,13 @@ pub struct Facts {
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
     pub pushed_all: Vec<CommitSha>,
+    /// The heads of the merges sent and not resolved, oldest first, one for
+    /// each request (`merge.sent`): any of them may still land, so nothing
+    /// may add commits to the branch until its head has moved.
+    pub merges_sent: Vec<CommitSha>,
+    /// The head is being moved past `merges_sent` (`merge.head_moving`):
+    /// this comes before any other step.
+    pub head_moving: bool,
     pub pr: Option<PrNumber>,
     /// The commit CI was last asked to rerun failed jobs on.
     pub rerun: Option<CommitSha>,

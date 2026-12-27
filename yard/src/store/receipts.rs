@@ -390,16 +390,22 @@ mod tests {
     #[test]
     fn asking_for_every_check_host_reads_no_other_event() {
         let (mut store, _clock) = store();
-        let work = crate::store::testing::count_work(&mut store);
         let t = ticket(&store, "a", &[]).id;
+        // Only the checkout lookup is under test; unrelated events need no
+        // append-side effects. Keep the checkout itself on the real path.
         store
-            .atomically(|| {
-                for n in 0..5_000 {
-                    store.append_event(t, "other", &json!({ "n": n }))?;
-                }
-                store.append_event(t, "host_check.worktree_made", &json!({"host": "mac"}))
-            })
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 4999)
+             INSERT INTO events (ticket_id, name, payload, at)
+             SELECT ?1, 'other', json_object('n', x), ?2 FROM n",
+                rusqlite::params![t.0, store.now().0],
+            )
             .unwrap();
+        store
+            .append_event(t, "host_check.worktree_made", &json!({"host": "mac"}))
+            .unwrap();
+        let work = crate::store::testing::count_work(&mut store);
         let before = work.taken().1;
         assert_eq!(store.all_check_hosts().unwrap(), ["mac"]);
         let steps = work.taken().1 - before;

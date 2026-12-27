@@ -5,10 +5,8 @@
 mod closed_peer;
 #[path = "service/cpu.rs"]
 mod cpu;
-#[path = "support/freer.rs"]
-mod freer_support;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::freer_support;
+use crate::hermetic;
 #[path = "service/slot_measure.rs"]
 mod slot_measure;
 #[path = "service/slot_wait.rs"]

@@ -7,7 +7,7 @@ The facts pack below holds everything you need. Do not run a command to find a f
 Write one post in this order. Leave out a section with nothing in it, heading and all:
 
 ```
-<the one thing the owner most needs to know, in a normal sentence, no title above it>
+<the most urgent Needs you item and its action, or otherwise what changed most, in a normal sentence, no title above it>
 
 ## Needs you
 1. <what>. <Why it matters>. <What happens if the owner waits>. <The one action>.
@@ -25,6 +25,7 @@ Write one post in this order. Leave out a section with nothing in it, heading an
 - <milestone>: <n> open, <n> done
 ```
 
+- First line: when there is an item in Needs you, state the most urgent one, what it is and the action ("Choose whether 1.0 supports Grok Build in place of Cursor"). Otherwise state what changed most ("17 tickets merged; long threads now open at once"). Never open by saying that something, or nothing, needs the owner.
 - Needs you: at most 3 items, the most urgent first. Each says what it is, why it matters, what happens if the owner waits, and the one action that clears it, such as answering P-12 or lifting the hold on t-40. Use something owed to the owner: a park they take, an open question or alert, a merge hold only they can lift, or a gate waiting on their word. Name each ticket `t-<n>` and each post `P-<n>`.
 - Done since the last update: the merged tickets and what you did, from the pack. Group related tickets into one line that says in plain words what changed, `visible` ones first. Do not copy the list out.
 - Running now: one short line for each running ticket, with its step. Say why only in Worth knowing.

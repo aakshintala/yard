@@ -209,9 +209,10 @@ impl Store {
                     [SweepItem::Reminder(one) | SweepItem::Fire(_, one)] => {
                         Words::bare(first_line(&one.text))
                     }
-                    [SweepItem::Alert(post)] => self.post_words(*post)?,
+                    [SweepItem::Post(post) | SweepItem::Alert(post)] => self.post_words(*post)?,
+                    [SweepItem::Stop { ticket, .. }] => self.ticket_words(*ticket)?,
                     [] => Words::bare("Its sweep"),
-                    many => Words::bare(&format!("{} reminders and alerts", many.len())),
+                    many => Words::bare(&format!("{} sweep items", many.len())),
                 }
             }
             (SubjectKind::Alerts, Some(batch), _) => self.sweep_words(batch)?,

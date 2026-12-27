@@ -445,6 +445,57 @@ fn a_read_that_lands_late_does_not_overwrite_a_newer_week() {
 }
 
 #[test]
+fn a_failed_week_recovers_on_the_schedule() {
+    for selected in [false, true] {
+        let fake = Arc::new(Fake::console());
+        let path = if selected { "/api/reports?range=30d" } else { "/api/reports?range=week" };
+        fake.fail_reads(path, Some(503));
+        let mut rt = list(&fake, PHONE);
+        if selected {
+            range(&mut rt, "range-30d");
+        }
+        assert!(shows(&rt, "Could not read it"));
+        let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+        fake.fail_reads(path, None);
+        rt.frame(5.0);
+        assert_eq!(fake.asked().iter().filter(|url| url.ends_with(path)).count(), before, "a failure does not cause a rapid retry");
+        rt.frame(6.0);
+        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::System(s) if s.reports.as_ref().is_some_and(|r| matches!(r.week.read, Read::Ready(_))))));
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "week-sentences"), "{:?}", texts(&rt));
+        rt.update(|st, _| super::super::sheet::open(st, "flywheel"));
+        until(&mut rt, |st| matches!(st.top(), Screen::Sheet(_)));
+        let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+        rt.frame(11.0);
+        let after = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+        assert_eq!(after, before, "a covered report must not refresh");
+    }
+}
+
+#[test]
+fn a_failed_standing_report_recovers_on_the_schedule() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    let path = "/api/reports/standing?repo=example%2Fyard";
+    fake.fail_reads(path, Some(503));
+    open(&mut rt, "reports-example-yard");
+    assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
+    let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+    assert_eq!(before, 1, "the initial report request failed");
+    fake.fail_reads(path, None);
+    rt.frame(11.0);
+    rt.frame(11.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+    assert!(after > before, "the visible failed report was not retried: {before} before, {after} after");
+    until(&mut rt, |st| matches!(st.top(), Screen::Report(r) if matches!(r.standing.read, Read::Ready(_))));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "At risk"), "{:?}", texts(&rt));
+}
+
+#[test]
 fn the_list_and_an_open_report_are_read_again_on_the_schedule() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, WIDE);

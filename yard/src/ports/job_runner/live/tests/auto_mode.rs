@@ -24,6 +24,7 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
         kind,
         brief: "## Subject\n\nTicket t-5 parked.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,
@@ -77,6 +78,38 @@ fn an_activation_launches_with_the_rules_and_the_authority_file_as_its_settings(
     assert!(argv.contains("--resume\n"), "{argv}");
     assert!(argv.contains("--tools\nBash\n"), "{argv}");
     assert_eq!(settings, expected);
+}
+
+/// A cache warm-up's settings file, as the harness is given it, refuses a
+/// tool call (t-2267): every hook for it exits 2, which blocks the call.
+#[test]
+fn a_cache_warm_up_is_delivered_a_hook_that_blocks_every_tool() {
+    let setup = Setup::new("auto-mode-warm-up");
+    let runner = setup.runner();
+    setup.record("DONE", "OK.");
+    let text = crate::activations::deny_every_tool(&built("- Credentials.\n")).unwrap();
+    let mut spec = activation(&setup, JobKind::Activation, Some(text));
+    let job = spec.activation.as_mut().unwrap();
+    (job.warm_up, job.token) = (true, String::new());
+    job.role_tools = Some(vec!["Bash".into()]);
+    let job = runner.start("t-0-activation-1-9", &spec).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
+    let (settings, _) = launched(&setup, "t-0-activation-1-9", 1);
+    let entries = settings["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(entries[0]["matcher"], "*");
+    let blocked = entries[0]["hooks"].as_array().unwrap().iter().any(|hook| {
+        let status = crate::testing::command("sh")
+            .args(["-c", hook["command"].as_str().unwrap()])
+            .status()
+            .unwrap();
+        status.code() == Some(2)
+    });
+    // What Claude Code does with a call: it runs it unless a hook blocked it.
+    let ran = setup.bin("tool-ran");
+    if !blocked {
+        fs::write(&ran, "").unwrap();
+    }
+    assert!(blocked && !ran.exists());
 }
 
 /// Claude Code takes the last `--settings` only (checked against 2.1.347:

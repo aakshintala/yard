@@ -3,6 +3,136 @@
 
 use super::*;
 
+#[test]
+fn masked_post_tells_the_sender() {
+    let mut world = World::new("masked-post-notice");
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing())
+        .with_redactor(crate::ports::github::redact::Known::new(
+            vec![],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+    let result = world
+        .yard(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "post",
+            "--text",
+            "lane-host",
+        ])
+        .unwrap();
+    assert_eq!(
+        world.store.post(result.text.parse().unwrap()).unwrap().body,
+        "[host]"
+    );
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|note| note.contains("masked") && note.contains("[host] x1")),
+        "notes: {:?}",
+        result.notes
+    );
+}
+
+/// A world whose store masks the host name `lane-host` in every post.
+fn masking(name: &str) -> World {
+    let mut world = World::new(name);
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing())
+        .with_redactor(crate::ports::github::redact::Known::new(
+            vec![],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+    world
+}
+
+#[test]
+fn a_question_option_masked_tells_the_sender_and_a_typed_mask_does_not() {
+    let world = masking("masked-question-notice");
+    let question = r#"{"topic": "t", "keep_list": false, "title": "Open it?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "body": ["Allow lane-host on port 22."]}], "recommendation": "A."}"#;
+    let asked = world
+        .yard(&[
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "question", "--text", question,
+        ])
+        .unwrap();
+    assert!(
+        asked
+            .notes
+            .iter()
+            .any(|note| note.contains("masked") && note.contains("[host] x1")),
+        "notes: {:?}",
+        asked.notes
+    );
+    let typed = world
+        .yard(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "post",
+            "--text",
+            "[host] and nothing else",
+        ])
+        .unwrap();
+    assert!(
+        !typed.notes.iter().any(|note| note.contains("masked")),
+        "notes: {:?}",
+        typed.notes
+    );
+    let plain = world
+        .yard(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "post",
+            "--text",
+            "nothing to hide",
+        ])
+        .unwrap();
+    assert!(
+        !plain.notes.iter().any(|note| note.contains("masked")),
+        "notes: {:?}",
+        plain.notes
+    );
+}
+
+#[test]
+fn a_post_counts_each_kind_it_masks_and_never_prints_the_value() {
+    let world = masking("masked-counts-notice");
+    let text = "rule for lane-host and lane-host, from /home/someone/repo";
+    let result = world
+        .yard(&[
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", text,
+        ])
+        .unwrap();
+    let stored = world.store.post(result.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.body, "rule for [host] and [host], from ~/repo");
+    let notice = result
+        .notes
+        .iter()
+        .find(|note| note.starts_with("masked in the stored post"))
+        .unwrap_or_else(|| panic!("notes: {:?}", result.notes));
+    assert!(notice.contains("[host] x2, ~ x1"), "{notice}");
+    assert!(
+        !notice.contains("lane-host") && !notice.contains("someone"),
+        "{notice}"
+    );
+}
+
 fn post(world: &World, args: &[&str]) -> Result<Output, CliError> {
     world.yard(&[&["post", "--text", "hi"], args].concat())
 }

@@ -293,14 +293,10 @@ fn a_ticket_action_is_among_the_writes_the_compacted_alert_lists() {
 /// holds are all under the detail.
 #[test]
 fn a_long_list_of_writes_is_whole_under_the_alerts_detail() {
-    let mut h = harness("");
+    let h = harness("");
     h.post("surveyor", ROLE, PostKind::Post, None);
     let [first] = h.tick().try_into().unwrap();
-    h.writing(Some(first));
-    for _ in 0..3500 {
-        h.post(ROLE, "surveyor", PostKind::Post, None);
-    }
-    h.writing(None);
+    crate::store::testing::seed_activation_posts(&h.store, first, 3500);
     h.jobs.use_usage(Usage {
         compactions: Some(1),
         ..Usage::default()

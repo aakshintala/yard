@@ -4,8 +4,8 @@
 //! the prompt, and reads `fiber_exited` as the verdict.
 //!
 //! The daemon runs the session, so the session never gets the job's
-//! environment: `[harness.fiber] carries_env = false`. The only value read
-//! from the job's environment is `FIBER_HOME`, which names the hub.
+//! environment: `[harness.fiber] carries_env = false`. It gets the pairs
+//! [`session_env`] picks, and `FIBER_HOME` names the hub.
 //!
 //! `hub` is copied from aakshintala/switchyard
 //! `delegate/src/backends/fiber/hub.rs`. The stream parser below
@@ -21,8 +21,8 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; the job's `RUST_TEST_THREADS`, `TMPDIR` and session mark in the session's
-//! environment through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
+//! an [`Outcome`]; the job's selected environment, including pinned tools,
+//! through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
 //! lane's session compacts at as `compaction.tokens`; [`answers`], which says
@@ -90,6 +90,8 @@ pub struct ProgressSnapshotRaw {
     pub last_assistant: Option<String>,
     pub files_touched: Vec<String>,
     pub phase: Option<String>,
+    /// Last observed turn and tool state, independent of the watchdog phase.
+    pub in_flight: crate::InFlight,
     pub session_id: Option<String>,
     /// The context size before each completed compaction, in order.
     pub compactions: Vec<u64>,
@@ -183,16 +185,35 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
 
 /// The pairs `start` sets in the session's tool environment, each when the
 /// job's environment sets it: the host's `RUST_TEST_THREADS` (worker.md
-/// section 6c), an activation's `TMPDIR` (roles.md section 7) and the mark
-/// by which yard ends what the session started (worker.md section 7). The
-/// hub builds every session's environment itself and takes nothing else of
-/// the job's.
+/// section 6c), an activation's `TMPDIR` (roles.md section 7), the mark by
+/// which yard ends what the session started (worker.md section 7), the pinned
+/// tools environment (section 9), and what its `yard` commands need
+/// (harness.md, "One harness refused"). The hub logs these pairs in plain
+/// text, so `YARD_TOKEN` is always sent empty, which `yard` reads as unset.
+/// The hub builds every session's environment itself and takes nothing else
+/// of the job's.
 fn session_env(spec: &Spec) -> Vec<String> {
-    ["RUST_TEST_THREADS", "TMPDIR", "YARD_FIBER_SESSION"]
-        .iter()
-        .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect()
+    [
+        "RUST_TEST_THREADS",
+        "TMPDIR",
+        "YARD_FIBER_SESSION",
+        "YARD_TOOLS",
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "YARD_URL",
+        "YARD_CONFIG",
+        "YARD_TOKEN_FILE",
+        "YARD_TOKEN",
+        "YARD_WORKTREE",
+        "YARD_SLOT_WAITS",
+    ]
+    .iter()
+    .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
+    .map(|(k, v)| match k.as_str() {
+        "YARD_TOKEN" => format!("{k}="),
+        _ => format!("{k}={v}"),
+    })
+    .collect()
 }
 
 /// The steers of one attempt: each id with its text until the hub applies
@@ -268,6 +289,7 @@ pub(crate) fn attempt(
     let seen = Arc::new(Mutex::new(Seen {
         last: clock.now(),
         in_tool: false,
+        in_flight: crate::InFlight::Neither,
         session: None,
         compactions: Vec::new(),
         usage: Usage::default(),
@@ -305,6 +327,7 @@ pub(crate) fn attempt(
     let mut given = Usage::default();
     let done = Arc::new(AtomicBool::new(false));
     let mut ended = Ended::Exited;
+    let mut in_flight = None;
     let mut shown: Option<String> = None;
     let result = std::thread::scope(|scope| {
         let (seen_d, done_d) = (Arc::clone(&seen), Arc::clone(&done));
@@ -332,6 +355,7 @@ pub(crate) fn attempt(
                     HubEvent::Progress(p) => {
                         s.last = clock.now();
                         s.in_tool = p.phase.as_deref() == Some("running_tool");
+                        s.in_flight = p.in_flight;
                         if s.session.is_none() {
                             s.session = p.session_id;
                         }
@@ -347,9 +371,9 @@ pub(crate) fn attempt(
         let mut stopped = false;
         while !done.load(Ordering::SeqCst) {
             std::thread::sleep(TICK);
-            let (last, in_tool) = {
+            let (last, in_tool, observed) = {
                 let s = seen.lock().unwrap_or_else(|e| e.into_inner());
-                (s.last, s.in_tool)
+                (s.last, s.in_tool, s.in_flight.clone())
             };
             report(&seen, &mut shown, &mut compacted, &mut given, on);
             if stopped {
@@ -369,6 +393,9 @@ pub(crate) fn attempt(
             };
             if let Some(why) = why {
                 ended = why;
+                if matches!(why, Ended::Idle | Ended::ToolIdle) {
+                    in_flight = Some(observed);
+                }
                 stopped = true;
                 control.kill();
             }
@@ -383,7 +410,8 @@ pub(crate) fn attempt(
     {
         on(&Event::Session(id));
     }
-    let out = outcome(result, spec.resume.as_deref(), ended);
+    let mut out = outcome(result, spec.resume.as_deref(), ended);
+    out.in_flight = in_flight;
     // What the hub's result adds to the usage already given as it arrived.
     let rest = out.usage.minus(&given);
     if rest != Usage::default() {
@@ -395,6 +423,7 @@ pub(crate) fn attempt(
 struct Seen {
     last: Instant,
     in_tool: bool,
+    in_flight: crate::InFlight,
     session: Option<String>,
     compactions: Vec<u64>,
     /// The usage the hub showed so far.
@@ -610,6 +639,8 @@ struct FiberState {
     files_touched: Vec<String>,
     last_assistant: Option<String>,
     phase: Option<String>,
+    turn_running: bool,
+    last_completed_tool: Option<String>,
     usage_by_generation: HashMap<String, Tokens>,
     /// The last `reviewer_usage` event logged for each generation.
     reviewer_logged: HashMap<String, Event>,
@@ -642,6 +673,25 @@ struct FiberState {
 }
 
 impl FiberState {
+    fn in_flight(&self) -> crate::InFlight {
+        if let Some(call) = self
+            .action_order
+            .iter()
+            .filter_map(|key| self.actions.get(key))
+            .find(|call| call.requested && call.completion.is_none())
+        {
+            crate::InFlight::ToolCall {
+                name: call.tool_name.clone().unwrap_or_else(|| "tool".into()),
+            }
+        } else if self.turn_running {
+            crate::InFlight::ModelRequest {
+                after_tool: self.last_completed_tool.clone(),
+            }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
+
     fn flush_call1(&mut self) {
         if !self.call1_seen && (self.call1_action.is_some() || self.call1_pending.is_some()) {
             self.call1_seen = true;
@@ -916,6 +966,11 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
     }
     let payload = ev.get("payload");
     match kind {
+        "turn_started" => {
+            state.turn_running = true;
+            state.last_completed_tool = None;
+            true
+        }
         "tool_call_requested" => {
             if state.call1_action.is_none() && !state.call1_seen {
                 state.call1_action = ev
@@ -1041,6 +1096,10 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
         }
         "tool_call_completed" => {
             let logged = record_completion(&ev, state);
+            let completed = logged.is_some();
+            if let Some(Event::Tool { name, .. }) = &logged {
+                state.last_completed_tool = Some(name.clone());
+            }
             state.log.extend(logged);
             // The model is on its own again once no call is open: a stall
             // now is the idle window's, not the tool idle window's.
@@ -1048,7 +1107,7 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                 state.phase = Some("waiting".into());
                 return true;
             }
-            changed
+            completed || changed
         }
         "fiber_started" => {
             if let Some(v) = non_empty(payload, "version") {
@@ -1057,8 +1116,9 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             changed
         }
         "turn_completed" => {
+            state.turn_running = false;
             state.flush_call1();
-            changed
+            true
         }
         // Added here: Fiber's docs/events.md, "compaction_completed".
         "compaction_completed" => {
@@ -1418,7 +1478,7 @@ mod tests {
         line(request("a2"), &mut state);
         assert_eq!(state.phase.as_deref(), Some("running_tool"));
         // One call is still open, and a repeat completion counts once.
-        assert!(!line(done("a1"), &mut state));
+        assert!(line(done("a1"), &mut state));
         assert!(!line(done("a1"), &mut state));
         assert_eq!(state.phase.as_deref(), Some("running_tool"));
         // The last one ends the phase, and that is published.

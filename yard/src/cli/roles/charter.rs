@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::json;
 
 use crate::cli::{CliError, Output};
+use crate::config::authority::fixed_part_fault;
 use crate::config::authority::{MAY_DECIDE, same_file};
 use crate::config::{CHARTER_WRAP_BYTES, Config};
 use crate::store::major::charter_diff::patch;
@@ -104,10 +105,14 @@ pub(super) fn apply(
             "P-{decision}'s body is not a unified diff of {role}'s charter"
         )));
     }
+    let authority = match settings.activations {
+        true => Some(config.authority.read().map_err(refuse)?),
+        false => None,
+    };
     serially(|| {
         apply_locked(
             store,
-            settings.charter_max_bytes,
+            (settings.charter_max_bytes, authority.as_deref()),
             role,
             decision,
             by,
@@ -121,7 +126,8 @@ pub(super) fn apply(
 /// interleaves with.
 fn apply_locked(
     store: &Store,
-    charter_max_bytes: usize,
+    // `charter_max_bytes`, and the authority file of a role that activates.
+    (charter_max_bytes, authority): (usize, Option<&str>),
     role: &str,
     decision: i64,
     by: &str,
@@ -167,6 +173,9 @@ fn apply_locked(
             new.len(),
             charter_max_bytes
         )));
+    }
+    if let Some(fault) = authority.and_then(|authority| fixed_part_fault(role, authority, &new)) {
+        return Err(refuse(format!("with P-{decision}, {fault}")));
     }
     // The intent commits first, the file is replaced whole only if it still
     // holds the text read, and the change is recorded once it is written: a

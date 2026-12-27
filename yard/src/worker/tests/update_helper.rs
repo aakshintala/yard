@@ -190,7 +190,13 @@ impl Yardd {
             .deploy_step(deploy.id, DeployStep::Yardd)
             .unwrap();
         let commit = OLD.to_string();
-        let answer = self.ask_own(deploy.id, &Action::Previous { commit });
+        let answer = self.ask_own(
+            deploy.id,
+            &Action::Previous {
+                commit,
+                review_left_out: false,
+            },
+        );
         assert_eq!(answer.outcome, "installed");
         assert!(self.store.end_deploy(deploy.id, "rolled back").unwrap());
         format!("{}-2", deploy.name())
@@ -270,6 +276,7 @@ fn both_hosts_fetch_when_asked_and_install_when_yardd_refuses_their_old_build() 
         action: OrderKind::Fetch,
         commit: NEW.to_string(),
         token: Some(LaneToken("ghs_x".to_string())),
+        review_left_out: false,
     };
     for host in HOSTS {
         let answer = yardd.ask(host, &fetch);
@@ -297,7 +304,13 @@ fn both_hosts_fetch_when_asked_and_install_when_yardd_refuses_their_old_build() 
         .store
         .deploy_step(deploy.id, DeployStep::Yardd)
         .unwrap();
-    let install = yardd.ask_own(deploy.id, &Action::Install { commit: commit() });
+    let install = yardd.ask_own(
+        deploy.id,
+        &Action::Install {
+            commit: commit(),
+            review_left_out: false,
+        },
+    );
     assert_eq!(install.outcome, "installed");
     let id = install.id.unwrap();
     for (host, lane) in HOSTS.iter().zip(&lanes) {
@@ -416,6 +429,7 @@ fn the_review_worker_asks_no_helper() {
         action: OrderKind::Previous,
         commit: OLD.to_string(),
         token: None,
+        review_left_out: false,
     };
     let answer = worker.update_call(1, &order);
     assert!(matches!(answer, Message::Error { .. }), "{answer:?}");
@@ -461,6 +475,7 @@ fn a_worker_from_before_the_update_call_is_never_connected_to_be_sent_one() {
         action: OrderKind::Fetch,
         commit: OLD.to_string(),
         token: None,
+        review_left_out: false,
     };
     let sent = yardd
         .shared

@@ -361,12 +361,229 @@ fn verify_environment_without_matching_timeout_parks() {
 }
 
 #[test]
-fn verify_with_mixed_findings_does_not_wait_for_slot() {
+fn verify_recorded_full_slot_wait_with_open_code_finding_waits() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = verify_slot_case(&world, ticket, true, true);
     assert!(
-        matches!(verify_slot_case(&world, ticket, true, true).outcome, Outcome::Park(p) if p.reason == ParkReason::Environment)
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "expected build-slot wait with open code finding, got {:?}",
+        report.outcome
     );
+}
+
+const NO_SLOT: &str = "`cargo test`: yard: no build slot within 540 s; run it again \
+                       (still waiting: all build slots are taken)";
+
+/// The t-2203 shape: four findings, and a verify that leaves all open, one
+/// per entry of `failed` as `environment`, with `new` and `elsewhere`.
+fn four_findings(
+    world: &World,
+    ticket: TicketId,
+    failed: [&str; 2],
+    new: &[&str],
+    elsewhere: &[&str],
+) -> Report {
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: vec![],
+            findings: (1..=4)
+                .map(|n| (format!("Defect {n}"), Cause::Implementation))
+                .collect(),
+            notes: vec![],
+        },
+    );
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        JobOutput::Verify {
+            quotes: [2, 4]
+                .map(|n| {
+                    (
+                        FindingId(n),
+                        yard::ports::job_runner::Quote {
+                            file: "src/example.rs".into(),
+                            line: "defect".into(),
+                            why: "not fixed".into(),
+                        },
+                    )
+                })
+                .into(),
+            reading: None,
+            open: (1..=4).map(FindingId).collect(),
+            blocks_main: vec![],
+            new: new.iter().map(|body| body.to_string()).collect(),
+            surveyor: vec![],
+            preexisting: vec![],
+            causes: vec![
+                (FindingId(1), Cause::Environment),
+                (FindingId(3), Cause::Environment),
+            ],
+            elsewhere: elsewhere.iter().map(|text| text.to_string()).collect(),
+            titles: Default::default(),
+            failed: vec![
+                (FindingId(1), failed[0].into()),
+                (FindingId(3), failed[1].into()),
+            ],
+        },
+    );
+    let started = |kind| {
+        if kind == JobKind::Verify {
+            let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+            world
+                .store
+                .record_slot_wait(ticket, &job.key, "full")
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    }
+    .run(ticket)
+    .unwrap()
+}
+
+fn assert_waits_without_a_second_fix(world: &World, report: &Report) {
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+}
+
+#[test]
+fn verify_with_two_slot_findings_and_two_code_findings_waits() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = four_findings(&world, ticket, [NO_SLOT, NO_SLOT], &[], &[]);
+    assert_waits_without_a_second_fix(&world, &report);
+    assert_eq!(world.store.open_findings(ticket).unwrap().len(), 4);
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}
+
+#[test]
+fn verify_waiting_for_a_slot_keeps_its_new_findings() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    world.git.set_branch_adds(&["src/widget.rs:40"]);
+    let on_branch = "src/widget.rs:40: the new loop never ends";
+    let on_main = "src/widget.rs:4: crashes on an empty list";
+    let report = four_findings(
+        &world,
+        ticket,
+        [NO_SLOT, NO_SLOT],
+        &["A new defect"],
+        &[on_branch, on_main],
+    );
+    assert_waits_without_a_second_fix(&world, &report);
+    let open = world.store.open_findings(ticket).unwrap();
+    assert_eq!(open.len(), 6);
+    assert_eq!(open[4].body, "A new defect");
+    assert_eq!(open[4].cause, Cause::Regression);
+    assert_eq!(open[5].body, on_branch);
+    assert_eq!(open[5].cause, Cause::Branch);
+    let filed = world.store.list_tickets().unwrap();
+    assert!(
+        filed.iter().any(|t| t.body.starts_with(on_main)),
+        "{filed:?}"
+    );
+
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    world.run(ticket);
+    let verifies: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Verify)
+        .collect();
+    assert_eq!(verifies.len(), 2);
+    assert_eq!(verifies[1].head, verifies[0].head);
+    for body in ["A new defect", on_branch] {
+        assert!(
+            verifies[1]
+                .findings
+                .iter()
+                .any(|f| f.body.starts_with(body))
+        );
+    }
+}
+
+#[test]
+fn verify_with_a_slot_wait_and_another_failure_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The command quotes the slot line; its failure is the disk.
+    let other = "`cargo test 'no build slot'`: No space left on device";
+    let report = four_findings(&world, ticket, [NO_SLOT, other], &[], &[]);
+    assert!(
+        matches!(&report.outcome, Outcome::Park(p) if p.reason == ParkReason::Environment),
+        "{:?}",
+        report.outcome
+    );
+}
+
+#[test]
+fn review_and_fix_blocked_on_a_slot_wait_wait() {
+    for kind in [JobKind::Review, JobKind::Fix] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        if kind == JobKind::Fix {
+            world.jobs.script(
+                JobKind::Review,
+                JobState::Succeeded,
+                JobOutput::Review {
+                    blocks_main: vec![],
+                    findings: vec![("A defect".into(), Cause::Implementation)],
+                    notes: vec![],
+                },
+            );
+        }
+        let report = blocked_kind(&world, ticket, kind, Some("full"), &|_| {});
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    on: Wait::BuildSlot(_),
+                    ..
+                }
+            ),
+            "{kind:?}: {report:?}"
+        );
+    }
 }
 
 #[test]
@@ -397,6 +614,7 @@ fn every_transient_cause_keeps_waiting_after_three_timeouts() {
         "repo_full",
         "main_fix",
         "marked",
+        "prepare",
         "restoring",
     ] {
         let world = World::new();
@@ -561,7 +779,14 @@ fn spacing_slot_timeout_waits_instead_of_parking() {
 
 #[test]
 fn transient_queue_causes_wait_and_resume() {
-    for cause in ["spacing", "queued", "repo_full", "main_fix", "marked"] {
+    for cause in [
+        "spacing",
+        "queued",
+        "repo_full",
+        "main_fix",
+        "marked",
+        "prepare",
+    ] {
         let world = World::new();
         world.jobs.resumable();
         let ticket = world.ticket(TicketKind::Task, &[]);
@@ -928,58 +1153,73 @@ fn a_build_cap_of_zero_with_a_slot_still_held_waits_and_keeps_the_waits_start() 
     );
 }
 
+/// One slot, held, passes to another build while a ticket waits (t-2493).
 #[test]
-fn slots_taken_after_a_closed_host_reopens_give_the_ticket_its_turn() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    blocked(&world, ticket, Some("full"));
-    world.store.note_build_cap("test-host", 0).unwrap();
-    world.clock.advance(Duration::from_secs(2 * 60 * 60 + 1));
-    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
-    world.store.note_build_cap("test-host", 1).unwrap();
-    occupy(&world);
-    assert_eq!(world.run(ticket), done());
-}
-
-#[test]
-fn a_slot_retaken_between_passes_gives_the_ticket_its_turn() {
+fn a_slot_that_passes_to_another_build_starts_no_job() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     occupy(&world);
     blocked(&world, ticket, Some("full"));
-    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
-    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    let before = world.job_kinds().len();
+    world.clock.advance(Duration::from_secs(60));
     world.store.drop_slot_hold("holder.slot.1").unwrap();
     occupy(&world);
+    world.store.claim_slot_hold("holder.slot.1", None).unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    assert_eq!(world.job_kinds().len(), before);
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
     assert_eq!(world.run(ticket), done());
 }
 
+/// The slot order decides, whatever the stored holds show; the job that then
+/// starts is told of the slot kept for it (t-2493).
 #[test]
-fn an_unclaimed_slot_does_not_park_a_wait_at_the_time_bound() {
+fn a_job_starts_only_with_a_slot_kept_and_is_told_so() {
     let world = World::new();
+    world.jobs.resumable();
     let ticket = world.ticket(TicketKind::Task, &[]);
     blocked(&world, ticket, Some("full"));
-    world.clock.advance(Duration::from_secs(2 * 60 * 60));
-    world
-        .store
-        .keep_slot_hold(&yard::store::SlotHold {
-            key: "holder.slot.1".into(),
-            host: "test-host".into(),
-            ticket: None,
-            repo: REPO.into(),
-            slot: 1,
-            builds: None,
-            mem_mb: 0,
-            disk_gb: 0,
-            until_ms: None,
-            claim_by_ms: Some(world.clock.now().0 + 10_000),
-            guard_pid: None,
-            started_ms: None,
-        })
-        .unwrap();
-    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
-    world.store.claim_slot_hold("holder.slot.1", None).unwrap();
+    let before = world.job_kinds().len();
+    world.jobs.keep_slots(false);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    assert_eq!(world.job_kinds().len(), before);
+    world.jobs.keep_slots(true);
     assert_eq!(world.run(ticket), done());
+    let told: Vec<bool> = world.jobs.started()[before..]
+        .iter()
+        .map(|spec| spec.brief.contains("A build slot is kept for you"))
+        .collect();
+    assert!(told[0], "the job the slot is kept for");
+    assert!(!told[1..].contains(&true), "no later job: {told:?}");
+    // A resumed session is sent its news alone.
+    let news: Vec<usize> = world
+        .jobs
+        .resumed_specs()
+        .iter()
+        .filter_map(|spec| spec.lane.news.as_deref())
+        .map(|news| news.matches("A build slot is kept for you").count())
+        .collect();
+    assert_eq!(
+        news.first(),
+        Some(&1),
+        "the resumed job is told once: {news:?}"
+    );
+    assert!(
+        news[1..].iter().all(|told| *told == 0),
+        "no later job: {news:?}"
+    );
 }
 
 #[test]
@@ -993,7 +1233,7 @@ fn a_host_with_no_known_cap_resumes_when_no_slot_is_held() {
 }
 
 #[test]
-fn an_unknown_cap_resumes_when_a_held_slot_changes_hands() {
+fn an_unknown_cap_waits_until_no_slot_is_held() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let hold = |key: &str| yard::store::SlotHold {
@@ -1024,6 +1264,9 @@ fn an_unknown_cap_resumes_when_a_held_slot_changes_hands() {
     world.clock.advance(Duration::from_secs(1));
     world.store.drop_slot_hold("old").unwrap();
     world.store.keep_slot_hold(&hold("new")).unwrap();
+    world.store.claim_slot_hold("new", None).unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world.store.drop_slot_hold("new").unwrap();
     assert_eq!(world.run(ticket), done());
 }
 

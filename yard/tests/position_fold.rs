@@ -7,10 +7,9 @@
 //! GitHub answer with a random PR read. After every event it derives the
 //! position again and checks the invariants below, so the first failure is on
 //! the shortest prefix that fails. A failure prints its seed;
-//! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
+//! `FOLD_SEED=<n> cargo test --test suite position_fold::` replays one.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
@@ -259,6 +258,12 @@ const AN_OWNED_PARK_HOLDS: Invariant = Invariant {
 /// The parks the fold holds until their unpark.
 const OWNED_PARKS: [ParkReason; 2] = [ParkReason::MergeConflict, ParkReason::MergeRefused];
 
+thread_local! {
+    /// Converted rows for the last checked prefix; the generator normally
+    /// extends it by one event, or checks it again with another PR read.
+    static DISPATCH_ROWS: RefCell<(Vec<Event>, Vec<EventRow>)> = RefCell::default();
+}
+
 /// Every park, whoever wrote it, stops the ticket in the dispatcher until
 /// an unpark or a close request.
 const THE_DISPATCHER_HOLDS_EVERY_PARK: Invariant = Invariant {
@@ -272,28 +277,33 @@ const THE_DISPATCHER_HOLDS_EVERY_PARK: Invariant = Invariant {
         else {
             return Ok(());
         };
-        let rows = case
-            .events
-            .iter()
-            .enumerate()
-            .map(|(index, event)| {
+        DISPATCH_ROWS.with_borrow_mut(|(events, rows)| {
+            let shared = events
+                .iter()
+                .zip(case.events)
+                .take_while(|(a, b)| a == b)
+                .count();
+            events.truncate(shared);
+            rows.truncate(shared);
+            for event in &case.events[shared..] {
                 let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
-                Ok(EventRow {
-                    seq: index as i64 + 1,
+                rows.push(EventRow {
+                    seq: rows.len() as i64 + 1,
                     ticket: TicketId(1),
                     name,
                     payload,
                     at: Timestamp(0),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        match dispatcher::stopped(&rows) {
-            Some(_) => Ok(()),
-            None => Err(format!(
-                "the record parked with {:?} at {:?} and the dispatcher reads no stop",
-                report.reason, report.step
-            )),
-        }
+                });
+                events.push(event.clone());
+            }
+            match dispatcher::stopped(rows) {
+                Some(_) => Ok(()),
+                None => Err(format!(
+                    "the record parked with {:?} at {:?} and the dispatcher reads no stop",
+                    report.reason, report.step
+                )),
+            }
+        })
     },
 };
 
@@ -414,6 +424,12 @@ impl Model {
                         model.latest_read = None;
                     }
                 }
+                // A head not pushed yet stays the head.
+                Event::MergeHeadMoved { from, commit, .. } => {
+                    if model.head.as_ref() == Some(from) {
+                        model.head = Some(commit.clone());
+                    }
+                }
                 Event::CiPassed { commit } => model.ci_passed = Some(commit.clone()),
                 Event::Reviewed {
                     commit, findings, ..
@@ -460,7 +476,7 @@ impl Failure {
     fn report(&self) -> String {
         let seed = self.seed;
         let mut text = format!(
-            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test position_fold), a {:?} ticket\n  shortest failing prefix, {} events:\n",
+            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test suite position_fold::), a {:?} ticket\n  shortest failing prefix, {} events:\n",
             self.invariant,
             self.detail,
             self.kind,
@@ -615,12 +631,18 @@ fn read_back(store: &Store, events: &[Event]) -> Result<Vec<Event>, String> {
         })
         .map_err(|error| error.to_string())?
         .id;
-    for event in events {
-        let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
-        store
-            .append_event(ticket, &name, &payload)
-            .map_err(|error| error.to_string())?;
-    }
+    let rows = events
+        .iter()
+        .map(|event| event.to_row().map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    store
+        .atomically(|| {
+            for (name, payload) in &rows {
+                store.append_event(ticket, name, payload)?;
+            }
+            Ok::<_, yard::store::StoreError>(())
+        })
+        .map_err(|error| error.to_string())?;
     let rows = store.events(ticket).map_err(|error| error.to_string())?;
     rows.iter()
         .map(|row| Event::from_row(row).map_err(|error| format!("{}: {error}", row.name)))
@@ -1143,6 +1165,7 @@ impl World {
                     causes: Default::default(),
                     failed: Vec::new(),
                     refused: Vec::new(),
+                    unsent: Vec::new(),
                 }
             }
             // GitHub refuses a merge now and then (405): the step is tried
@@ -1251,7 +1274,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(45) {
+    match rng.below(49) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1359,6 +1382,7 @@ fn any_event(rng: &mut Rng) -> Event {
             causes: Default::default(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         },
         21 => Event::FindingsSettled {
             findings: vec![finding],
@@ -1477,6 +1501,23 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             message: "Base branch was modified".to_string(),
             count: rng.below(6) as u32,
+        },
+        45 => Event::MergeSent {
+            pr: PrNumber(1),
+            head: commit,
+        },
+        46 => Event::MergeAnswered {
+            pr: PrNumber(1),
+            head: commit,
+        },
+        47 => Event::MergeHeadMoving {
+            pr: PrNumber(1),
+            head: commit,
+        },
+        48 => Event::MergeHeadMoved {
+            pr: PrNumber(1),
+            from: commit,
+            commit: sha(&format!("c{}", rng.below(4))),
         },
         _ => Event::Other {
             name: "board.posted".to_string(),
@@ -1692,6 +1733,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     assert!(!holds(
         &MERGE_NEEDS_CI_ON_THE_READ_HEAD,

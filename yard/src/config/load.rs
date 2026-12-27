@@ -187,6 +187,27 @@ impl Config {
         }
     }
 
+    /// Refuse activated roles running as yardd's actual uid, only in yardd.
+    pub fn check_daemon_role_uid(&self, daemon_uid: u32) -> Result<(), String> {
+        if self.identity.enforce == Enforce::On {
+            for (name, role) in self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+            {
+                if let Some(account) = &role.account
+                    && crate::accounts::user(account).is_some_and(|(uid, _)| uid == daemon_uid)
+                {
+                    return Err(format!(
+                        "[roles.{name}] account {account:?} is yardd's user: set account to a distinct role user, or turn enforce down"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Why review trust (identities.md ticket 6) cannot hold under this
     /// config, or `None` when it can: `enforce` is not `on`, or `yardd`
     /// runs some host's jobs as its own children, which makes them admin.
@@ -394,7 +415,8 @@ impl Config {
     /// What a load warns about without failing: each activating role with
     /// no `max_tokens_per_day`.
     pub fn warnings(&self) -> Vec<String> {
-        self.unbudgeted_roles()
+        let mut warnings: Vec<String> = self
+            .unbudgeted_roles()
             .into_iter()
             .map(|name| {
                 format!(
@@ -403,7 +425,9 @@ impl Config {
                      nothing until [roles.{name}] sets one"
                 )
             })
-            .collect()
+            .collect();
+        warnings.extend(self.authority.fixed_part_warnings(&self.roles));
+        warnings
     }
 
     /// What a load from a file warns about in `generated`: each glob that
@@ -535,21 +559,6 @@ impl Config {
     /// for a repo the config does not name.
     pub fn repo_role(&self, repo: &str) -> Option<&str> {
         self.repos.get(repo)?.role.as_deref()
-    }
-
-    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
-    /// or their defaults with no console.
-    pub fn summary_limits(&self) -> crate::store::SummaryLimits {
-        match &self.console {
-            Some(console) => crate::store::SummaryLimits {
-                reserve: console.summary_reserve_tokens,
-                per_day: console.max_summary_tokens_per_day,
-            },
-            None => crate::store::SummaryLimits {
-                reserve: summary_reserve_tokens(),
-                per_day: max_summary_tokens_per_day(),
-            },
-        }
     }
 
     /// `[console] silent_minutes`, or its default with no console.
@@ -753,6 +762,8 @@ impl Config {
             crate::config::HostCheck::check_all(&repo.host_checks).map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.host_checks] {error}"))
             })?;
+            repo.check_ci_test_parts()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             if repo.ci_verdict.is_some() {
                 repo.check_ci_verdict().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -1169,6 +1180,36 @@ impl Config {
                  \"off\" or \"warn\"",
                 config.service.host
             )));
+        }
+        if config.identity.enforce == Enforce::On {
+            let mut accounts = BTreeMap::new();
+            for (name, role) in config
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+            {
+                let account = role.account.as_deref().ok_or_else(|| serde::de::Error::custom(format!(
+                    "[roles.{name}] has activations on with no account: set account to a distinct role user, or turn enforce down"
+                )))?;
+                if account == "yard"
+                    || crate::accounts::user(account).is_some_and(|(uid, _)| {
+                        crate::accounts::user("yard").is_some_and(|(yard_uid, _)| uid == yard_uid)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] account {account:?} is yardd's user: set account to a distinct role user, or turn enforce down"
+                    )));
+                }
+                let key = crate::accounts::user(account)
+                    .map(|(uid, _)| format!("uid:{uid}"))
+                    .unwrap_or_else(|| format!("name:{account}"));
+                if let Some(first) = accounts.insert(key, name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] account {account:?} is also used by [roles.{first}]: set account to a distinct role user, or turn enforce down"
+                    )));
+                }
+            }
         }
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
