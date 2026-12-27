@@ -31,8 +31,8 @@ use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, Mergeable, OpenPr, PrRead,
-    PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
+    BaseCi, Check, CheckState, FailedLog, FinishedMainRun, GitHub, IssueClose, Mergeable, OpenPr,
+    PrRead, PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{

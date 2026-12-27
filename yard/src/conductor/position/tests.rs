@@ -104,6 +104,8 @@ fn a_check_result_that_is_not_a_loss_ends_the_streak_of_lost_checks() {
         job: JobId(3),
         commit: sha("c1"),
         what: "main is red".to_string(),
+        tests: Vec::new(),
+        checks: Vec::new(),
     };
     let failed = Event::CheckFailed {
         job: JobId(3),
