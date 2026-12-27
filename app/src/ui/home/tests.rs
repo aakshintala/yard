@@ -412,6 +412,15 @@ fn the_mac_opens_tickets_when_that_was_the_last_place() {
 }
 
 #[test]
+fn the_mac_relaunches_recent_and_keeps_its_place() {
+    let mut prefs = kept(KEPT);
+    prefs.set(PLACE, "recent").unwrap();
+    let mut rt = opened(prefs, MAC);
+    until(&mut rt, |st| matches!(super::super::layout::main_screen(st), Screen::Recent(_)));
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("recent"));
+}
+
+#[test]
 fn a_reports_place_kept_before_opens_system_on_its_reports_tab() {
     let mut prefs = kept(KEPT);
     prefs.set(PLACE, "reports").unwrap();

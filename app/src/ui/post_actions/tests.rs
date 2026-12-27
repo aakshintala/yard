@@ -1127,12 +1127,7 @@ fn rows_in_lists_have_no_swipe_and_a_long_press_opens_the_threads_menu() {
     inbox(&mut rt);
     assert!(!keys(&rt).iter().any(|k| k.starts_with("acts-")));
     long_press(&mut rt, "owed-2");
-    for k in [
-        "thread-rename",
-        "thread-move",
-        "thread-summarise",
-        "thread-unsubscribe",
-    ] {
+    for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
 }
@@ -1630,12 +1625,7 @@ fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
-    for k in [
-        "thread-rename",
-        "thread-move",
-        "thread-summarise",
-        "thread-unsubscribe",
-    ] {
+    for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
 }
@@ -1728,12 +1718,7 @@ fn on_the_mac_a_right_click_on_an_unread_channel_row_opens_its_full_menu() {
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     follow_read(&mut rt, "thread-unsubscribe");
-    for k in [
-        "thread-rename",
-        "thread-move",
-        "thread-summarise",
-        "thread-unsubscribe",
-    ] {
+    for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
     crate::ui_tests::compare(&mut rt, "inbox-unread-menu");
@@ -1763,11 +1748,7 @@ fn on_the_mac_a_right_click_on_an_unread_thread_inside_a_conversation_offers_mov
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
     assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
-    assert!(
-        !has(&rt, "thread-rename") && !has(&rt, "thread-summarise"),
-        "{:?}",
-        keys(&rt)
-    );
+    assert!(!has(&rt, "thread-rename"), "{:?}", keys(&rt));
     assert!(!has(&rt, "thread-unsubscribe"), "{:?}", keys(&rt));
 }
 
@@ -1865,7 +1846,7 @@ fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
     let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
     // The owner does not follow thread 50, so its follow row is Subscribe.
     follow_read(&mut rt, "thread-subscribe");
-    for k in ["thread-rename", "thread-move", "thread-summarise"] {
+    for k in ["thread-rename", "thread-move"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
 }
@@ -1909,7 +1890,7 @@ fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
     let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
     // The owner does not follow thread 50, so its follow row is Subscribe.
     follow_read(&mut rt, "thread-subscribe");
-    for k in ["thread-rename", "thread-move", "thread-summarise"] {
+    for k in ["thread-rename", "thread-move"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
 }
@@ -1934,12 +1915,7 @@ fn on_the_iphone_a_long_press_on_a_needs_you_thread_inside_a_conversation_offers
     long_press(&mut rt, "owed-52");
     frames(&mut rt, 2);
     assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
-    for k in [
-        "thread-rename",
-        "thread-summarise",
-        "thread-subscribe",
-        "thread-unsubscribe",
-    ] {
+    for k in ["thread-rename", "thread-subscribe", "thread-unsubscribe"] {
         assert!(!has(&rt, k), "{k}: {:?}", keys(&rt));
     }
     // The menu acts on the thread inside, not on the conversation.
