@@ -177,6 +177,8 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             if c.whole.is_empty() {
                 c.blank = None;
             }
+            // Holding the entry across the close lets a list left at its foot follow it again.
+            tx.keep_on_screen(format!("entry-{id}"));
             tx.focus_when_shown(format!("more-{id}"), true);
             return;
         }
@@ -1040,6 +1042,48 @@ mod tests {
             arrive(&mut rt, 32);
             let [at, max] = channel(&mut rt, |c| c.reach.get().unwrap());
             assert!((max - at).abs() <= 1.0, "left {at} of {max}: {case}");
+        }
+    }
+
+    #[test]
+    fn show_less_that_leaves_a_channel_at_its_foot_follows_the_next_post() {
+        for size in [PHONE, MAC] {
+            let fake = Arc::new(Fake::console());
+            fake.serve(EVAL, page_of(30, 527));
+            let mut thread: Value =
+                serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+            thread["id"] = 527.into();
+            thread["posts"][0]["text"] = "One.\n\nTwo.\n\nThree.".into();
+            fake.serve("/api/topics/527", thread.to_string());
+            let mut rt = opened(&fake, size, "channel-eval");
+            rt.frame(1.0 / 60.0);
+            rt.click("more-527");
+            until(&mut rt, |st| {
+                st.screens.iter().any(|(_, s)| {
+                    matches!(s, Screen::Channel(c) if c.whole.values().any(Option::is_some))
+                })
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.scroll_at_bottom("channel-list"), Some(false), "{size:?}");
+            // The pointer's own events, as below: `rt.click` would land the list on its foot.
+            let [x, y, w, h] = element(&rt, "more-527").unwrap().visible;
+            rt.pointer_move(x + w / 2.0, y + h / 2.0);
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            fake.serve(EVAL, page_of(31, 527));
+            for _ in 0..100 {
+                rt.frame(10.1);
+                if channel(&mut rt, |c| c.rows.len() == 31) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(channel(&mut rt, |c| c.rows.len() == 31));
+            rt.frame(1.0 / 60.0);
+            let at = rt.scroll_offset_f64("channel-list").unwrap().1;
+            let max = rt.scroll_max_f64("channel-list").unwrap().1;
+            assert!((max - at).abs() <= 1.0, "{size:?}: left {at} of {max}");
         }
     }
 

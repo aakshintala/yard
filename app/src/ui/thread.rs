@@ -1496,11 +1496,13 @@ fn toggle(
 
 /// [`toggle`] for the rest of a long post or a card's detail, which grows downwards: once opened,
 /// the posts stop following their foot, the post holds its place, and a short thread keeps the
-/// blank over its posts (console-api.md, "Text cut short").
+/// blank over its posts (console-api.md, "Text cut short"). On close the "Show more" keyed `back`
+/// is brought into view by the least scroll and takes focus.
 fn unfold(
     set: fn(&mut Thread) -> &mut HashSet<u64>,
     id: u64,
     post: u64,
+    back: Option<String>,
 ) -> impl Fn(&mut State, &mut Tx) + 'static {
     move |st: &mut State, tx: &mut Tx| {
         toggle(set, id, post)(st);
@@ -1509,8 +1511,15 @@ fn unfold(
             t.blank.get_or_insert((t.start - t.top).max(0.0));
             tx.release_stick_bottom("thread-posts");
             tx.keep_on_screen(format!("post-{post}"));
-        } else if t.more.is_empty() && t.detail.is_empty() {
-            t.blank = None;
+        } else {
+            if t.more.is_empty() && t.detail.is_empty() {
+                t.blank = None;
+            }
+            if let Some(more) = &back {
+                // The pressed button keeps focus, so asking for focus alone scrolls nothing.
+                tx.focus_when_shown(more.clone(), true);
+                tx.scroll_into_view(more.clone());
+            }
         }
     }
 }
@@ -1594,7 +1603,12 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             row().child(
                 Button::new(if open { "Show less" } else { "Show more" })
                     .variant(ButtonVariant::Ghost)
-                    .on_press(unfold(|t| &mut t.more, t.id, p.id))
+                    .on_press(unfold(
+                        |t| &mut t.more,
+                        t.id,
+                        p.id,
+                        Some(format!("more-{}", p.id)),
+                    ))
                     .build(k)
                     .key(format!("more-{}", p.id)),
             ),
@@ -1617,6 +1631,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
                             |t| &mut t.detail,
                             t.id,
                             p.id,
+                            None,
                         ))
                     },
                 )
