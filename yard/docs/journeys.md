@@ -18,6 +18,7 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 - **Use a start-to-finish test only to show that the whole path works**: one for each line, and a few more on a Thorough line where the parts could each be right and still fail together. It starts the real `yardd`, store and command line or app, with stand-ins only for GitHub and the models. An odd case that a small test can check does not get a start-to-finish test.
 - **Every test, of either kind, must be worth its running time and its upkeep.** Upkeep is the work it causes each time the code changes, even when nothing is broken.
 - **A small test stays only if we can name the harm it prevents**, in the words of this list. No kind of test is kept just for being that kind: a test about locks or speed stays when it prevents lost work or stopped work, and goes when it only fixes how the code is written.
+- The phone layout comparison waits for Recent's list read to land before recording the screen, so an in-flight loading state does not make the kept layout fail at random.
 
 ## The owner, in the app
 
