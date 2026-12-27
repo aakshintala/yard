@@ -258,6 +258,14 @@ and CI fails either if a binary needs a glibc symbol version above 2.35. macOS t
 locked dependencies and package the same commit's binaries and briefs.
 Release job failures make the push run non-green. Nothing is published on PRs.
 
+The push run does not test on macOS; `check-macos` does, on a timer (INSTALL.md,
+section 1). A `fetch` on a `macos` host also needs a passing `check-macos` run of
+that commit (INSTALL.md says what counts). A Linux host's fetch does not wait for an unfinished
+one; a failed one refuses every host's. `release.sh` needs the pass too. A
+helper installed before this rule refuses every host's fetch while `check-macos`
+is unfinished and asks nothing more of a Mac: copy the new `yard-update.py` to
+each host by hand.
+
 Run all the helper's test files from `yard/`, through a build slot:
 
 ```sh

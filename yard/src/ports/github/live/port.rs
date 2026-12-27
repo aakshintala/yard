@@ -720,6 +720,16 @@ impl GitHub for LiveGitHub {
         self.job_logs(repo, commit, true)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        _commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.read_run_logs(repo, run, attempt)
+    }
+
     fn ended_failed_logs(
         &self,
         repo: &str,
@@ -737,7 +747,9 @@ impl GitHub for LiveGitHub {
     }
 
     fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
-        let mut pairs = vec![("state", "all"), ("sort", "updated"), ("direction", "asc")];
+        let mut pairs = vec![("state", "all"), ("sort", "created"), ("direction", "asc")];
+        // Creation order does not move an issue when it is updated between
+        // pages. The poll sorts the collected issues by update time.
         // GitHub's times have whole seconds, and its `since` may leave out
         // an issue changed in the second it names: ask from one second
         // earlier. The poll takes an issue it has seen again as no change.
@@ -1040,6 +1052,13 @@ impl GitHub for LiveGitHub {
         self.read_base_finished_run(repo)
     }
 
+    fn last_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::ports::github::FinishedMainRun>>, PortError> {
+        Ok(self.read_last_finished_run(repo))
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.read_base_failed(repo)
     }
@@ -1067,6 +1086,10 @@ impl GitHub for LiveGitHub {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.read_commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.read_commit_check_passed(repo, commit, name)
     }
 
     fn commit_passed(

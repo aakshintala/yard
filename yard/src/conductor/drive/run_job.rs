@@ -1,5 +1,6 @@
 //! Running one job, its retries and handoffs.
 
+use super::conditions::blockers_wait;
 use super::*;
 
 impl Conductor<'_> {
@@ -31,7 +32,27 @@ impl Conductor<'_> {
             && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
         {
             let worktree = self.worktree_of(spec.ticket)?;
-            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            let events = self.store.events(spec.ticket)?;
+            let question_start = build_start_head(&events, "questions.start_head");
+            let question_job = events
+                .iter()
+                .rev()
+                .find(|row| row.name == "questions.done")
+                .and_then(|row| row.payload["job"].as_i64());
+            let saved_work = question_start.as_ref().is_some_and(|head| {
+                question_job.is_some()
+                    && events.iter().any(|row| {
+                        row.name == WIP_SAVED
+                            && row.payload["after_job"].as_i64() == question_job
+                            && row.payload["commit"]
+                                .as_str()
+                                .is_some_and(|saved| saved != head.0)
+                    })
+            });
+            let head = match (saved_work, question_start) {
+                (true, Some(head)) => head,
+                _ => self.git.current_head(need(&worktree, "a worktree")?)?,
+            };
             self.append(
                 spec.ticket,
                 &Event::Other {
@@ -210,10 +231,21 @@ impl Conductor<'_> {
         self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
+                // A blocker added since the pass began: a job under way is
+                // read, and no other starts, a retry included.
+                let blockable = step != Step::AfterMerge;
                 let held = self.held(spec.ticket);
                 let reserved = match read {
-                    Some(read) => self.store.reserve_review_job(held, run, kind, read)?,
-                    None => Some(self.store.reserve_job(held, run, kind)?),
+                    Some(read) => self
+                        .store
+                        .reserve_review_job(held, run, kind, read, blockable),
+                    None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                };
+                let reserved = match reserved {
+                    Err(StoreError::Blocked { by, .. }) => {
+                        return Err(Halt::Wait(step, blockers_wait(&by)));
+                    }
+                    reserved => reserved?,
                 };
                 let Some((job, left_behind)) = reserved else {
                     return Ok(None);
