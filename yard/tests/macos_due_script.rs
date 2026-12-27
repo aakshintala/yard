@@ -1,10 +1,9 @@
 //! `scripts/macos-due.py` (t-2337): the timed Mac tests skip a commit they
 //! already passed on, and test every other.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-
 use std::os::unix::fs::PermissionsExt;
+
+use crate::hermetic;
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 

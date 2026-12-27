@@ -2,8 +2,7 @@
 //! `curl`, `git`, `cargo` and `sudo` stubbed: it builds and installs only the
 //! commit it picked.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;

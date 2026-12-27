@@ -2057,6 +2057,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

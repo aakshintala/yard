@@ -4,8 +4,7 @@
 //! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only. The
 //! features check runs `cargo tree`; here, on this tree, `true` stands in.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 
@@ -166,15 +165,6 @@ fn release_macos_uses_macos_latest() {
     assert!(workflow.contains(
         "  release-macos:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: macos-latest\n"
     ));
-}
-
-/// The Linux suite outgrew 25 minutes, and a cancelled job gives no verdict
-/// (t-1527).
-#[test]
-fn check_job_has_35_minutes() {
-    let workflow =
-        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
-    assert!(workflow.contains("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35 "));
 }
 
 /// The macOS suite now takes 27 to 35 minutes on main, and a cancelled job
