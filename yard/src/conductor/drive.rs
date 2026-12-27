@@ -933,11 +933,15 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
+                    // A blocked ticket's pass reads the job under way and
+                    // takes no step after it. A close goes past blockers.
+                    .blocked_start(ticket.id, None)?
+                    .filter(|_| facts.close_reason.is_none())
+                    .map_or(Ok(()), |on| Err(Halt::Wait(step, on)))
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
-                    .needs_yardd(step, ticket)
-                    .and_then(|()| self.takes_lane_back())
-                    .map_err(Halt::Error)
+                    .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
+                    .and_then(|()| Ok(self.takes_lane_back()?))
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
