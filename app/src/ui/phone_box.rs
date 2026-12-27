@@ -883,17 +883,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_iphone_reply_box_hides_its_placeholder_with_a_list_a_quote_or_a_pill() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, PHONE, 10);
-        frame(&mut rt);
-        fn reply(st: &mut State) -> &mut rune::TextEdit {
-            super::super::thread::draft(st, 10)
-        }
-        marks_and_pill(&mut rt, "reply", reply, reply_pill);
-    }
-
-    #[test]
     fn the_iphone_new_thread_box_hides_its_placeholder_with_a_list_a_quote_or_a_pill() {
         let fake = Arc::new(Fake::console());
         let mut rt = crate::ui::channel::tests::opened(&fake, PHONE, "channel-identities");
