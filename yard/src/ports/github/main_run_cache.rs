@@ -1,7 +1,7 @@
 //! Shared, short-lived readings of main's workflow runs.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use super::{CommitRun, GitHub};
@@ -9,9 +9,18 @@ use crate::ports::PortError;
 
 type Entry = (Duration, Vec<CommitRun>);
 
+type Key = (String, String);
+
+#[derive(Default)]
+struct State {
+    entries: HashMap<Key, Entry>,
+    readers: HashMap<Key, Weak<Mutex<()>>>,
+    generation: u64,
+}
+
 /// Run lists shared between the ticket and hand-PR verdict readers.
 #[derive(Default)]
-pub struct MainRunCache(Mutex<HashMap<(String, String), Entry>>);
+pub struct MainRunCache(Mutex<State>);
 
 impl MainRunCache {
     pub fn read(
@@ -22,37 +31,72 @@ impl MainRunCache {
         older: bool,
         clock: &dyn Fn() -> Duration,
     ) -> Result<Vec<CommitRun>, PortError> {
+        self.read_with(repo, commit, older, clock, || {
+            github.commit_runs(repo, commit)
+        })
+    }
+
+    fn read_with(
+        &self,
+        repo: &str,
+        commit: &str,
+        older: bool,
+        clock: &dyn Fn() -> Duration,
+        fetch: impl Fn() -> Result<Vec<CommitRun>, PortError>,
+    ) -> Result<Vec<CommitRun>, PortError> {
         let key = (repo.to_string(), commit.to_string());
-        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let now = clock();
-        entries.retain(|_, (at, _)| {
-            now.checked_sub(*at)
-                .is_some_and(|age| age < Duration::from_secs(600))
-        });
-        if let Some((at, runs)) = entries.get(&key) {
-            let push: Vec<_> = runs.iter().filter(|r| r.event == "push").collect();
-            let cancelled = older
-                && !push.is_empty()
-                && push.iter().all(|r| r.status == "completed")
-                && push
-                    .iter()
-                    .any(|r| r.conclusion.as_deref() == Some("cancelled"));
-            let ttl = Duration::from_secs(if cancelled { 600 } else { 60 });
-            if now.checked_sub(*at).is_some_and(|age| age < ttl) {
-                return Ok(runs.clone());
+        let reader = {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.readers.retain(|_, reader| reader.strong_count() > 0);
+            match state.readers.get(&key).and_then(Weak::upgrade) {
+                Some(reader) => reader,
+                None => {
+                    let reader = Arc::new(Mutex::new(()));
+                    state.readers.insert(key.clone(), Arc::downgrade(&reader));
+                    reader
+                }
             }
+        };
+        let _reader = reader.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let now = clock();
+            state.entries.retain(|_, (at, _)| {
+                now.checked_sub(*at)
+                    .is_some_and(|age| age < Duration::from_secs(600))
+            });
+            if let Some((at, runs)) = state.entries.get(&key) {
+                let push: Vec<_> = runs.iter().filter(|r| r.event == "push").collect();
+                let cancelled = older
+                    && !push.is_empty()
+                    && push.iter().all(|r| r.status == "completed")
+                    && push
+                        .iter()
+                        .any(|r| r.conclusion.as_deref() == Some("cancelled"));
+                let ttl = Duration::from_secs(if cancelled { 600 } else { 60 });
+                if now.checked_sub(*at).is_some_and(|age| age < ttl) {
+                    return Ok(runs.clone());
+                }
+            }
+            state.entries.remove(&key);
+            let generation = state.generation;
+            drop(state);
+            let runs = fetch()?;
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if generation != state.generation {
+                continue;
+            }
+            state.entries.insert(key.clone(), (now, runs.clone()));
+            return Ok(runs);
         }
-        entries.remove(&key);
-        let runs = github.commit_runs(repo, commit)?;
-        entries.insert(key, (now, runs.clone()));
-        Ok(runs)
     }
 
     pub fn forget(&self, repo: &str, commit: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
             .remove(&(repo.to_string(), commit.to_string()));
+        state.generation = state.generation.wrapping_add(1);
     }
 }
 
@@ -76,6 +120,61 @@ mod tests {
     use crate::ports::clock::{Clock, fake::FakeClock};
     use crate::ports::github::{RunAttempt, fake::FakeCodeHost};
     use crate::types::Timestamp;
+
+    #[test]
+    fn slow_read_does_not_block_other_repos_and_forget_discards_inflight_result() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::thread;
+
+        let cache = Arc::new(MainRunCache::default());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let reader_cache = Arc::clone(&cache);
+        let reader_attempts = Arc::clone(&attempts);
+        let reader = thread::spawn(move || {
+            reader_cache
+                .read_with("repo", "commit", false, &|| Duration::ZERO, || {
+                    let attempt = reader_attempts.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        started_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                    }
+                    Ok(vec![CommitRun {
+                        workflow: "ci".into(),
+                        run: RunAttempt {
+                            run: 1,
+                            attempt: (attempt + 1) as u32,
+                        },
+                        event: "push".into(),
+                        status: "completed".into(),
+                        conclusion: Some("success".into()),
+                    }])
+                })
+                .unwrap()
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let other_cache = Arc::clone(&cache);
+        let (done_tx, done_rx) = mpsc::channel();
+        let other = thread::spawn(move || {
+            other_cache.forget("repo", "commit");
+            other_cache
+                .read_with("other", "commit", false, &|| Duration::ZERO, || Ok(vec![]))
+                .unwrap();
+            done_tx.send(()).unwrap();
+        });
+        let completed = done_rx.recv_timeout(Duration::from_secs(2));
+        release_tx.send(()).unwrap();
+        let result = reader.join().unwrap();
+        other.join().unwrap();
+        assert!(
+            completed.is_ok(),
+            "another repo or forget blocked on a network read"
+        );
+        assert_eq!(result[0].run.attempt, 2);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn reruns_are_seen_at_their_deadline_and_failed_reads_are_not_cached() {
