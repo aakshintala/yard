@@ -66,6 +66,7 @@
 //!
 //! Edit it for: What a builtin job writes (`docs/design/harness.md`).
 
+mod incremental;
 mod repeated_error;
 
 use std::fs::{self, File, OpenOptions};
@@ -1274,8 +1275,17 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// the line. One that is not JSON keeps its number as an `unreadable`
 /// event. No file is no lines.
 pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
-    let (lines, eof, _) = read_events_at(dir, 0, from, max)?;
+    let (lines, eof, _) = read_events_with_partial(dir, from, max)?;
     Ok((lines, eof))
+}
+
+/// Read a worker's next batch and report whether the running log ends in a partial line.
+pub fn read_events_with_partial(
+    dir: &Path,
+    from: u64,
+    max: u64,
+) -> io::Result<(Vec<Value>, bool, bool)> {
+    incremental::read(dir, from, max)
 }
 
 /// [`read_events`] from the line that starts at byte `at`, or after `skip`
@@ -1552,6 +1562,33 @@ mod tests {
         assert!(!takes(Some(own)));
         assert!(!takes(Some(third)));
         assert!(!takes(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unchanged_running_log_reads_no_bytes_on_second_look() {
+        let dir = crate::testing::TempDir::new("builtin", "idle-log-bytes");
+        std::fs::write(dir.join(EVENTS), "{\"kind\":\"said\"}\n".repeat(100_000)).unwrap();
+        let (lines, _) = read_events(&dir, 0, u64::MAX).unwrap();
+        let rchar = || -> u64 {
+            std::fs::read_to_string("/proc/thread-self/io")
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("rchar: "))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let before = rchar();
+        // Other tests may read much more than the idle-log budget in parallel.
+        let path = dir.join(EVENTS);
+        std::thread::spawn(move || std::fs::read(path).unwrap())
+            .join()
+            .unwrap();
+        let (new, _) = read_events(&dir, lines.len() as u64, u64::MAX).unwrap();
+        let bytes = rchar() - before;
+        assert!(new.is_empty());
+        assert!(bytes < 4096, "idle look read {bytes} bytes");
     }
 
     /// A line with no newline is left for the next read while the job runs,

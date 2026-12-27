@@ -7,6 +7,25 @@ build and installs, confirms or undoes it when a request file asks. The manual
 steps here work with or without it. One command installs it, under "The update
 helper" below.
 
+## Checking the role accounts
+
+Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
+
+```sh
+sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
+```
+
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket.
+
+| Flag | What it does |
+| --- | --- |
+| `--read-only` | Only the account, file and socket checks. Starts nothing and may run beside real tickets; a file that does not exist yet, such as the session settings of a role that never ran, is a `FAIL`. Takes no other flag. |
+| `--deploy` | Also deploys and rolls back under a running session. |
+| `--moved-conversation` | Also tells a session of `yardd`'s user a random word, copies its conversation with `copy-role-conversations.py`, and resumes it as the first role. |
+| `--lost-conversation` | Also deletes a throwaway conversation of the first role and prints the answers from before and from a fresh session side by side. |
+
+The two conversation flags need a harness login in `yardd`'s account and in both role accounts. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
+
 ## Before you start
 
 You need a user with `sudo` on the host (the commands were written for Ubuntu 24.04), admin rights on each GitHub repo yard will serve, and logins for models of two families (section 7). Install `git`, a C compiler and `curl`, then Rust for yourself, the person building, and check out this repository:
@@ -1129,7 +1148,7 @@ yard deploy status    # the step, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 
