@@ -506,7 +506,7 @@ fn the_review_brief_checks_the_named_tests_against_the_diff() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "The author's `check` names the tests it ran: read each against the diff. A claim with no test, or with a test that would pass on broken code, is a `test_gap` finding."
+        "The author's `check` names the tests it ran: read each against the diff. A claim for which no test, at any layer, would fail if the claim were false is a `test_gap` finding."
     ));
 }
 
@@ -578,20 +578,20 @@ fn a_repo_with_its_own_build_brief_gets_it_and_an_edit_reaches_the_next_job() {
     let build = setup.spec(JobKind::Build);
 
     let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# OWN-1 t-3"), "{prompt}");
+    assert!(prompt.contains("# OWN-1 t-3"), "{prompt}");
     let prompt = other.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# Build a ticket"), "{prompt}");
+    assert!(prompt.contains("# Build a ticket"), "{prompt}");
     // A file the repo's directory lacks is `[jobs] briefs`'.
     let prompt = repo
         .prepare(&setup.spec(JobKind::Fix))
         .unwrap()
         .prompt
         .unwrap();
-    assert!(prompt.starts_with("# Fix review findings on"), "{prompt}");
+    assert!(prompt.contains("# Fix review findings on"), "{prompt}");
 
     fs::write(own.join("build.md"), "# OWN-2 {{ticket}}\n").unwrap();
     let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# OWN-2 t-3"), "{prompt}");
+    assert!(prompt.contains("# OWN-2 t-3"), "{prompt}");
 }
 
 /// repos.md, "A repo's own briefs": the order of a model job carries the

@@ -862,6 +862,17 @@ pub(crate) mod testing {
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
 
+    /// Seed unrelated posts for a test of an activation's write list. The
+    /// posts trigger records each write just as it does for a normal post.
+    pub(crate) fn seed_activation_posts(store: &Store, activation: i64, count: i64) {
+        store.conn.execute(
+            "WITH RECURSIVE n(x) AS (SELECT 1 WHERE ?2 > 0 UNION ALL SELECT x + 1 FROM n WHERE x < ?2)
+             INSERT INTO posts (at, sender, addressee, kind, body, activation)
+             SELECT ?1, 'flywheel', 'surveyor', 'post', 'hello', ?3 FROM n",
+            rusqlite::params![store.now().0, count, activation],
+        ).unwrap();
+    }
+
     pub(crate) use super::work::count_operation;
 
     /// The work a store does from now on, as [`count_work`] counts it.

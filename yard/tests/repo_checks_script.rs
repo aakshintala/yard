@@ -209,6 +209,7 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-update.path",
     "deploy/systemd/yard-update.service",
     "briefs/activation.md",
+    "briefs/guides.md",
     "briefs/build.md",
     "briefs/fix.md",
     "briefs/merge.md",
@@ -523,7 +524,7 @@ fn seeds() -> Vec<Seed> {
         // the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask
         seed(
             "briefs",
-            "briefs/activation.md",
+            "briefs/guides.md",
             "Do not acknowledge,",
             "Never acknowledge,",
             Some("Never acknowledge,"),
