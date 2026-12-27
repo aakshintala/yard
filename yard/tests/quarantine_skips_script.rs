@@ -3,8 +3,7 @@
 //! libtest skips or a nextest filterset, or checks each entry against the
 //! compiled test list `cargo nextest list` or libtest's `--list` printed.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
