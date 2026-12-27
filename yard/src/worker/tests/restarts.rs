@@ -197,6 +197,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
     };
     let git = crate::ports::git::remote::RemoteGit {
         lane_token: no_lane_token(),
+        reopens: Arc::new(|_| Ok(0)),
         workers: shared.workers.clone(),
         host: "lane-host".to_string(),
         main: "main".to_string(),

@@ -101,7 +101,7 @@ The verdict is not turned on until both workflows run their tests with nextest, 
 
 What each test job uploads, and how yardd finds it (D-858-1):
 
-- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` and `yard-junit-macos` from yard.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --message-format json` run with the same profile, filter and features as the run. That full listing names each test and whether the filter matches it, so the binaries yardd expects a result from are those with at least one matching test: a binary with no tests, or none the filter leaves, is not expected (t-950). The binaries-only listing named every binary built, `yard::bin/yard` among them, and failed passing PRs. yardd still reads that older shape, expecting a result from every binary on it. A test job whose scope step skips the suite (yard.yml for a change to docs only, app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml, section 1, "The split") uploads the artifact with an empty report, zero tests and no binary, so its skip is never a missing artifact (pipeline.md, "Already on main").
+- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` from yard.yml, `yard-junit-macos` from yard-macos.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --message-format json` run with the same profile, filter and features as the run. That full listing names each test and whether the filter matches it, so the binaries yardd expects a result from are those with at least one matching test: a binary with no tests, or none the filter leaves, is not expected (t-950). The binaries-only listing named every binary built, `yard::bin/yard` among them, and failed passing PRs. yardd still reads that older shape, expecting a result from every binary on it. A test job whose scope step skips the suite (yard.yml for a change to docs only, app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml, section 1, "The split") uploads the artifact with an empty report, zero tests and no binary, so its skip is never a missing artifact (pipeline.md, "Already on main").
 - A test's identity is (workflow, job, nextest binary-id, test name). The JUnit testsuite's name is the binary-id.
 - Which artifact is which job's is declared per repo next to `main_checks`: `ci_test_jobs`, a list of `{ job, artifact, parts }`, with `parts` an optional list of job names defaulting to empty. A part name cannot occur twice or also name a test job. yardd does not guess from names. A failed part adds no separate failure only when its test job failed in the same run; that job's artifact holds the part's results and identities keep the test job's name. A failed part beside a missing, skipped or successful test job, or a part ending otherwise than success, skipped or failure, is an unforgiven job failure. Parts upload nothing yardd reads. With no parts in a run the verdict is unchanged; rerunning failed jobs still reruns failed parts and their dependants. A test job on that list that ran with no such artifact fails the verdict (rule 3); a job not on the list or named as a part is held to rule 2.
 
@@ -138,7 +138,7 @@ How yardd holds it (as built):
 
 - yardd decides on every pass that reads an open, mergeable PR of a `ci_verdict` repo, lays the verdict over the checks it read (a success passes the failed Actions jobs, no verdict while a run goes on holds them pending, a failure keeps them failed and adds a failed `yard/ci` when none failed), and posts `yard/ci` once the pass holds the claim, only when the state, its description or the head's runs changed. Each post records `verdict.posted`, with the failures it read and main's list, so a later pass on the same runs reads no artifact again.
 - Because every read decides again, the pass that would merge judges against main's list with the run-list freshness in order.md section 4; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
-- main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled.
+- main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled. A timed or hand-started run is not one of them, so yard's macOS tests, which run only so (t-2337), put no test on the list.
 - The PRs no ticket owns are listed with `open_prs` (the open PRs against the base branch, each with its head, head branch and whether it is a fork); their verdicts go through the same decision as a ticket's, with no `fixes_main` targets, and record no event.
 - The two held files join the second review's paths (`check_paths`) for a repo with `ci_verdict`, so a push that changes either is held as the workflow files are.
 
@@ -213,9 +213,27 @@ Source scans written as tests (the hermetic lint, `this_tree_passes`, the migrat
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
 
-### As built (t-861)
+### As built: live configuration (checked for t-2632)
 
-Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+The live `yard.toml` check runs source scans, fmt and clippy, and the app's
+tests for app changes. It runs **no server tests**. The repository contains
+`local-check.sh` and `check-select.sh`, but the live check does not call them.
+Their existence is not evidence that module-selected server tests run today.
+This live-state correction uses the t-2632 measurement report; the deployed
+configuration is not a tracked file in this repository.
+
+[crates.md](crates.md) proposes crate boundaries and conservative reverse-
+dependency selection, with full main tests, unchanged report/quarantine
+safety and a second-role agreement before enabling fewer PR tests. Once the
+split exists, adding fast crate-selected server tests locally is a separate
+measured configuration decision; do not restore module filters as a substitute.
+
+### Historical implementation: t-861 scripts, not the live check
+
+The following describes the checked-in scripts and t-861's earlier run, not
+what the live `yard.toml` invokes now.
+
+With `check = "bash yard/scripts/local-check.sh"`, the script runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
 
 - a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
 - a file under `yard/tests/<name>` selects that file's tests (below);

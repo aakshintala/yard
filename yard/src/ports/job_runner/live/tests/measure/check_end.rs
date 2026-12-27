@@ -480,14 +480,19 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
     let script = setup.root.join("hub.py");
     fs::write(
         &script,
-        "import os, socket, sys, time\n\
+        "import os, resource, socket, sys, time\n\
          os.setsid()\n\
          s = socket.socket(socket.AF_UNIX)\n\
          s.bind(sys.argv[1])\n\
          s.listen(8)\n\
          open(sys.argv[2] + '.tmp', 'w').write(str(os.getpid()))\n\
          os.rename(sys.argv[2] + '.tmp', sys.argv[2])\n\
-         time.sleep(2)\n\
+         deadline = time.monotonic() + 30\n\
+         # Linux RLIMIT_LOCKS is 10; Python does not expose its name everywhere.\n\
+         while resource.getrlimit(10)[0] != resource.getrlimit(10)[1]:\n\
+         \x20   if time.monotonic() >= deadline:\n\
+         \x20       sys.exit('hub was not unmarked within 30 seconds')\n\
+         \x20   time.sleep(0.05)\n\
          child = os.fork()\n\
          if child == 0:\n\
          \x20   if os.fork() == 0:\n\
@@ -505,8 +510,8 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
     // The hub begins at least two clock ticks after the first child.
     let pre = format!(
         "{first}; sleep 0.1; export FIBER_HOME='{home}'; \
-         python3 '{script}' \"$FIBER_HOME/run/hub\" '{hub}' '{theirs}' >/dev/null 2>&1 & \
-         while [ ! -e '{theirs}' ]; do sleep 0.05; done; {last}; (cd / && {away})",
+         python3 '{script}' \"$FIBER_HOME/run/hub\" '{hub}' '{theirs}' >/dev/null 2>&1 & hub_pid=$!; \
+         while [ ! -e '{theirs}' ]; do kill -0 \"$hub_pid\" 2>/dev/null || exit 1; sleep 0.05; done; {last}; (cd / && {away})",
         first = escaped_sleeper(&before, true),
         last = escaped_sleeper(&after, true),
         away = escaped_sleeper(&away, true),
@@ -532,6 +537,33 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
     );
     assert!(theirs, "the hub's own orphan was killed: {log}");
     assert!(log.contains(named.trim()), "{named} is not named: {log}");
+}
+
+/// A formatter must carry the job mark used to find detached children on macOS.
+#[test]
+fn a_model_jobs_format_command_sees_its_cleanup_mark() {
+    let setup = Setup::new("model-job-format-mark");
+    setup.record("DONE", "built");
+    let lane = setup.repo();
+    let mark = setup.root.join("format-mark");
+    let mut config = setup.harnessed(&[]);
+    config.format = Some(format!(
+        "printf '%s' \"${{YARD_CHECK_ID-}}\" > '{}'",
+        mark.display()
+    ));
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Build)
+    };
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(
+        fs::read_to_string(mark).unwrap(),
+        setup.job_dir(key).to_string_lossy(),
+        "the format command did not receive the job's cleanup mark"
+    );
 }
 
 /// t-1757: what a format command that succeeds leaves running is ended too.

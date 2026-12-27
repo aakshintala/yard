@@ -1470,6 +1470,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
@@ -1582,6 +1583,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
     };
     // Null but on a park a `yard job stop --until` holds.
     if park.is_object() {
+        park["sweep_wait"] = json!(store.stop_sweep_wait(read.ticket.id)?);
         let until = store.pending_until(read.ticket.id)?;
         park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
     }
