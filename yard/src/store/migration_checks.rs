@@ -376,6 +376,12 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
     (
+        // An item is shelved on a work or a direct thread, not both.
+        "shelf_items",
+        "INSERT INTO shelf_items (work, kind, ref, title, by, at)
+             VALUES ('x', 'file', 'x', 'x', 'x', 1);",
+    ),
+    (
         // Post events have a single permitted name.
         "post_events",
         "INSERT INTO post_events (post, name, payload, at)
