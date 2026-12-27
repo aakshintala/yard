@@ -164,6 +164,21 @@ pub enum Sent {
     Ended,
 }
 
+/// What the parser last saw when an idle watchdog fired. A model request
+/// means a turn is running without an open tool, not proof a request was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InFlight {
+    ToolCall {
+        name: String,
+    },
+    ModelRequest {
+        after_tool: Option<String>,
+    },
+    #[default]
+    Neither,
+}
+
 /// One attempt's result.
 #[derive(Debug, Clone, Default)]
 pub struct Outcome {
@@ -199,6 +214,8 @@ pub struct Outcome {
     /// The tail of the harness's stderr.
     pub stderr: String,
     pub ended: Ended,
+    /// Snapshot at the idle stop, before shutdown can change the stream.
+    pub in_flight: Option<InFlight>,
     /// How many of [`Spec::owner_messages`], counted from the last, the
     /// session was not seen to take. A further attempt gives them again.
     /// Always 0 on a harness that takes one message: a turn that ran had it
@@ -600,6 +617,9 @@ mod role_capability_tests {
 /// How Claude Code starts an activation ([`Spec::startup`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
+    /// One request and no more: a single turn, and no session file kept
+    /// (`--max-turns 1 --no-session-persistence`).
+    pub one_shot: bool,
     /// The file whose text is appended to Claude Code's system prompt: the
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.

@@ -176,7 +176,7 @@ pub struct Deployed {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Draining {
-    /// The started jobs the deploy waits for, checks and a review worker's jobs included.
+    /// The started jobs the deploy waits for: a review worker's jobs too, and no check.
     pub jobs: u32,
 }
 

@@ -36,9 +36,8 @@ const SCOPES: [&str; 15] = [
 
 const DEFAULT: &str = "the repository's default";
 
-/// The question for `changes`, the files whose `permissions:` a push of
-/// ticket `id`, titled `title`, in `repo` changes. Each diff draws its first
-/// `max_lines` lines.
+/// The question for all workflow files changed by a held push. Each diff
+/// draws its first `max_lines` lines.
 pub(super) fn permissions_question(
     title: &str,
     id: TicketId,
@@ -155,14 +154,6 @@ impl Widens {
 /// the change in words.
 fn file_context(change: &WorkflowChange, widens: &mut Widens) -> String {
     let path = &change.path;
-    // A file whose permissions stay as they were has nothing to compare; its
-    // diff is under "The whole change".
-    if !change.permissions {
-        return match change.after {
-            Some(_) => format!("**{path}**\n\nIts permissions are unchanged."),
-            None => format!("**{path}**\n\nFile removed."),
-        };
-    }
     let read = |text: &Option<String>| text.as_deref().map(Workflow::parse).transpose();
     let (before, after) = match (read(&change.before), read(&change.after)) {
         (Ok(before), Ok(after)) => (before, after),
@@ -841,14 +832,41 @@ mod tests {
             after: None,
             permissions: false,
         };
-        let question = permissions_question("T", TicketId(1), "yard", &[asks, steps, gone], 200);
+        let added = WorkflowChange {
+            path: ".github/workflows/new.yml".to_string(),
+            before: None,
+            after: Some(APP.to_string()),
+            permissions: false,
+        };
+        let narrowed = WorkflowChange {
+            path: ".github/workflows/narrowed.yml".to_string(),
+            before: Some(APP.replace("contents: read", "contents: write")),
+            after: Some(APP.to_string()),
+            permissions: false,
+        };
+        let default = WorkflowChange {
+            path: ".github/workflows/default.yml".to_string(),
+            before: Some(APP.replace("permissions:\n  contents: read\n", "")),
+            after: Some(APP.to_string()),
+            permissions: false,
+        };
+        let question = permissions_question(
+            "T",
+            TicketId(1),
+            "yard",
+            &[asks, steps, gone, added, narrowed, default],
+            200,
+        );
         let paths: Vec<_> = question.diffs.iter().map(|d| d.path.as_str()).collect();
         assert_eq!(
             paths,
             [
                 PATH,
                 ".github/workflows/ci.yml",
-                ".github/workflows/old.yml"
+                ".github/workflows/old.yml",
+                ".github/workflows/new.yml",
+                ".github/workflows/narrowed.yml",
+                ".github/workflows/default.yml",
             ]
         );
         assert!(
@@ -857,11 +875,17 @@ mod tests {
                 .contains("+      - run: swift test\n")
         );
         assert!(question.diffs[2].text.contains("-name: app\n"));
+        assert!(question.context[1].contains("Before:") && question.context[1].contains("After:"));
+        assert!(question.context[2].contains("After: File removed."));
+        assert!(question.context[3].contains("Before: New file."));
+        assert!(question.context[3].contains("contents is added with read"));
+        assert!(question.context[4].contains("contents goes from write to read"));
         assert!(
-            question.context[1].contains("ci.yml") && question.context[1].contains("unchanged")
+            question.context[5]
+                .contains("build moves from the repository's default to contents: read")
         );
-        assert!(question.context[2].contains("File removed."));
-        assert_eq!(question.context[3], "Nothing is widened.");
+        assert!(question.context[6].contains("Widens: contents."));
+        assert!(question.context[6].contains("Cannot tell: build had the repository's default."));
     }
 
     #[test]
