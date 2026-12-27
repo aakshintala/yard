@@ -113,3 +113,30 @@ fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
     assert!(listed.contains("\"0002_second\""), "{listed}");
     assert!(!listed.contains("0001_first"), "{listed}");
 }
+
+#[test]
+fn packed_refs_only_watch_existing_paths() {
+    let scratch = hermetic::TempDir::new("build-script", "packed-refs");
+    let repo = scratch.join("repo");
+    let out = scratch.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    checkout(&repo, "0001_initial");
+    git(&repo, &["pack-refs", "--all"]);
+    let script = scratch.join("script");
+    let compiled = hermetic::toolchain_command("rustc")
+        .args(["--edition", "2024", "-o"])
+        .arg(&script)
+        .arg(repo.join("build.rs"))
+        .output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let ran = hermetic::command(&script)
+        .current_dir(&repo)
+        .env("CARGO_MANIFEST_DIR", &repo)
+        .env("OUT_DIR", &out)
+        .output().unwrap();
+    assert!(ran.status.success());
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    for path in stdout.lines().filter_map(|line| line.strip_prefix("cargo:rerun-if-changed=")) {
+        assert!(repo.join(path).exists(), "missing watched path: {path}\n{stdout}");
+    }
+}
