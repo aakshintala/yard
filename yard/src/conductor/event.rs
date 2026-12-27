@@ -1305,6 +1305,19 @@ pub enum Event {
     /// run.
     #[serde(rename = "check.started")]
     CheckStarted { job: JobId, slot: u32 },
+    /// Member `member` of a `group` node parked on `head`, the park being `park`
+    /// (its fields are the payload's own, as `parked` has them). The ticket is
+    /// not parked by it: the other members run on, and the `parked` written
+    /// once all have ended names every member parked. It holds while `head`
+    /// is the head, until an unpark or a placement (parks.md section 1b). It
+    /// neither joins nor breaks a no-progress run.
+    #[serde(rename = "member.parked")]
+    MemberParked {
+        member: String,
+        head: CommitSha,
+        #[serde(flatten)]
+        park: ParkReport,
+    },
     /// The check job `job` had not ended when the ticket was placed at a step
     /// that writes code (`build`, `fix`, `repair`), so its commit is about to
     /// be replaced (t-1964). Written in the placement's transaction. The job
