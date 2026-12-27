@@ -17,9 +17,11 @@ use super::*;
 /// How long the end of a model job keeps killing.
 const JOB_END_WAIT: Duration = Duration::from_secs(2);
 
-/// How often a running job is looked over: its ended orphans are reaped and
-/// a hub it started loses the job's mark.
+/// How often a running job reaps its ended orphans.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
+
+/// How often a running Linux job looks for a hub to unmark.
+const HUB_WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// Whether this process leads its own session, as a supervisor does. Only
 /// then is everything below it and in its session the job's: a test that
@@ -120,7 +122,7 @@ fn unmark_started_hubs(dir: &Path) {
 
 /// Watches a model job while its harness runs: reaps the orphans it leaves
 /// to this process, so none stays a zombie that `kill(pid, 0)` still finds,
-/// and takes the job's mark off a hub as soon as one listens.
+/// and periodically takes the job's mark off a hub that listens.
 pub(in crate::ports::job_runner) struct Reaper(Arc<Mutex<bool>>);
 
 impl Reaper {
@@ -130,6 +132,7 @@ impl Reaper {
         let over = Arc::new(Mutex::new(false));
         let shared = Arc::clone(&over);
         thread::spawn(move || {
+            let mut last_hub_watch = Instant::now();
             loop {
                 thread::sleep(WATCH_EVERY);
                 let over = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -142,7 +145,11 @@ impl Reaper {
                     }
                     pid.is_some()
                 });
-                if running && cfg!(target_os = "linux") {
+                if running
+                    && cfg!(target_os = "linux")
+                    && last_hub_watch.elapsed() >= HUB_WATCH_EVERY
+                {
+                    last_hub_watch = Instant::now();
                     unmark_started_hubs(&dir);
                 }
             }

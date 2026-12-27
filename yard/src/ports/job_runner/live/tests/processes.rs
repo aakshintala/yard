@@ -2,6 +2,62 @@
 
 use super::*;
 
+/// A hub that starts just before the harness ends must lose the job mark in
+/// the final cleanup, even if the periodic watcher has not seen it yet.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_late_listening_hub_is_unmarked_and_spared_at_job_end() {
+    let setup = Setup::new("late-hub");
+    setup.record("DONE", "built");
+    let home = setup.root.join("fiber");
+    fs::create_dir_all(home.join("run")).unwrap();
+    let pid_file = setup.root.join("hub-pid");
+    let script = setup.root.join("hub.py");
+    fs::write(&script, "import os, socket, sys, time\ns = socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\ns.listen(1)\nopen(sys.argv[2] + '.tmp', 'w').write(str(os.getpid()))\nos.rename(sys.argv[2] + '.tmp', sys.argv[2])\ntime.sleep(300)\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        format!("python3 '{}' '{}' '{}' </dev/null >/dev/null 2>&1 &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\n", script.display(), home.join("run/hub").display(), pid_file.display(), pid_file.display()),
+    ).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    wait_for_file(&pid_file);
+    let pid: i32 = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+    struct Hub(i32);
+    impl Drop for Hub {
+        fn drop(&mut self) {
+            // SAFETY: kill takes only a pid and a signal.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+    let hub = Hub(pid);
+    let limit = || {
+        // SAFETY: prlimit only writes to the valid limit pointer.
+        unsafe {
+            let mut value: libc::rlimit = std::mem::zeroed();
+            assert_eq!(
+                libc::prlimit(hub.0, libc::RLIMIT_LOCKS, std::ptr::null(), &mut value),
+                0
+            );
+            value
+        }
+    };
+    let marked = limit();
+    assert_ne!(marked.rlim_cur, marked.rlim_max, "hub was already unmarked");
+    // The old watcher would remove the mark on its next 200 ms tick.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(limit().rlim_cur, marked.rlim_cur, "hub scanned too soon");
+    fs::remove_file(setup.bin("claude.hold")).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let unmarked = limit();
+    assert_eq!(
+        unmarked.rlim_cur, unmarked.rlim_max,
+        "hub kept the job mark"
+    );
+}
+
 /// A timed-out check's group is gone when `kill_group` returns, not only its
 /// leader. A member that cannot go yet is forced here: a zombie in the group,
 /// whose parent (this test) has not reaped it, stays a member however often it
