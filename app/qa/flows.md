@@ -11,9 +11,10 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
    - Expected: "Inbox", "<n> need you, <m> unread"; Needs you first, then Unread (console-api.md, Inbox; Needs you; Unread). The bar's count is Needs you's alone (console-api.md, Inbox). Drawing: `inbox-unread.txt`, `needs-select.txt`.
 3. Tap the Unread entry of "Inbox thread", then `back` (shot).
    - Expected: opening the thread clears its Unread mark (console-api.md, Unread), so it has left Unread; its Needs you entry stays until answered.
-4. `size mac`, then tap the left column's Inbox (shot).
+4. `tap bar-recent` (shot): find "Inbox thread" again, now read, in latest-activity order; opening it and `back` returns to Recent at the same scroll position (console-api.md, Recent).
+5. `size mac`, then tap the left column's Inbox (shot).
    - Expected: Inbox as a card from 900 points (app.md, On the Mac). Drawing: `needs-select-mac.txt`.
-5. On a channel with an unread entry: the unread pill and Mark all read (console-api.md, A channel and a role's page).
+6. On a channel with an unread entry: the unread pill and Mark all read (console-api.md, A channel and a role's page).
 
 ## 2. A channel
 
