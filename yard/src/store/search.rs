@@ -320,7 +320,10 @@ fn refused(
                 false => None,
             }
         }
-        AuthAction::Read { table_name, .. } => {
+        AuthAction::Read {
+            table_name,
+            column_name,
+        } => {
             let table = table_name.to_ascii_lowercase();
             let db = context.database_name;
             // The views of the guarded tables, which the connection defined.
@@ -350,6 +353,10 @@ fn refused(
                 return match (journal_reader, context.accessor) {
                     (None, _) => None,
                     (Some(_), Some(accessor)) if accessor == hidden[at] => None,
+                    // A query that names no column of `decisions` (a count, a
+                    // join on nothing) reads no word of it, and the view holds
+                    // every row, so the count tells a role nothing new.
+                    (Some(_), None) if at == 3 && column_name.is_empty() => None,
                     (Some(_), _) => Some(format!(
                         "a role reads {what} only through the view {view}, \
                          which holds what it may read: SELECT … FROM {view}"
@@ -887,6 +894,17 @@ mod tests {
             store.query("SELECT count(*) FROM decisions").unwrap().rows,
             [[serde_json::json!(0)]]
         );
+    }
+
+    #[test]
+    fn a_role_can_join_decisions_without_reading_a_column() {
+        let (store, _files) = on_disk("join-decisions");
+        let store = store.with_caller("flywheel");
+        let rows = store
+            .query("select t.id from tickets t left join decisions d on 1=1 limit 1")
+            .unwrap()
+            .rows;
+        assert!(rows.is_empty(), "{rows:?}");
     }
 
     #[test]
@@ -1437,6 +1455,7 @@ mod tests {
             "SELECT * FROM (SELECT * FROM journal) AS journal_own",
             "WITH journal_own AS (SELECT * FROM journal) SELECT * FROM journal_own",
             "SELECT * FROM main.journal",
+            "SELECT count(*) FROM journal",
         ] {
             let refused = refusal(&store, sql);
             assert!(
@@ -1510,6 +1529,8 @@ mod tests {
         for sql in [
             "SELECT * FROM session_runs",
             "SELECT * FROM session_events",
+            "SELECT count(*) FROM session_runs",
+            "SELECT count(*) FROM session_events",
             "SELECT * FROM session_events_readable e JOIN session_events x ON x.run != e.run",
             "WITH session_runs_readable AS (SELECT * FROM session_runs) \
              SELECT * FROM session_runs_readable",
