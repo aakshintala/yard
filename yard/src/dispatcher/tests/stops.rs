@@ -83,11 +83,19 @@ impl Lanes for Stoppable {
         Ok(BaseCi::Green)
     }
 
-    fn harness_gap(&self, _: TicketId, _: &str, _: JobKind, _: Tier) -> Option<bool> {
+    fn harness_gap(&self, _: &Store, _: TicketId, _: &str, _: JobKind, _: Tier) -> Option<bool> {
         Some(false)
     }
 
-    fn pick(&self, _: TicketId, _: &str, _: JobKind, _: Tier, quota: &QuotaView) -> Option<Pick> {
+    fn pick(
+        &self,
+        _: &Store,
+        _: TicketId,
+        _: &str,
+        _: JobKind,
+        _: Tier,
+        quota: &QuotaView,
+    ) -> Option<Pick> {
         Some(Pick {
             paces: Vec::new(),
             chosen: quota
