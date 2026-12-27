@@ -1,7 +1,6 @@
 //! Time triggers fire on the dispatcher's tick, each once, by the fake clock.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::sync::Arc;
 use std::time::Duration;

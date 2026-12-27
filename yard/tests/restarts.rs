@@ -35,14 +35,12 @@
 mod deploy;
 #[path = "restarts/deploy_ends.rs"]
 mod deploy_ends;
-#[path = "support/freer.rs"]
-mod freer_support;
+use crate::freer_support;
 #[path = "restarts/github.rs"]
 mod github;
 #[path = "restarts/harness.rs"]
-mod harness;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+pub(crate) mod harness;
+use crate::hermetic;
 #[path = "restarts/pass.rs"]
 mod pass;
 #[path = "restarts/pass_ends.rs"]
@@ -50,7 +48,7 @@ mod pass_ends;
 #[path = "restarts/passes.rs"]
 mod passes;
 #[path = "restarts/worker.rs"]
-mod worker;
+pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]
 mod worker_cases;
 

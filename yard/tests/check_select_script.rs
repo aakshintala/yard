@@ -3,8 +3,7 @@
 //! chose (ci-throughput.md section 4, t-861). Both are given paths in place of
 //! the diff, so no git or base is needed; the check runs `--dry-run`.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 
@@ -172,7 +171,8 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
     }
     for part in [
         "file-size",
-        "test-binaries",
+        "suite-tests",
+        "lane-uid-tests",
         "would run tests:",
         "console",
         "eval",
@@ -189,7 +189,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
 fn the_check_runs_the_gated_parts_their_paths_choose() {
     let text = would_run(&["yard/build.rs"]);
     assert!(
-        text.contains("cargo test --no-fail-fast --test build_script --test build_version --"),
+        text.contains("cargo test --no-fail-fast --test suite -- build_script:: build_version::"),
         "{text}"
     );
     let text = would_run(&["yard/src/service/routes.rs"]);
@@ -199,7 +199,10 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         ),
         "{text}"
     );
-    assert!(text.contains("--test console_contract"), "{text}");
+    assert!(
+        text.contains("--test suite -- console_contract::"),
+        "{text}"
+    );
     let text = would_run(&["yard/console/enrol.js", "yard/eval/measure.py"]);
     assert!(
         text.contains("would run console: (cd yard && bash console/check.sh)"),
@@ -216,6 +219,23 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         "{text}"
     );
     assert!(!text.contains("would run lib-tests"), "{text}");
+    // A changed test file is a filter of the one `suite` program; lane_uid is
+    // a program of its own, run without that filter, and a change to
+    // `suite.rs` runs the whole program.
+    let ran = |paths: &[&str]| -> Vec<String> {
+        would_run(paths)
+            .lines()
+            .filter_map(|l| l.split_once("cargo test --no-fail-fast --test "))
+            .map(|(_, rest)| rest.split(" --skip").next().unwrap().to_string())
+            .map(|rest| rest.trim_end_matches([')', ' ']).to_string())
+            .collect()
+    };
+    assert_eq!(
+        ran(&["yard/tests/job_end/world.rs", "yard/tests/unit_file.rs"]),
+        ["suite -- job_end:: unit_file::"]
+    );
+    assert_eq!(ran(&["yard/tests/lane_uid.rs"]), ["lane_uid --"]);
+    assert_eq!(ran(&["yard/tests/suite.rs"]), ["suite --"]);
 }
 
 /// F-4593: a Mac's local check compiles the app's iOS target, so a host

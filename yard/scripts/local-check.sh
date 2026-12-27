@@ -14,7 +14,7 @@
 #     scripts/quarantine/yard/ that names no test fails here as in CI (t-1252).
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
-# the build-script test binaries, the console check, the eval unit tests, and
+# the build-script tests, the console check, the eval unit tests, and
 # the app's check (on a Mac with the iOS target's cargo check too) or its live tests,
 # each followed by the same --check-listed guard over the app's tests. Tests in
 # scripts/quarantine/<workspace>/ are skipped.
@@ -51,7 +51,9 @@ printf '%s\n' "$select_out" | sed -e 's/^base /local-check: base /' -e t -e 's/^
 base=""
 all=0
 lib=()
+# Module filters of the `suite` program; lane_uid is a program of its own.
 tests=()
+suite=0 lane_uid=0
 harness=0
 build_script=0
 app=0
@@ -63,7 +65,9 @@ while IFS= read -r line; do
     "base "*) base="${line#base }" ;;
     all) all=1 ;;
     "lib "*) lib+=("${line#lib }") ;;
-    "test "*) tests+=(--test "${line#test }") ;;
+    "test suite") suite=1 ;;
+    "test lane_uid") lane_uid=1 ;;
+    "test "*) tests+=("${line#test }::") ;;
     harness) harness=1 ;;
     build-script) build_script=1 ;;
     app) app=1 ;;
@@ -75,7 +79,7 @@ while IFS= read -r line; do
   esac
 done <<<"$select_out"
 if [ "$build_script" = 1 ]; then
-  tests+=(--test build_script --test build_version)
+  tests+=(build_script:: build_version::)
 fi
 
 skips=() app_skips=()
@@ -148,8 +152,13 @@ if part build yard cargo test --all-targets --no-run; then
     if [ "${#lib[@]}" -gt 0 ]; then
       part lib-tests yard cargo test --lib --no-fail-fast -- "${lib[@]}" ${skips[@]+"${skips[@]}"}
     fi
-    if [ "${#tests[@]}" -gt 0 ]; then
-      part test-binaries yard cargo test --no-fail-fast "${tests[@]}" -- ${skips[@]+"${skips[@]}"}
+    if [ "$suite" = 1 ]; then
+      part suite-tests yard cargo test --no-fail-fast --test suite -- ${skips[@]+"${skips[@]}"}
+    elif [ "${#tests[@]}" -gt 0 ]; then
+      part suite-tests yard cargo test --no-fail-fast --test suite -- "${tests[@]}" ${skips[@]+"${skips[@]}"}
+    fi
+    if [ "$lane_uid" = 1 ]; then
+      part lane-uid-tests yard cargo test --no-fail-fast --test lane_uid -- ${skips[@]+"${skips[@]}"}
     fi
     if [ "$harness" = 1 ]; then
       part harness yard cargo test -p harness --no-fail-fast -- ${skips[@]+"${skips[@]}"}

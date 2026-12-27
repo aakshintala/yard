@@ -7,10 +7,9 @@
 //! GitHub answer with a random PR read. After every event it derives the
 //! position again and checks the invariants below, so the first failure is on
 //! the shortest prefix that fails. A failure prints its seed;
-//! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
+//! `FOLD_SEED=<n> cargo test --test suite position_fold::` replays one.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
@@ -460,7 +459,7 @@ impl Failure {
     fn report(&self) -> String {
         let seed = self.seed;
         let mut text = format!(
-            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test position_fold), a {:?} ticket\n  shortest failing prefix, {} events:\n",
+            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test suite position_fold::), a {:?} ticket\n  shortest failing prefix, {} events:\n",
             self.invariant,
             self.detail,
             self.kind,

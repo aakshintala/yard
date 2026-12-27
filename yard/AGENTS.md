@@ -22,6 +22,7 @@ From `yard/`:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test <module>
+cargo test --test suite <file>::   # one file in tests/
 ```
 
-Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A console change also runs `bash console/check.sh`, which needs headless Chrome.
+The files in `tests/` are modules of one program, `tests/suite.rs` (`lane_uid` apart); a new file is added there. Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A console change also runs `bash console/check.sh`, which needs headless Chrome.

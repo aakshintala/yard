@@ -6,8 +6,7 @@
 //! API makes the App's token. The push must send that token, with `[client]
 //! url` set or not and `YARD_URL` in `yardd`'s environment or not.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

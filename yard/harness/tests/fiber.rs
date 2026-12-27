@@ -17,8 +17,7 @@
 //! once. A `close` with `now` ends the turn `cancelled` and exits 0, as
 //! Fiber's docs/invocation.md says.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use harness::{Clock, Driver, Ended, Event, Handle, Spec, Usage};
 use serde_json::{Value, json};
@@ -807,7 +806,7 @@ fn the_reviewers_tokens_are_counted_once_in_the_usage_events() {
 /// hub, through this crate's driver. A message sent while a tool call runs
 /// is answered `sent` once the hub applies the steer, and the model acts on
 /// it in the same turn. Starts a model, so it runs only when asked:
-/// `cargo test -p harness --test fiber -- --ignored`. `HARNESS_FIBER_MODEL`
+/// `cargo test -p harness --test suite fiber:: -- --ignored`. `HARNESS_FIBER_MODEL`
 /// names the model (default the first review list's); the hub is the one
 /// `FIBER_HOME` names, else `~/.fiber`'s.
 #[test]
