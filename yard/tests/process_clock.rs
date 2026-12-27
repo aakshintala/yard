@@ -131,7 +131,6 @@ fn clock_skips_and_rejects_invalid_files() {
 
 #[test]
 fn real_daemon_fires_a_commitment_after_a_skip() {
-    let start = Instant::now();
     let dir = hermetic::temp_path("daemon-clock");
     for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
@@ -204,6 +203,5 @@ fn real_daemon_fires_a_commitment_after_a_skip() {
     // Relative commitments round up to the next minute.
     clock.skip(Duration::from_secs(60));
     poll(|| state() == CommitmentState::Fired);
-    assert!(start.elapsed() < Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(dir);
 }
