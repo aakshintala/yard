@@ -367,6 +367,14 @@ impl Store {
                     self.open_block(TicketId(dependent), last)?;
                 }
             }
+            // A rule the parent was to write is written by a slice now: the
+            // parent's close would otherwise lapse its decision.
+            let bodies: Vec<(TicketId, &str)> = filed
+                .iter()
+                .copied()
+                .zip(slices.iter().map(|slice| slice.body.as_str()))
+                .collect();
+            self.hand_on_doc_ticket(parent.id, &parent.repo, &bodies)?;
             let split = json!({"parent": parent.id, "slices": filed, "estimate": estimate});
             for slice in &filed {
                 self.append_event(*slice, TICKET_SPLIT, &split)?;
@@ -427,66 +435,79 @@ mod tests {
         );
     }
 
+    /// t-2189: the parent's `repo` decision goes to the slice naming its
+    /// post id, else its document, else the last one; its text and
+    /// ratification stay, and that slice's merge records it.
     #[test]
     fn split_keeps_repo_decision_pending_on_last_slice() {
-        use crate::store::reach::tests::{decision, repo_reach};
+        use crate::store::reach::tests::{REPO, decision, repo_reach};
         use crate::store::reach::{NewReach, RepoDecisionState};
         use crate::store::testing::{store, ticket};
+        use crate::store::{NewPost, PostKind};
 
-        let (store, _) = store();
-        let parent = ticket(&store, "parent", &[]).id;
-        let post = store
-            .new_post_reaching(
-                &decision(Some(parent), "Keep the rule."),
-                Some(&NewReach {
-                    doc_ticket: Some(parent),
-                    ..repo_reach("docs/rules.md")
-                }),
+        // What the first two slices' bodies add, and the heir's place. `{id}`
+        // is the decision's post id; `{id}0` is another post's.
+        let cases = [
+            (["Edit docs/rules.md.", "Carry out {id}."], 1),
+            (["Carry out {id}0.", "Edit `docs/rules.md`."], 1),
+            (["Edit docs/rules.md.", "Edit docs/rules.md."], 0),
+            (["Edit yard/docs/rules.md.", "Carry out {id}0."], 2),
+        ];
+        for (says, heir) in cases {
+            let (store, _) = store();
+            let parent = ticket(&store, "parent", &[]).id;
+            let asked = NewReach {
+                doc_ticket: Some(parent),
+                major: true,
+                ..repo_reach("docs/rules.md")
+            };
+            let post = store
+                .new_post_reaching(&decision(Some(parent), "Keep the rule."), Some(&asked))
+                .unwrap();
+            let id = format!("P-{}", post.id);
+            store
+                .new_post(&NewPost {
+                    sender: "flywheel".to_string(),
+                    addressee: None,
+                    kind: PostKind::Post,
+                    ticket: None,
+                    reply_to: Some(post.id),
+                    body: format!("RATIFIED {id}"),
+                })
+                .unwrap();
+            let found = || {
+                let all = store.repo_decisions(None, None).unwrap();
+                all.into_iter().find(|d| d.post.id == post.id).unwrap()
+            };
+            let before = found();
+            assert_eq!(before.state, RepoDecisionState::Pending);
+            crate::dispatcher::park_here(
+                &store,
+                parent,
+                crate::conductor::ParkReason::TooBig,
+                "split needed".into(),
             )
             .unwrap();
-        crate::dispatcher::park_here(
-            &store,
-            parent,
-            crate::conductor::ParkReason::TooBig,
-            "split needed".into(),
-        )
-        .unwrap();
-        let slices = store
-            .split_by_hand(parent, "admin", &json!([slice("first"), slice("last")]))
-            .unwrap();
-        store.close_ticket(parent).unwrap();
-        let decisions = store.repo_decisions(None, None).unwrap();
-        let after = decisions.iter().find(|d| d.post.id == post.id).unwrap();
-        let stored: i64 = store
-            .conn
-            .query_row(
-                "SELECT doc_ticket FROM posts WHERE id = ?1",
-                [post.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            Some(TicketId(stored)),
-            after.post.decision.as_ref().unwrap().doc_ticket
-        );
-        store
-            .append_event(*slices.last().unwrap(), "merge.done", &json!({}))
-            .unwrap();
-        let merged = store.repo_decisions(None, None).unwrap();
-        let merged = merged.iter().find(|d| d.post.id == post.id).unwrap();
-        let live = store
-            .live_repo_decisions("example/widgets")
-            .unwrap()
-            .iter()
-            .any(|d| d.post.id == post.id);
-        eprintln!(
-            "stored doc_ticket={stored}; parent={parent}; slices={slices:?}; after split={:?}; after slice merge={:?}; still live={live}",
-            after.state, merged.state
-        );
-        assert_eq!(after.state, RepoDecisionState::Pending);
-        assert_eq!(Some(TicketId(stored)), slices.last().copied());
-        assert_eq!(merged.state, RepoDecisionState::Recorded);
-        assert!(!live);
+            let mut slices = [slice("first"), slice("second"), slice("third")];
+            for (slice, says) in slices.iter_mut().zip(says) {
+                let body = slice["body"].as_str().unwrap();
+                slice["body"] = json!(format!("{body}\n\n{}", says.replace("{id}", &id)));
+            }
+            let filed = store
+                .split_by_hand(parent, "admin", &json!(slices))
+                .unwrap();
+            store.close_ticket(parent).unwrap();
+
+            let mut expected = before.clone();
+            expected.post.decision.as_mut().unwrap().doc_ticket = Some(filed[heir]);
+            assert_eq!(found(), expected, "{says:?}");
+
+            store
+                .append_event(filed[heir], "merge.done", &json!({}))
+                .unwrap();
+            assert_eq!(found().state, RepoDecisionState::Recorded);
+            assert!(store.live_repo_decisions(REPO).unwrap().is_empty());
+        }
     }
 
     fn slice(title: &str) -> Value {

@@ -170,6 +170,22 @@ fn refused(reason: impl Into<String>) -> StoreError {
     StoreError::ReachRefused(reason.into())
 }
 
+/// Whether `body` names `word`, a post id or a document path, and not a
+/// longer one that holds it: `P-1` is not in `P-12`, nor `AGENTS.md` in
+/// `yard/AGENTS.md`. A full stop may end the sentence after it.
+fn names(body: &str, word: &str) -> bool {
+    let joins = |c: char| c.is_alphanumeric() || "_-/".contains(c);
+    body.match_indices(word).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        let mut after = body[at + word.len()..].chars();
+        !before.is_some_and(|c| joins(c) || c == '.')
+            && match after.next() {
+                Some('.') => !after.next().is_some_and(char::is_alphanumeric),
+                next => !next.is_some_and(joins),
+            }
+    })
+}
+
 /// A document path: relative, with no `..`.
 fn check_doc(doc: &str) -> Result<(), StoreError> {
     let path = std::path::Path::new(doc);
@@ -386,6 +402,40 @@ impl Store {
             reach.doc_ticket = Some(ticket.id);
         }
         Ok(post)
+    }
+
+    /// Inside a split's transaction: move the document ticket of each live
+    /// `repo` decision that names `parent` to the slice that carries its rule.
+    /// `slices` are each slice's ticket and own body, in build order: the
+    /// first body naming the decision's post id takes it, else the first
+    /// naming its document, else the last slice.
+    pub(super) fn hand_on_doc_ticket(
+        &self,
+        parent: TicketId,
+        repo: &str,
+        slices: &[(TicketId, &str)],
+    ) -> Result<(), StoreError> {
+        let shown = self.repo_decisions_matching(Some(repo), None, None, None, true)?;
+        for RepoDecision { post, state } in shown {
+            let Some(reach) = post.decision else {
+                continue;
+            };
+            if !state.live() || reach.doc_ticket != Some(parent) {
+                continue;
+            }
+            let id = format!("P-{}", post.id);
+            let first = |word: &str| slices.iter().find(|(_, body)| names(body, word));
+            let heir = first(&id)
+                .or_else(|| reach.doc.as_deref().and_then(first))
+                .or(slices.last());
+            if let Some((heir, _)) = heir {
+                self.conn.execute(
+                    "UPDATE posts SET doc_ticket = ?2 WHERE id = ?1",
+                    params![post.id, heir.0],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Every `repo` decision, in `repo` and by `sender` when given, with its
