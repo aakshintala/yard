@@ -55,8 +55,8 @@ fn lines(output: &[u8]) -> Vec<String> {
 #[test]
 fn a_masked_post_says_what_it_masked_on_standard_error_only() {
     let dir = setup("masked-post-notice");
-    // `lane-host` is a configured host name in the example config.
-    let text = "allow lane-host on port 22, from /home/someone/repo, to lane-host";
+    // 100.64.0.1 is the example config's worker_listen: a configured address.
+    let text = "allow 100.64.0.1 on port 22, from /home/someone/repo, to 100.64.0.1";
 
     let plain = post(&dir, false, text);
     assert!(
@@ -77,8 +77,14 @@ fn a_masked_post_says_what_it_masked_on_standard_error_only() {
         "{}",
         String::from_utf8_lossy(&json.stderr)
     );
-    let stdout = String::from_utf8(json.stdout).unwrap();
-    assert!(!stdout.contains("masked"), "{stdout}");
+    // With --json, standard output is the stored post as JSON: the second
+    // post of this database, its body masked.
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["id"], 2, "{value}");
+    assert_eq!(
+        value["body"],
+        "allow [host] on port 22, from ~/repo, to [host]"
+    );
     assert!(
         lines(&json.stderr).contains(&NOTICE.to_string()),
         "{:?}",
@@ -88,7 +94,7 @@ fn a_masked_post_says_what_it_masked_on_standard_error_only() {
     for stderr in [&plain.stderr, &json.stderr] {
         let stderr = String::from_utf8_lossy(stderr);
         assert!(
-            !stderr.contains("lane-host") && !stderr.contains("someone"),
+            !stderr.contains("100.64.0.1") && !stderr.contains("someone"),
             "{stderr}"
         );
     }
