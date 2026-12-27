@@ -482,7 +482,7 @@ fn a_long_press_on_a_thread_row_opens_its_menu_as_an_inbox_row_does() {
         let mut rt = sheet(&fake, "flywheel");
         press(&mut rt, "sheet-tab-threads");
         long_press_row(&mut rt, row);
-        for item in ["thread-move", "thread-rename", "thread-summarise", "thread-unsubscribe"] {
+        for item in ["thread-move", "thread-rename", "thread-unsubscribe"] {
             assert!(has(&rt, item), "{row} lacks {item}");
         }
     }

@@ -1,8 +1,7 @@
 //! A `standup_chair` that names no configured role (t-1066): the real
 //! `yardd` refuses to start and names the key, as `yard role add` does.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::PathBuf;
 use std::process::Stdio;

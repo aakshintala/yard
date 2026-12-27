@@ -213,6 +213,7 @@ mod tests {
         open: &[FindingId],
         surveyor: &[FindingId],
         causes: &Causes,
+        unsent: &[FindingId],
     ) -> serde_json::Result<(String, Value)> {
         Event::Verified {
             job: crate::types::JobId(1),
@@ -222,6 +223,7 @@ mod tests {
             causes: causes.clone(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: unsent.to_vec(),
             reading: None,
             unquoted: Vec::new(),
             node: None,

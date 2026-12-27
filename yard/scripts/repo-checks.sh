@@ -9,6 +9,7 @@
 #   sh yard/scripts/repo-checks.sh [<check>...]
 # Each check named runs, default all, in this order:
 #   merge-check  no two migrations at one version (`migration_clashes`, below),
+#                warn when more than 50 migrations follow the baseline,
 #                then scripts/merge-check.sh's clippy on the merged tree when
 #                main has moved (its header has the rule; CARGO names its cargo)
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
@@ -424,6 +425,10 @@ check_merge_check() {
     echo "yard/src/store/migrations:1: no migrations"
     return 1
   fi
+  migration_count=$(awk '$0 != "0000_baseline.sql" { n++ } END { print n+0 }' "$scratch/migrations")
+  if [ "$migration_count" -gt 50 ]; then
+    echo "yard/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
+  fi
   if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
     echo "Rename the newer migration to a version after every migration on the base branch:"
     echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
@@ -732,18 +737,20 @@ upto:## How to end;;words<;;150
 = yard/briefs/questions-task.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
-# The activation preamble's Replies: post only when you add something;
-# `--ask` is for a role that must act or answer, else `--fyi`; a reply to a
-# role's question reaches it unnamed; ask one question
-# (console-api.md, the board).
+# When to post: the activation preamble says it short and `yard guide
+# channel` in full: post only when you add something; `--ask` is for a role
+# that must act or answer, else `--fyi`; a reply to a role's question reaches
+# it unnamed; ask one question (console-api.md, the board).
 = yard/briefs/activation.md
-para:## Replies;;lines;;2
-para:## Replies;;starts;;1;;Post only when you add something.
-para:## Replies;;contains;;1;;Do not acknowledge
-para:## Replies;;contains;;2;;`--ask` a role only to act or answer
-para:## Replies;;contains;;2;;else `--fyi`
-para:## Replies;;contains;;2;;a reply to a role's question reaches it unnamed
-para:## Replies;;contains;;2;;one question
+*;;has;;Post only to add something.
+*;;has;;`--ask` a role only to act or answer, else `--fyi`
+
+= yard/briefs/guides.md
+from:Post only when you add something.;;contains;;1;;Do not acknowledge
+from:Post only when you add something.;;contains;;1;;`--ask` a role only to act or answer
+from:Post only when you add something.;;contains;;1;;else `--fyi`
+from:Post only when you add something.;;contains;;1;;a reply to a role's question reaches it unnamed
+from:Post only when you add something.;;contains;;1;;one question
 EOF
 }
 

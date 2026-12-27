@@ -164,43 +164,35 @@ fn form_verify_world(name: &str) -> World {
 /// t-683, through the real verify path: a verify form's new entry marked
 /// `blocks_main` gets a fix round of its own.
 #[test]
-fn a_verify_form_marking_a_new_finding_blocks_main_gets_a_fix_round() {
-    let world = form_verify_world("red-main-form-marked");
-    let new =
-        json!([{"text": "src/b.rs:10: main's test still fails another way", "blocks_main": true}]);
-    let done = drive_form_verify(&world, new);
-    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let fixes = world
-        .jobs
-        .started()
-        .into_iter()
-        .filter(|spec| spec.kind == JobKind::Fix)
-        .count();
-    assert_eq!(fixes, 2);
-    let findings = world.store.findings(TicketId(1)).unwrap();
-    assert!(findings[2].blocks_main);
-    assert_eq!(findings[2].follow_up, None);
-    assert_ne!(findings[2].state, crate::store::FindingState::Deferred);
-}
-
-/// The same form without the mark: the new finding is deferred, no second
-/// fix round.
-#[test]
-fn a_verify_form_without_blocks_main_defers_a_new_finding() {
-    let world = form_verify_world("red-main-form-unmarked");
-    let new = json!(["src/b.rs:10: main's test still fails another way"]);
-    let done = drive_form_verify(&world, new);
-    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-    let fixes = world
-        .jobs
-        .started()
-        .into_iter()
-        .filter(|spec| spec.kind == JobKind::Fix)
-        .count();
-    assert_eq!(fixes, 1);
-    let findings = world.store.findings(TicketId(1)).unwrap();
-    assert!(!findings[2].blocks_main);
-    assert_eq!(findings[2].state, crate::store::FindingState::Deferred);
+fn a_verify_forms_new_finding_gets_a_fix_round_only_if_marked_blocks_main() {
+    let text = "src/b.rs:10: main's test still fails another way";
+    for (name, new, marked, rounds) in [
+        (
+            "red-main-form-marked",
+            json!([{"text": text, "blocks_main": true}]),
+            true,
+            2,
+        ),
+        ("red-main-form-unmarked", json!([text]), false, 1),
+    ] {
+        let world = form_verify_world(name);
+        let done = drive_form_verify(&world, new);
+        assert_eq!(done.code, EXIT_DONE, "{name}: {}", done.text);
+        let fixes = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .count();
+        assert_eq!(fixes, rounds, "{name}");
+        let finding = &world.store.findings(TicketId(1)).unwrap()[2];
+        assert_eq!(finding.blocks_main, marked, "{name}");
+        let deferred = finding.state == crate::store::FindingState::Deferred;
+        assert_eq!(deferred, !marked, "{name}");
+        if marked {
+            assert_eq!(finding.follow_up, None, "{name}");
+        }
+    }
 }
 
 /// A job runner that settles the first `settles` findings a verify was sent
@@ -270,21 +262,149 @@ impl JobRunner for SettledVerify<'_> {
 }
 
 /// t-1529: findings settled while their verify runs leave it able to record
-/// its result.
+/// its result. In the last case the pass that takes the job up reads only the
+/// finding still open.
 #[test]
-fn a_verify_whose_findings_are_settled_mid_run_records_its_result() {
-    drive_settled_verify("verify-settled-mid-run", 2, false);
+fn a_verify_with_findings_settled_mid_run_records_its_result() {
+    for (name, settles, dies) in [
+        ("verify-settled-mid-run", 2, false),
+        ("verify-part-settled-mid-run", 1, false),
+        ("verify-part-settled-taken-up", 1, true),
+    ] {
+        drive_settled_verify(name, settles, dies);
+    }
+}
+
+/// A failed start can leave no supervisor, whether or not the runner wrote
+/// its order. In either case a retry must be given the first finding list.
+struct RetryVerify<'a> {
+    jobs: &'a FakeJobRunner,
+    store: &'a Store,
+    settles: usize,
+    original: std::cell::RefCell<Vec<FindingId>>,
+}
+
+impl JobRunner for RetryVerify<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.jobs.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if spec.kind == JobKind::Verify {
+            let ids: Vec<_> = spec.findings.iter().map(|finding| finding.id).collect();
+            if self.original.borrow().is_empty() {
+                assert_eq!(ids.len(), 2);
+                *self.original.borrow_mut() = ids.clone();
+                let (name, payload) = crate::conductor::Event::FindingsSettled {
+                    findings: ids[..self.settles].to_vec(),
+                    by: "surveyor".to_string(),
+                    cause: None,
+                    ruling: None,
+                }
+                .to_record()
+                .unwrap();
+                self.store
+                    .settle_findings(spec.ticket, &ids[..self.settles], &name, &payload)
+                    .unwrap();
+                return Err(PortError::Failed {
+                    port: "jobs",
+                    message: "start failed".to_string(),
+                });
+            }
+            assert_eq!(ids, *self.original.borrow());
+            if self.settles == 2 {
+                assert!(spec.brief.contains("Ignore any section above saying no"));
+            }
+            let job = self
+                .store
+                .unfinished_jobs(spec.ticket)
+                .unwrap()
+                .into_iter()
+                .find(|job| job.key == key)
+                .unwrap();
+            assert_eq!(self.store.job_sent(job.id).unwrap(), Some(ids.clone()));
+            let closed: serde_json::Map<String, Value> = ids
+                .iter()
+                .map(|id| (id.0.to_string(), json!("closed")))
+                .collect();
+            self.store
+                .end_job_with_form(
+                    spec.ticket,
+                    Some(key),
+                    key,
+                    "approved",
+                    &json!({"findings": closed}).to_string(),
+                )
+                .unwrap();
+        }
+        self.jobs.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.jobs.wait(job)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.jobs.result(job)
+    }
 }
 
 #[test]
-fn a_verify_with_one_finding_settled_mid_run_records_its_result() {
-    drive_settled_verify("verify-part-settled-mid-run", 1, false);
+fn a_verify_retried_after_a_failed_start_keeps_its_inputs() {
+    drive_retry_verify("verify-retry-inputs", 1);
+    drive_retry_verify("verify-retry-all-settled", 2);
 }
 
-/// The pass that takes the job up reads only the finding still open.
-#[test]
-fn a_verify_taken_up_after_a_settle_is_read_against_what_it_was_sent() {
-    drive_settled_verify("verify-part-settled-taken-up", 1, true);
+fn drive_retry_verify(name: &str, settles: usize) {
+    let world = red_main_fix(
+        name,
+        &[
+            ("src/a.rs:3: an unrelated name", Cause::Implementation),
+            ("src/b.rs:9: main's test still fails", Cause::Implementation),
+        ],
+        &[0, 1],
+    );
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, JobOutput::None);
+    let jobs = RetryVerify {
+        jobs: &world.jobs,
+        store: &world.store,
+        settles,
+        original: std::cell::RefCell::new(Vec::new()),
+    };
+    for _ in 0..20 {
+        let output = match pass(&world, &jobs) {
+            Err(_) if !jobs.original.borrow().is_empty() => continue,
+            output => output.unwrap(),
+        };
+        if output.code != EXIT_WAIT || output.value["step"] != "wait_ci" {
+            assert_eq!(output.code, EXIT_DONE, "{}", output.text);
+            assert_eq!(jobs.original.borrow().len(), 2);
+            return;
+        }
+        use crate::ports::github::CheckState;
+        use crate::types::{CommitSha, PrNumber};
+        let events = world.store.events(TicketId(1)).unwrap();
+        let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+        let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+        let pr = events
+            .iter()
+            .rev()
+            .find(|e| e.name == "open_pr.done")
+            .map_or(1, |e| e.payload["pr"].as_i64().unwrap());
+        world
+            .code_host
+            .set_pr(
+                PrNumber(pr),
+                FakeCodeHost::snapshot(&commit, CheckState::Passed),
+            )
+            .unwrap();
+    }
+    panic!("the ticket did not stop in twenty passes");
 }
 
 /// Run a red-main fix to its merge, settling `settles` of its two findings

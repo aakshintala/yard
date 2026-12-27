@@ -756,6 +756,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),

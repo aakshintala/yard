@@ -442,6 +442,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, step, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -1069,6 +1070,7 @@ impl Conductor<'_> {
                     builder: None,
                     tier: self.tier(ticket.id, step, JobKind::Review)?,
                     repair: None,
+                    check_log: None,
                     conflict: None,
                     merge_review: Some(sections.join("\n\n")),
                     activation: None,
@@ -1480,6 +1482,7 @@ impl Conductor<'_> {
         let findings = fix_quotes::with_quotes(findings, &quotes, &survived);
         let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, findings)?;
         spec.lane.fix_again = !survived.is_empty();
+        spec.check_log = failed_check.map(|failure| failure.log.clone());
         let (job, result) = self.job(at.step, at.run, &spec, None)?;
         // The head is where the worktree is, not what the record says:
         // a crash after the commit leaves nothing to commit on the
@@ -1891,64 +1894,99 @@ impl Conductor<'_> {
             }
         }
         let elsewhere = filed_elsewhere;
-        // A verify that could not check any remaining finding because its
-        // own slot request timed out must be retried, not recorded as a
-        // verdict that sends the ticket to fix. Use the effective causes
-        // after refusing unsupported environment claims and filing findings.
+        // A verify whose every failed command is a slot wait yardd recorded
+        // for it is run again, whatever else is open (parks.md section 1).
+        // Its verdict is not recorded, so nothing closes and no fix starts;
+        // its new and branch findings are kept for the next verify and its
+        // `elsewhere` defects on main are filed. Use the
+        // effective causes after refusing unsupported environment claims
+        // and filing findings.
         let current = self.store.open_findings(ticket.id)?;
-        let remaining: Vec<_> = current
+        let mut environment = current
             .iter()
             .filter(|finding| open.contains(&finding.id))
             .filter(|finding| !preexisting.iter().any(|(filed, _)| *filed == finding.id))
-            .collect();
-        if !remaining.is_empty()
-            && new.is_empty()
-            && branch.is_empty()
-            && remaining.iter().all(|finding| {
+            .filter(|finding| {
                 causes
                     .iter()
                     .find(|(known, _)| *known == finding.id)
                     .map_or(finding.cause, |(_, cause)| *cause)
                     == crate::store::Cause::Environment
             })
-            && let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)?
+            .peekable();
+        // A cause that stands keeps the command an earlier verify named.
+        if environment.peek().is_some()
+            && failed.iter().all(|(_, text)| is_slot_wait(text))
+            && environment.all(|finding| {
+                failed
+                    .iter()
+                    .chain(&facts.verify_failed)
+                    .find(|(known, _)| *known == finding.id)
+                    .is_some_and(|(_, text)| is_slot_wait(text))
+            })
+            && self.recorded_slot_wait(ticket.id, job)?.is_some()
         {
-            return Err(wait);
+            let node = self.shape(ticket).pipeline.verify_node(facts).to_string();
+            self.store.keep_verify_findings(
+                self.held(ticket.id),
+                NewFindings {
+                    commit: &commit,
+                    job,
+                    new: &new,
+                    blocks_main: &blocks_main,
+                    branch: &branch,
+                },
+                &elsewhere,
+                |findings| {
+                    Event::VerifyFindingsKept {
+                        job,
+                        commit: commit.clone(),
+                        findings: findings.to_vec(),
+                        node: Some(node),
+                    }
+                    .to_row()
+                },
+            )?;
+            if let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)? {
+                return Err(wait);
+            }
         }
         let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
-            let commit = commit.clone();
-            Event::Verified {
-                reading: reading.clone(),
-                job,
-                commit,
-                unquoted: unquoted
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                failed: failed
-                    .iter()
-                    .filter(|(id, _)| open.contains(id))
-                    .cloned()
-                    .collect(),
-                refused: refused
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                open,
-                surveyor,
-                causes: causes.clone(),
-                node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
-                warning: warning.clone(),
-            }
-            .to_record()
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
+                let commit = commit.clone();
+                Event::Verified {
+                    reading: reading.clone(),
+                    job,
+                    commit,
+                    unquoted: unquoted
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    failed: failed
+                        .iter()
+                        .filter(|(id, _)| open.contains(id))
+                        .cloned()
+                        .collect(),
+                    refused: refused
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    unsent: unsent.to_vec(),
+                    open,
+                    surveyor,
+                    causes: causes.clone(),
+                    node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
+                    warning: warning.clone(),
+                }
+                .to_record()
+            };
         let verdict = Verdict {
             commit: &commit,
             job,
@@ -1963,9 +2001,11 @@ impl Conductor<'_> {
             branch: &branch,
         };
         let by = self.recorded_by(job, JobKind::Verify)?;
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                event(open, surveyor, causes, unsent)
+                    .map(|record| recorded_by(record, by.as_deref()))
+            };
         self.store
             .record_verify(self.held(ticket.id), verdict, event)?;
         self.defer_for_red_main(ticket)?;
@@ -1985,6 +2025,18 @@ fn names_the_failure(text: &str) -> bool {
     // parts filled.
     rest.match_indices("`:").any(|(at, delimiter)| {
         !rest[..at].trim().is_empty() && !rest[at + delimiter.len()..].trim().is_empty()
+    })
+}
+
+/// Whether the error line of a verify's failed evidence, "`<command>`:
+/// <last error line>", is `yard slot run` giving up on a slot
+/// ([`crate::cli::slot_run::no_slot_line`]). The command is not read: it may
+/// quote that line and fail for another reason.
+fn is_slot_wait(text: &str) -> bool {
+    text.rsplit_once("`:").is_some_and(|(_, error)| {
+        let error = error.trim_start();
+        let error = error.strip_prefix("yard: ").unwrap_or(error);
+        error.starts_with("no build slot")
     })
 }
 

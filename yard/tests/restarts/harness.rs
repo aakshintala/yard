@@ -301,7 +301,7 @@ impl Yard {
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
         command.env(
             "YARD_TEST_START_SPACING_MS",
-            crate::START_SPACING.as_millis().to_string(),
+            super::START_SPACING.as_millis().to_string(),
         );
         for (name, value) in env {
             command.env(name, value);
