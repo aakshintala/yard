@@ -376,6 +376,17 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
 }
 
 #[test]
+fn running_build_store_opens_after_squash() {
+    let dir = crate::testing::temp_path("running-build-fold");
+    let path = store_from_before(&dir);
+    Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM migrations WHERE name = ?1", [LAST])
+        .unwrap();
+    Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
+}
+
+#[test]
 fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
     let dir = crate::testing::temp_path("fold-partial");
     let path = store_from_before(&dir);
