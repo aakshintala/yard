@@ -13,6 +13,7 @@ fn test_jobs() -> Vec<TestJob> {
     vec![TestJob {
         job: JOB.to_string(),
         artifact: ARTIFACT.to_string(),
+        parts: vec![],
     }]
 }
 
@@ -138,6 +139,80 @@ fn failing_head() -> RunRead {
         "failure",
         Some((report, binaries(&["yard", "yard::end_to_end"]))),
     )
+}
+
+#[test]
+fn split_parts_are_judged_by_the_report_job() {
+    let mut jobs = test_jobs();
+    jobs[0].parts = vec!["tests (1)".into(), "tests (2)".into()];
+    let mut head = failing_head();
+    head.jobs.push(RunJob {
+        name: "tests (1)".into(),
+        conclusion: Some("failure".into()),
+        seconds: 0,
+    });
+    let decide = |run: &RunRead, main: &[TestId]| {
+        let failures = read_failures(std::slice::from_ref(run), &jobs).unwrap();
+        judge(
+            &failures,
+            &main.iter().cloned().collect(),
+            &[],
+            CiVerdict::KnownFailing,
+            FlakePolicy::PassOnRerun,
+        )
+    };
+    let known = id("yard", "store::tests::slow");
+    assert_eq!(
+        decide(&head, std::slice::from_ref(&known)),
+        Verdict::Success {
+            forgiven: vec![known.clone()]
+        }
+    );
+    assert!(matches!(decide(&head, &[]), Verdict::Failure { .. }));
+    for report in [Some("success"), Some("skipped"), None] {
+        let mut run = head.clone();
+        if let Some(conclusion) = report {
+            run.jobs[1].conclusion = Some(conclusion.into());
+        } else {
+            run.jobs.remove(1);
+        }
+        let failures = read_failures(&[run], &jobs).unwrap();
+        assert!(
+            failures
+                .other
+                .iter()
+                .any(|s| s.contains("tests (1) ended failure")),
+            "{:?}",
+            failures.other
+        );
+    }
+    let mut cancelled = head.clone();
+    cancelled.jobs.last_mut().unwrap().conclusion = Some("cancelled".into());
+    assert!(
+        read_failures(&[cancelled], &jobs)
+            .unwrap()
+            .other
+            .iter()
+            .any(|s| s.contains("tests (1) ended cancelled"))
+    );
+    let mut missing = head.clone();
+    missing
+        .artifacts
+        .get_mut(ARTIFACT)
+        .unwrap()
+        .insert(BINARIES_FILE.into(), binaries(&["yard", "missing"]));
+    assert!(
+        read_failures(&[missing], &jobs)
+            .unwrap()
+            .other
+            .iter()
+            .any(|s| s.contains("binary missing has no result"))
+    );
+    let without_parts = failing_head();
+    assert_eq!(
+        read_failures(std::slice::from_ref(&without_parts), &jobs),
+        read_failures(&[without_parts], &test_jobs())
+    );
 }
 
 #[test]
