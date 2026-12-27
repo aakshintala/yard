@@ -81,6 +81,7 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
 
 mod merge_readback;
 mod model_pin;
+mod move_head;
 mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
@@ -557,8 +558,8 @@ pub fn checks_queued(rows: &[EventRow]) -> bool {
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
-/// head, the PR opening or being marked ready, a rerun, a merge of main, a finished review, fix
-/// or verify, a settle, a repaired check or an unpark. The checks of the
+/// head, a head moved past an unanswered merge, the PR opening or being
+/// marked ready, a rerun, a merge of main, a finished review, fix or verify, a settle, a repaired check or an unpark. The checks of the
 /// head start or start again at each; a note, a tier, a mark, a queue
 /// sighting or a spend stop starts nothing.
 fn begins_checks_wait(name: &str) -> bool {
@@ -566,6 +567,7 @@ fn begins_checks_wait(name: &str) -> bool {
         name,
         "push.done"
             | "head.adopted"
+            | "merge.head_moved"
             | "open_pr.done"
             | "pr.ready"
             | "wait_ci.rerun"
@@ -852,6 +854,12 @@ impl Conductor<'_> {
                 },
                 _ => position,
             };
+            // A head move begun is finished before anything is waited on: the
+            // PR may read open at the empty commit, which the record lacks.
+            let position = match position {
+                Position::Wait { step, .. } if facts.head_moving => Position::Run(step),
+                position => position,
+            };
             // A PR waiting on CI is looked at again: another PR may have
             // landed its change since the push (t-1125).
             if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
@@ -924,6 +932,10 @@ impl Conductor<'_> {
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
+                        // Nothing adds to a branch whose merge may still land.
+                        false if move_head::due(step, &facts) => {
+                            self.move_head(step, ticket, &facts)
+                        }
                         false => self.step(step, ticket, run, &facts, pr.as_ref()),
                     }) {
                     Ok(()) => continue,

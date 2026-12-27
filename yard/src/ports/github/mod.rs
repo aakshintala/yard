@@ -653,7 +653,10 @@ pub trait GitHub {
 
     /// Merge the PR with the method, title and message `squash` names, if its
     /// head is still `head`.
-    /// Returns the merge commit.
+    /// Returns the merge commit. [`PortError::Unknown`] when the request was
+    /// sent and no clear answer came: it is never sent again by the adapter,
+    /// and may still merge. Every other error is a clear answer, or means
+    /// that nothing was sent.
     fn merge(
         &self,
         repo: &str,
@@ -661,6 +664,13 @@ pub trait GitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError>;
+
+    /// The refusal [`GitHub::merge`] would give because yard itself holds
+    /// merges into `repo`, asked before a merge is recorded as sent. The
+    /// default holds none. A merge may still be refused after an `Ok`.
+    fn merge_held(&self, _repo: &str, _pr: PrNumber) -> Result<(), PortError> {
+        Ok(())
+    }
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -1252,6 +1262,10 @@ impl GitHub for ForTicket<'_> {
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head, squash))
+    }
+
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.merge_held(repo, pr))
     }
 
     fn merge_unless_lost(

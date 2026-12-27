@@ -321,6 +321,8 @@ impl GitHub for LiveGitHub {
     /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged, and 403 naming a
     /// workflow when the PR changes one and the App lacks `workflows` (t-909).
+    /// A request that went and got no answer, a 5xx or an unreadable one is
+    /// [`PortError::Unknown`], and is not sent again.
     fn merge(
         &self,
         repo: &str,
@@ -337,7 +339,7 @@ impl GitHub for LiveGitHub {
                 App::Agents,
                 repo,
                 "PUT",
-                "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
+                super::request::MERGE_ROUTE,
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
                 Some(&json!({
                     "merge_method": squash.method.as_str(),
@@ -363,7 +365,11 @@ impl GitHub for LiveGitHub {
             }),
             _ => {
                 let what = format!("merge #{pr}");
-                let merged: Merged = answer.expect_ok(&what)?.json(&what)?;
+                // A success that cannot be read says nothing of the merge.
+                let merged: Merged = answer
+                    .expect_ok(&what)?
+                    .json(&what)
+                    .map_err(|error| unknown(error.to_string()))?;
                 Ok(CommitSha(merged.sha))
             }
         }
