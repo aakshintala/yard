@@ -804,6 +804,32 @@ fn a_sign_in_answer_between_failed_reads_is_not_down() {
     assert_eq!(read(&mut rt, fails), TRIES);
 }
 
+/// With no list ever read, three failed reads draw "Could not reach Yard". A 401 `sign_in` after
+/// them is an answer: Down clears and so does that view, which goes back to Loading.
+#[test]
+fn a_sign_in_answer_clears_the_failed_view_when_no_list_has_landed() {
+    let fake = Arc::new(Fake::console());
+    fake.require_session("reader-token");
+    fake.require_reader();
+    fake.set_token(KEPT, Some("reader-token".into()));
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    assert!(has(&rt, "home-error"), "the failed view is not drawn at Down");
+    fake.fail_reads("/api/nav", None);
+    fake.require_session("expired");
+    // A pull keeps the failed view while its read is out, which is where the view can outlive
+    // Down; a scheduled refresh would have set Loading first.
+    rt.update(|st, _| assert!(pull_read(st)));
+    until(&mut rt, |st| !reading(st));
+    assert_eq!(read(&mut rt, health), None);
+    assert!(
+        !has(&rt, "home-error"),
+        "Could not reach Yard after Yard answered sign-in"
+    );
+}
+
 /// Home's failed reads in a row.
 fn fails(st: &State) -> u32 {
     st.screens

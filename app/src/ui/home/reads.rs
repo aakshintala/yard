@@ -213,6 +213,11 @@ fn reread(st: &mut State) {
             }
             Err(ReadError::SignIn) => {
                 let wait = refused(home);
+                // Yard answered, so the failed view ("Could not reach Yard") goes back to
+                // Loading; a page that landed before keeps what it showed.
+                if matches!(home.read, Read::Failed) {
+                    home.read = Read::Loading;
+                }
                 st.due = Some(st.clock + wait);
             }
             Err(_) => {
