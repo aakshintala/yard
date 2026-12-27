@@ -143,18 +143,40 @@ fn send(
     origin: &str,
     sent: &Sent,
 ) -> Outcome {
-    let Values { name, scope, keeper } = &sent.now;
+    let Values {
+        name,
+        scope,
+        keeper,
+    } = &sent.now;
     let unanswered = sent.first.is_some();
     let slug = works::slug_of(name);
-    let before = if unanswered { read_back(fetch, origin, &slug) } else { Found::No };
+    let before = if unanswered {
+        read_back(fetch, origin, &slug)
+    } else {
+        Found::No
+    };
     if matches!(before, Found::Yes) {
         return Outcome::Made { slug, found: true };
     }
-    match works::open_again(fetch, passkey, origin, name, scope, keeper.as_deref(), unanswered) {
-        Ok(opened) => Outcome::Made { slug: opened.slug, found: opened.found },
+    match works::open_again(
+        fetch,
+        passkey,
+        origin,
+        name,
+        scope,
+        keeper.as_deref(),
+        unanswered,
+    ) {
+        Ok(opened) => Outcome::Made {
+            slug: opened.slug,
+            found: opened.found,
+        },
         Err(WriteError::NoAnswer) => match read_back(fetch, origin, &slug) {
             // Not there before this post and there after it: this post made it.
-            Found::Yes => Outcome::Made { slug, found: !matches!(before, Found::No) },
+            Found::Yes => Outcome::Made {
+                slug,
+                found: !matches!(before, Found::No),
+            },
             Found::No => Outcome::NotSent,
             Found::Unknown => Outcome::Maybe,
         },
@@ -185,8 +207,18 @@ fn create_at(st: &mut State, id: u64) {
     }
     let keeper = s.keeper.clone();
     // A channel found by a retry is the one the first send made: it keeps what that one sent.
-    let first = s.unanswered.clone().filter(|v| works::slug_of(&v.name) == works::slug_of(&name));
-    let sent = Sent { now: Values { name, scope, keeper }, first };
+    let first = s
+        .unanswered
+        .clone()
+        .filter(|v| works::slug_of(&v.name) == works::slug_of(&name));
+    let sent = Sent {
+        now: Values {
+            name,
+            scope,
+            keeper,
+        },
+        first,
+    };
     s.busy = true;
     s.line = Some("Sending".into());
     let posted = sent.clone();
@@ -209,17 +241,17 @@ fn dispatch(st: &mut State, id: u64, sent: Sent, job: Job, again: bool) {
             // closed or covered sheet drops the answer and sends nothing again.
             let asking = *st.nav.top() == id && find(st, id).is_some();
             match outcome {
-            Outcome::Failed(WriteError::SignIn) if !again && asking => {
-                let then: super::signin::Again = Box::new(move |st, signed| {
-                    if signed && find(st, id).is_some() {
-                        dispatch(st, id, sent, job, true);
-                    } else {
-                        landed(st, id, sent, Outcome::Failed(WriteError::SignIn));
-                    }
-                });
-                super::signin::refused(st, then);
-            }
-            outcome => landed(st, id, sent, outcome),
+                Outcome::Failed(WriteError::SignIn) if !again && asking => {
+                    let then: super::signin::Again = Box::new(move |st, signed| {
+                        if signed && find(st, id).is_some() {
+                            dispatch(st, id, sent, job, true);
+                        } else {
+                            landed(st, id, sent, Outcome::Failed(WriteError::SignIn));
+                        }
+                    });
+                    super::signin::refused(st, then);
+                }
+                outcome => landed(st, id, sent, outcome),
             }
         },
     );
@@ -282,26 +314,34 @@ fn field_edit(st: &mut State, pick: fn(&mut NewChannel) -> &mut TextEdit) -> Opt
 }
 
 pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
-    let field = |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
-        col().w_full().px(16.0).pt(8.0).child(
-            TextInput::new(edit).selection_color(crate::ui::theme::selection(k))
-                .label(label)
-                .width(None)
-                .read_only(s.busy)
-                .on_edit_opt(move |st: &mut State| field_edit(st, pick))
-                .build(k)
-                .key(key.to_owned()),
-        )
-    };
+    let field =
+        |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
+            col().w_full().px(16.0).pt(8.0).child(
+                TextInput::new(edit)
+                    .selection_color(crate::ui::theme::selection(k))
+                    .label(label)
+                    .width(None)
+                    .read_only(s.busy)
+                    .on_edit_opt(move |st: &mut State| field_edit(st, pick))
+                    .build(k)
+                    .key(key.to_owned()),
+            )
+        };
     let mut body = col().w_full().pt(8.0).pb(16.0);
     if s.edit.is_none() {
-        body = body.child(note("Something that ends, such as a design being built. It holds threads.", k));
+        body = body.child(note(
+            "Something that ends, such as a design being built. It holds threads.",
+            k,
+        ));
     }
     body = body
         .child(field(&s.name, "Name", "new-channel-name", |s| &mut s.name))
-        .child(field(&s.scope, "Scope: one line saying what belongs in it", "new-channel-scope", |s| {
-            &mut s.scope
-        }))
+        .child(field(
+            &s.scope,
+            "Scope: one line saying what belongs in it",
+            "new-channel-scope",
+            |s| &mut s.scope,
+        ))
         .child(settings::heading("Keeper", k))
         .child(note(
             "The role that looks after its threads, and moves one out when it stops being routine. \
@@ -313,13 +353,15 @@ pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
     for (role, name) in picks {
         let picked = s.keeper == role;
         let key = format!("keeper-{}", role.as_deref().unwrap_or("none"));
-        body = body.child(choice(key, &name, picked, k).on_press(move |st: &mut State| {
-            if let Screen::NewChannel(s) = st.top_mut()
-                && !s.busy
-            {
-                s.keeper = role.clone();
-            }
-        }));
+        body = body.child(
+            choice(key, &name, picked, k).on_press(move |st: &mut State| {
+                if let Screen::NewChannel(s) = st.top_mut()
+                    && !s.busy
+                {
+                    s.keeper = role.clone();
+                }
+            }),
+        );
     }
     let (title, button) = match &s.edit {
         None => (
@@ -350,7 +392,14 @@ pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head(title, back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }
 
 #[cfg(test)]

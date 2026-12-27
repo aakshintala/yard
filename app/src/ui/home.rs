@@ -14,13 +14,13 @@ use rune::{El, ScrollPos, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
-use crate::client::works::Change;
 use super::stub::Stub;
 use super::{Device, Screen, State, field, image, mark, needs, open_about, system_panel};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
 use crate::client::topics::Channel;
+use crate::client::works::Change;
 use crate::profile;
 
 pub(super) mod reads;
@@ -33,9 +33,7 @@ mod rows;
 use reads::{OUT_LIMIT, TRIES, backoff, begin_pull};
 use rows::count;
 pub use rows::owed_row;
-pub(super) use rows::{
-    heading, list_row, owed_entry, owed_parts, press_row, with_thread_menu,
-};
+pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row, with_thread_menu};
 
 pub struct Home {
     pub origin: String,
@@ -250,13 +248,7 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
 
 /// Puts the channel `slug` just opened into the nav Home has, with the values it was made with,
 /// until the next read gives it.
-pub(super) fn add_work(
-    st: &mut State,
-    slug: &str,
-    name: &str,
-    scope: &str,
-    keeper: Option<&str>,
-) {
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str, keeper: Option<&str>) {
     if let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -705,7 +697,11 @@ fn with_unread(label: String, unread: u32) -> String {
 
 /// What stands before a channel's name, by its `kind`: `work` or `stream`.
 pub(super) fn sign(kind: &str) -> &'static rune::Icon {
-    if kind == "work" { &super::icons::DIAMOND } else { &super::icons::WAVES }
+    if kind == "work" {
+        &super::icons::DIAMOND
+    } else {
+        &super::icons::WAVES
+    }
 }
 
 /// A channel's mark in its column, `width` points wide, before the name.
@@ -786,9 +782,7 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
         let open = move |st: &mut State| channel::open(st, place.clone());
         let label = with_unread(shown.clone(), unread);
         let mut line = press_row(format!("channel-{slug}"), label, open)
-            .child(
-                sign_column(sign, k.text_size(22.0), k),
-            )
+            .child(sign_column(sign, k.text_size(22.0), k))
             .child(
                 text(shown)
                     .font(if unread > 0 { k.ty.ui_medium } else { k.ty.ui })
@@ -1047,7 +1041,10 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .child(header(home, Some(device), k))
             .child(note)
             .child(yard(None, health, k)),
-        (Some(note), _) => col().w_full().child(header(home, Some(device), k)).child(note),
+        (Some(note), _) => col()
+            .w_full()
+            .child(header(home, Some(device), k))
+            .child(note),
         _ => unreachable!("not_ready covers the other reads"),
     };
     col()
@@ -1136,8 +1133,10 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(press_row("recent".into(), "Recent".into(), super::recent::open)
-                    .child(text("Recent").font(k.ty.ui).color(k.c.text_base)))
+                .child(
+                    press_row("recent".into(), "Recent".into(), super::recent::open)
+                        .child(text("Recent").font(k.ty.ui).color(k.c.text_base)),
+                )
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
