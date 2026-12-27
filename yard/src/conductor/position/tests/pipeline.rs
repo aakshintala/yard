@@ -1233,6 +1233,17 @@ fn a_pushed_ticket_placed_at_repair_runs_the_repair_once() {
     assert_eq!(placing_decision(&events, Step::Check), None);
 }
 
+#[test]
+fn an_unchanged_placed_repair_runs_a_fresh_check() {
+    let mut events = up_to_review(&[]);
+    events.push(placed_at("repair"));
+    events.push(Event::CheckUnchanged {
+        job: JobId(7),
+        commit: sha("c1"),
+    });
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Check);
+}
+
 /// t-1037: a placement at the fix is honoured while an earlier fix's claims
 /// are still to be verified: the placed fix runs, not the verify.
 #[test]
