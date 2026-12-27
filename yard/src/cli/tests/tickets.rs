@@ -2402,6 +2402,36 @@ fn a_note_mints_no_decision() {
 }
 
 #[test]
+fn placing_at_fix_ends_an_earlier_unfinished_check() {
+    let world = World::new("place-fix-ends-check");
+    world.new_ticket("Work", &[]);
+    let ticket = TicketId(1);
+    append_to_t1(
+        &world,
+        &Event::WorktreeMoved {
+            commit: crate::types::CommitSha("c1".to_string()),
+        },
+    );
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let check = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    world.jobs.know(&check.key);
+    world.store.set_job_handle(check.id, "job-1").unwrap();
+    let decision = world.store.record_decision(
+        ticket, crate::store::DecisionKind::Role,
+        "Fix the head before checking it again.", None, Some("flywheel"), None,
+    ).unwrap().name();
+    world.yard_as("flywheel", &[
+        "ticket", "place", "t-1", "fix", "--decision", &decision,
+        "--by", "flywheel",
+    ]).unwrap();
+    assert!(
+        !world.store.unfinished_jobs(ticket).unwrap().iter().any(|job| job.id == check.id),
+        "obsolete check {} remains unfinished after placement at fix; stopped jobs: {:?}",
+        check.id, world.jobs.stopped(),
+    );
+}
+
+#[test]
 fn check_forget_deletes_the_ticket_s_receipts() {
     let world = World::new("check-forget");
     world.new_ticket("Work", &[]);
