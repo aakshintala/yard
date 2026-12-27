@@ -3,6 +3,20 @@
 
 use super::*;
 
+#[test]
+fn masked_post_tells_the_sender() {
+    let mut world = World::new("masked-post-notice");
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing())
+        .with_redactor(crate::ports::github::redact::Known::new(
+            vec![], None, vec!["lane-host".to_string()],
+        ));
+    let result = world.yard(&["post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "lane-host"]).unwrap();
+    assert_eq!(world.store.post(result.text.parse().unwrap()).unwrap().body, "[host]");
+    assert!(result.notes.iter().any(|note| note.contains("masked") && note.contains("[host] x1")), "notes: {:?}", result.notes);
+}
+
 fn post(world: &World, args: &[&str]) -> Result<Output, CliError> {
     world.yard(&[&["post", "--text", "hi"], args].concat())
 }
