@@ -1442,6 +1442,8 @@ impl LiveJobRunner {
         if ours || exit.is_some_and(|exit| exit.trim() != supervise::LOST) {
             return Ok(());
         }
+        // A start nobody has collected would be taken for the new run's.
+        self.await_base_start(&base);
         // Recorded as lost, so a restart before the dir goes finds it
         // interrupted still.
         self.end(&base, &lock, supervise::LOST, "the runner restarted")?;

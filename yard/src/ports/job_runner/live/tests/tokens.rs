@@ -456,12 +456,18 @@ fn a_base_run_interrupted_by_a_runner_restart_starts_again() {
         let before = LiveJobRunner::new(config.clone());
         let job = before.start(key, &spec).unwrap();
         let until = Instant::now() + wait::bound();
-        while fs::read_to_string(&runs).map_or(0, |runs| runs.lines().count()) < 3 {
+        // Waits that do not block, and none once the base run's start is
+        // under way: its result is left uncollected, as a wait that timed
+        // out leaves it.
+        let base_dir = setup.root.join("state").join(base_key(key));
+        while !base_dir.exists() {
             assert!(Instant::now() < until, "the base run never started");
-            assert_eq!(
-                before.wait_for(&job, Duration::from_millis(100)).unwrap(),
-                None
-            );
+            assert_eq!(before.wait_for(&job, Duration::ZERO).unwrap(), None);
+            thread::sleep(Duration::from_millis(10));
+        }
+        while fs::read_to_string(&runs).map_or(0, |runs| runs.lines().count()) < 3 {
+            assert!(Instant::now() < until, "the base run never ran");
+            thread::sleep(Duration::from_millis(10));
         }
         drop(before);
         let restarted = LiveJobRunner::new(config);
