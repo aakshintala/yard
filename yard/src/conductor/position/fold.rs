@@ -261,6 +261,7 @@ impl Facts {
                 // appended with its end neither join nor break a run of
                 // fixes (t-803).
                 Event::Verified { .. }
+                | Event::VerifyFindingsKept { .. }
                 | Event::Reviewed { .. }
                 | Event::FindingEvidence { .. }
                 | Event::FixEvidence { .. }
@@ -781,6 +782,11 @@ impl Facts {
                     facts.head_job = None;
                     facts.check_failed = None;
                 }
+                Event::WorkflowCheckCarried { before, commit } => {
+                    if facts.checked.as_ref() == Some(before) && facts.head.as_ref() == Some(commit) {
+                        facts.checked = Some(commit.clone());
+                    }
+                }
                 Event::MergeRepairStarted {
                     main,
                     files,
@@ -1204,6 +1210,10 @@ impl Facts {
                 Event::FixEvidence { job, text } => {
                     facts.free_evidence = Some((*job, text.clone()));
                 }
+                Event::VerifyFindingsKept { findings, node, .. } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), findings);
+                    facts.open_findings.extend(findings.iter().copied());
+                }
                 Event::Verified {
                     job,
                     open,
@@ -1213,6 +1223,7 @@ impl Facts {
                     unquoted,
                     failed,
                     refused,
+                    unsent,
                     node,
                     ..
                 } => {
@@ -1267,7 +1278,7 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .filter(|id| !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings
@@ -1631,6 +1642,16 @@ impl Facts {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
+                    }
+                }
+                // A confirmed refusal means the recorded attempt was never
+                // cancelled. Do not remove a later cancellation of the run.
+                Event::Other { name, payload }
+                    if name == super::super::CI_REQUEUED
+                        && payload["reason"] == "cancel refused" =>
+                {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| *known != run);
                     }
                 }
                 // A role's hand mark naming the host the diagnosis chose and

@@ -1204,17 +1204,29 @@ mod tests {
         };
         let first = note(t).unwrap().id;
         store
-            .atomically(|| {
-                for n in 0..1_500 {
-                    note(other)?;
-                    store.append_event(t, "other", &json!({ "n": n }))?;
-                }
-                store.append_event(
-                    t,
-                    crate::store::TICKET_SPLIT,
-                    &json!({ "parent": parent.to_string() }),
-                )
-            })
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 1499)
+             INSERT INTO posts (at, sender, addressee, kind, ticket, body)
+             SELECT ?1, ?2, ?3, 'post', ?4, 'Mind the gap.' FROM n",
+                rusqlite::params![store.now().0, ROLE, super::super::LANE, other.0],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 1499)
+             INSERT INTO events (ticket_id, name, payload, at)
+             SELECT ?1, 'other', json_object('n', x), ?2 FROM n",
+                rusqlite::params![t.0, store.now().0],
+            )
+            .unwrap();
+        store
+            .append_event(
+                t,
+                crate::store::TICKET_SPLIT,
+                &json!({ "parent": parent.to_string() }),
+            )
             .unwrap();
         let second = note(t).unwrap().id;
         let before = work.taken().1;

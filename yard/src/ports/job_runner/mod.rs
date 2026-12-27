@@ -6,6 +6,7 @@ pub mod build_tree;
 pub mod builtin;
 pub mod compactions;
 pub mod fake;
+mod fiber_env;
 pub mod format;
 pub mod live;
 pub mod peak_mem;
@@ -162,6 +163,21 @@ impl CheckCommand {
     }
 }
 
+/// What a brief says in place of [`check_log_line`] when the job cannot be
+/// given the failed check's log.
+pub const NO_CHECK_LOG: &str = "The full log is not available.";
+
+/// What the prompt `yardd` sends another host says for a log it sends beside
+/// it, until that host writes the log and names it. A worker too old to do
+/// so leaves it, and it is true.
+pub const UNSENT_CHECK_LOG: &str =
+    "The full log of the failed check is not available on this host.";
+
+/// The sentence of a brief that names the failed check's full log.
+pub fn check_log_line(path: &str) -> String {
+    format!("The full log is at `{path}`.")
+}
+
 /// What a job is started with. A job gets this and nothing else: never an
 /// earlier job's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +215,10 @@ pub struct JobSpec {
     /// For a build or fix job started again to repair the local check that
     /// failed on its commit: what failed. `None` for every other job.
     pub repair: Option<CheckFailure>,
+    /// The failed check's log, on `yardd`'s host, that `brief` names by
+    /// [`check_log_line`]: a job on another host is sent its contents.
+    /// `repair.log` needs none.
+    pub check_log: Option<String>,
     /// For a fix job sent a merge of main that conflicts: the main commit
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.
@@ -858,9 +878,10 @@ pub enum JobOutput {
     /// passed at once.
     ///
     /// `token_lost`: the check ran with a lane token its runner lost in a
-    /// restart (tokens are never on disk), so it got no base run and
-    /// `failed_on_base` is empty. The conductor runs the check again as a new
-    /// job with a fresh token (D-497-1).
+    /// restart (tokens are never on disk), and was given no new one
+    /// ([`JobRunner::give_token`]), as on a worker that predates that call:
+    /// it got no base run and `failed_on_base` is empty. The conductor runs
+    /// the check again as a new job with a fresh token (D-497-1).
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
@@ -994,6 +1015,23 @@ pub struct Blocked {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
+}
+
+impl JobOutput {
+    /// The output of a check that ended with nothing yard can read of how:
+    /// lost, so it runs again and is never taken as a failure of the change.
+    pub fn lost_check() -> JobOutput {
+        JobOutput::Check {
+            failed: Vec::new(),
+            failed_on_base: Vec::new(),
+            exit: supervise::LOST.to_string(),
+            flaky: Vec::new(),
+            running: Vec::new(),
+            base_timed_out: false,
+            token_lost: false,
+            test_report: None,
+        }
+    }
 }
 
 /// How a local check ended, read from its `exit`.
@@ -1176,6 +1214,14 @@ impl JobRunner for FreshJobs<'_> {
         threads: Option<u32>,
     ) -> Result<(), PortError> {
         self.held.start_test(job, slot, threads)
+    }
+
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.held.needs_token(job)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        self.held.give_token(job, token)
     }
 
     fn ends_through_tool(&self, kind: JobKind) -> bool {
@@ -1377,6 +1423,23 @@ pub trait JobRunner {
             port: "job runner",
             message: format!("{} cannot run a check's tests on their own", job.0),
         })
+    }
+
+    /// Whether the check `job` stands still for want of a lane token: the
+    /// runner that held its own restarted, tokens are never on disk, and its
+    /// test half, its rerun or its base run has yet to start. A wait on it
+    /// answers failed until [`JobRunner::give_token`], which is no end of
+    /// the check: its slot stays held.
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Give the check `job` a new lane token, kept in memory only. The next
+    /// wait on it goes on from the run it had yet to start.
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        let _ = (job, token);
+        Ok(())
     }
 
     /// Whether this runner's model jobs of `kind` can run `yard job end`, as
