@@ -52,7 +52,9 @@ fn failed() -> Ended {
         log: "text".to_string(),
         tokens: Some(37),
         usage: Usage::default(),
-        output: JobOutput::None,
+        output: JobOutput::Plan {
+            plan: "the worker kept this result".to_string(),
+        },
         cut: false,
         files: Vec::new(),
     }
@@ -108,6 +110,13 @@ impl World {
     /// it: a [`RemoteJobRunner`] over that connection, with yardd's own
     /// policy picking the model and filling the brief.
     pub(super) fn connect_remote_lane(&self) -> RemoteLane {
+        self.connect_remote_lane_with(answer)
+    }
+
+    fn connect_remote_lane_with(
+        &self,
+        answer: impl Fn(Message, &Mutex<Vec<String>>) -> Vec<Message> + Send + 'static,
+    ) -> RemoteLane {
         let host = "lane-host";
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let yardd = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -197,6 +206,16 @@ fn finished_results_do_not_accumulate_without_bound() {
         });
     }
     let growth = anonymous_kb().saturating_sub(before);
+    eprintln!(
+        "finished result retention: growth={growth} KiB, now={} KiB",
+        anonymous_kb()
+    );
+    if let Some(own) = yard::memory::own() {
+        eprintln!(
+            "finished result retention: peak={} KiB",
+            own.peak_bytes / 1024
+        );
+    }
     // 64 MiB is less than half the daemon's 150 MiB own-memory limit,
     // leaving room for the store and live requests. It is a regression
     // ceiling, not a measurement of the live service's allocation budget.
@@ -226,8 +245,52 @@ fn evicted_finished_results_are_read_from_the_worker() {
     assert_eq!(runner.reported_tokens(&job).unwrap(), Some(37));
     let result = runner.result(&job).unwrap();
     assert_eq!(result.tokens, Some(37));
-    assert_eq!(result.output, JobOutput::None);
+    assert_eq!(
+        result.output,
+        JobOutput::Plan {
+            plan: "the worker kept this result".to_string(),
+        }
+    );
     connection.close();
+}
+
+/// Even a notification too large to keep must wake a waiter and let the
+/// worker supply the completed state, rather than waiting out the timeout.
+#[test]
+fn waiting_for_an_uncached_completion_asks_the_worker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let world = remote_lane_world("uncached-wait");
+    let queries = AtomicUsize::new(0);
+    let _lane = world.connect_remote_lane_with(move |message, launched| {
+        if let Message::Result { id, key } = message {
+            let query = queries.fetch_add(1, Ordering::Relaxed);
+            let mut replies = vec![Message::Reply {
+                id,
+                ok: if query == 0 {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::to_value(failed()).unwrap()
+                },
+            }];
+            if query == 0 {
+                replies.push(Message::Finished {
+                    key,
+                    ended: failed(),
+                });
+            }
+            replies
+        } else {
+            answer(message, launched)
+        }
+    });
+    let job = yard::ports::job_runner::JobHandle("uncached-".to_string() + &"x".repeat(8192));
+    let runners = world.lanes.remote.lock().unwrap();
+    let runner = runners.as_ref().unwrap();
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_secs(5)).unwrap(),
+        Some(JobState::Failed)
+    );
+    world.shared.workers.get("lane-host").unwrap().close();
 }
 
 /// The harness itself: a claimed ticket's first model job goes to the
