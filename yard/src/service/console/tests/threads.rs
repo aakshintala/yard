@@ -721,6 +721,7 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
     let read = json_of(&world, &format!("/api/topics/{between}"));
     assert_eq!(read["subscribers"], json!(["flywheel", "surveyor"]));
     assert_eq!(read["reading"], json!([]));
+    assert_eq!(read.get("summary"), None);
     assert_eq!(
         json_of(&world, &format!("/api/topics/{keyed}"))["sightings_7d"],
         1
