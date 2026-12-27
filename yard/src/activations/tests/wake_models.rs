@@ -752,6 +752,41 @@ fn an_owners_words_a_run_did_not_take_move_the_next_one_up() {
 }
 
 #[test]
+fn an_unseen_owner_decision_on_a_linked_ticket_moves_a_park_to_normal() {
+    let h = harness(&entry("park.job_failed", "model-b-park"));
+    let subject = ticket(&h.store, "subject", &[]).id;
+    let linked = ticket(&h.store, "dependency", &[]).id;
+    h.store.block(subject, linked).unwrap();
+    let decision = h
+        .store
+        .new_post_with(
+            &NewPost {
+                sender: OWNER.to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Decision,
+                ticket: Some(linked),
+                reply_to: None,
+                body: "Read at: none.\nKeep the dependency unchanged.".to_string(),
+            },
+            &[],
+            (None, None),
+            Some(&NewReach::default()),
+        )
+        .unwrap();
+    h.park(subject);
+    let [id] = h.tick().try_into().unwrap();
+    let spec = h.jobs.started().pop().unwrap();
+    assert!(
+        spec.brief
+            .contains(&format!("P-{} on {linked} by owner", decision.id)),
+        "{}",
+        spec.brief
+    );
+    assert_on(&h, id, NORMAL);
+    assert_eq!(key_of(&h, id).as_deref(), Some("normal"));
+}
+
+#[test]
 fn an_improve_run_starts_on_the_normal_model() {
     let h = harness(&format!("improve_every_hours = 4\n{}", every_key()));
     h.post(OWNER, ROLE, PostKind::Post, None);

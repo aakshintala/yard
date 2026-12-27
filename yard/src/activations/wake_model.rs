@@ -378,6 +378,7 @@ pub(super) fn gives_new_owner_words(
     let revisions =
         crate::brief::delivered_post_revisions(store, text).map_err(|error| error.to_string())?;
     let mut posts = shown;
+    posts.extend(crate::brief::shown_decision_posts(store, text).map_err(failed)?);
     posts.extend(revisions.iter().map(|(post, _)| *post));
     posts.extend(owners.revisions().iter().map(|(post, _)| *post));
     posts.sort_unstable();
