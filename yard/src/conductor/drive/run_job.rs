@@ -361,52 +361,7 @@ impl Conductor<'_> {
         }
         let key = job.key.clone();
         let job = job.id;
-        // Wait in slices of half the lease, renewing the claim between them.
-        // The merge lock is kept by its own keeper, not renewed here.
-        let state = loop {
-            let (holder, lease) = (&self.holder, self.settings().lease());
-            let waited = match self.jobs.wait_for(&handle, lease / 2) {
-                Ok(waited) => waited,
-                // The host registered again without the job and yardd ended
-                // it as lost: the host's doing, not the ticket's, so no
-                // failure counts and the next pass starts a new job
-                // (D-857-1).
-                Err(error) => {
-                    self.check_superseded(spec.ticket, job, &key, false)?;
-                    return Err(self.wait_failed(step, spec, job, &key, error));
-                }
-            };
-            match waited {
-                Some(state) => break state,
-                // The host marks are read at every renewal, so a mark set,
-                // changed or cleared while the job runs ends the pass at the
-                // next one (identities.md section 3). A close job renews as
-                // `hold_claim` does, past them.
-                None if match step == Step::AfterMerge {
-                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
-                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
-                        Ok(renewed) => renewed,
-                        // The rule now bars this work on this host: the
-                        // job stops with the pass, and is not left running
-                        // for a later pass to adopt.
-                        Err(StoreError::Refused { ticket, reason }) => {
-                            self.jobs.stop(&key)?;
-                            if leaves_no_work(kind) {
-                                self.reset_strays(spec.ticket, job, on)?;
-                            }
-                            let log = format!("stopped: {reason}");
-                            self.finish_stopped(job, &key, &log)?;
-                            return Err(StoreError::Refused { ticket, reason }.into());
-                        }
-                        Err(other) => return Err(other.into()),
-                    },
-                } => {}
-                None => Err(StoreError::ClaimLost {
-                    ticket: spec.ticket,
-                    holder: holder.clone(),
-                })?,
-            }
-        };
+        let state = self.wait_to_end(step, spec, job, &key, &handle, on)?;
         // Before the result is read: the stop that ended it may have left none.
         self.check_superseded(spec.ticket, job, &key, true)?;
         let result =
@@ -564,6 +519,67 @@ impl Conductor<'_> {
             }
         }
         Ok(Some((job, state, result, retried.is_some())))
+    }
+
+    /// Wait for `job` to end where it runs, holding the ticket's claim. Apart
+    /// from `run_job_read` so that frame stays under the stack lint.
+    #[inline(never)]
+    fn wait_to_end(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        handle: &JobHandle,
+        on: Option<&CommitSha>,
+    ) -> Result<JobState, Halt> {
+        let kind = spec.kind;
+        // Wait in slices of half the lease, renewing the claim between them.
+        // The merge lock is kept by its own keeper, not renewed here.
+        loop {
+            let (holder, lease) = (&self.holder, self.settings().lease());
+            let waited = match self.jobs.wait_for(handle, lease / 2) {
+                Ok(waited) => waited,
+                // The host registered again without the job and yardd ended
+                // it as lost: the host's doing, not the ticket's, so no
+                // failure counts and the next pass starts a new job
+                // (D-857-1).
+                Err(error) => {
+                    self.check_superseded(spec.ticket, job, key, false)?;
+                    return Err(self.wait_failed(step, spec, job, key, error));
+                }
+            };
+            match waited {
+                Some(state) => break Ok(state),
+                // The host marks are read at every renewal, so a mark set,
+                // changed or cleared while the job runs ends the pass at the
+                // next one (identities.md section 3). A close job renews as
+                // `hold_claim` does, past them.
+                None if match step == Step::AfterMerge {
+                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
+                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
+                        Ok(renewed) => renewed,
+                        // The rule now bars this work on this host: the
+                        // job stops with the pass, and is not left running
+                        // for a later pass to adopt.
+                        Err(StoreError::Refused { ticket, reason }) => {
+                            self.jobs.stop(key)?;
+                            if leaves_no_work(kind) {
+                                self.reset_strays(spec.ticket, job, on)?;
+                            }
+                            let log = format!("stopped: {reason}");
+                            self.finish_stopped(job, key, &log)?;
+                            return Err(StoreError::Refused { ticket, reason }.into());
+                        }
+                        Err(other) => return Err(other.into()),
+                    },
+                } => {}
+                None => Err(StoreError::ClaimLost {
+                    ticket: spec.ticket,
+                    holder: holder.clone(),
+                })?,
+            }
+        }
     }
 
     /// What the retries before this job give it, when it is one: the job
