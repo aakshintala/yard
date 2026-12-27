@@ -313,11 +313,6 @@ fn a_repair_on_yardds_host_is_given_the_checks_own_log() {
 #[test]
 fn a_repair_is_not_named_a_log_that_cannot_be_opened() {
     use std::os::unix::fs::PermissionsExt;
-    // SAFETY: no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skipped: root opens every file");
-        return;
-    }
     let setup = Setup::new("repair-closed-log");
     let log = setup.root.join("state/t-3-check-1-1/stdout");
     fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -332,7 +327,48 @@ fn a_repair_is_not_named_a_log_that_cannot_be_opened() {
         }),
         ..setup.spec(JobKind::Build)
     };
-    let prompt = setup.runner().prepare(&spec).unwrap().prompt.unwrap();
+    // Under `sudo`, as CI also runs this, `yardd` reads its briefs from a
+    // copy it owns: the checkout's parents may be closed to other users.
+    let mut config = setup.config();
+    let briefs = setup.root.join("briefs");
+    fs::create_dir_all(&briefs).unwrap();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), briefs.join(entry.file_name())).unwrap();
+        }
+    }
+    config.briefs = briefs.into();
+    let runner = LiveJobRunner::new(config);
+    let prompt = std::thread::scope(|scope| {
+        let closed = scope.spawn(|| {
+            obey_file_modes();
+            assert!(fs::File::open(&log).is_err(), "the log still opens");
+            runner.prepare(&spec).unwrap().prompt.unwrap()
+        });
+        closed.join().unwrap()
+    });
     assert!(prompt.contains(NO_CHECK_LOG), "{prompt}");
     assert!(!prompt.contains(&check_log_line(&path)), "{prompt}");
+}
+
+/// Makes file modes stop this thread even as root, by giving up the two
+/// capabilities that pass over them. Linux keeps capabilities per thread.
+fn obey_file_modes() {
+    #[cfg(target_os = "linux")]
+    {
+        // _LINUX_CAPABILITY_VERSION_3 and this thread; then two
+        // {effective, permitted, inheritable} sets.
+        let mut header: [u32; 2] = [0x2008_0522, 0];
+        let mut sets = [[0u32; 3]; 2];
+        // SAFETY: both point at buffers of the sizes this version reads and writes.
+        let got =
+            unsafe { libc::syscall(libc::SYS_capget, header.as_mut_ptr(), sets.as_mut_ptr()) };
+        assert_eq!(got, 0, "capget: {}", std::io::Error::last_os_error());
+        // CAP_DAC_OVERRIDE is bit 1, CAP_DAC_READ_SEARCH bit 2.
+        sets[0][0] &= !((1 << 1) | (1 << 2));
+        // SAFETY: as above.
+        let set = unsafe { libc::syscall(libc::SYS_capset, header.as_mut_ptr(), sets.as_ptr()) };
+        assert_eq!(set, 0, "capset: {}", std::io::Error::last_os_error());
+    }
 }
