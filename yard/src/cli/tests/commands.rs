@@ -572,7 +572,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
     assert!(
         printed
             .text
-            .starts_with("## How an activation works\n\nYou are one activation")
+            .starts_with("## How an activation works\n\nYou are one session")
     );
     assert!(printed.text.contains("- Rule one."));
     assert!(printed.text.contains("hosts come back on their own"));
