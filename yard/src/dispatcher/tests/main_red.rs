@@ -3,6 +3,53 @@
 
 use super::*;
 
+#[test]
+fn a_later_blocked_main_read_does_not_hold_the_tick() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    struct SlowMain {
+        reads: AtomicUsize,
+        begun: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Lanes for SlowMain {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) > 0 {
+                self.begun.lock().unwrap().send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+            }
+            Ok(BaseCi::Green)
+        }
+        fn adopt(&self, _: TicketId, _: &str, _: &str, _: bool) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+
+    let (config, _dir) = config("slow-main-tick");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let (release, held) = mpsc::channel();
+    let (begun, begins) = mpsc::channel();
+    let lanes = Arc::new(SlowMain { reads: AtomicUsize::new(0), begun: Mutex::new(begun), release: Mutex::new(held) });
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    dispatcher.tick().unwrap();
+    fake.advance(Duration::from_secs(60));
+    let (done, ticked) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        dispatcher.tick().unwrap();
+        let _ = done.send(());
+    });
+    begins.recv_timeout(Duration::from_secs(10)).expect("second read did not start");
+    let finished_before_release = ticked.recv_timeout(Duration::from_secs(2)).is_ok();
+    drop(release);
+    worker.join().unwrap();
+    assert!(finished_before_release, "tick waited for the later main read");
+}
+
 /// Main reads as `ci` says; no pass is ever launched.
 struct Main {
     ci: Mutex<BaseCi>,
