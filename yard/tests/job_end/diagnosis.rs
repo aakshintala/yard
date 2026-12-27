@@ -16,7 +16,7 @@ use yard::ports::job_runner::{Diagnosis, JobKind, JobOutput, JobState};
 use yard::store::{ParkRouting, TicketKind};
 use yard::types::TicketId;
 
-use crate::world::*;
+use super::world::*;
 
 /// P3: a diagnosis ends through the tool. Its verdict is the form's, and
 /// the build is sent its cause, reproduction and symptoms.

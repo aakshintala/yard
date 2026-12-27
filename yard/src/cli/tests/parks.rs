@@ -1344,60 +1344,40 @@ fn diagnose_again_runs_after_a_tier_change_on_the_park() {
     assert_eq!(again.code, 0, "{}", again.text);
 }
 
-/// The retry compares with the list the first job walked, not with the
-/// lists as configured when the role asks: `normal` and `deep` both
-/// change to `[B]`, which is not the `[A]` the first job used.
+/// `yard diagnose again` runs only when `deep` is a different list from the
+/// one the first job walked, whatever the lists are when the role asks. The
+/// same model at a higher effort is not a bigger model (D-155-1).
 #[test]
-fn diagnose_again_compares_with_the_list_the_first_job_used() {
-    let mut world = World::new("diagnose-again-config");
-    first_diagnosis_on(&mut world, &[("model-a", None)]);
-    world.config.models.diagnose = diagnose_lists(&world, "model-b", "model-b");
-    assert_eq!(diagnose_again(&world).unwrap().code, 0);
-}
-
-/// The reverse: `normal` changed, `deep` is still the first job's list.
-#[test]
-fn diagnose_again_is_refused_when_deep_is_the_list_the_first_job_used() {
-    let mut world = World::new("diagnose-again-config-rev");
-    first_diagnosis_on(&mut world, &[("model-a", None)]);
-    world.config.models.diagnose = diagnose_lists(&world, "model-b", "model-a");
-    assert!(diagnose_again(&world).is_err());
-}
-
-/// One shared list of two entries is refused, whichever entry the first
-/// job picked.
-#[test]
-fn diagnose_again_is_refused_for_a_shared_list_of_two() {
-    let mut world = World::new("diagnose-again-shared-two");
-    let both = [("model-small", None), ("model-large", None)];
-    world.config.models.diagnose = diagnose_step(&world, &both, &both);
-    first_diagnosis_on(&mut world, &both);
-    assert!(diagnose_again(&world).is_err());
-}
-
-/// A deep list that is a part of the first list is a different list: it
-/// is accepted.
-#[test]
-fn diagnose_again_runs_when_deep_is_a_shorter_list() {
-    let mut world = World::new("diagnose-again-shorter");
-    let both = [("model-small", None), ("model-large", None)];
-    world.config.models.diagnose = diagnose_step(&world, &both, &[("model-small", None)]);
-    first_diagnosis_on(&mut world, &both);
-    assert_eq!(diagnose_again(&world).unwrap().code, 0);
-}
-
-/// The same model at a higher effort is not a bigger model (D-155-1): it
-/// is refused.
-#[test]
-fn diagnose_again_is_refused_for_the_same_model_at_a_higher_effort() {
-    let mut world = World::new("diagnose-again-effort");
-    world.config.models.diagnose = diagnose_step(
-        &world,
-        &[("model-a", Some("low"))],
-        &[("model-a", Some("high"))],
-    );
-    first_diagnosis_on(&mut world, &[("model-a", Some("low"))]);
-    assert!(diagnose_again(&world).is_err());
+fn diagnose_again_runs_only_on_another_list_than_the_first_job_used() {
+    type List<'a> = &'a [(&'a str, Option<&'a str>)];
+    let a: List = &[("model-a", None)];
+    let b: List = &[("model-b", None)];
+    let two: List = &[("model-small", None), ("model-large", None)];
+    let low: List = &[("model-a", Some("low"))];
+    let high: List = &[("model-a", Some("high"))];
+    // name, (normal, deep) at the first job, the same when asked, runs
+    let cases = [
+        ("config", None, a, Some((b, b)), true),
+        ("config-rev", None, a, Some((b, a)), false),
+        ("shared-two", Some((two, two)), two, None, false),
+        ("shorter", Some((two, &two[..1])), two, None, true),
+        ("effort", Some((low, high)), low, None, false),
+    ];
+    for (name, before, first, after, runs) in cases {
+        let mut world = World::new(&format!("diagnose-again-{name}"));
+        if let Some((normal, deep)) = before {
+            world.config.models.diagnose = diagnose_step(&world, normal, deep);
+        }
+        first_diagnosis_on(&mut world, first);
+        if let Some((normal, deep)) = after {
+            world.config.models.diagnose = diagnose_step(&world, normal, deep);
+        }
+        match diagnose_again(&world) {
+            Ok(out) if runs => assert_eq!(out.code, 0, "{name}: {}", out.text),
+            Err(_) if !runs => {}
+            got => panic!("{name}: {:?}", got.map(|out| (out.code, out.text))),
+        }
+    }
 }
 
 /// A review's `spec_gap` finding parks the ticket at `fix` before any
@@ -2708,68 +2688,32 @@ fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
     }
 }
 
-/// parks.md: `yard answer` releases a `questions` park; an unpark with a
-/// ruling spends the ruling on a release that cannot hold, so it is
-/// refused, names `yard answer`, and records nothing.
+/// parks.md: `yard answer` releases a `questions` park; an unpark, bare,
+/// with a ruling or with `--recheck`, is refused, names `yard answer`, and
+/// records nothing.
 #[test]
-fn unpark_refuses_a_questions_park_and_names_yard_answer() {
+fn every_unpark_refuses_a_questions_park_and_names_yard_answer() {
     let world = parked_on_questions("unpark-questions");
     let record = world.store.events(TicketId(1)).unwrap();
-    let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", "fade"])
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("yard answer t-1 --text-file <file>"),
-        "{error}"
-    );
-    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
-    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
-}
-
-/// A bare `yard unpark` of a `questions` park is refused the same way: it
-/// would leave the questions unanswered and park again at once.
-#[test]
-fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
-    let world = parked_on_questions("unpark-questions-bare");
-    let record = world.store.events(TicketId(1)).unwrap();
-    let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("yard answer t-1 --text-file <file>"),
-        "{error}"
-    );
-    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
-}
-
-/// `--recheck` on a `questions` park names `yard answer` too, not the
-/// job_failed recheck refusal.
-#[test]
-fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
-    let world = parked_on_questions("unpark-questions-recheck");
-    let record = world.store.events(TicketId(1)).unwrap();
-    let error = world
-        .yard(&[
-            "unpark",
-            "t-1",
-            "--by",
-            "surveyor",
-            "--ruling",
-            "fade",
-            "--recheck",
-        ])
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("yard answer t-1 --text-file <file>"),
-        "{error}"
-    );
-    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+    let moves: [&[&str]; 3] = [
+        &["--ruling", "fade"],
+        &["--why", "go on"],
+        &["--ruling", "fade", "--recheck"],
+    ];
+    for flags in moves {
+        let args = [&["unpark", "t-1", "--by", "surveyor"][..], flags].concat();
+        let error = world.yard(&args).unwrap_err().to_string();
+        assert!(
+            error.contains("yard answer t-1 --text-file <file>"),
+            "{flags:?}: {error}"
+        );
+        assert_eq!(
+            world.store.events(TicketId(1)).unwrap(),
+            record,
+            "{flags:?}"
+        );
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+    }
 }
 
 /// t-1094: the reason a job failed reaches `jobs.reason` through the

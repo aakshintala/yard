@@ -46,6 +46,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),

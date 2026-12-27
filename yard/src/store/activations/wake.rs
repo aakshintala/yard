@@ -163,6 +163,13 @@ impl Store {
         kept: bool,
     ) -> Result<Option<i64>, StoreError> {
         let (kind, id) = (text(&subject.kind)?, subject.written_id());
+        // A stop with a run of its own does not wait for the sweep too.
+        if subject.kind == SubjectKind::Park {
+            self.conn.execute(
+                "DELETE FROM stop_waits WHERE stop = ?1 AND role = ?2",
+                params![subject.id, role],
+            )?;
+        }
         let live: Option<(i64, String)> = self
             .conn
             .query_row(
@@ -321,17 +328,17 @@ impl Store {
             && (owner_reply
                 || post.topic.is_none()
                     && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision)));
+        // While a live session is attached to the thread, no post-triggered
+        // activation starts for it, including a wake_on match.
+        let attached = match post.topic {
+            Some(root) => self.attached_live(root)?.is_some(),
+            None => false,
+        };
         self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
-        // While a live session is attached to the thread, nothing starts
-        // for it, an owner's answer included (section 8).
-        let attached = match post.topic {
-            Some(root) => self.attached_live(root)?.is_some(),
-            None => false,
-        };
         if post.topic.is_some() && starts_addressee && !attached {
             self.queue_activation(
                 &post.addressee,
@@ -484,6 +491,11 @@ impl Store {
         post: &Post,
         started: Option<&str>,
     ) -> Result<(), StoreError> {
+        if let Some(root) = post.topic
+            && self.attached_live(root)?.is_some()
+        {
+            return Ok(());
+        }
         for (role, activating) in &self.routing.activating {
             if post.sender == *role || started == Some(role.as_str()) {
                 continue;
@@ -504,7 +516,8 @@ impl Store {
     }
 
     /// Queue the activations `event` starts: a `park` subject for the
-    /// park's taker on `parked` or `spend.stopped`, and a `due` subject for a `wake_on`
+    /// park's taker on `parked` or `spend.stopped`, unless it waits for the
+    /// taker's shared sweep ([`Store::take_stop`]), and a `due` subject for a `wake_on`
     /// match. For the caller's transaction.
     pub(in crate::store) fn activate_on_event(&self, event: &EventRow) -> Result<(), StoreError> {
         if self.routing.activating.is_empty() {
@@ -519,13 +532,10 @@ impl Store {
             && stopper != Some(taker)
             && self.activating(taker).is_some()
         {
-            self.queue_activation(
-                taker,
-                Subject::of(SubjectKind::Park, Some(event.seq)),
-                Some(event.ticket),
-                false,
-                YARDD,
-            )?;
+            self.take_stop(taker, event.ticket, event.seq)?;
+        }
+        if event.name == "ticket.priority" && event.payload["level"] == "urgent" {
+            self.start_waiting_stop(event.ticket)?;
         }
         // A park moved to a role: its notice is no thread's post, so the
         // move wakes the new taker, on the stop it now holds.
@@ -540,13 +550,7 @@ impl Store {
                 |row| row.get(0),
             )?;
             if let Some(seq) = stop {
-                self.queue_activation(
-                    taker,
-                    Subject::of(SubjectKind::Park, Some(seq)),
-                    Some(event.ticket),
-                    false,
-                    YARDD,
-                )?;
+                self.take_stop(taker, event.ticket, seq)?;
             }
         }
         for (role, activating) in &self.routing.activating {
@@ -685,6 +689,11 @@ impl Store {
                     said.push(match item {
                         SweepItem::Reminder(one) => format!("{}\n{}", one.trigger, one.text),
                         SweepItem::Fire(post, _) | SweepItem::Alert(post) => self.post(post)?.body,
+                        SweepItem::Stop { seq, ticket, .. } => {
+                            let ticket = self.ticket(ticket)?;
+                            let stop = self.stop_event(seq)?.ok_or(StoreError::NoParkEvent(seq))?;
+                            format!("{}\n{}\n{}", ticket.title, ticket.body, stop.payload)
+                        }
                     });
                 }
                 Ok((None, said.join("\n")))

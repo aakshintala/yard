@@ -7,10 +7,9 @@
 //! GitHub answer with a random PR read. After every event it derives the
 //! position again and checks the invariants below, so the first failure is on
 //! the shortest prefix that fails. A failure prints its seed;
-//! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
+//! `FOLD_SEED=<n> cargo test --test suite position_fold::` replays one.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
@@ -471,7 +470,7 @@ impl Failure {
     fn report(&self) -> String {
         let seed = self.seed;
         let mut text = format!(
-            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test position_fold), a {:?} ticket\n  shortest failing prefix, {} events:\n",
+            "invariant failed: {}\n  {}\n  seed {seed} (replay: FOLD_SEED={seed} cargo test --test suite position_fold::), a {:?} ticket\n  shortest failing prefix, {} events:\n",
             self.invariant,
             self.detail,
             self.kind,
@@ -1160,6 +1159,7 @@ impl World {
                     causes: Default::default(),
                     failed: Vec::new(),
                     refused: Vec::new(),
+                    unsent: Vec::new(),
                 }
             }
             // GitHub refuses a merge now and then (405): the step is tried
@@ -1376,6 +1376,7 @@ fn any_event(rng: &mut Rng) -> Event {
             causes: Default::default(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         },
         21 => Event::FindingsSettled {
             findings: vec![finding],
@@ -1709,6 +1710,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     assert!(!holds(
         &MERGE_NEEDS_CI_ON_THE_READ_HEAD,

@@ -6,7 +6,7 @@
 use yard::ports::job_runner::{JobHandle, JobKind, JobSpec};
 use yard::types::TicketId;
 
-use crate::world::*;
+use super::world::*;
 
 /// A world whose reviews and verifies run on one model, so the session-age
 /// rule allows the resume, with the fix's diff since the reviewed head
