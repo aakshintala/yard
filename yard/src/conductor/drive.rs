@@ -31,8 +31,8 @@ use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, Mergeable, OpenPr, PrRead,
-    PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
+    BaseCi, Check, CheckState, FailedLog, FinishedMainRun, GitHub, IssueClose, Mergeable, OpenPr,
+    PrRead, PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
@@ -58,6 +58,11 @@ use serde_json::json;
 /// The current build's baseline, bounded by a new revision, placement, a
 /// completed build, or a nothing-built park (whose release starts a new build).
 fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
+    build_start_head(events, "build.baseline")
+}
+
+/// Read a head recorded within the current build's scope.
+fn build_start_head(events: &[EventRow], name: &str) -> Option<CommitSha> {
     for row in events.iter().rev() {
         if matches!(
             row.name.as_str(),
@@ -70,7 +75,7 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
         {
             return None;
         }
-        if row.name == "build.baseline" {
+        if row.name == name {
             return row.payload["head"]
                 .as_str()
                 .map(|head| CommitSha(head.to_string()));
@@ -372,6 +377,8 @@ enum Halt {
     Parked(ParkReport),
     /// Wait at this step on this.
     Wait(Step, Wait),
+    /// A placement ended the step's check: the pass reads the record again.
+    Superseded,
     Error(ConductorError),
 }
 
@@ -751,6 +758,7 @@ impl Conductor<'_> {
                     match self.relocate(&mut located, step, ticket, &facts) {
                         Ok(true) => continue,
                         Ok(false) => {}
+                        Err(Halt::Superseded) => continue,
                         Err(Halt::Park(mut report)) => {
                             if !self.append_park(ticket, &mut report, &facts, None)? {
                                 continue;
@@ -896,6 +904,7 @@ impl Conductor<'_> {
                             });
                         }
                         Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
+                        Err(Halt::Superseded) => continue,
                         Err(Halt::Error(error)) => return Err(error),
                     }
                 }
@@ -924,11 +933,15 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
+                    // A blocked ticket's pass reads the job under way and
+                    // takes no step after it. A close goes past blockers.
+                    .blocked_start(ticket.id, None)?
+                    .filter(|_| facts.close_reason.is_none())
+                    .map_or(Ok(()), |on| Err(Halt::Wait(step, on)))
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
-                    .needs_yardd(step, ticket)
-                    .and_then(|()| self.takes_lane_back())
-                    .map_err(Halt::Error)
+                    .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
+                    .and_then(|()| Ok(self.takes_lane_back()?))
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
@@ -938,7 +951,7 @@ impl Conductor<'_> {
                         }
                         false => self.step(step, ticket, run, &facts, pr.as_ref()),
                     }) {
-                    Ok(()) => continue,
+                    Ok(()) | Err(Halt::Superseded) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
                         return Ok(Report {

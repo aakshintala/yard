@@ -61,7 +61,7 @@ fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
         })
         .unwrap();
 
-    // The removed Summarise route, which an older app still presses, is an
+    // The removed summary route, which an older app still presses, is an
     // unknown route.
     let old = format!("/api/topics/{note}/summary");
     let (status, value) = post_json(world.addr, &phone, &old, "{}");
@@ -1849,7 +1849,7 @@ fn a_pass_that_began_before_a_stop_cannot_start_a_job_or_write_after_it() {
     assert_eq!(code, "200", "{value}");
     let job = world
         .store
-        .reserve_job(held, run, crate::ports::job_runner::JobKind::Build);
+        .reserve_job(held, run, crate::ports::job_runner::JobKind::Build, true);
     assert!(
         matches!(job, Err(crate::store::StoreError::ClaimLost { .. })),
         "{job:?}"

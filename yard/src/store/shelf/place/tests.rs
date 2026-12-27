@@ -91,6 +91,53 @@ fn a_direct_file_and_ticket_are_on_the_roles_shelf_and_no_other() {
 }
 
 #[test]
+fn a_ticket_filed_from_an_automatically_queued_direct_note_follows_its_thread() {
+    let world = world("place-queued-direct");
+    let store = activating(&world);
+    open_work(&store, "kiln");
+    let note = store
+        .new_post(&NewPost {
+            sender: "owner".into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "Please file a ticket.".into(),
+        })
+        .unwrap();
+    let activation = store
+        .activations(Some("flywheel"), None)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.subject == format!("post:{}", note.id))
+        .unwrap();
+    let store = store.with_activation(activation.id, "flywheel");
+    let ticket = store
+        .new_ticket_by(
+            Some("flywheel"),
+            &crate::store::NewTicket {
+                github_issue: None,
+                repo: "example/yard".into(),
+                title: "From Direct".into(),
+                body: String::new(),
+                kind: crate::store::TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: crate::types::Tier::Normal,
+            },
+        )
+        .unwrap();
+    assert_eq!(refs(&store, ROLE), [ticket.id.to_string()]);
+    store.place_topic(note.id, Some("kiln"), "owner").unwrap();
+    assert!(refs(&store, ROLE).is_empty());
+    assert_eq!(refs(&store, KILN), [ticket.id.to_string()]);
+    assert_eq!(
+        store.shelf_of_topic(note.id).unwrap()[0].reference,
+        ticket.id.to_string()
+    );
+}
+
+#[test]
 fn a_moved_thread_takes_its_rows() {
     let world = world("place-move");
     let store = &world.store;

@@ -285,6 +285,7 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
                 .w_full()
                 .px(16.0)
                 .gap(4.0)
+                .child(text("Why are you stopping it?").font(k.ty.ui).color(k.c.text_base).wrap())
                 .child(
                     TextInput::new(&a.why).selection_color(crate::ui::theme::selection(k))
                         .label("Why are you stopping it?")
