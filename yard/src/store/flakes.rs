@@ -292,6 +292,12 @@ impl Store {
                 .rsplit(|event| event.name == TICKET_REOPENED)
                 .next()
                 .unwrap_or(&[]);
+            if !run
+                .iter()
+                .any(|event| event.name == "after_merge.issue_closed")
+            {
+                return Ok(false);
+            }
             let Some((merge_position, merge)) = run
                 .iter()
                 .enumerate()
