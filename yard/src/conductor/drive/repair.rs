@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// One counted check a finished run of main failed.
+pub(super) struct FinishedFailure {
+    pub(super) commit: CommitSha,
+    check: String,
+    pub(super) tests: Vec<String>,
+}
+
 impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
@@ -99,7 +106,7 @@ impl Conductor<'_> {
         // blocked on it rather than fix what is main's. The ticket marked to
         // fix main is not.
         let red = match recovered.is_none() && !ticket.fixes_main {
-            true => self.red_main(ticket)?,
+            true => self.local_main_read(ticket)?.0,
             false => None,
         };
         let brief = match &red {
@@ -163,11 +170,13 @@ impl Conductor<'_> {
                 if let (JobState::Failed, Some(_), JobOutput::MainRed { what }) =
                     (state, &red, &result.output)
                 {
-                    let event = Event::CheckMainRed {
+                    let event = self.check_main_red(
+                        ticket,
                         job,
-                        commit: failure.commit.clone(),
-                        what: what.clone(),
-                    };
+                        failure.commit.clone(),
+                        what.clone(),
+                        failure.tests.clone(),
+                    )?;
                     return Ok(self.append(ticket.id, &event)?);
                 }
                 match state {
@@ -636,6 +645,170 @@ impl Conductor<'_> {
     /// with none, `None`.
     pub(super) fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         Ok(self.main_read(ticket)?.0)
+    }
+
+    /// The newest finished push runs of main that failed a counted check,
+    /// with those checks only: what a local check is compared with in a repo
+    /// where a red main holds no merge, since merges go on there and the head
+    /// seldom finishes its runs (order.md, "Which run decides main"). The
+    /// dispatcher's read is reused. `None` where a red main holds merges, or
+    /// none has been read yet: the head decides.
+    pub(super) fn finished_red(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        let settings = self.settings();
+        if settings.red_main_holds_merges() {
+            return Ok(None);
+        }
+        let github = self.code_host.for_ticket(ticket.id);
+        let Some(mut runs) = github.last_finished_run(&ticket.repo)? else {
+            return Ok(None);
+        };
+        let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
+        let named = crate::ports::github::main_counted(&main_checks, &required_checks);
+        for run in &mut runs {
+            run.failed
+                .retain(|check| named.is_empty() || named.contains(&check.name));
+        }
+        runs.retain(|run| !run.failed.is_empty());
+        Ok(Some(runs))
+    }
+
+    /// [`Self::main_read`] as a local check's failure and its wait see main:
+    /// by [`Self::finished_red`] where that applies, else by the head.
+    pub(super) fn local_main_read(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<(Option<RedMain>, bool), PortError> {
+        let Some(runs) = self.finished_red(ticket)? else {
+            return self.main_read(ticket);
+        };
+        let mut failed: Vec<String> = Vec::new();
+        for check in runs.iter().flat_map(|run| &run.failed) {
+            if !failed.contains(&check.name) {
+                failed.push(check.name.clone());
+            }
+        }
+        let red = runs.first().map(|run| RedMain {
+            commit: Some(run.commit.clone()),
+            failed,
+        });
+        Ok((red, false))
+    }
+
+    /// The counted checks [`Self::finished_red`]'s runs failed, each with the
+    /// commit and the tests its log names. The adapter reads a run's logs
+    /// once. `None` where the head decides.
+    pub(super) fn finished_failures(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<Vec<FinishedFailure>>, PortError> {
+        let Some(runs) = self.finished_red(ticket)? else {
+            return Ok(None);
+        };
+        let pattern = self
+            .settings()
+            .failed_test_pattern()
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        let github = self.code_host.for_ticket(ticket.id);
+        let mut failures = Vec::new();
+        for run in runs {
+            let attempt = run.failed.iter().find_map(|check| check.run);
+            let logs = match attempt {
+                Some(at) => {
+                    github.finished_run_logs(&ticket.repo, &run.commit, at.run, at.attempt)?
+                }
+                None => Vec::new(),
+            };
+            for check in run.failed {
+                let tests = logs
+                    .iter()
+                    .filter(|log| log.job == check.name)
+                    .flat_map(|log| {
+                        crate::ports::github::log_failed_tests(pattern.as_ref(), &log.log)
+                    })
+                    .collect();
+                failures.push(FinishedFailure {
+                    commit: run.commit.clone(),
+                    check: check.name,
+                    tests,
+                });
+            }
+        }
+        Ok(Some(failures))
+    }
+
+    /// The `check.main_red` of a check on `commit` that failed `tests`.
+    pub(super) fn check_main_red(
+        &self,
+        ticket: &Ticket,
+        job: JobId,
+        commit: CommitSha,
+        what: String,
+        tests: Vec<String>,
+    ) -> Result<Event, PortError> {
+        let failures = self.finished_failures(ticket)?.unwrap_or_default();
+        let names = |named: bool| {
+            let mut checks: Vec<String> = failures
+                .iter()
+                .filter(|f| !named || f.tests.iter().any(|test| tests.contains(test)))
+                .map(|f| f.check.clone())
+                .collect();
+            checks.sort();
+            checks.dedup();
+            checks
+        };
+        let mut checks = names(true);
+        if checks.is_empty() {
+            checks = names(false);
+        }
+        Ok(Event::CheckMainRed {
+            job,
+            commit,
+            what,
+            tests,
+            checks,
+        })
+    }
+
+    /// Whether a `main_red` wait of a failed local check goes on. Where the
+    /// head decides, as [`Self::main_read`] reads it. By finished runs, only
+    /// while one still fails a test waited for, or fails a waited check with
+    /// no test to tell by: other failures on main do not hold the ticket.
+    pub(super) fn main_red_wait(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+    ) -> Result<Option<String>, PortError> {
+        let Some(mut failures) = self.finished_failures(ticket)? else {
+            let (red, running) = self.main_read(ticket)?;
+            return Ok(match red {
+                Some(red) => Some(red.what()),
+                None => running.then(|| "the checks still running on main".to_string()),
+            });
+        };
+        let (tests, checks) = (&facts.main_red_tests, &facts.main_red_checks);
+        failures.retain(|f| {
+            f.tests.iter().any(|test| tests.contains(test))
+                || ((checks.is_empty() || checks.contains(&f.check))
+                    && (tests.is_empty() || f.tests.is_empty()))
+        });
+        let Some(first) = failures.first() else {
+            return Ok(None);
+        };
+        let mut failed: Vec<String> = Vec::new();
+        for failure in &failures {
+            if !failed.contains(&failure.check) {
+                failed.push(failure.check.clone());
+            }
+        }
+        let red = RedMain {
+            commit: Some(first.commit.clone()),
+            failed,
+        };
+        Ok(Some(red.what()))
     }
 
     /// Whether the ticket was placed at a job node a failed check's repair

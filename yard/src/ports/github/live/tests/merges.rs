@@ -139,6 +139,36 @@ fn merge_puts(stub: &Stub) -> usize {
     stub.lines().into_iter().filter(|l| l == MERGE_PUT).count()
 }
 
+/// t-1847: a merge that got no clear answer may still land, so it is sent
+/// once and answers `Unknown`: a 5xx, an answer cut short, and a success that
+/// cannot be read. The script's last merge would succeed if it were sent.
+#[test]
+fn a_merge_with_no_answer_is_sent_once_and_answers_unknown() {
+    let outage = || reply(MERGE_PUT, 502, r#"{"message": "Bad Gateway"}"#);
+    for (name, answer) in [
+        ("unknown-5xx", outage()),
+        ("unknown-cut", merge_ok().cut()),
+        ("unknown-body", reply(MERGE_PUT, 200, "<html>ok</html>")),
+    ] {
+        let stub = Stub::start(vec![installation(), token(1), answer, merge_ok()]);
+        let h = harness(&stub, name);
+        let head = CommitSha("c1".to_string());
+        let watch = lease_left(&h, Duration::from_secs(60));
+
+        let error = h
+            .code_host
+            .merge_unless_lost(REPO, PrNumber(72), &head, &Squash::default(), &watch)
+            .unwrap_err();
+
+        assert!(
+            matches!(error, PortError::Unknown { .. }),
+            "{name}: {error:?}"
+        );
+        assert_eq!(merge_puts(&stub), 1, "{name}: {:?}", stub.lines());
+        assert!(h.slept.borrow().is_empty(), "{name}");
+    }
+}
+
 /// t-473 (D-473-3): a merge call asleep for a rate limit does not send again
 /// once the merge lock's keeper reports the lock lost; the call is not made
 /// after the lease could have run out.

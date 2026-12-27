@@ -10,9 +10,9 @@ use serde::de::DeserializeOwned;
 use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
-    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, PatchCommit, Renumbered, Resolution, Start, WorkflowFiles, Worktree,
-    WorktreeState,
+    ClosedWorkflows, DirFile, EmptyPush, FileLines, FollowUp, Git, Located, MergeMain, MergeTree,
+    Migrations, MovedLines, OnMain, PatchCommit, Renumbered, Resolution, Start, WorkflowFiles,
+    Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -36,6 +36,8 @@ pub struct RemoteGit {
     pub main: String,
     /// The token each call carries, for the git command's `YARD_TOKEN`.
     pub lane_token: LaneToken,
+    /// Read the ticket's reopen count at each send.
+    pub reopens: Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync>,
     /// yardd's own git, in this process: where a `workflow_edit` park's
     /// head is kept (parks.md section 3b, D-816-1).
     pub home: LiveGit,
@@ -64,10 +66,12 @@ impl RemoteGit {
             })?;
         let base_branch = self.main.clone();
         let token = (self.lane_token)(ticket)?;
+        let reopens = (self.reopens)(ticket)?;
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
             ticket,
             base_branch,
+            reopens,
             call,
             token,
         })?;
@@ -261,6 +265,11 @@ impl Git for RemoteGit {
             from,
             to,
         })
+    }
+
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError> {
+        let on = on.clone();
+        self.in_worktree(worktree, |worktree| GitCall::PushEmpty { worktree, on })
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {

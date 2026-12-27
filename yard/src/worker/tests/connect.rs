@@ -1030,6 +1030,8 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     let job = dir.join("worker-jobs").join(key);
     fs::create_dir_all(&job).unwrap();
     fs::write(job.join("kind"), "check").unwrap();
+    let order = r#"{"kind":"check","worktree":"/","findings":[]}"#;
+    fs::write(job.join("order.json"), order).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());

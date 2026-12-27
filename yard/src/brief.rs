@@ -292,6 +292,72 @@ impl Brief {
     }
 }
 
+/// Parts 1 to 3, the fixed part, with what part 3 records of its lessons.
+struct Fixed {
+    parts: Vec<Part>,
+    always_lines: Vec<(i64, String)>,
+    always_footer: String,
+    always_cut: Vec<i64>,
+}
+
+fn fixed(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    preamble: &str,
+    authority: &str,
+    charter: &str,
+) -> Result<Fixed, BriefError> {
+    let preamble_part = whole(PREAMBLE_HEADING, preamble, PREAMBLE_MAX_BYTES);
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
+        return Err(BriefError::Preamble(preamble_part.text.len()));
+    }
+    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
+    if authority_part.text.len() > role.authority_max_bytes {
+        return Err(BriefError::Authority {
+            size: authority_part.text.len(),
+            max: role.authority_max_bytes,
+        });
+    }
+    let charter_part = whole("Charter", charter, role.charter_max_bytes);
+    if charter_part.text.len() > role.charter_max_bytes {
+        return Err(BriefError::Charter {
+            size: charter_part.text.len(),
+            max: role.charter_max_bytes,
+        });
+    }
+    let (always_part, always_lines, always_footer, always_cut) = always(store, name, role)?;
+    Ok(Fixed {
+        parts: vec![
+            preamble_part,
+            authority_part,
+            charter_part,
+            hold(always_part),
+        ],
+        always_lines,
+        always_footer,
+        always_cut,
+    })
+}
+
+/// The fixed part alone, between its two lines: byte for byte what leads a
+/// subject brief of the role now ([`Brief::framed`]).
+pub(crate) fn framed_fixed(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    preamble: &str,
+    authority: &str,
+    charter: &str,
+) -> Result<String, BriefError> {
+    let text: String = fixed(store, name, role, preamble, authority, charter)?
+        .parts
+        .into_iter()
+        .map(|part| part.text)
+        .collect();
+    Ok(format!("{FIXED_OPEN}{text}{FIXED_CLOSE}"))
+}
+
 /// Part 3's name.
 const ALWAYS_PART: &str = "Lessons, always";
 
@@ -554,32 +620,13 @@ pub fn build_carrying(
         SubjectKind::Park | SubjectKind::Post | SubjectKind::Topic => Context::Focused,
         _ => Context::Usual,
     };
-    let preamble_part = whole(PREAMBLE_HEADING, preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
-        return Err(BriefError::Preamble(preamble_part.text.len()));
-    }
-    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
-    if authority_part.text.len() > role.authority_max_bytes {
-        return Err(BriefError::Authority {
-            size: authority_part.text.len(),
-            max: role.authority_max_bytes,
-        });
-    }
-    let charter_part = whole("Charter", charter, role.charter_max_bytes);
-    if charter_part.text.len() > role.charter_max_bytes {
-        return Err(BriefError::Charter {
-            size: charter_part.text.len(),
-            max: role.charter_max_bytes,
-        });
-    }
-    let (always_part, always_lines, always_footer, always_cut) = always(store, name, role)?;
+    let Fixed {
+        mut parts,
+        always_lines,
+        always_footer,
+        always_cut,
+    } = fixed(store, name, role, preamble, authority, charter)?;
     let lessons_always = always_lines.iter().map(|(id, _)| *id).collect();
-    let mut parts = vec![
-        preamble_part,
-        authority_part,
-        charter_part,
-        hold(always_part),
-    ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(
         store, name, role, subject, &about, context,

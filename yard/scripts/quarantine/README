@@ -13,11 +13,18 @@ A file straight in this directory, other than this README, is an entry in the
 old place: no workspace reads it, so quarantine-skips.sh fails on it. Move it
 into yard/ or app/.
 
-The coordinator adds a file the day a test is seen to flake; the fixing PR
-deletes it. One file per entry, so parallel adds and removals never conflict.
+The Yard role adds a file the day a test is seen to flake, by its own small
+ticket: filed with `--fixes-main` if the flake has main red, else at priority
+urgent. The entry's first line names the open ticket that will fix the test,
+never the ticket that adds the entry. If that ticket closes with the test still
+flaky, the entry is repointed at an open one. The fixing PR deletes the entry.
+One file per entry, so parallel adds and removals never conflict.
 
 scripts/quarantine-skips.sh <workspace> reads that workspace's folder for CI
-and local-check.sh, and its --check-listed mode is the CI check above, which local-check.sh
-runs too over libtest's list of each workspace it checks.
+and local-check.sh, and its --check-listed mode is the CI check above, which
+local-check.sh runs too over libtest's list of each workspace it checks. An
+empty or missing test list means the tests did not build: the check fails with
+"no test list in <file>: the tests did not build", no entry is stale, and the
+fix is the compile error, not the entries.
 scripts/quarantine-check.sh fails a branch that has an entry file main's
 history deleted.

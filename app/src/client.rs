@@ -376,6 +376,17 @@ pub enum ReadError {
     NoAnswer,
     /// Something answered, but not with a 200 holding the read asked for.
     NotYard,
+    /// Yard answered 401 `sign_in`: no credential, or an expired session. An answer, not an
+    /// outage: the sign-in sheet opens for it (`ui/signin.rs`).
+    SignIn,
+}
+
+/// Whether `answer` is a 401 `sign_in`: no credential, or an expired session. A 403 `forbidden`
+/// is not, and asks for no sign-in.
+pub(crate) fn is_sign_in(answer: &Answer) -> bool {
+    answer.status == 401
+        && serde_json::from_str::<serde_json::Value>(&answer.body)
+            .is_ok_and(|v| v["error"] == "sign_in")
 }
 
 /// `GET <url>`, read as JSON into `T`.
@@ -393,6 +404,9 @@ fn read_with<T: DeserializeOwned>(
     url: &str,
 ) -> Result<T, ReadError> {
     let answer = answer.map_err(|NoAnswer| ReadError::NoAnswer)?;
+    if is_sign_in(&answer) {
+        return Err(ReadError::SignIn);
+    }
     if answer.status != 200 {
         return Err(ReadError::NotYard);
     }

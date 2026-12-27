@@ -91,7 +91,7 @@ pub(super) fn choose<'a>(
     };
     // A part of the shared sweep goes by all its members' keys.
     if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
-        return Ok(match part_choice(store, role, batch, normal)? {
+        return Ok(match part_choice(store, role, &row.role, batch, normal)? {
             Some((model, _)) => Choice {
                 model,
                 key: wake,
@@ -199,6 +199,7 @@ fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
 pub(super) fn part_choice<'a>(
     store: &Store,
     role: &'a Role,
+    role_name: &str,
     batch: i64,
     normal: &Model,
 ) -> Result<Option<(&'a Model, Vec<SweepItem>)>, String> {
@@ -206,11 +207,20 @@ pub(super) fn part_choice<'a>(
     if store.part_is_normal(batch).map_err(failed)? {
         return Ok(None);
     }
-    let (marked, others): (Vec<_>, Vec<_>) = store
-        .current_sweep_items(batch)
-        .map_err(failed)?
-        .into_iter()
-        .partition(SweepItem::normal_model);
+    let (mut marked, mut others) = (Vec::new(), Vec::new());
+    for item in store.current_sweep_items(batch).map_err(failed)? {
+        let required = match &item {
+            SweepItem::Post(post) | SweepItem::Alert(post) => store
+                .post_needs_normal_model(*post, role_name)
+                .map_err(failed)?,
+            _ => item.normal_model(),
+        };
+        if required {
+            marked.push(item);
+        } else {
+            others.push(item);
+        }
+    }
     let mut models = others
         .iter()
         .map(|item| cheaper(role, &item.wake_key(), normal));
