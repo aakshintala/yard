@@ -325,18 +325,25 @@ fn wide(
             };
             draw(s, k, i > 0, &own)
         }
-        (Some(s @ Screen::System(_)), Some(i))
-            if side_card > 0.0 && matches!(side, Some(Screen::Report(_))) =>
+        (Some(s @ Screen::System(sys)), Some(i))
+            if sys.kept.tab == super::system_tabs::Tab::Reports
+                || (side_card > 0.0 && matches!(side, Some(Screen::Report(_)))) =>
         {
-            // Beside an open report, System fits its cards and chart labels to what is left.
-            // `system_page::content` takes the window's width, so give it one that leaves that.
-            let window = drawn_width + split::LEFT;
+            // Fit chart labels to the actual card, including a resized sidebar and an open
+            // report. `system_page::content` takes a window width with the default sidebar.
+            // Hidden rail screens do not take space from System's card.
+            let card_width = if side_card > 0.0 && matches!(side, Some(Screen::Report(_))) {
+                drawn_width
+            } else {
+                width - left - CARD_GAP
+            };
+            let window = card_width + split::LEFT;
             let own = Device {
                 pane: [
                     if window >= super::WIDE {
                         window
                     } else {
-                        drawn_width
+                        card_width
                     },
                     device.pane[1],
                 ],

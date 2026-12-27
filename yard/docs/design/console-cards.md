@@ -63,7 +63,7 @@ The door stays open. Every field type here has one A2UI component it maps to, so
 |---|---|
 | `note` | `Text` |
 | `text` | `TextField`, `shortText` or `longText` |
-| `number` | `Slider` with both bounds, else `TextField`, `number` |
+| `number` | `Slider` with both bounds, else `TextField`, `number`. A slider with a step sends the selected grid point calculated from the card's original bounds and step, not the drawing toolkit's single-precision approximation |
 | `date` | `DateTimeInput` |
 | `check` | `CheckBox` |
 | `pick` | `ChoicePicker`, `mutuallyExclusive` or `multipleSelection` |

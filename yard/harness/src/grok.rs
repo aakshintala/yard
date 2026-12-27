@@ -317,17 +317,18 @@ pub(crate) fn attempt(
     let (Session::Fresh(id) | Session::Resume(id)) = session;
     let mut parser = Parser::new(Some(id));
     let launched = spec.resume.as_deref();
-    let spawned = Command::new(&spec.program)
-        .args(argv(&spec.model, session, &spec.cwd))
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .env_remove(API_KEY)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own group, so a stop also ends the commands the model started.
-        .process_group(0)
-        .spawn();
+    let spawned = handle.spawn(
+        Command::new(&spec.program)
+            .args(argv(&spec.model, session, &spec.cwd))
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .env_remove(API_KEY)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Its own group, so a stop also ends the commands the model started.
+            .process_group(0),
+    );
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => return parser.finish(false, format!("{}: {e}", spec.program), launched),

@@ -53,6 +53,10 @@ fn set_read(settings: &Settings<'_>, facts: &Facts, mut snapshot: PrSnapshot) ->
                 reruns
                     .iter()
                     .any(|asked| asked.run == shown.run && shown.attempt < asked.attempt)
+                    || facts
+                        .cancelled_runs
+                        .iter()
+                        .any(|cancelled| cancelled.hides(shown, check.conclusion.as_deref()))
             })
     };
     SetRead {
@@ -195,9 +199,8 @@ fn end_read_ci(
     snapshot: PrSnapshot,
 ) -> Result<(), StoreError> {
     match snapshot.state {
-        PrState::Open => {}
+        PrState::Open | PrState::Closed => {}
         PrState::Merged => return store.meet_ci_ends(ticket.id),
-        PrState::Closed => return Ok(()),
     }
     if facts.pushed.as_ref() != Some(&snapshot.head) && facts.pushed_all.contains(&snapshot.head) {
         return Ok(());

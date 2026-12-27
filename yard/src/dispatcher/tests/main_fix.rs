@@ -182,6 +182,7 @@ fn a_repeat_failure_notes_the_open_ticket_and_files_nothing() {
     let fix = fixes(&store)[0].id;
 
     lanes.red("ddd444", &["ccc333"], "aaa111", &["net::a"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     dispatcher.tick().unwrap();
     assert_eq!(fixes(&store).len(), 1, "the same test files nothing new");
@@ -197,9 +198,11 @@ fn a_repeat_failure_notes_the_open_ticket_and_files_nothing() {
         "aaa111",
         &["net::a", "net::c"],
     );
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     // Only `net::c` is failing now: it joined the list, so it matches.
     lanes.red("fff666", &["eee555"], "aaa111", &["net::c"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert_eq!(fixes(&store).len(), 1);
     let noted = notes(&store, fix);
@@ -220,6 +223,7 @@ fn a_different_breakage_files_its_own_ticket() {
     let (mut dispatcher, store, _dir) = red_main("fix-other", lanes.clone());
     dispatcher.tick().unwrap();
     lanes.red("ddd444", &["ccc333"], "aaa111", &["disk::b"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     let filed = fixes(&store);
     assert_eq!(filed.len(), 2);
@@ -231,6 +235,7 @@ fn a_different_breakage_files_its_own_ticket() {
         "aaa111",
         &["disk::b", "net::a"],
     );
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert_eq!(fixes(&store).len(), 2);
     assert_eq!(notes(&store, filed[0].id).len(), 1, "the oldest takes it");
@@ -247,12 +252,14 @@ fn a_red_run_after_the_fix_closed_files_a_new_ticket() {
     dispatcher.tick().unwrap();
     let first = fixes(&store)[0].id;
     *lanes.ci.lock().unwrap() = BaseCi::Green;
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert_eq!(store.ticket(first).unwrap().state, TicketState::Open);
 
     store.close_ticket(first).unwrap();
     lanes.red("ddd444", &[], "ccc333", &["net::a"]);
     *lanes.ci.lock().unwrap() = BaseCi::Red;
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     let filed = fixes(&store);
     assert_eq!(filed.len(), 2);
@@ -305,6 +312,7 @@ fn a_rerun_at_the_same_commit_is_a_new_run() {
 
     *lanes.attempt.lock().unwrap() = 2;
     lanes.red("ccc333", &[], "aaa111", &["net::a", "net::c"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     dispatcher.tick().unwrap();
     assert_eq!(fixes(&store).len(), 1);
@@ -314,6 +322,7 @@ fn a_rerun_at_the_same_commit_is_a_new_run() {
 
     store.close_ticket(fix).unwrap();
     *lanes.attempt.lock().unwrap() = 3;
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     let filed = fixes(&store);
     assert_eq!(filed.len(), 2, "a red rerun after the close files again");
