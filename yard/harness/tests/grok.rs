@@ -11,14 +11,14 @@
 //! shared suite holds Grok Build beside Claude Code; the sends are tested in
 //! `send.rs`.
 
+use crate::serial;
 use harness::claude::NO_RESULT;
 use harness::grok::Parser;
 use harness::{Driver, Event, Handle, Outcome, Spec, Usage, status};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 fn streams() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/streams")
@@ -175,13 +175,6 @@ fn a_bad_model_is_the_error_record_and_no_session() {
     assert_eq!(out.is_error, Some(true));
     assert!(!out.limit);
     assert_eq!(out.session_id, None);
-}
-
-/// One test at a time: a stand-in script is written and then run, and
-/// another spawn forking in between can make the exec fail as busy.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A scratch directory with a stand-in `grok`. `--version` prints a

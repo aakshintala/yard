@@ -154,6 +154,21 @@ impl Store {
         self.prep_items(&prep.repo, &prep.role)
     }
 
+    /// Whether this preparation run includes a refused command to handle.
+    pub fn status_prep_has_denied(&self, id: i64) -> Result<bool, StoreError> {
+        let prep = self.status_prep(id)?;
+        for park in self.parks()? {
+            if park.reason == "denied"
+                && park.taker == prep.role
+                && self.in_repo(park.ticket, &prep.repo)?
+                && self.park_left(&park, &prep.role)?.is_none()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The parks `role` takes in `repo` that nothing else holds, then the
     /// repeats whose newest stop or failure the last settled note had not
     /// seen. A repeated stop goes with its park; a repeated failure stays,
