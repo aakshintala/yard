@@ -407,8 +407,9 @@ impl<'de> Deserialize<'de> for Grant {
 /// question a keep-list action needs first (t-1452), and to 10,300 for the
 /// role names part, 1,000 bytes (`briefs::ROLE_NAMES_MAX_BYTES`, console-api.md,
 /// Display names). The subject's default fell by the last three rises, to
-/// 26,000, so the default budgets stay 4 bytes under `brief_max_bytes`.
-pub const PREAMBLE_MAX_BYTES: usize = 10300;
+/// 26,000. t-2198 then moved guidance to `yard guide` and cut part 1 to
+/// 3,500, so that it, the authority file and a charter stay under 10,000.
+pub const PREAMBLE_MAX_BYTES: usize = 3500;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget

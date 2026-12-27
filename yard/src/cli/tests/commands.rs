@@ -129,7 +129,12 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     };
     let prompt = |repo: Option<&str>| {
         let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();
-        live.jobs.prepare(&spec).unwrap().prompt.unwrap()
+        let prompt = live.jobs.prepare(&spec).unwrap().prompt.unwrap();
+        let guidance = include_str!("../../../briefs/tests.md").trim_end();
+        prompt
+            .strip_prefix(&format!("{guidance}\n\n"))
+            .expect("build prompts start with the shared test guidance")
+            .to_string()
     };
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-1 t-1"));
     assert!(prompt(Some("example/gadgets")).starts_with("# Build a ticket\n"));
@@ -570,7 +575,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
     assert!(
         printed
             .text
-            .starts_with("## How an activation works\n\nYou are one activation")
+            .starts_with("## How an activation works\n\nYou are one session")
     );
     assert!(printed.text.contains("- Rule one."));
     assert!(printed.text.contains("hosts come back on their own"));
