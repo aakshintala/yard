@@ -2,6 +2,52 @@
 
 use super::*;
 
+#[test]
+fn live_host_fit_reuses_the_dispatchers_open_store() {
+    let (config, _dir, _) = two_hosts("live-fit-store-reuse");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let ticket = ticket(&store, "ready", &[]);
+    let lanes = Arc::new(crate::service::LiveLanes {
+        config: config.clone().into(),
+        yard: PathBuf::from("yard"),
+        workers: Default::default(),
+        tokens: Default::default(),
+        lane_tokens: Default::default(),
+    });
+    let dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    crate::store::open_counts::watch(&config.database);
+    let mut fits = HashMap::new();
+    for round in 0..2 {
+        let before = crate::store::open_counts::count(&config.database);
+        for host in [config.service.host.as_str(), "fit-host"] {
+            let fit = dispatcher.fit_of(
+                &mut fits,
+                &ticket,
+                Tiers {
+                    set: crate::types::Tier::Normal,
+                    raised: None,
+                    diagnose_deep: false,
+                },
+                host,
+            );
+            assert_ne!(fit, Fit::Unread, "the real pick must be readable on {host}");
+        }
+        let after = crate::store::open_counts::count(&config.database);
+        eprintln!("fit round {round}: {} new store opens", after - before);
+        if round == 1 {
+            assert_eq!(after, before, "identical fits must hit the tick cache");
+        }
+    }
+    assert_eq!(
+        crate::store::open_counts::count(&config.database),
+        0,
+        "host fitting must use the dispatcher's store, not open one for each pick"
+    );
+}
+
 /// D-164-1: a `host:<name>:harness` wait ends on the tick where its
 /// holder is no longer marked for that host, with no pass to follow.
 #[test]
