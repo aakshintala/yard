@@ -216,7 +216,9 @@ pub struct WakeModels {
     pub reminder: Option<Step>,
     pub alert: Option<Step>,
     pub status: Option<Step>,
+    pub status_prep: Option<Step>,
     pub post: Option<Step>,
+    pub topic: Option<Step>,
     pub wake_on: Option<Step>,
     /// By park reason.
     pub park: BTreeMap<String, Step>,
@@ -230,7 +232,9 @@ impl WakeModels {
             ("reminder", &self.reminder),
             ("alert", &self.alert),
             ("status", &self.status),
+            ("status_prep", &self.status_prep),
             ("post", &self.post),
+            ("topic", &self.topic),
             ("wake_on", &self.wake_on),
         ]
         .into_iter()

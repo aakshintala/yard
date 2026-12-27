@@ -93,7 +93,24 @@ impl Conductor<'_> {
             }
             return Err(save.into());
         }
-        self.append_merge_resolved(ticket, event(head.clone()), resolved, renumbered, None)?;
+        let event = event(head.clone());
+        if let Event::WorkflowCheckCarried { .. } = &event {
+            let mut extra = renumbered;
+            if resolved.is_none() && extra.is_empty() {
+                extra.push(event);
+            }
+            self.append_merge_resolved(
+                ticket,
+                Event::MainMerged {
+                    commit: head.clone(),
+                },
+                resolved,
+                extra,
+                None,
+            )?;
+        } else {
+            self.append_merge_resolved(ticket, event, resolved, renumbered, None)?;
+        };
         Ok(head)
     }
 
