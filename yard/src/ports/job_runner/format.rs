@@ -396,6 +396,26 @@ mod tests {
         assert!(line.contains("sleep 30 & / exit 3"), "{line}");
     }
 
+    /// t-1959: a format command given no mark sees `YARD_CHECK_ID` unset, even
+    /// when the supervisor itself inherited one.
+    #[test]
+    fn an_unmarked_format_command_has_no_inherited_mark() {
+        let dir = repo("inherited-mark");
+        let started = head(&dir);
+        let scratch = TempDir::new("format", "inherited-mark-out");
+        let mark = scratch.join("mark");
+        let command = format!(
+            "if [ -n \"${{YARD_CHECK_ID+x}}\" ]; then printf set; else printf unset; fi > '{}'",
+            mark.display()
+        );
+        // SAFETY: a value no other test reads, removed again below.
+        unsafe { std::env::set_var(CHECK_ID, "/inherited-mark") };
+        let line = run(&command, &dir, started.as_deref(), FORMAT_TIMEOUT, None);
+        unsafe { std::env::remove_var(CHECK_ID) };
+        assert_eq!(line, None);
+        assert_eq!(fs::read_to_string(mark).unwrap(), "unset");
+    }
+
     #[test]
     fn the_note_is_kept_and_read_back_from_the_job_dir() {
         let dir = TempDir::new("format", "note");
