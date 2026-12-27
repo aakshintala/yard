@@ -1,9 +1,9 @@
 //! A review job on the fiber harness, whose hub runs the session with none
 //! of the job's environment (`carries_env = false`), ends with `yard job
 //! end` from what its prompt says (t-483). A fake hub stands in for
-//! Fiber's: it runs the command the prompt gives in a shell with an empty
-//! environment, as a session in the hub would, and keeps a session log of
-//! what the session was given and did, as Fiber does.
+//! Fiber's: it runs the command the prompt gives in a shell with only the
+//! environment `start` gave the session, as a session in the hub would, and
+//! keeps a session log of what the session was given and did, as Fiber does.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -23,6 +23,8 @@ const SESSION: &str = "s_fiber_end";
 /// What the fake hub saw of the session it ran.
 struct Seen {
     prompt: String,
+    /// The `NAME=value` pairs `start` gave the session.
+    env: Vec<String>,
     /// The token file's mode while the session ran, if it existed.
     mode: Option<u32>,
     /// What the shell printed for the command the prompt gave, if any.
@@ -75,6 +77,7 @@ fn hub(
         let (conn, _) = listener.accept().unwrap();
         let mut out = conn.try_clone().unwrap();
         let mut seq = 0u64;
+        let mut env: Vec<String> = Vec::new();
         let mut send = |out: &mut std::os::unix::net::UnixStream, mut line: Value| {
             if line["kind"] != "command_accepted" {
                 seq += 1;
@@ -91,7 +94,10 @@ fn hub(
             let id = cmd["id"].as_str().unwrap().to_string();
             let accept = |result: Value| json!({"kind":"command_accepted","payload":{"command_id":id,"result":result}});
             match cmd["command"].as_str().unwrap() {
-                "start" => send(&mut out, accept(json!({"session_id": SESSION}))),
+                "start" => {
+                    env = serde_json::from_value(cmd["args"]["env"].clone()).unwrap_or_default();
+                    send(&mut out, accept(json!({"session_id": SESSION})));
+                }
                 "subscribe" | "model" => send(&mut out, accept(json!({}))),
                 "prompt" => {
                     send(&mut out, accept(Value::Null));
@@ -112,11 +118,11 @@ fn hub(
                     let ran = match turn {
                         Turn::Ends | Turn::TokenHeld => ending
                             .as_deref()
-                            .map(|script| run_shell(script, &worktree, || {})),
+                            .map(|script| run_shell(script, &worktree, &env, || {})),
                         // The build waits for the go-ahead file, which is
                         // made only once a slot is seen held.
                         Turn::Builds => ending.as_deref().map(|script| {
-                            run_shell(script, &worktree, || {
+                            run_shell(script, &worktree, &env, || {
                                 let until = std::time::Instant::now() + Duration::from_secs(20);
                                 while held.is_empty() && std::time::Instant::now() < until {
                                     held = slots.numbers();
@@ -144,6 +150,7 @@ fn hub(
                     fs::write(&session_log, &log).unwrap();
                     tx.send(Seen {
                         prompt,
+                        env: env.clone(),
                         mode,
                         ran,
                         held,
@@ -231,15 +238,17 @@ fn build_command(prompt: &str) -> Option<String> {
 }
 
 /// Run `script` in `cwd` as a session in the hub would: a shell with no
-/// environment but `PATH`. What it printed comes back.
+/// environment but `PATH` and the `env` pairs of its `start`. What it
+/// printed comes back.
 /// `during` runs once the shell is started, before it is waited for.
-fn run_shell(script: &str, cwd: &Path, during: impl FnOnce()) -> String {
+fn run_shell(script: &str, cwd: &Path, env: &[String], during: impl FnOnce()) -> String {
     let child = crate::testing::command("/bin/sh")
         .arg("-c")
         .arg(script)
         .current_dir(cwd)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .envs(env.iter().filter_map(|pair| pair.split_once('=')))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -379,18 +388,35 @@ fn a_fiber_review_job_ends_with_yard_job_end_from_its_prompt() {
     assert_eq!(ran.trim(), "recorded", "{}", seen.prompt);
     let handoff = world.store.handoff(job).unwrap().expect("no handoff");
     assert_eq!(handoff.outcome, "approved");
-    // The prompt names the program, the key, yardd and the token file.
+    // The prompt names the program and the key; yardd and the token file
+    // are in the session's environment, not in its commands.
     let yard = crate::testing::yard_binary();
     let key = dir.file_name().unwrap().to_str().unwrap();
     let token_file = dir.join(crate::ports::job_runner::builtin::TOKEN_FILE);
-    for part in [
-        yard.display().to_string(),
-        key.to_string(),
-        world.config.job_api_url().unwrap(),
-        token_file.display().to_string(),
-    ] {
+    let url = world.config.job_api_url().unwrap();
+    for part in [yard.display().to_string(), key.to_string()] {
         assert!(seen.prompt.contains(&part), "{part}: {}", seen.prompt);
     }
+    for part in [
+        url.clone(),
+        token_file.display().to_string(),
+        "env -u".to_string(),
+        "YARD_".to_string(),
+    ] {
+        assert!(!seen.prompt.contains(&part), "{part}: {}", seen.prompt);
+    }
+    for pair in [format!("YARD_URL={url}"), "YARD_TOKEN=".to_string()] {
+        assert!(seen.env.contains(&pair), "{pair}: {:?}", seen.env);
+    }
+    let conversation = format!("/.sessions/{key}/token");
+    assert!(
+        seen.env
+            .iter()
+            .any(|pair| { pair.starts_with("YARD_TOKEN_FILE=") && pair.ends_with(&conversation) }),
+        "{:?}",
+        seen.env
+    );
+    assert!(seen.env.iter().all(|pair| !pair.contains(LANE)));
     // The file held the token, for its owner only, while the session ran,
     // and is gone at the end.
     assert_eq!(seen.mode, Some(0o600));

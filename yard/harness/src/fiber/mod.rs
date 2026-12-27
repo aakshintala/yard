@@ -4,8 +4,8 @@
 //! the prompt, and reads `fiber_exited` as the verdict.
 //!
 //! The daemon runs the session, so the session never gets the job's
-//! environment: `[harness.fiber] carries_env = false`. The only value read
-//! from the job's environment is `FIBER_HOME`, which names the hub.
+//! environment: `[harness.fiber] carries_env = false`. It gets the pairs
+//! [`session_env`] picks, and `FIBER_HOME` names the hub.
 //!
 //! `hub` is copied from aakshintala/switchyard
 //! `delegate/src/backends/fiber/hub.rs`. The stream parser below
@@ -183,16 +183,31 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
 
 /// The pairs `start` sets in the session's tool environment, each when the
 /// job's environment sets it: the host's `RUST_TEST_THREADS` (worker.md
-/// section 6c), an activation's `TMPDIR` (roles.md section 7) and the mark
-/// by which yard ends what the session started (worker.md section 7). The
-/// hub builds every session's environment itself and takes nothing else of
-/// the job's.
+/// section 6c), an activation's `TMPDIR` (roles.md section 7), the mark by
+/// which yard ends what the session started (worker.md section 7), and what
+/// its `yard` commands need (harness.md, "One harness refused"). The hub
+/// logs these pairs in plain text, so `YARD_TOKEN` is always sent empty,
+/// which `yard` reads as unset. The hub builds every session's environment
+/// itself and takes nothing else of the job's.
 fn session_env(spec: &Spec) -> Vec<String> {
-    ["RUST_TEST_THREADS", "TMPDIR", "YARD_FIBER_SESSION"]
-        .iter()
-        .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect()
+    [
+        "RUST_TEST_THREADS",
+        "TMPDIR",
+        "YARD_FIBER_SESSION",
+        "YARD_URL",
+        "YARD_CONFIG",
+        "YARD_TOKEN_FILE",
+        "YARD_TOKEN",
+        "YARD_WORKTREE",
+        "YARD_SLOT_WAITS",
+    ]
+    .iter()
+    .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
+    .map(|(k, v)| match k.as_str() {
+        "YARD_TOKEN" => format!("{k}="),
+        _ => format!("{k}={v}"),
+    })
+    .collect()
 }
 
 /// The steers of one attempt: each id with its text until the hub applies
@@ -877,7 +892,12 @@ fn record_completion(ev: &serde_json::Value, state: &mut FiberState) -> Option<E
         name: rec.tool_name.clone().unwrap_or_default(),
         input: rec.input.clone().unwrap_or_default(),
         result: crate::claude::result_text(payload.and_then(|p| p.get("content"))),
-        failed: status != "completed",
+        // A command that ran and exited non-zero failed too.
+        failed: status != "completed"
+            || payload
+                .and_then(|p| p.pointer("/process/exit_code"))
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|code| code != 0),
         action: rec.action_id.clone(),
     });
     rec.completion = Some(ActionCompletion {
@@ -1352,6 +1372,15 @@ mod tests {
             handle_line(line.to_string().as_bytes(), &mut state);
         }
         state
+    }
+
+    #[test]
+    fn a_completed_command_that_exited_non_zero_is_failed() {
+        let state = fold(&[
+            json!({"kind":"tool_call_requested","action_id":"a1","payload":{"name":"shell","arguments":{"command":"make"}}}),
+            json!({"kind":"tool_call_completed","action_id":"a1","payload":{"status":"completed","process":{"exit_code":2}}}),
+        ]);
+        assert!(matches!(state.log[..], [Event::Tool { failed: true, .. }]));
     }
 
     /// The model's text and each tool call with its result become log

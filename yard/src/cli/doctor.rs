@@ -26,6 +26,7 @@ use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
     CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF, MERGE_BRIEF,
     MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF, TASK_QUESTIONS_BRIEF,
+    TESTS_BRIEF,
 };
 
 /// One thing checked and what is wrong with it, if anything.
@@ -99,6 +100,7 @@ pub fn brief_files() -> Vec<String> {
             HOST_CPU_BRIEF,
             CODE_REVIEW_BRIEF,
             FIX_AGAIN_BRIEF,
+            TESTS_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,

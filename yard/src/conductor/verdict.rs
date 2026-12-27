@@ -183,7 +183,15 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
             let conclusion = job.conclusion.as_deref();
             let test_job = test_jobs.iter().find(|t| t.job == job.name);
             let Some(test_job) = test_job else {
-                if !matches!(conclusion, Some("success" | "skipped")) {
+                let covered_part = conclusion == Some("failure")
+                    && test_jobs.iter().any(|test| {
+                        test.parts.contains(&job.name)
+                            && run.jobs.iter().any(|report| {
+                                report.name == test.job
+                                    && report.conclusion.as_deref() == Some("failure")
+                            })
+                    });
+                if !covered_part && !matches!(conclusion, Some("success" | "skipped")) {
                     failures.other.push(format!(
                         "{}/{} ended {}",
                         run.workflow,
