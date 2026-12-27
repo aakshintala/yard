@@ -296,10 +296,10 @@ fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
     dispatcher.tick().unwrap();
     assert_eq!(changes(&store), [(true, 1_000)], "red read again");
     *main.ci.lock().unwrap() = BaseCi::Green;
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(shared.lock().red.is_empty());
-    assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
+    assert_eq!(changes(&store), [(true, 1_000), (false, 63_000)]);
 }
 
 /// parks.md P2: a red main with a ticket waiting opens `main:<repo>`,
@@ -382,6 +382,7 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
         .unwrap()[0]
         .id;
     *main.ci.lock().unwrap() = BaseCi::Green;
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(!store.topic(alert).unwrap().open);
     assert!(store.open_conditions().unwrap().is_empty());
@@ -760,8 +761,9 @@ fn a_red_main_with_no_waiting_ticket_still_names_its_failed_checks_in_a_brief() 
         )),
         "{lines:?}"
     );
-    // Green again: the line says only that.
+    // Green again: the next minute's read sees it.
     *main.ci.lock().unwrap() = BaseCi::Green;
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     let lines = store.factory_lines(None).unwrap();
     assert!(lines.contains(&format!("main {repo}: green")), "{lines:?}");
@@ -810,6 +812,7 @@ fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
     assert_eq!(alerts(), Vec::<String>::new());
     // GitHub answers: the alert is posted once, naming the check.
     *main.down.lock().unwrap() = false;
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     dispatcher.tick().unwrap();
     let alerts = alerts();
@@ -968,23 +971,23 @@ fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
 
     // A finished failure turns it red; pending after it stays red.
     set(BaseCi::Red);
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     set(BaseCi::Pending);
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(red());
-    assert_eq!(changes(&store), [(true, 2_000)]);
+    assert_eq!(changes(&store), [(true, 61_000)]);
 
     // An all-passed commit turns it green; pending after it stays green.
     set(BaseCi::Green);
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     set(BaseCi::Pending);
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(!red());
-    assert_eq!(changes(&store), [(true, 2_000), (false, 4_000)]);
+    assert_eq!(changes(&store), [(true, 61_000), (false, 181_000)]);
 }
 
 #[test]
@@ -1030,7 +1033,7 @@ fn a_failed_red_main_close_is_retried_with_the_count_of_held_merges() {
         )
         .unwrap();
     *main.ci.lock().unwrap() = BaseCi::Green;
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     assert!(store.topic(root).unwrap().open);
 
@@ -1082,7 +1085,7 @@ fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges(
     assert!(shared.lock().held.is_empty());
 
     *main.ci.lock().unwrap() = BaseCi::Green;
-    fake.advance(Duration::from_secs(1));
+    fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
     let topic = store.topic(root).unwrap();
     assert!(!topic.open);
@@ -1241,6 +1244,43 @@ fn a_github_condition_held_by_a_ticket_no_longer_waiting_on_github_closes() {
     fake.advance(Duration::from_secs(40 * 60));
     dispatcher.tick().unwrap();
     assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+#[test]
+fn cached_main_answer_does_not_close_a_new_github_outage() {
+    let (config, _dir) = config("github-cached-main-answer");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (dispatcher, _) = on_main(&config, &clock, &main);
+    dispatcher.read_main();
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_open(&name, None).unwrap();
+    }
+    dispatcher.read_main();
+    assert_eq!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .filter(|c| c.name.starts_with("github"))
+            .count(),
+        2
+    );
+    fake.advance(Duration::from_secs(60));
+    dispatcher.read_main();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| !c.name.starts_with("github"))
+    );
 }
 
 /// t-904: a holderless `github` condition of a repo with no `release_hold`

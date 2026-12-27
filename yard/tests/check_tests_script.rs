@@ -3,8 +3,7 @@
 //! test's rerun does not build app/. Each run is a real `cargo test` of a tiny
 //! crate, so an app/ that does not compile shows whether it was built.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 

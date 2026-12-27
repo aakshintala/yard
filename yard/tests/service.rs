@@ -5,10 +5,8 @@
 mod closed_peer;
 #[path = "service/cpu.rs"]
 mod cpu;
-#[path = "support/freer.rs"]
-mod freer_support;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::freer_support;
+use crate::hermetic;
 #[path = "service/slot_measure.rs"]
 mod slot_measure;
 #[path = "service/slot_wait.rs"]
@@ -344,10 +342,12 @@ impl World {
         // is new (`create_dir` fails on an existing one, so a stale directory
         // of another user is skipped, never reused) and private (0700).
         let dir = private_dir(name);
-        // A single-host config: the example is the box's, with a worker.
+        // A single-host config: the example is the box's, with a worker. The
+        // shared role sweep is off.
         let example = include_str!("../yard.example.toml")
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+            .replace("sweep_minutes = 15\n", "")
             // These worlds fill a host with tickets waiting on CI, so each
             // keeps its lane; the tests of `ci_released` take this line out.
             .replacen("lanes = 2\n", "lanes = 2\nci_released = 0\n", 1);

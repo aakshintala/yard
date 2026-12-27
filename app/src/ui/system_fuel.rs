@@ -21,22 +21,24 @@ pub(super) enum Runway {
     },
 }
 
-pub(super) fn runway(q: &Quota, now: i64) -> Runway {
-    let (Some(rate), Some(reset)) = (q.rate, q.resets_at) else {
-        return Runway::Unknown;
-    };
-    let days = (reset - now).max(0) as f64 / DAY as f64;
-    let left = f64::from(q.left);
-    let spare = left - rate * days;
-    if spare >= 0.0 || rate <= 0.0 {
-        return Runway::Lasts {
-            spare: spare.round() as i64,
+pub(super) fn runway(q: &Quota, _now: i64) -> Runway {
+    if let (Some(at), Some(reset)) = (q.runs_out_at, q.resets_at) {
+        return Runway::RunsOut {
+            at,
+            early: reset.saturating_sub(at).max(0) / DAY,
         };
     }
-    let lasts = left / rate;
-    Runway::RunsOut {
-        at: now + (lasts * DAY as f64) as i64,
-        early: (days - lasts).round() as i64,
+    match q.at_reset {
+        Some(spare) => Runway::Lasts { spare },
+        None => Runway::Unknown,
+    }
+}
+
+pub(super) fn early_words(early: i64) -> String {
+    if early == 0 {
+        "less than a day early".into()
+    } else {
+        format!("{early} days early")
     }
 }
 
@@ -131,7 +133,7 @@ pub(super) fn fuel(
             Runway::RunsOut { at, early, .. } => {
                 foot = foot.child(item(
                     Mark::Watch,
-                    format!("runs out {}, {early} days early", day_part(at)),
+                    format!("runs out {}, {}", day_part(at), early_words(early)),
                     k,
                 ))
             }
@@ -182,15 +184,58 @@ mod tests {
     }
 
     #[test]
+    fn fuel_uses_service_projection_and_floors_days_early() {
+        let cases = [
+            (1, 1.0, DAY, 23 * DAY / 24, 0),
+            (15, 20.0, DAY, 3 * DAY / 4, 0),
+            (8, 20.0, 2 * DAY, 2 * DAY / 5, 1),
+            (25, 20.0, 3 * DAY, 5 * DAY / 4, 1),
+            (25, 20.0, 3 * DAY / 2, 5 * DAY / 4, 0),
+        ];
+        let mut failures = Vec::new();
+        for (left, rate, reset, runs_out, early) in cases {
+            let mut json: serde_json::Value = serde_json::from_str(QUOTA).unwrap();
+            json["quota"] = serde_json::json!([{
+                "name": "subscription", "left": left, "reset": "tomorrow",
+                "rate_per_day": rate, "resets_at": NOW + reset,
+                "at_reset": -1, "runs_out_at": NOW + runs_out
+            }]);
+            let sys = read(&json.to_string());
+            let actual = runway(&sys.quota[0], NOW);
+            let expected = Runway::RunsOut {
+                at: NOW + runs_out,
+                early,
+            };
+            if actual != expected {
+                failures.push(format!(
+                    "left={left}, rate={rate}, reset={reset}: expected {expected:?}, got {actual:?}"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn early_wording_distinguishes_subday_from_whole_days() {
+        assert_eq!(early_words(0), "less than a day early");
+        assert_eq!(early_words(1), "1 days early");
+    }
+
+    #[test]
     fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_unknown() {
         let mut q = read(QUOTA).quota.remove(1);
         q.rate = None;
         q.resets_at = None;
+        q.at_reset = None;
+        q.runs_out_at = None;
         assert_eq!(runway(&q, NOW), Runway::Unknown);
         q.rate = Some(4.0);
         q.resets_at = Some(NOW + 2 * DAY);
+        q.at_reset = Some(4);
         assert_eq!(runway(&q, NOW), Runway::Lasts { spare: 4 });
         q.rate = Some(12.0);
+        q.at_reset = Some(-12);
+        q.runs_out_at = Some(NOW + DAY);
         let Runway::RunsOut { at, early, .. } = runway(&q, NOW) else {
             panic!()
         };

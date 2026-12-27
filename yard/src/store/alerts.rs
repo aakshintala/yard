@@ -13,8 +13,6 @@ mod current;
 mod failing;
 mod owner_pass;
 mod presence;
-#[cfg(test)]
-mod subject_migration_tests;
 pub(super) mod writes_list;
 
 pub use failing::STILL_FAILING;

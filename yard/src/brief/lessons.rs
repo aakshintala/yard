@@ -72,13 +72,28 @@ fn always_left_out(n: usize, role: &str) -> String {
     format!("{n} always lessons left out; `yard lesson list --role {role}`\n")
 }
 
+/// The characters of a matched lesson a brief or prompt gives at most.
+const SUBJECT_LESSON_CHARS: usize = 300;
+
+/// A matched lesson's text, cut to [`SUBJECT_LESSON_CHARS`] with a mark.
+pub(super) fn subject_lesson(text: &str) -> String {
+    match text.char_indices().nth(SUBJECT_LESSON_CHARS) {
+        None => text.to_string(),
+        Some(_) => {
+            let first: String = text.chars().take(SUBJECT_LESSON_CHARS - 3).collect();
+            format!("{first}...")
+        }
+    }
+}
+
 /// The characters of its text an open commitment off the subject is listed
 /// with.
 const OTHER_COMMITMENT_CHARS: usize = 80;
 
 /// Whether a commitment is on the subject's ticket or topic.
 fn on_subject(commitment: &Commitment, about: &About) -> bool {
-    let ticket = about.ticket.is_some() && commitment.ticket == about.ticket;
+    let ticket = about.ticket.is_some()
+        && (commitment.ticket == about.ticket || commitment.about_ticket == about.ticket);
     let topic = about
         .thread
         .is_some_and(|id| commitment.trigger.starts_with(&format!("topic:{id}:")));
@@ -107,17 +122,31 @@ pub(crate) fn met_line(commitment: &Commitment) -> String {
 
 /// The role's open and fired commitments, and the met ones not yet listed.
 /// A batch of timed reminders is only about its members, which its subject
-/// lists: its brief has the met ones alone here.
+/// lists: its brief has the met ones alone here. A focused brief lists the
+/// fired ones and those on the subject, and counts the rest.
 pub(super) fn commitments(
     store: &Store,
     name: &str,
     role: &Role,
     subject: Subject,
     about: &About,
+    context: Context,
 ) -> Result<Part, BriefError> {
     let mut list = match subject.wake {
-        Some(Wake::Reminders) => Vec::new(),
+        Some(Wake::Reminders | Wake::Sweep) => Vec::new(),
         _ => live_commitments(store, name)?,
+    };
+    let live = list.len();
+    if context == Context::Focused {
+        list.retain(|commitment| {
+            commitment.state == CommitmentState::Fired || on_subject(commitment, about)
+        });
+    }
+    let elsewhere = match live - list.len() {
+        0 => String::new(),
+        n => format!(
+            "{n} commitments not about this subject left out; `yard commitment list --role {name}`\n"
+        ),
     };
     list.sort_by_key(|commitment| {
         (
@@ -173,11 +202,15 @@ pub(super) fn commitments(
         false => String::new(),
     };
     let budget = role.commitments_max_bytes;
+    let empty = match elsewhere.is_empty() {
+        true => "None.\n",
+        false => "None on this subject.\n",
+    };
     let (mut part, kept) = fit(
         "Commitments",
         &entries,
-        budget.saturating_sub(full.len()),
-        "None.\n",
+        budget.saturating_sub(full.len() + elsewhere.len()),
+        empty,
         left_out,
     );
     part.budget = budget;
@@ -185,6 +218,7 @@ pub(super) fn commitments(
         // Before the blank line that ends the part.
         part.text.insert_str(part.text.len() - 1, &full);
     }
+    part.text.insert_str(part.text.len() - 1, &elsewhere);
     Ok(part)
 }
 
@@ -201,19 +235,36 @@ pub(super) fn matched(
     rendered: &str,
 ) -> Result<(Part, Matched), BriefError> {
     let all = store.matched_lessons_in(name, subject, rendered)?.kept;
-    let entries: Vec<String> = all.iter().map(Lesson::line).collect();
+    let mut shortened = false;
+    let entries: Vec<String> = all
+        .iter()
+        .map(|lesson| {
+            let text = subject_lesson(&lesson.text);
+            shortened |= text != lesson.text;
+            format!("- {}: {text}\n", lesson.name())
+        })
+        .collect();
+    let full = match shortened {
+        true => format!("Full text: `yard lesson list --role {name} --subject {subject}`\n"),
+        false => String::new(),
+    };
     let left_out = |n| {
         format!(
             "{n} matched lessons left out; `yard lesson list --role {name} --subject {subject}`\n"
         )
     };
-    let (part, kept) = fit(
+    let budget = role.lessons_matched_max_bytes;
+    let (mut part, kept) = fit(
         "Lessons for this subject",
         &entries,
-        role.lessons_matched_max_bytes,
+        budget.saturating_sub(full.len()),
         "None.\n",
         left_out,
     );
+    part.budget = budget;
+    if kept == entries.len() {
+        part.text.insert_str(part.text.len() - 1, &full);
+    }
     let mut all = all;
     let left_out = all.split_off(kept);
     let cut = Matched {
