@@ -190,11 +190,8 @@ impl Authority {
             let Some(path) = role.charter.as_deref().filter(|_| role.activations) else {
                 continue;
             };
-            let charter = std::fs::read_to_string(path)
+            std::fs::read_to_string(path)
                 .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?;
-            if let Some(fault) = fixed_part_fault(name, &self.read()?, &charter) {
-                return Err(fault);
-            }
         }
         match charters
             .iter()
@@ -203,6 +200,36 @@ impl Authority {
             Some(fault) => Err(fault),
             None => Ok(()),
         }
+    }
+
+    /// What a load warns about beside the roles: each activating role whose
+    /// fixed part is over `FIXED_PART_MAX_CHARS`. Such a hand edit does not
+    /// stop yardd (t-2451); `charter apply` still refuses a diff that makes it.
+    pub(super) fn fixed_part_warnings(
+        &self,
+        roles: &Option<BTreeMap<String, Role>>,
+    ) -> Vec<String> {
+        let Ok(authority) = self.read() else {
+            return Vec::new();
+        };
+        roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.activations)
+            .filter_map(|(name, role)| {
+                let charter = std::fs::read_to_string(role.charter.as_deref()?).ok()?;
+                let chars = fixed_part_chars(&authority, &charter);
+                (chars > FIXED_PART_MAX_CHARS).then(|| {
+                    format!(
+                        "[roles.{name}] the authority file and the charter leave the fixed part \
+                         of its brief at {chars} characters, more than {FIXED_PART_MAX_CHARS}: \
+                         cut {} characters from them, or the brief costs more on every run \
+                         (docs/design/roles.md, section 1)",
+                        chars - FIXED_PART_MAX_CHARS
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Why role `name`'s charter `path` may not be the authority file, if it
@@ -346,14 +373,14 @@ mod tests {
         let file = testing::authority_file(dir.path());
         let authority = std::fs::read_to_string(file).unwrap();
         let room = super::FIXED_PART_MAX_CHARS - super::fixed_part_chars(&authority, "");
-        let charter = "c".repeat(room - testing::MAY_DECIDE.chars().count() + 1)
-            + testing::MAY_DECIDE;
+        let charter =
+            "c".repeat(room - testing::MAY_DECIDE.chars().count() + 1) + testing::MAY_DECIDE;
         load(dir.path(), &charter, "authority = \"authority.md\"\n")
             .expect("an oversized fixed part must warn rather than stop config load");
     }
 
     #[test]
-    fn a_configured_roles_fixed_part_over_10_000_characters_fails_load() {
+    fn a_configured_roles_fixed_part_over_10_000_characters_loads_with_a_warning() {
         let dir = crate::testing::TempDir::new("authority", "fixed-part");
         let file = testing::authority_file(dir.path());
         let authority = std::fs::read_to_string(&file).unwrap();
@@ -362,12 +389,26 @@ mod tests {
         let pad = room - testing::MAY_DECIDE.chars().count();
         let charter = "é".repeat(100) + &"c".repeat(pad - 100) + testing::MAY_DECIDE;
         let named = "authority = \"authority.md\"\n";
-        load(dir.path(), &charter, named).unwrap();
-        let error = load(dir.path(), &format!("x{charter}"), named).unwrap_err();
+        // The fixed part is counted in the warnings only: the coordinator's
+        // missing daily budget is warned about too, and is not this test's.
+        let fixed = |config: &crate::config::Config| -> Vec<String> {
+            config
+                .warnings()
+                .into_iter()
+                .filter(|warning| warning.contains("fixed part"))
+                .collect()
+        };
+        let config = load(dir.path(), &charter, named).unwrap();
+        assert!(fixed(&config).is_empty());
+        let config = load(dir.path(), &format!("x{charter}"), named).unwrap();
+        let warnings = fixed(&config);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            error.contains("[roles.coordinator]") && error.contains("10001 characters"),
-            "{error}"
+            warnings[0].contains("[roles.coordinator]") && warnings[0].contains("10001 characters"),
+            "{}",
+            warnings[0]
         );
+        assert!(warnings[0].contains("cut 1 characters"), "{}", warnings[0]);
     }
 
     #[test]
