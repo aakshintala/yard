@@ -2,8 +2,7 @@
 //! counts before and after the Direct migration, the files it refuses, and
 //! the posts it names when a migration loses something.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;

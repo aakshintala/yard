@@ -4,8 +4,7 @@
 //! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only. The
 //! features check runs `cargo tree`; here, on this tree, `true` stands in.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 
@@ -106,29 +105,57 @@ fn update_helper_setup_tests_pass() {
 
 /// `yard-setup`, with fake system commands and a temporary folder for `/`
 /// (t-2047).
-#[test]
-fn yard_setup_tests_pass() {
-    let output = hermetic::command("python3")
-        .args([
-            "-B",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "deploy/setup",
-            "-p",
-            "test_yard_setup.py",
-        ])
-        .current_dir(CRATE)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+macro_rules! yard_setup_tests {
+    ($(($name:ident, $part:literal)),+ $(,)?) => {
+        const YARD_SETUP_PARTS: &[&str] = &[$($part),+];
+        $(
+        #[test]
+        fn $name() {
+            let output = hermetic::command("python3")
+                .args([
+                    "-B", "-m", "unittest", "discover", "-s", "deploy/setup",
+                    "-p", "test_yard_setup.py",
+                ])
+                .env("YARD_SETUP_TEST_PART", $part)
+                .env("YARD_SETUP_TEST_PARTS", YARD_SETUP_PARTS.join(","))
+                .current_dir(CRATE)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    )+};
 }
+yard_setup_tests!(
+    (yard_setup_part_00, "0"),
+    (yard_setup_part_01, "1"),
+    (yard_setup_part_02, "2"),
+    (yard_setup_part_03, "3"),
+    (yard_setup_part_04, "4"),
+    (yard_setup_part_05, "5"),
+    (yard_setup_part_06, "6"),
+    (yard_setup_part_07, "7"),
+    (yard_setup_part_08, "8"),
+    (yard_setup_part_09, "9"),
+    (yard_setup_part_10, "10"),
+    (yard_setup_part_11, "11"),
+    (yard_setup_part_12, "12"),
+    (yard_setup_part_13, "13"),
+    (yard_setup_part_14, "14"),
+    (yard_setup_part_15, "15"),
+    (yard_setup_part_16, "16"),
+    (yard_setup_part_17, "17"),
+    (yard_setup_part_18, "18"),
+    (yard_setup_part_19, "19"),
+    (yard_setup_part_20, "20"),
+    (yard_setup_part_21, "21"),
+    (yard_setup_part_22, "22"),
+    (yard_setup_part_23, "23"),
+);
 
 /// The macOS release uses the supported arm64 runner image.
 #[test]
@@ -181,6 +208,7 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-update.path",
     "deploy/systemd/yard-update.service",
     "briefs/activation.md",
+    "briefs/guides.md",
     "briefs/build.md",
     "briefs/fix.md",
     "briefs/merge.md",
@@ -495,7 +523,7 @@ fn seeds() -> Vec<Seed> {
         // the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask
         seed(
             "briefs",
-            "briefs/activation.md",
+            "briefs/guides.md",
             "Do not acknowledge,",
             "Never acknowledge,",
             Some("Never acknowledge,"),

@@ -1213,6 +1213,7 @@ impl Facts {
                     unquoted,
                     failed,
                     refused,
+                    unsent,
                     node,
                     ..
                 } => {
@@ -1267,7 +1268,7 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .filter(|id| !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings
@@ -1631,6 +1632,16 @@ impl Facts {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
+                    }
+                }
+                // A confirmed refusal means the recorded attempt was never
+                // cancelled. Do not remove a later cancellation of the run.
+                Event::Other { name, payload }
+                    if name == super::super::CI_REQUEUED
+                        && payload["reason"] == "cancel refused" =>
+                {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| *known != run);
                     }
                 }
                 // A role's hand mark naming the host the diagnosis chose and

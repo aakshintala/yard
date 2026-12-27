@@ -23,10 +23,14 @@ impl LiveJobRunner {
             let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
             // The CPU rule reaches every lane: a repo's `every-job.md`
             // replaces the first file, never this one (t-979).
-            let cpu = crate::briefs::Briefs::from(self.config.briefs.shared.clone())
-                .read(HOST_CPU_BRIEF)
-                .map_err(failed)?;
-            order.every_job = Some(format!("{}\n\n{}\n", every.trim_end(), cpu.trim_end()));
+            let shared = crate::briefs::Briefs::from(self.config.briefs.shared.clone());
+            let cpu = shared.read(HOST_CPU_BRIEF).map_err(failed)?;
+            let mut section = format!("{}\n\n{}", every.trim_end(), cpu.trim_end());
+            if matches!(spec.kind, JobKind::Build | JobKind::Fix | JobKind::Diagnose) {
+                let worktree = shared.read(JOB_WORKTREE_BRIEF).map_err(failed)?;
+                section.push_str(&format!("\n\n{}", worktree.trim_end()));
+            }
+            order.every_job = Some(format!("{section}\n"));
         }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
@@ -200,6 +204,16 @@ impl LiveJobRunner {
         };
         let briefs = &self.config.briefs;
         let mut template = briefs.read(&name).map_err(failed)?;
+        if matches!(spec.kind, JobKind::Build | JobKind::Fix)
+            && spec.conflict.is_none()
+            && spec.merge_review.is_none()
+            && spec.repair.is_none()
+        {
+            let rules = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(TESTS_BRIEF)
+                .map_err(failed)?;
+            template = format!("{}\n\n{template}", rules.trim_end());
+        }
         // A first review leads with the code-review method, from the
         // shipped briefs alone; the review brief follows and wins (t-1210).
         if spec.kind == JobKind::Review && spec.conflict.is_none() && spec.merge_review.is_none() {

@@ -201,7 +201,7 @@ An install may go from 1.0 straight to 1.3. Every step since 1.0 is still there,
 
 The change: until the deploy is kept, `yardd` refuses every write with `deploying`, the error it already gives to commands that need more than the store.
 
-- `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form.
+- `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form. Built (t-2411), ahead of the refusal it waits on.
 - The app and the console keep what was typed, say that yard is updating, and send it when `yardd` takes it.
 - `yard deploy status` and `stop` still work. So do reads.
 - The deploy's own records may be written. The helper's result file already carries them over an undo.

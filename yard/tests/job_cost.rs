@@ -22,8 +22,7 @@ use yard::ports::job_runner::{JobHandle, JobKind, JobRunner, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::Tier;
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 const SESSION: &str = "s_36e63d22c39750e1";
 
