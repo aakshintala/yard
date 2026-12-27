@@ -33,6 +33,7 @@ mod helpers;
 mod start_failure;
 mod wake_model;
 
+#[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
 pub(crate) use brief::brief_of;
 use brief::{activation_handoff, run_before, session_age, start_brief, start_text};
 pub use brief::{compaction_of, restore, restored};
