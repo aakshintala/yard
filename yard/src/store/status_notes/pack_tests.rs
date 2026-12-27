@@ -230,12 +230,84 @@ fn a_save_refused_for_the_workflows_permission_is_not_a_repeat() {
     let refused = "git push failed: remote: refusing to allow a GitHub App to create or \
          update workflow `.github/workflows/ci.yml` without `workflows` permission";
     for _ in 0..2 {
-        event(&store, id, "wip.failed", json!({"error": refused, "after_job": 1}));
+        event(
+            &store,
+            id,
+            "wip.failed",
+            json!({"error": refused, "after_job": 1}),
+        );
     }
     let (text, _) = pack(&store);
     assert!(
         !part(&text, "Stopped or failed").contains("Edits the workflow"),
         "{text}"
+    );
+}
+
+#[test]
+fn a_refused_save_beside_other_saves_is_left_out_of_their_count() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Mixed saves", &[]).id;
+    let refused = "git push failed: remote: refusing to allow a GitHub App to create or \
+         update workflow `.github/workflows/ci.yml` without `workflows` permission";
+    event(
+        &store,
+        id,
+        "wip.failed",
+        json!({"error": refused, "after_job": 1}),
+    );
+    for _ in 0..2 {
+        event(
+            &store,
+            id,
+            "wip.failed",
+            json!({"error": "git push failed: non-fast-forward", "after_job": 1}),
+        );
+    }
+    let other = ticket(&store, "One of each", &[]).id;
+    event(
+        &store,
+        other,
+        "wip.failed",
+        json!({"error": refused, "after_job": 1}),
+    );
+    event(
+        &store,
+        other,
+        "wip.failed",
+        json!({"error": "git push failed: non-fast-forward", "after_job": 1}),
+    );
+    let (text, _) = pack(&store);
+    assert_eq!(
+        part(&text, "Stopped or failed"),
+        format!(
+            "- {id} Mixed saves: wip.failed 2 times\n  - non-fast-forward\n  - non-fast-forward"
+        ),
+    );
+}
+
+#[test]
+fn a_save_failed_another_way_gives_git_s_cause_not_its_command() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Cannot log", &[]).id;
+    let error = "git: git push --quiet origin \
+         +0123456789abcdef0123456789abcdef01234567:refs/yard/wip/yard/t-1 failed: yard: github: \
+         a token was issued for a/b but its calls cannot be logged, so it is withheld: \
+         sqlite: database is locked";
+    for _ in 0..2 {
+        event(
+            &store,
+            id,
+            "wip.failed",
+            json!({"error": error, "after_job": 1}),
+        );
+    }
+    let (text, _) = pack(&store);
+    let cause = "yard: github: a token was issued for a/b but its calls cannot be logged, \
+         so it is withheld: sqlite: database is locked";
+    assert_eq!(
+        part(&text, "Stopped or failed"),
+        format!("- {id} Cannot log: wip.failed 2 times\n  - {cause}\n  - {cause}"),
     );
 }
 

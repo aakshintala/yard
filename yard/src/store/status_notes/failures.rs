@@ -54,6 +54,7 @@ fn event_reason(name: &str, payload: &Value) -> Option<String> {
         "ci.tests_failed" => list(payload, "tests"),
         "wait_ci.failed" => list(payload, "new").or_else(|| list(payload, "checks")),
         "command.failed" => list(payload, "files"),
+        "wip.failed" => string(payload, "error").map(|error| save_reason(&error)),
         // The end of the merge's output is where it says what broke.
         "merge_check.failed" => string(payload, "output").map(|output| {
             let mut last: Vec<&str> = output
@@ -68,6 +69,28 @@ fn event_reason(name: &str, payload: &Value) -> Option<String> {
         _ => ["error", "reason", "why", "seen"]
             .iter()
             .find_map(|field| string(payload, field)),
+    }
+}
+
+/// The cause of a failed save: what git's error says after its first
+/// ` failed: `, without a first line that starts `To ` (git's push report). An
+/// error with no ` failed: ` is given whole, and so is one with no cause left.
+fn save_reason(error: &str) -> String {
+    let Some((_, cause)) = error.split_once(" failed: ") else {
+        return error.to_string();
+    };
+    let mut lines = cause.lines();
+    let first = lines.next().unwrap_or("");
+    let kept: Vec<&str> = if first.starts_with("To ") {
+        lines.collect()
+    } else {
+        std::iter::once(first).chain(lines).collect()
+    };
+    let text = kept.join("\n");
+    if text.trim().is_empty() {
+        error.to_string()
+    } else {
+        text
     }
 }
 
@@ -241,7 +264,9 @@ impl Store {
 
     /// Each open ticket of `repo` that since `since` parked with one reason,
     /// or wrote one `*.failed` event, two or more times, with the reasons of
-    /// the newest. `role` is who reads the marks.
+    /// the newest. A save GitHub refused for want of the `workflows` permission
+    /// is not one of them: the ticket goes on with it (parks.md section 3).
+    /// `role` is who reads the marks.
     pub(super) fn repeats(
         &self,
         repo: &str,
@@ -251,11 +276,16 @@ impl Store {
         const WAY: &str = "CASE WHEN e.name = 'parked'
              THEN 'parked `' || COALESCE(json_extract(e.payload, '$.reason'), '') || '`'
              ELSE e.name END";
+        // The refused save is the one `refused_for_workflows` (workflow_edit.rs) returns
+        // Some for: the same two parts of its message, so the two stay in step.
         let mut statement = self.conn.prepare(&format!(
             "SELECT e.ticket_id, t.title, {WAY} AS way, COUNT(*) AS n, MAX(e.seq)
              FROM events e JOIN tickets t ON t.id = e.ticket_id
              WHERE t.repo = ?1 AND t.state = 'open' AND e.at >= ?2
                AND (e.name IN ('parked', 'ci.tests_failed', 'spend.stopped') OR e.name LIKE '%.failed')
+               AND NOT (e.name = 'wip.failed'
+                   AND instr(COALESCE(json_extract(e.payload, '$.error'), ''), 'refusing to allow') > 0
+                   AND instr(COALESCE(json_extract(e.payload, '$.error'), ''), 'create or update workflow') > 0)
              GROUP BY e.ticket_id, way HAVING COUNT(*) >= ?3
              ORDER BY n DESC, e.ticket_id"
         ))?;
@@ -276,6 +306,9 @@ impl Store {
         let mut newest = self.conn.prepare(&format!(
             "SELECT e.name, e.payload, e.at, e.seq FROM events e
              WHERE e.ticket_id = ?1 AND e.at >= ?2 AND {WAY} = ?3
+               AND NOT (e.name = 'wip.failed'
+                   AND instr(COALESCE(json_extract(e.payload, '$.error'), ''), 'refusing to allow') > 0
+                   AND instr(COALESCE(json_extract(e.payload, '$.error'), ''), 'create or update workflow') > 0)
              ORDER BY e.seq DESC LIMIT ?4"
         ))?;
         for repeat in &mut repeats {
