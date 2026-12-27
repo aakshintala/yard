@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState};
-use crate::store::{Commitment, CommitmentState};
+use crate::store::{Commitment, CommitmentState, NewReach};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const QUARTER: i64 = 15 * 60_000;
@@ -94,8 +94,8 @@ pub(super) fn model(h: &Harness, id: i64) -> String {
 }
 
 #[test]
-fn reminders_events_and_alerts_of_one_boundary_share_a_run() {
-    let h = shared("", 10);
+fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
+    let h = shared("wake_on = [\"post:post\"]\n", 10);
     let about = ticket(&h.store, "landed", &[]).id;
     let timed = remind(&h, "water");
     let event = h
@@ -108,6 +108,10 @@ fn reminders_events_and_alerts_of_one_boundary_share_a_run() {
         .unwrap();
     h.store.close_ticket(about).unwrap();
     let (_, post) = alert(&h, "stall");
+    let stopped = ticket(&h.store, "stopped", &[]).id;
+    h.park(stopped);
+    let ask = h.post("surveyor", ROLE, PostKind::Post, None);
+    let role_alert = h.post("surveyor", ROLE, PostKind::Alert, None);
     // The old sweeps' 10-minute boundary starts nothing.
     assert!(later(&h, 11).is_empty());
     let [id] = later(&h, 4).try_into().unwrap();
@@ -119,6 +123,9 @@ fn reminders_events_and_alerts_of_one_boundary_share_a_run() {
         event.name(),
         every_new.name(),
         format!("P-{post}"),
+        format!("Stopped ticket {stopped} "),
+        format!("P-{ask}"),
+        format!("P-{role_alert}"),
     ] {
         assert!(brief.contains(&name), "{name}: {brief}");
     }
@@ -191,7 +198,9 @@ fn a_part_with_nothing_still_open_starts_no_session() {
     h.post("owner", ROLE, PostKind::Post, None);
     let [busy] = h.tick().try_into().unwrap();
     let only = remind(&h, "water");
+    let ask = h.post("surveyor", ROLE, PostKind::Post, None);
     assert!(boundary(&h).is_empty());
+    h.post(ROLE, "surveyor", PostKind::Post, Some(ask));
     done(&h, &only);
     end(&h, busy, true);
     h.tick();
@@ -256,6 +265,16 @@ fn the_owners_and_urgent_work_starts_at_once() {
     h.post("owner", ROLE, PostKind::Post, None);
     assert_eq!(started(&h), 1);
     h.tick();
+    let ask = h.post(ROLE, "owner", PostKind::Question, None);
+    h.post("owner", ROLE, PostKind::Answer, Some(ask));
+    assert_eq!(started(&h), 1);
+    h.tick();
+    h.post("owner", ROLE, PostKind::Decision, None);
+    assert_eq!(started(&h), 1);
+    h.tick();
+    h.post("surveyor", ROLE, PostKind::Decision, None);
+    assert_eq!(started(&h), 1);
+    h.tick();
 
     let deadline = h
         .store
@@ -302,6 +321,7 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
     let h = shared("", 10);
     let one = remind(&h, "water");
     let (_, post) = alert(&h, "stall");
+    let ask = h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs
         .script(JobKind::Activation, JobState::Failed, JobOutput::None);
     let mut runs = boundary(&h);
@@ -316,21 +336,121 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
         let brief = brief(&h, n);
         assert!(brief.contains(&one.name()), "{n}: {brief}");
         assert!(brief.contains(&format!("P-{post}")), "{n}: {brief}");
+        assert!(brief.contains(&format!("P-{ask}")), "{n}: {brief}");
     }
 }
 
 #[test]
 fn turning_the_sweep_off_starts_the_matches_still_waiting() {
-    let mut h = shared("", 10);
-    h.store
-        .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
-        .unwrap();
-    ticket(&h.store, "one", &[]);
-    assert!(h.tick().is_empty());
-    sweep(&mut h, 0, 10);
-    assert_eq!(h.tick().len(), 1);
-    h.tick();
-    assert!(later(&h, 15).is_empty());
+    for kind in [PostKind::Post, PostKind::Alert] {
+        let mut h = shared("", 10);
+        h.store
+            .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
+            .unwrap();
+        ticket(&h.store, "one", &[]);
+        let post = h.post("surveyor", ROLE, kind, None);
+        assert!(h.tick().is_empty());
+        sweep(&mut h, 0, 10);
+        let started = h.tick();
+        assert_eq!(started.len(), 2);
+        assert!(
+            started
+                .iter()
+                .any(|id| h.row(*id).subject == format!("post:{post}"))
+        );
+        assert!(
+            h.jobs
+                .started()
+                .iter()
+                .any(|job| job.brief.contains(&format!("P-{post}")))
+        );
+        h.tick();
+        assert!(later(&h, 15).is_empty());
+    }
+}
+
+#[test]
+fn a_follow_up_after_settlement_waits_but_a_later_settlement_clears_it() {
+    for settle_after in [false, true] {
+        let h = shared("", 10);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        if !settle_after {
+            h.store.resolve_topic(root, "yardd", None).unwrap();
+        }
+        let follow_up = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        if settle_after {
+            h.store.resolve_topic(root, "yardd", None).unwrap();
+        }
+        // Inspect the frozen sweep through its public members.
+        h.clock.advance(15 * MINUTE);
+        h.store.sweep_roles().unwrap();
+        let parts: Vec<_> = h
+            .rows()
+            .into_iter()
+            .filter(|row| row.subject.starts_with("due:S-"))
+            .collect();
+        assert_eq!(parts.len(), usize::from(!settle_after));
+        if let Some(part) = parts.first() {
+            let items = h
+                .store
+                .current_sweep_items(part.subject().unwrap().id.unwrap())
+                .unwrap();
+            assert_eq!(
+                items.iter().map(|item| item.name()).collect::<Vec<_>>(),
+                [format!("P-{follow_up}")]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_post_in_a_major_decision_thread_leaves_the_cheap_part() {
+    let h = shared(&entry("post", CHEAP), 10);
+    let decision = NewPost {
+        sender: "surveyor".into(),
+        addressee: Some(ROLE.into()),
+        kind: PostKind::Decision,
+        ticket: None,
+        reply_to: None,
+        body: "A ruling\nRead at: none.\nRule.".into(),
+    };
+    let root = h
+        .store
+        .new_post_with(
+            &decision,
+            &[ROLE.into()],
+            (None, None),
+            Some(&NewReach {
+                major: true,
+                ..NewReach::default()
+            }),
+        )
+        .unwrap()
+        .id;
+    let hard = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+    assert!(h.store.post_needs_normal_model(hard, ROLE).unwrap());
+    let plain = h.post("surveyor", ROLE, PostKind::Post, None);
+    let mut started = boundary(&h);
+    for _ in 0..4 {
+        started.extend(h.tick());
+    }
+    // The decision's immediate run is separate from the sweep's two parts.
+    let parts: Vec<_> = started
+        .into_iter()
+        .filter(|id| h.row(*id).subject.starts_with("due:S-"))
+        .collect();
+    assert_eq!(parts.len(), 2, "{:?}", h.rows());
+    for id in parts {
+        let items = h.store.current_sweep_items(batch(&h, id)).unwrap();
+        let names: Vec<_> = items.iter().map(|item| item.name()).collect();
+        if model(&h, id).starts_with(CHEAP) {
+            assert_eq!(names, [format!("P-{plain}")]);
+        } else {
+            assert!(model(&h, id).starts_with(NORMAL));
+            assert!(names.contains(&format!("P-{hard}")));
+            assert!(!names.contains(&format!("P-{plain}")));
+        }
+    }
 }
 
 #[test]
