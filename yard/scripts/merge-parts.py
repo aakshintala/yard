@@ -7,19 +7,25 @@ full test list `build` made (`binaries.json`) and each part's `junit.xml`. It
 writes both to OUT, as one job running the whole suite would have, for yardd's
 `yard/ci` verdict (docs/design/ci-throughput.md, section 1, "The split").
 
-Every test the list says runs must have exactly one result. One with none (its
-part was cancelled, or uploaded nothing), one with two, a result the list does
-not have and a report that cannot be read are each a problem: the script prints
-it and exits 1. A failing exit alone would not reach yardd's verdict, which
-reads the report, so each problem is also written into the list as a binary
-with a test to run and no result, which the verdict fails by name.
+Each of the COUNT parts must have left its `junit.xml` and `outcome`, the
+part's `job.status` and run attempt as its last steps saw them, and a part that
+did not succeed must have a failed test in its own report: else another part's
+known failure would be all yardd reads, and forgive the broken part. A failed
+part's report from an attempt before ATTEMPT is stale, since a rerun of the
+failed jobs ran that part again. Each such part is named, nothing is written
+and the script exits 1, which fails yardd's verdict on the missing artifact. So
+does a missing list.
 
-With no list there is nothing to hold the results against: it writes nothing
-and exits 1, and the verdict fails on the missing artifact.
+With every part's report there, every test the list says runs must have exactly
+one result. One with none, one with two and a result the list does not have are
+each a problem: the script prints it and exits 1. A failing exit alone would not
+reach yardd's verdict, which reads the report, so each is also written into the
+list as a binary with a test to run and no result, which the verdict fails by
+name.
 
 A failed test is no problem here: its own part is already red.
 
-Usage: merge-parts.py PARTS OUT
+Usage: merge-parts.py PARTS OUT COUNT ATTEMPT
 """
 
 import json
@@ -58,11 +64,34 @@ def merge(reports):
     return merged
 
 
+def read_part(folder, attempt):
+    """The part's report, or why its results cannot be trusted."""
+    try:
+        report = ElementTree.parse(folder / "junit.xml").getroot()
+        status, ran = (folder / "outcome").read_text().split()
+    except FileNotFoundError as error:
+        return None, f"uploaded no {Path(error.filename).name}"
+    except (OSError, ValueError, ElementTree.ParseError) as error:
+        return None, f"left a report that cannot be read: {error}"
+    if status == "success":
+        return report, None
+    if ran != attempt:
+        return None, f"has only the report of attempt {ran}, which ended {status}"
+    failed = any(
+        case.find("failure") is not None or case.find("error") is not None
+        for case in report.iter("testcase")
+    )
+    if status != "failure" or not failed:
+        return None, f"ended {status} with no failed test that explains it"
+    return report, None
+
+
 def main():
-    if len(sys.argv) != 3:
-        print("usage: merge-parts.py PARTS OUT", file=sys.stderr)
+    if len(sys.argv) != 5:
+        print("usage: merge-parts.py PARTS OUT COUNT ATTEMPT", file=sys.stderr)
         return 2
     parts, out = Path(sys.argv[1]), Path(sys.argv[2])
+    part_count, attempt = int(sys.argv[3]), sys.argv[4]
     # Searched for, not looked up: the download gives each artifact a folder of
     # its own, but a lone one none.
     lists = sorted(parts.rglob("binaries.json"))
@@ -73,12 +102,16 @@ def main():
     expected = expected_tests(listing)
 
     problems, reports = [], []
-    paths = sorted(parts.rglob("junit.xml"))
-    for path in paths:
-        try:
-            reports.append(ElementTree.parse(path).getroot())
-        except (OSError, ElementTree.ParseError) as error:
-            problems.append(f"{path.relative_to(parts)} cannot be read: {error}")
+    broken = False
+    for number in range(1, part_count + 1):
+        report, why = read_part(parts / f"yard-part-{number}", attempt)
+        if why:
+            print(f"merge-parts: error: tests ({number}) {why}")
+            broken = True
+        else:
+            reports.append(report)
+    if broken:
+        return 1
     merged = merge(reports)
     results = Counter(
         (suite.get("name"), case.get("name"))
@@ -105,7 +138,7 @@ def main():
         out / "junit.xml", encoding="UTF-8", xml_declaration=True
     )
     (out / "binaries.json").write_text(json.dumps(listing))
-    print(f"merge-parts: {results.total()} results from {len(paths)} parts, {len(expected)} tests listed")
+    print(f"merge-parts: {results.total()} results from {part_count} parts, {len(expected)} tests listed")
     return 1 if problems else 0
 
 

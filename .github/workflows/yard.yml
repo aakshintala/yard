@@ -343,7 +343,7 @@ jobs:
           pattern: yard-part-*
           path: ${{ runner.temp }}/parts
       - if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.scope.outputs.docs_only != 'true' }}
-        run: python3 scripts/merge-parts.py "$RUNNER_TEMP/parts" target/nextest/ci
+        run: python3 scripts/merge-parts.py "$RUNNER_TEMP/parts" target/nextest/ci 4 "$GITHUB_RUN_ATTEMPT"
       # Every entry in scripts/quarantine/yard/ names a test in that list, so a renamed or
       # moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
@@ -361,6 +361,7 @@ jobs:
         timeout-minutes: 5
         with:
           name: yard-junit-linux
+          overwrite: true  # a rerun replaces its earlier attempt's
           path: |
             yard/target/nextest/ci/junit.xml
             yard/target/nextest/ci/binaries.json
@@ -605,6 +606,7 @@ jobs:
         timeout-minutes: 5
         with:
           name: yard-tests
+          overwrite: true  # a rerun replaces its earlier attempt's
           path: ${{ runner.temp }}/yard-tests.tar.zst
           compression-level: 0
           retention-days: 7
@@ -618,6 +620,7 @@ jobs:
         timeout-minutes: 5
         with:
           name: yard-part-list
+          overwrite: true  # a rerun replaces its earlier attempt's
           path: yard/target/nextest/ci/binaries.json
       - *warn
 
@@ -661,13 +664,28 @@ jobs:
           cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)"
           --archive-file "$RUNNER_TEMP/archive/yard-tests.tar.zst" --extract-to . --extract-overwrite
           --partition "hash:${{ matrix.part }}/${{ strategy.job-total }}"
+      - *warn
+      # How the part ended, for `check` to hold against its report. After every
+      # step that can fail the part but the upload, whose failure leaves none.
+      - if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        shell: bash
+        run: |
+          mkdir -p target/nextest/ci
+          echo "${{ job.status }} $GITHUB_RUN_ATTEMPT" > target/nextest/ci/outcome
       - if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 5
         with:
           name: yard-part-${{ matrix.part }}
-          path: yard/target/nextest/ci/junit.xml
-      - *warn
+          overwrite: true  # a rerun replaces its earlier attempt's
+          path: |
+            yard/target/nextest/ci/junit.xml
+            yard/target/nextest/ci/outcome
+      # continue-on-error: a failure here would come after `outcome` was written.
+      - if: ${{ always() }}
+        continue-on-error: true
+        shell: bash
+        run: python3 scripts/slow-job-warning.py
 
   # What needs no test build: beside the tests, it costs no waiting time.
   lint:

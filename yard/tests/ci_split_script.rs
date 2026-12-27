@@ -134,7 +134,46 @@ fn the_parts_share_the_suite_and_the_quarantine_filter() {
     assert_eq!(runs("tests", "CHROME_HEADLESS_SHELL=").len(), 1);
     assert_eq!(runs("build", "cargo nextest archive").len(), 1);
     assert_eq!(runs("check", "--check-listed").len(), 1);
-    assert_eq!(runs("check", "scripts/merge-parts.py").len(), 1);
+    // The join expects every part of the matrix.
+    let join = runs("check", "scripts/merge-parts.py");
+    assert_eq!(join.len(), 1);
+    let count = format!(r#" {} "$GITHUB_RUN_ATTEMPT""#, parts.len());
+    assert!(join[0].trim().ends_with(&count), "{}", join[0]);
+}
+
+/// A part records how it ended after its last step that can fail it, and a
+/// rerun replaces each artifact its earlier attempt uploaded (t-2306).
+#[test]
+fn a_part_records_how_it_ended_and_a_rerun_replaces_its_uploads() {
+    let workflow = workflow();
+    let steps = workflow["jobs"]["tests"]["steps"].as_vec().unwrap();
+    let at = steps
+        .iter()
+        .position(|step| {
+            let run = step["run"].as_str();
+            run.is_some_and(|run| run.contains("${{ job.status }} $GITHUB_RUN_ATTEMPT"))
+        })
+        .expect("a step that records the outcome");
+    assert_eq!(steps.len(), at + 3);
+    let upload = &steps[at + 1]["with"];
+    assert_eq!(
+        upload["name"].as_str(),
+        Some("yard-part-${{ matrix.part }}")
+    );
+    assert!(upload["path"].as_str().unwrap().contains("ci/outcome"));
+    assert_eq!(steps[at + 2]["continue-on-error"].as_bool(), Some(true));
+
+    let mut uploads = 0;
+    for name in ["build", "tests", "check"] {
+        for step in workflow["jobs"][name]["steps"].as_vec().unwrap() {
+            let uses = step["uses"].as_str().unwrap_or_default();
+            if uses.starts_with("actions/upload-artifact@") {
+                assert_eq!(step["with"]["overwrite"].as_bool(), Some(true), "{step:?}");
+                uploads += 1;
+            }
+        }
+    }
+    assert_eq!(uploads, 4);
 }
 
 /// The list `build` uploads: two binaries, `yard` with a test the quarantine
@@ -154,7 +193,8 @@ const PASSED_C: &str =
     r#"<testsuite name="yard::cli" tests="1" failures="0"><testcase name="c"/></testsuite>"#;
 
 /// The artifacts as the download step leaves them, a folder each: the list,
-/// and a report for each part, whose suites are given.
+/// and for each part of this attempt, the second, a report whose suites are
+/// given and the outcome of a part that ended as its report says.
 fn downloaded(name: &str, parts: &[&str]) -> PathBuf {
     let root = hermetic::temp_path(name);
     let _ = std::fs::remove_dir_all(&root);
@@ -166,16 +206,36 @@ fn downloaded(name: &str, parts: &[&str]) -> PathBuf {
         std::fs::create_dir_all(&part).unwrap();
         let text = format!("<testsuites name=\"nextest-run\">{suites}</testsuites>");
         std::fs::write(part.join("junit.xml"), text).unwrap();
+        let status = if suites.contains("<failure ") {
+            "failure"
+        } else {
+            "success"
+        };
+        ended(&root, at + 1, &format!("{status} 2"));
     }
     root
 }
 
+fn ended(root: &Path, part: usize, outcome: &str) {
+    let path = root.join(format!("parts/yard-part-{part}/outcome"));
+    std::fs::write(path, format!("{outcome}\n")).unwrap();
+}
+
 /// The script's success and output, writing to `out` under `root`.
 fn merge(root: &Path) -> (bool, String) {
+    let count = std::fs::read_dir(root.join("parts"))
+        .map(|dir| dir.count().saturating_sub(1))
+        .unwrap();
+    merge_parts(root, count)
+}
+
+/// As `merge`, expecting `count` parts.
+fn merge_parts(root: &Path, count: usize) -> (bool, String) {
     let output = hermetic::command("python3")
         .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
         .arg(root.join("parts"))
         .arg(root.join("out"))
+        .args([&count.to_string(), "2"])
         .output()
         .unwrap();
     let said = String::from_utf8(output.stdout.clone()).unwrap();
@@ -226,9 +286,55 @@ fn the_parts_reports_become_one_with_every_result_once() {
     assert!(added(&root).is_empty());
 }
 
+/// Nothing is written, so yardd's verdict fails on the missing artifact.
+fn refused(root: &Path, count: usize, why: &str) {
+    let (ok, said) = merge_parts(root, count);
+    assert!(!ok, "{said}");
+    assert_eq!(said, format!("merge-parts: error: {why}\n"));
+    assert!(!root.join("out").exists());
+}
+
+/// Even a part that had no test to run, so that no result is missing.
 #[test]
-fn a_part_with_no_report_fails_and_names_what_did_not_run() {
-    let root = downloaded("merge-parts-missing", &[PASSED_A, PASSED_C]);
+fn a_part_with_no_report_fails_and_is_named() {
+    let whole = [PASSED_A, FAILED_B, PASSED_C].concat();
+    let root = downloaded("merge-parts-missing", &[&whole]);
+    refused(&root, 2, "tests (2) uploaded no junit.xml");
+
+    let root = downloaded("merge-parts-no-outcome", &[&whole, ""]);
+    std::fs::remove_file(root.join("parts/yard-part-2/outcome")).unwrap();
+    refused(&root, 2, "tests (2) uploaded no outcome");
+}
+
+/// Another part's failed test, which main may have too, explains nothing.
+#[test]
+fn a_failed_part_with_no_failed_test_of_its_own_fails_and_is_named() {
+    let root = downloaded("merge-parts-unexplained", &[FAILED_B, PASSED_A, PASSED_C]);
+    for status in ["failure", "cancelled"] {
+        ended(&root, 2, &format!("{status} 2"));
+        let why = format!("tests (2) ended {status} with no failed test that explains it");
+        refused(&root, 3, &why);
+    }
+}
+
+/// A rerun runs each failed part again: an earlier attempt's failed report
+/// means this one uploaded none. A passed part keeps its report.
+#[test]
+fn an_earlier_attempts_report_counts_only_for_a_part_that_passed() {
+    let root = downloaded("merge-parts-stale", &[FAILED_B, PASSED_A, PASSED_C]);
+    ended(&root, 2, "success 1");
+    let (ok, said) = merge(&root);
+    assert!(ok, "{said}");
+
+    std::fs::remove_dir_all(root.join("out")).unwrap();
+    ended(&root, 1, "failure 1");
+    let why = "tests (1) has only the report of attempt 1, which ended failure";
+    refused(&root, 3, why);
+}
+
+#[test]
+fn a_test_no_part_ran_fails_by_name() {
+    let root = downloaded("merge-parts-unrun", &[PASSED_A, PASSED_C]);
     let (ok, said) = merge(&root);
     assert!(!ok);
     let problem = "1 test(s) of yard in no part's report, b first";
@@ -257,11 +363,11 @@ fn a_report_cut_short_fails() {
     let whole = [PASSED_A, FAILED_B, PASSED_C].concat();
     let root = downloaded("merge-parts-cut", &[&whole, ""]);
     std::fs::write(root.join("parts/yard-part-2/junit.xml"), "<testsuites><tes").unwrap();
-    let (ok, _) = merge(&root);
+    let (ok, said) = merge(&root);
     assert!(!ok);
-    let added = added(&root);
-    assert_eq!(added.len(), 1, "{added:?}");
-    assert!(added[0].starts_with("yard-part-2/junit.xml cannot be read"));
+    let why = "merge-parts: error: tests (2) left a report that cannot be read";
+    assert!(said.starts_with(why), "{said}");
+    assert!(!root.join("out").exists());
 }
 
 /// The build failed: no artifact is written, which fails yardd's verdict.
