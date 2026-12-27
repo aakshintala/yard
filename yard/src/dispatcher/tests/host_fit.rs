@@ -3,6 +3,63 @@
 use super::*;
 
 #[test]
+fn live_picks_share_policy_until_a_set_changes_the_config() {
+    let (config, _dir, _) = two_hosts("live-pick-policy");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let tickets: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|name| ticket(&store, name, &[]))
+        .collect();
+    let live = crate::service::LiveLanes {
+        config: config.clone().into(),
+        yard: PathBuf::from("yard"),
+        workers: Default::default(),
+        tokens: Default::default(),
+        lane_tokens: Default::default(),
+    };
+    let before = crate::cli::runner_builds();
+    for ticket in &tickets {
+        for host in [config.service.host.as_str(), "fit-host"] {
+            assert!(
+                live.fit_pick(
+                    &store,
+                    ticket.id,
+                    host,
+                    JobKind::Build,
+                    crate::types::Tier::Normal,
+                    &Default::default()
+                )
+                .is_some()
+            );
+        }
+    }
+    assert_eq!(crate::cli::runner_builds() - before, 1);
+    crate::settings::set(
+        &config,
+        &store,
+        "jobs.job_timeout_secs",
+        Some("7200"),
+        "flywheel",
+        "slow builds",
+    )
+    .unwrap();
+    assert!(
+        live.fit_pick(
+            &store,
+            tickets[0].id,
+            &config.service.host,
+            JobKind::Build,
+            crate::types::Tier::Normal,
+            &Default::default()
+        )
+        .is_some()
+    );
+    assert_eq!(crate::cli::runner_builds() - before, 2);
+}
+
+#[test]
 fn live_host_fit_reuses_the_dispatchers_open_store() {
     let (config, _dir, _) = two_hosts("live-fit-store-reuse");
     let clock: Arc<dyn Clock> =
