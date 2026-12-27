@@ -572,6 +572,7 @@ fn changed_lessons(
     written: &[(String, i64, String)],
 ) -> Result<String, BriefError> {
     let mut entries = Vec::new();
+    let mut shortened = false;
     for (kind, id, op) in written.iter().rev() {
         if kind != "lesson" {
             continue;
@@ -585,27 +586,33 @@ fn changed_lessons(
             (_, Some(old)) => format!("replaces L-{old}"),
             _ => "added".to_string(),
         };
+        let text = lessons::subject_lesson(&lesson.text);
+        shortened |= text != lesson.text;
         entries.push(format!(
             "- L-{} {what}: {}\n",
             lesson.id,
-            crate::cli::escape(&lessons::subject_lesson(&lesson.text))
+            crate::cli::escape(&text)
         ));
     }
     if entries.is_empty() {
         return Ok(String::new());
     }
-    let left_out = |n| {
-        format!(
-            "{n} lesson changes left out; `yard lesson list --role {name} --subject {subject} --history`\n"
-        )
+    // `--history` lists retired lessons too, and takes no `--subject`.
+    let command = format!("`yard lesson list --role {name} --history`\n");
+    let full = match shortened {
+        true => format!("Full text: {command}"),
+        false => String::new(),
     };
-    Ok(fit(
+    let left_out = |n| format!("{n} lesson changes left out; {command}");
+    let mut text = fit(
         "Lessons changed since you last ran",
         &entries,
-        role.lessons_matched_max_bytes,
+        role.lessons_matched_max_bytes.saturating_sub(full.len()),
         "",
         left_out,
     )
     .0
-    .text)
+    .text;
+    text.insert_str(text.len() - 1, &full);
+    Ok(text)
 }

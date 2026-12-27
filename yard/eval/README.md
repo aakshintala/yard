@@ -106,7 +106,7 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 
 ## Help-page use
 
-`python3 -I eval/help_use.py --db <copy of yard.db> [--since <UTC>] [--until <UTC>]` prints how many role sessions of the window opened a yard help page, the help calls, and help's share of all the text read. Before t-2199 and the other slices of t-2098, one morning's sessions read: 156 of 187 opened a help page, about 8% of the text (counted by hand for that ticket, not by this script). Measure after with `--since` the deploy. `eval/test_help_use.py` tests it.
+`python3 -I eval/help_use.py --db <copy of yard.db> [--since <UTC>] [--until <UTC>]` prints how many role sessions of the window opened a yard help page, the help calls, and help's share of all the text read. Sessions whose logs were pruned are counted apart, as `sessions_pruned`, so compare windows where that is 0. For the two figures, run it on one copy with `--until <deploy>` (before) and `--since <deploy>` (after), each `<deploy>` the UTC time t-2098's first slice went live. Before t-2199 and the other slices of t-2098, one morning's sessions read: 156 of 187 opened a help page, about 8% of the text (counted by hand for that ticket, not by this script). Measure after with `--since` the deploy. `eval/test_help_use.py` tests it.
 
 ## The daily harness canary
 
