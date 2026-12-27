@@ -683,6 +683,9 @@ role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
 | `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), an event reminder starts when it fires, and a stopped ticket when it stops |
 | `sweep_max_members` | `10` | Members of one session at most |
 
+The app and `yard status` do not yet show that a stop waits for the sweep, or
+its time (point 5 of P-14338): slice 3, t-2204, builds that (not built).
+
 **What waits.** Timed reminders, event reminders (each match of a repeating one
 is a member of its own), the alerts that Alert sweeps batches, and stopped
 tickets (parks) whose taker is the role, from the stop or from the move that gave
