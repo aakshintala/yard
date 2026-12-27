@@ -26,7 +26,7 @@ Words used here:
 | The script | `install.sh`, the one command. It runs once, and again for a repair |
 | `yard-setup` | A small program root owns, which the person runs with `sudo` (section 5). It does every step that needs admin rights, for the script and later |
 | `yard-chief` | The command that opens the chief's chat. Also the name of the chief's account |
-| The tool | The agent tool the person picked, one of seven (section 3) |
+| The tool | The agent tool the person picked, one of six (section 3) |
 | The second terminal | Another terminal window, logged in as the person. Commands and hidden prompts go there, never in the chat |
 
 ## 1. The script
@@ -639,7 +639,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 10 | Fiber | The same | 8 |
 | 11 | Pi | The same | 8 |
 | 12 | Grok Build | The same | 8 |
-| 13 | 13 | Antigravity | The same | 8 |
+| 13 | Antigravity | The same | 8 |
 
 Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
 
@@ -666,7 +666,7 @@ A `key_credential` that is configured and missing, unreadable or malformed (no P
 - **The chief as `yard`, or with `sudo` by default.** Either makes a session that reads tickets and web pages root, or as good as root, on the home.
 - **A list of commands the chief queues and a root program runs after a yes.** Fewer pastes, but it is a root service that takes free text from an agent. `yard-setup`'s fixed subcommands give most of it without that. It can be looked at again after 1.0.
 - **`sudo` rules for a few service commands** (`systemctl restart yardd`). Useful, but each rule is a thing to get wrong, and the three failures need none.
-- **Asking for keys inside the chat with the tool's own hidden input.** Not every tool has one, and what the tool keeps of it would have to be trusted seven times over.
+- **Asking for keys inside the chat with the tool's own hidden input.** Not every tool has one, and what the tool keeps of it would have to be trusted six times over.
 - **The chief as a role `yardd` starts.** It would be down exactly when it is needed.
 - **`yard setup` as a subcommand of `yard`.** It must work when `yard` is missing or broken.
 - **Turning `enforce` on at the end of setup.** It works from the first start, so a later step would only be one to miss.
