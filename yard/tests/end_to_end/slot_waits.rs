@@ -614,6 +614,7 @@ fn every_transient_cause_keeps_waiting_after_three_timeouts() {
         "repo_full",
         "main_fix",
         "marked",
+        "prepare",
         "restoring",
     ] {
         let world = World::new();
@@ -778,7 +779,14 @@ fn spacing_slot_timeout_waits_instead_of_parking() {
 
 #[test]
 fn transient_queue_causes_wait_and_resume() {
-    for cause in ["spacing", "queued", "repo_full", "main_fix", "marked"] {
+    for cause in [
+        "spacing",
+        "queued",
+        "repo_full",
+        "main_fix",
+        "marked",
+        "prepare",
+    ] {
         let world = World::new();
         world.jobs.resumable();
         let ticket = world.ticket(TicketKind::Task, &[]);

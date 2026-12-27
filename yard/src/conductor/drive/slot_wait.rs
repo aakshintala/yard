@@ -101,7 +101,14 @@ impl Conductor<'_> {
         if wait.job != row.key
             || !matches!(
                 wait.cause.as_str(),
-                "full" | "spacing" | "queued" | "repo_full" | "main_fix" | "marked" | "restoring"
+                "full"
+                    | "spacing"
+                    | "queued"
+                    | "repo_full"
+                    | "main_fix"
+                    | "marked"
+                    | "restoring"
+                    | "prepare"
             )
         {
             return Ok(None);

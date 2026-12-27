@@ -13,7 +13,7 @@ use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::StoreError;
 use yard::types::TicketId;
 
-use crate::world::*;
+use super::world::*;
 
 /// A review that finds three findings, ids 1 to 3, through its form; the
 /// behaviour review approves and the verify after the fix closes what it
