@@ -1378,6 +1378,16 @@ fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
 }
 
 #[test]
+fn full_lanes_alone_do_not_need_attention() {
+    let body = edited(QUIET, |v| {
+        v["hosts"][0]["lanes_busy"] = v["hosts"][0]["lanes"].clone();
+        v["hosts"][0]["waiting"]["lanes"] = 2.into();
+    });
+    let (_, rt) = system(&body, WIDE);
+    assert!(shows(&rt, "Nothing needs attention."), "{:?}", texts(&rt));
+}
+
+#[test]
 fn a_full_machine_row_names_only_the_tickets_waiting_on_its_lanes() {
     // t-59 has no recorded wait; t-60 waits on another host's lanes; t-61 on something else.
     let body = edited(SYSTEM, |v| {
