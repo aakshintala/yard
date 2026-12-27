@@ -273,7 +273,7 @@ impl LiveJobRunner {
     }
 
     pub(super) fn write_order(&self, key: &str, order: &Order) -> Result<(), PortError> {
-        self.write_dir(key, |temp| fill_inputs(temp, order))
+        self.write_dir(key, |temp| fill_inputs(temp, &self.dir(key), order))
     }
 
     /// Write a job dir once: `fill` writes its files into a new temp dir

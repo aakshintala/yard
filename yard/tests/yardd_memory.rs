@@ -3,8 +3,7 @@
 //! its first backup's compression included (t-1568).
 #![cfg(target_os = "linux")]
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

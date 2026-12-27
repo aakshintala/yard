@@ -107,17 +107,14 @@ pub(super) fn bar(
         .children(super::menu::trigger(t.id, t.title.clone(), thread, k))
         .children((wide && thread.is_some()).then(|| expand(t.id, k)))
         .children(wide.then(|| close(k)));
-    // A card's line is the header's own, so it sits right under the bar; the summary, while
-    // "Summarise" has it shown, goes under both.
-    let summary = thread.and_then(|th| super::menu::summary_block(t.id, th, k));
-    if summary.is_none() && !card::on(device) {
+    if !card::on(device) {
         return bar;
     }
     col()
         .w_full()
         .child(bar)
         .children(card::on(device).then(|| card::rule(device, k)))
-        .children(summary)
+
 }
 
 /// Expand, from 900 points: the thread covers the channel, and the button reads "Collapse

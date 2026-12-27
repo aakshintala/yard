@@ -760,6 +760,11 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
                 }
             }
             Event::Fixed { findings, .. } => sent_by_round.push(findings.clone()),
+            Event::VerifyFindingsKept { findings, .. } => {
+                for id in findings {
+                    raised.entry(*id).or_insert(round);
+                }
+            }
             Event::Verified { open, .. } => {
                 // A verify is sent every finding open when it starts: those
                 // raised and not closed yet, and not the ones it adds.
@@ -1315,6 +1320,10 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::PipelineSmell { finding, .. } => {
             format!("Fix answered finding {finding} without quoting the verify's reason")
         }
+        Event::VerifyFindingsKept { findings, .. } => format!(
+            "Verify waits for a build slot: {} kept",
+            plural(findings.len(), "finding")
+        ),
         Event::Verified { open, warning, .. } => {
             let said = match open.len() {
                 0 => "Verified".to_string(),
@@ -1580,6 +1589,7 @@ mod tests {
             warning: warning.map(str::to_string),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(

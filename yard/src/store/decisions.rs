@@ -1715,6 +1715,7 @@ mod tests {
             causes: [(findings[1], Cause::Implementation)].into_iter().collect(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1782,6 +1783,7 @@ mod tests {
                 .collect(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1829,6 +1831,7 @@ mod tests {
                 .collect(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = causes.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();

@@ -797,6 +797,18 @@ pub enum Event {
         finding: FindingId,
         ticket: TicketId,
     },
+    /// The verify job `job` on `commit` waits for a build slot, so it has
+    /// no `verify.done` and runs again; `findings` are the new and branch
+    /// findings it raised, open and sent to that next verify. `node` is the
+    /// `review` node the verify is the job of.
+    #[serde(rename = "verify.findings_kept")]
+    VerifyFindingsKept {
+        job: JobId,
+        commit: CommitSha,
+        findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// A verify saw the defect `text` in code the fix did not touch, and
     /// `ticket` was filed for it. Filed once per `text` across every record; it
     /// joins no round.
@@ -910,7 +922,8 @@ pub enum Event {
         why: String,
     },
     /// The verify job `job` judged the open findings on `commit`. `open` are
-    /// the finding ids still open, including any the verify added. `surveyor`
+    /// all finding ids still open, including findings not sent to this verify
+    /// and any the verify added. `surveyor`
     /// are those of `open` held `UNDECIDED` for surveyor, whose proposed doc
     /// line changes what a user sees; empty when absent. `causes` maps finding
     /// id to cause for every finding whose cause the verify set: each it
@@ -961,6 +974,9 @@ pub enum Event {
         /// it toward `finding_stuck` (D-819-1). Absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refused: Vec<FindingId>,
+        /// Of `open`, findings another review raised that this verify was not sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -1718,6 +1734,7 @@ impl Event {
                         | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
+                        | "verify.findings_kept"
                         | "command.done"
                         | "command.failed"
                         | "ticket.placed"
@@ -1958,15 +1975,26 @@ mod tests {
             warning: None,
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");
         assert_eq!(payload["outcome"], "approved");
+        assert!(payload.get("unsent").is_none());
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), verify);
         // One with no node is the first review node's, as before.
         let old = row("verify.done", json!({"job": 5, "commit": "c2", "open": []}));
         let event = Event::from_row(&old).unwrap();
         assert_eq!(event.mark().unwrap().node, "code_review");
+        assert!(matches!(event, Event::Verified { unsent, .. } if unsent.is_empty()));
+        let mut scoped = verify;
+        if let Event::Verified { open, unsent, .. } = &mut scoped {
+            open.push(FindingId(9));
+            unsent.push(FindingId(9));
+        }
+        let (name, payload) = scoped.to_record().unwrap();
+        assert_eq!(payload["unsent"], json!([9]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), scoped);
     }
 
     #[test]
