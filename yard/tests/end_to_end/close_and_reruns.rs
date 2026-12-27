@@ -164,6 +164,7 @@ fn running_build_spec(world: &World, ticket: TicketId) -> JobSpec {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

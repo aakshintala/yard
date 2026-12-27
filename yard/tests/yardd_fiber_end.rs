@@ -11,8 +11,7 @@
 //! hub that runs the command the prompt gives with no environment, as a
 //! session in Fiber's hub would. The handoff is recorded in yardd's store.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};

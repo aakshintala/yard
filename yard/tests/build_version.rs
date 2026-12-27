@@ -8,9 +8,7 @@ mod build_script;
 
 use std::path::{Path, PathBuf};
 
-#[allow(clippy::duplicate_mod)]
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use build_script::Version;
 
@@ -124,12 +122,13 @@ fn a_build_with_git_dir_set_to_another_repository_names_its_own_sources() {
     let other = Dir::new("selected");
     git(&other.0, &["init", "-q", "-b", "other"]);
     git(&other.0, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    let (_, module) = module_path!().split_once("::").unwrap();
     for name in [
         "a_packed_branch_that_advances_is_seen_by_what_the_script_watches",
         "a_build_with_no_git_names_its_sources",
     ] {
         let out = hermetic::command(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--test-threads=1"])
+            .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
             .env("GIT_DIR", other.0.join(".git"))
             .env("GIT_WORK_TREE", &other.0)
             .output()

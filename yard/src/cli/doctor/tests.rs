@@ -381,6 +381,11 @@ fn an_empty_briefs_directory_fails_the_start_checks() {
         .collect::<Vec<_>>();
     assert_eq!(failed.len(), brief_files().len(), "{failed:?}");
     assert!(failed.iter().all(|name| name.starts_with("[jobs] briefs ")));
+    assert!(
+        failed
+            .iter()
+            .any(|name| name == "[jobs] briefs job-worktree.md")
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
