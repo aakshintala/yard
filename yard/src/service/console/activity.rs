@@ -40,11 +40,9 @@ pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
         .collect();
     let query_names: Vec<_> = names.iter().map(|(name, _, _)| *name).collect();
     for row in store.events_named_since(today, &query_names)? {
-        let kind = names
-            .iter()
-            .find(|(name, _, _)| *name == row.name)
-            .expect("query returns only requested activity events")
-            .1;
+        let Some((_, kind, _)) = names.iter().find(|(name, _, _)| *name == row.name) else {
+            continue;
+        };
         let ticket = ticket(store, &mut tickets, row.ticket)?;
         let event = Event::from_row(&row).unwrap_or(Event::Unknown);
         let mut text = event_text(&row.name, &event, ticket);
