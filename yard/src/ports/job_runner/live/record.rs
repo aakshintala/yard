@@ -154,10 +154,18 @@ pub(super) fn repair_section(template: &str, failure: &CheckFailure, output: &st
                 .collect()
         }
     };
+    let template = match failure.log.is_empty() {
+        true => template.replace(&check_log_line("{{log}}"), NO_CHECK_LOG),
+        false => template.to_string(),
+    };
+    let log = match failure.log.is_empty() {
+        true => "(not available)",
+        false => &failure.log,
+    };
     template
         .replace("{{tests}}", &tests)
+        .replace("{{log}}", log)
         .replace("{{output}}", output)
-        .replace("{{log}}", &failure.log)
 }
 
 /// The merge brief's section on the generated files taken from main:
@@ -184,20 +192,28 @@ pub(super) fn generated_section(template: &str, generated: &[Regenerate]) -> Str
     )
 }
 
+/// `log` with symlinks followed, when it is a file inside `state` that can be
+/// opened to read.
+pub(crate) fn job_log(state: &Path, log: &str) -> io::Result<PathBuf> {
+    let state = fs::canonicalize(state)?;
+    let log = fs::canonicalize(log)?;
+    if !log.starts_with(&state) {
+        return Err(io::Error::other("it is outside yard's job dirs"));
+    }
+    if !log.is_file() {
+        return Err(io::Error::other("it is not a file"));
+    }
+    fs::File::open(&log)?;
+    Ok(log)
+}
+
 /// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only
 /// when the log resolves, symlinks followed, to a file inside `state`, the
 /// job dirs. `yardd` never opens a path a worker could have named: a log
 /// anywhere else, such as a key or the store, is not read. Before them, each
 /// failed scan's own lines, which other checks' output may follow (t-1531).
 pub(super) fn check_output(state: &Path, log: &str) -> String {
-    let resolved = fs::canonicalize(state).and_then(|state| {
-        let log = fs::canonicalize(log)?;
-        match log.starts_with(&state) {
-            true => Ok(log),
-            false => Err(io::Error::other("it is outside yard's job dirs")),
-        }
-    });
-    resolved
+    job_log(state, log)
         .and_then(|log| fs::read(&log))
         .map(|bytes| {
             let text = String::from_utf8_lossy(&bytes);

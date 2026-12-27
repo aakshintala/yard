@@ -81,6 +81,7 @@ impl LiveJobRunner {
             measure_build: false,
             resume_session: None,
             policy: None,
+            check_log: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -268,7 +269,13 @@ impl LiveJobRunner {
             let none = failure.log.is_empty() && failure.tests.is_empty();
             let details = match none && failure.running.is_none() {
                 true => String::new(),
-                false => repair_section(details, failure, &output),
+                false => {
+                    let mut named = failure.clone();
+                    if job_log(&self.config.state, &named.log).is_err() {
+                        named.log.clear();
+                    }
+                    repair_section(details, &named, &output)
+                }
             };
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the

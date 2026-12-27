@@ -282,6 +282,7 @@ pub use issue_sync::{IssueImport, Published, github_time};
 #[cfg(test)]
 pub(crate) use journal::tests as journal_tests;
 pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
+pub(crate) use lessons::whole_word;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
@@ -335,7 +336,9 @@ pub use review_trust::{
     Receipt, ReceiptAnswer, ReviewAnswer, Trust, is_review_note, is_review_record,
     may_write_review_record, record_actor,
 };
-pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
+pub use reviews::{
+    Cause, Causes, FINDING_DEFERRED, Finding, FindingState, NewFindings, ReviewKind, Verdict,
+};
 pub use role_names::{Labels, ROLE_NAME_CLEARED, ROLE_NAME_MAX, ROLE_NAME_SET};
 pub use roles::{RoleState, RoleStatus};
 pub use rounds::{ParkStat, RoundsReport};

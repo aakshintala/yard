@@ -254,6 +254,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         token: None,
         tier: Tier::Deep,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         ..setup.spec(JobKind::Review)
