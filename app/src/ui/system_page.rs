@@ -591,12 +591,13 @@ fn vitals(sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -
     }
     let n = sys.hosts.len();
     let on = sys.hosts.iter().filter(|h| h.connected).count();
+    let machine = if n == 1 { "machine" } else { "machines" };
     items.push(if on == n {
-        item(known(Mark::Good), format!("{n} machines connected"), k)
+        item(known(Mark::Good), format!("{n} {machine} connected"), k)
     } else {
         item(
             known(Mark::Bad),
-            format!("{on} of {n} machines connected"),
+            format!("{on} of {n} {machine} connected"),
             k,
         )
     });
