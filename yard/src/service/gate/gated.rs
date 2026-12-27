@@ -97,7 +97,9 @@ impl Gated<'_> {
     /// Whether the record shows `yard job stop` stopped the job under `key`.
     fn job_stopped(&self, spec: &JobSpec, key: &str) -> Result<bool, PortError> {
         let read = |error| failed(format!("reading the job's stop: {error}"));
-        let stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        let mut stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        // A check a placement ended takes no slot either (t-1964).
+        stopped.extend(self.store.superseded_checks(spec.ticket).map_err(read)?);
         if stopped.is_empty() {
             return Ok(false);
         }

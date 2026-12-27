@@ -214,6 +214,11 @@ impl Conductor<'_> {
                 let Some((job, left_behind)) = reserved else {
                     return Ok(None);
                 };
+                if left_behind && self.superseded(spec.ticket, job.id)? {
+                    self.jobs.stop(&job.key)?;
+                    self.discard_superseded(spec.ticket, job.id, &job.key)?;
+                    continue;
+                }
                 // A job left behind from before trust ran where a lane could
                 // shape its result, which would not count: it is stopped where
                 // it runs and another is sent to the review worker.
@@ -366,7 +371,10 @@ impl Conductor<'_> {
                 // it as lost: the host's doing, not the ticket's, so no
                 // failure counts and the next pass starts a new job
                 // (D-857-1).
-                Err(error) => return Err(self.wait_failed(step, spec, job, &key, error)),
+                Err(error) => {
+                    self.check_superseded(spec.ticket, job, &key)?;
+                    return Err(self.wait_failed(step, spec, job, &key, error));
+                }
             };
             match waited {
                 Some(state) => break state,
@@ -399,6 +407,8 @@ impl Conductor<'_> {
                 })?,
             }
         };
+        // Before the result is read: the stop that ended it may have left none.
+        self.check_superseded(spec.ticket, job, &key)?;
         let result =
             (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
         // An author's job that recorded its result with `yard job end` ends
@@ -1191,8 +1201,44 @@ impl Conductor<'_> {
     ) -> Result<(JobHandle, bool), Halt> {
         match self.start_or_resume(step, spec, job) {
             Ok(started) => Ok(started),
-            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+            Err(halt) => {
+                self.check_superseded(spec.ticket, job.id, &job.key)?;
+                Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt))
+            }
         }
+    }
+
+    /// Whether a placement ended the check `job` (`check.superseded`).
+    fn superseded(&self, ticket: TicketId, job: JobId) -> Result<bool, StoreError> {
+        Ok(self.store.superseded_checks(ticket)?.contains(&job))
+    }
+
+    /// End a superseded check the placement's command did not end.
+    fn discard_superseded(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        key: &str,
+    ) -> Result<(), StoreError> {
+        let unfinished = self.store.unfinished_jobs(ticket)?;
+        if unfinished.iter().any(|row| row.id == job) {
+            self.finish_stopped(job, key, "discarded: the ticket was placed elsewhere")?;
+        }
+        Ok(())
+    }
+
+    /// Halt [`Halt::Superseded`] when a placement ended the check `job`:
+    /// nothing of its end is read. Its own frame, for the caller's stack.
+    #[inline(never)]
+    fn check_superseded(&self, ticket: TicketId, job: JobId, key: &str) -> Result<(), Halt> {
+        if !self.superseded(ticket, job)? {
+            return Ok(());
+        }
+        self.discard_superseded(ticket, job, key)?;
+        if let Err(error) = self.store.wait_end(ticket) {
+            eprintln!("yardd: ending {ticket}'s wait: {error}");
+        }
+        Err(Halt::Superseded)
     }
 
     /// The park of a `job` whose start failed because `yard job stop` stopped

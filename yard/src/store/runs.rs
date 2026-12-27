@@ -969,6 +969,16 @@ impl Store {
             .collect())
     }
 
+    /// The checks a placement ended (`check.superseded`).
+    pub fn superseded_checks(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .filter(|row| row.name == "check.superseded")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect())
+    }
+
     /// Every job of every run of a ticket, oldest first.
     pub fn jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

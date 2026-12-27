@@ -371,6 +371,8 @@ enum Halt {
     Parked(ParkReport),
     /// Wait at this step on this.
     Wait(Step, Wait),
+    /// A placement ended the step's check: the pass reads the record again.
+    Superseded,
     Error(ConductorError),
 }
 
@@ -749,6 +751,7 @@ impl Conductor<'_> {
                     match self.relocate(&mut located, step, ticket, &facts) {
                         Ok(true) => continue,
                         Ok(false) => {}
+                        Err(Halt::Superseded) => continue,
                         Err(Halt::Park(mut report)) => {
                             if !self.append_park(ticket, &mut report, &facts, None)? {
                                 continue;
@@ -888,6 +891,7 @@ impl Conductor<'_> {
                             });
                         }
                         Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
+                        Err(Halt::Superseded) => continue,
                         Err(Halt::Error(error)) => return Err(error),
                     }
                 }
@@ -926,7 +930,7 @@ impl Conductor<'_> {
                         true => Ok(()),
                         false => self.step(step, ticket, run, &facts, pr.as_ref()),
                     }) {
-                    Ok(()) => continue,
+                    Ok(()) | Err(Halt::Superseded) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
                         return Ok(Report {

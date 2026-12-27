@@ -452,6 +452,21 @@ impl Store {
         decision: &str,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.place_ticket_ending_checks(ticket, node, by, decision, false, check)
+    }
+
+    /// [`Store::place_ticket`], also appending `check.superseded` in the same
+    /// transaction for each unfinished check when `ends_checks` (t-1964): a
+    /// reservation made later is never taken for one of them.
+    pub fn place_ticket_ending_checks(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        ends_checks: bool,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.join()?;
         let refused = |reason: &str| StoreError::Refused {
             ticket,
@@ -482,6 +497,14 @@ impl Store {
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
+        if ends_checks {
+            for job in self.unfinished_jobs(ticket)? {
+                if job.kind == JobKind::Check {
+                    let (name, payload) = Event::CheckSuperseded { job: job.id }.to_record()?;
+                    written.push(self.append_event(ticket, &name, &payload)?);
+                }
+            }
+        }
         if matches!(
             open_park(&rows),
             Some(ParkReason::PipelineChanged | ParkReason::PlanReview)

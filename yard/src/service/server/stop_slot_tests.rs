@@ -10,7 +10,7 @@ use crate::conductor::ConductorError;
 use crate::ports::PortError;
 use crate::ports::job_runner::{JobHandle, JobKind, JobState};
 use crate::service::gate::{BuildSlots, JobAsk, Need};
-use crate::store::{Job, REVIEW_WORKER};
+use crate::store::{DecisionKind, Job, REVIEW_WORKER};
 
 /// The config's worker host.
 const FAR: &str = "lane-b";
@@ -72,6 +72,77 @@ fn kept(world: &deploy_tests::World, host: &str, key: &str) -> bool {
 
 fn stop(world: &deploy_tests::World, ticket: TicketId) -> Result<Output, Failure> {
     world.send(&["job", "stop", &ticket.to_string(), "--why", "stuck"])
+}
+
+/// Send `ticket` back, or on, to `node`.
+fn place(world: &deploy_tests::World, ticket: TicketId, node: &str) {
+    let kind = DecisionKind::Role;
+    let by = Some("flywheel");
+    let why = "Fix the head first.";
+    let decision = world
+        .store
+        .record_decision(ticket, kind, why, None, by, None)
+        .unwrap()
+        .name();
+    let ticket = ticket.to_string();
+    let args = ["ticket", "place", &ticket, node, "--decision", &decision];
+    world
+        .send(&[&args[..], &["--by", "flywheel"]].concat())
+        .unwrap();
+}
+
+#[test]
+fn placing_at_fix_gives_a_running_checks_slot_to_the_waiting_build() {
+    let world = world("place-fix-running");
+    for host in hosts(&world) {
+        let (ticket, job, slots) = check_on(&world, &host);
+        std::thread::scope(|scope| {
+            let next = scope.spawn(|| slots.take("next", Duration::from_secs(60), &need(None)));
+            slots.until_queued(1);
+            place(&world, ticket, "fix");
+            assert_eq!(next.join().unwrap(), Ok(1), "{host}");
+        });
+        assert_freed(&world, &host, ticket, &job);
+        let record = world.store.events(ticket).unwrap();
+        let parked = record.iter().any(|event| event.name == "parked");
+        assert!(!parked, "{host}");
+    }
+}
+
+#[test]
+fn a_waiting_check_of_a_ticket_placed_at_fix_never_takes_the_slot() {
+    let world = world("place-fix-waiting");
+    for host in hosts(&world) {
+        let (_, holder, slots) = check_on(&world, &host);
+        let ticket = crate::store::testing::ticket(&world.store, "two", &[]).id;
+        let run = world.store.start_run(ticket, &host).unwrap();
+        let waiting = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+        std::thread::scope(|scope| {
+            let check = scope
+                .spawn(|| slots.take(&waiting.key, Duration::from_secs(60), &need(Some(ticket))));
+            slots.until_queued(1);
+            place(&world, ticket, "fix");
+            slots.free_ended(&holder.key);
+            assert!(check.join().unwrap().is_err(), "{host}");
+        });
+        assert_eq!(slots.number(&waiting.key), None, "{host}");
+        assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+        let next = slots.take("next", Duration::ZERO, &need(None));
+        assert_eq!(next, Ok(1), "{host}");
+        slots.free_ended("next");
+    }
+}
+
+#[test]
+fn placing_at_check_keeps_the_running_check() {
+    let world = world("place-check-running");
+    for host in hosts(&world) {
+        let (ticket, job, slots) = check_on(&world, &host);
+        place(&world, ticket, "check");
+        assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+        assert_eq!(slots.number(&job.key), Some(1), "{host}");
+        assert!(kept(&world, &host, &job.key), "{host}");
+    }
 }
 
 fn gone() -> Result<JobStop, ConductorError> {

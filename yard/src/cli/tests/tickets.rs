@@ -2416,18 +2416,43 @@ fn placing_at_fix_ends_an_earlier_unfinished_check() {
     let check = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.jobs.know(&check.key);
     world.store.set_job_handle(check.id, "job-1").unwrap();
-    let decision = world.store.record_decision(
-        ticket, crate::store::DecisionKind::Role,
-        "Fix the head before checking it again.", None, Some("flywheel"), None,
-    ).unwrap().name();
-    world.yard_as("flywheel", &[
-        "ticket", "place", "t-1", "fix", "--decision", &decision,
-        "--by", "flywheel",
-    ]).unwrap();
+    let decision = world
+        .store
+        .record_decision(
+            ticket,
+            crate::store::DecisionKind::Role,
+            "Fix the head before checking it again.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    world
+        .yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "fix",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+        .unwrap();
     assert!(
-        !world.store.unfinished_jobs(ticket).unwrap().iter().any(|job| job.id == check.id),
+        !world
+            .store
+            .unfinished_jobs(ticket)
+            .unwrap()
+            .iter()
+            .any(|job| job.id == check.id),
         "obsolete check {} remains unfinished after placement at fix; stopped jobs: {:?}",
-        check.id, world.jobs.stopped(),
+        check.id,
+        world.jobs.stopped(),
     );
 }
 
@@ -3579,4 +3604,45 @@ fn a_date_hold_ends_at_midnight_in_the_owners_zone_and_an_older_one_shows_its_ti
         shown.contains("\nheld until 2026-12-25 4:00 pm PST"),
         "{shown}"
     );
+}
+
+/// t-1964: the pass waiting on a check a placement superseded discards it
+/// and goes on to the fix.
+#[test]
+fn a_pass_goes_on_to_the_fix_when_a_placement_supersedes_its_check() {
+    let world = World::new("place-fix-under-check");
+    world.new_ticket("Work", &[]);
+    let ticket = TicketId(1);
+    let database = world.config.database.clone();
+    world.jobs.on_start(JobKind::Check, move |_| {
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(2_000)));
+        let store = Store::open(&database, clock).unwrap();
+        let by = Some("flywheel");
+        let kind = crate::store::DecisionKind::Role;
+        let decision = store
+            .record_decision(ticket, kind, "Fix it first.", None, by, None)
+            .unwrap()
+            .name();
+        store
+            .place_ticket_ending_checks(ticket, "fix", "flywheel", &decision, true, |_| Ok(()))
+            .unwrap();
+    });
+
+    let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+    let ran = world.yard(&args).unwrap();
+
+    let kinds: Vec<JobKind> = world.jobs.started().iter().map(|spec| spec.kind).collect();
+    let checked = kinds
+        .iter()
+        .position(|kind| *kind == JobKind::Check)
+        .unwrap();
+    assert_eq!(kinds.get(checked + 1), Some(&JobKind::Fix), "{}", ran.text);
+    let record = world.store.events(ticket).unwrap();
+    for name in ["parked", "job.retried", "check.failed"] {
+        assert!(
+            !record.iter().any(|event| event.name == name),
+            "{name}: {}",
+            ran.text
+        );
+    }
 }
