@@ -388,6 +388,8 @@ pub struct Store {
     /// Which store this is in the process: what tells two stores in memory
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
+    /// Waiters shared by connections to this store for this process's lifetime.
+    merge_waiters: Arc<std::sync::Mutex<claims::MergeWaiters>>,
     clock: Arc<dyn Clock>,
     /// The histories kept while a dispatcher pass runs
     /// ([`Store::keep_histories`]).
@@ -402,6 +404,9 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
+    /// What the redactor has replaced since [`Store::take_masks`] was last
+    /// called: `yard post` tells its sender (t-1896).
+    masks: std::cell::Cell<crate::ports::github::redact::Masks>,
     /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
@@ -691,15 +696,19 @@ impl Store {
         let mut conn = conn;
         #[cfg(test)]
         work::install(&mut conn);
+        let instance = next_instance();
+        let merge_waiters = claims::merge_waiters(&conn, instance);
         let store = Store {
             conn,
-            instance: next_instance(),
+            instance,
+            merge_waiters,
             clock,
             histories: Default::default(),
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
+            masks: Default::default(),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
