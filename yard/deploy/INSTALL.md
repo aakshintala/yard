@@ -893,7 +893,7 @@ sudo systemctl enable --now yard-role-runner@<name>
 sudo -u yard ls -l /run/yard-role-<name>/runner.sock    # srw-rw---- yard-role-<name> yard-role-<name>
 ```
 
-It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), add `yard-role-runner@<name>.service` to `services` in `/etc/yard-update.json` and run its installer again, so a deploy moves this runner to the new build and gates it.
+It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), run its installer again after enabling the runner. It adds the enabled instance to `services` and installs its gate. Deploy and rollback restart the runner without ending its running role sessions; an unfinished install keeps it down at the gate. `yard doctor` fails, naming the runner, if it is missing, down, on another build from `yardd`, or absent from the helper's `services`. It says when it cannot check; in particular the root-only helper config needs read access for the services check. Before returning to a build that does not know the role `account` setting, remove that setting first.
 
 ### Copying a role's conversations
 
