@@ -89,7 +89,7 @@ Every reply is `{"ok":true,...}` with the fields below, or `{"ok":false,"error":
 
 | Command | Does | Answers |
 |---|---|---|
-| `size iphone\|narrow\|ipad\|mac` | Restarts the app on the same store at that size, on Home: iPhone 390 by 844, the narrowest iPhone 320 by 568 (both laid out as on iPhone), iPad 834 by 1194 and the Mac 1100 by 720 (both laid out as a window), in points | `w`, `h` |
+| `size iphone\|narrow\|ipad\|mac` | Restarts the app on the same store at that size, on Home: iPhone 390 by 844, the narrowest iPhone 320 by 568 (both laid out as on iPhone), iPad 834 by 1194 (laid out as on iPhone, as a real iPad is), and the Mac 1100 by 720 (laid out as a window), in points | `w`, `h` |
 | `elements` | Lists what is on screen | `elements`: `[{key,label,rect:[x,y,w,h]}]` |
 | `tap <key>` | Taps the element's centre | `at`: `[x,y]` |
 | `tap <x> <y>` | Taps a point | `at` |

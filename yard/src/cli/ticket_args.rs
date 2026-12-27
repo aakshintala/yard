@@ -649,12 +649,18 @@ pub struct HoldArgs {
     /// Until this issue of the repo closes. Repeat for several.
     #[arg(long)]
     pub issue: Vec<i64>,
+    /// Hold until cleared, on another repo's GitHub issue or pull request
+    /// (`https://github.com/<owner>/<repo>/issues/<n>` or `/pull/<n>`);
+    /// repeatable
+    #[arg(long, value_name = "URL")]
+    #[serde(default)]
+    pub external: Vec<String>,
     #[arg(long)]
     pub clear: bool,
     /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
     /// the ticket waits at merge until --merge-only --clear or its --until
     /// fires. Takes --why when set; may be set on a running ticket.
-    #[arg(long, conflicts_with_all = ["sighting", "issue"])]
+    #[arg(long, conflicts_with_all = ["sighting", "issue", "external"])]
     pub merge_only: bool,
     /// Why the merge waits, one line of at most 200 bytes. With
     /// --merge-only only.
@@ -664,6 +670,13 @@ pub struct HoldArgs {
     /// Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+impl HoldArgs {
+    /// Whether this sets an external hold, which GitHub is read for first.
+    pub(crate) fn reads_github(&self) -> bool {
+        !self.external.is_empty() && !self.clear && !self.merge_only && self.why.is_none()
+    }
 }
 
 /// `yard set`'s arguments, in their own struct so the subcommands' parser

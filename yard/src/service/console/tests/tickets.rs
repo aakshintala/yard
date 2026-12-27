@@ -1403,3 +1403,66 @@ fn a_parks_who_is_its_taker_and_follows_a_move() {
     assert_eq!(one["park"]["who"], "surveyor");
     assert!(one["park"]["sweep_wait"].is_null());
 }
+
+/// An external hold is in both reads and the held text, also when parked.
+#[test]
+fn an_external_hold_is_listed_and_said_in_the_held_text() {
+    use crate::ports::github::ExternalState;
+    use crate::store::NewExternalHold;
+
+    let world = world("ticket-external", Duration::from_secs(5));
+    let held = ticket(&world, "example/fiber", "Waits", "", None);
+    let parked = ticket(&world, "example/fiber", "Parked", "", None);
+    let new = NewExternalHold {
+        repo: "other/tool".to_string(),
+        number: IssueNumber(7),
+        url: "https://github.com/other/tool/issues/7".to_string(),
+        state: ExternalState::Open,
+        checked_at: Timestamp(1_796_000_000_000),
+        comment: None,
+    };
+    // A held ticket cannot be claimed, so the parked one is claimed first.
+    world.store.claim(parked, &holder("box"), LEASE).unwrap();
+    append(
+        &world,
+        parked,
+        &[Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "no doc settles it".to_string(),
+            logs: Vec::new(),
+        })],
+    );
+    assert!(world.store.parked(parked).unwrap());
+    for id in [held, parked] {
+        world
+            .store
+            .hold_with_external(id, &[], std::slice::from_ref(&new))
+            .unwrap();
+    }
+
+    let expected = json!([{
+        "url": "https://github.com/other/tool/issues/7",
+        "name": "other/tool#7",
+        "state": "open",
+        "checked_at": 1_796_000_000_000_i64,
+    }]);
+    let list = json_of(&world, "/api/tickets");
+    for id in [held, parked] {
+        let row = list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .unwrap();
+        assert_eq!(row["external"], expected, "{row}");
+        let one = json_of(&world, &format!("/api/tickets/{id}"));
+        assert_eq!(one["external"], expected);
+        assert!(
+            one.to_string()
+                .to_lowercase()
+                .contains("waiting on other/tool#7"),
+            "{one}"
+        );
+    }
+}

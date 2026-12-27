@@ -42,6 +42,36 @@ fn shelf(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+#[test]
+fn a_visible_direct_shelf_refreshes_external_changes() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/direct/flywheel/shelf", crate::fixtures::shelf::IDENTITIES);
+        let mut rt = runtime(&fake, kept(KEPT), size);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.click("role-flywheel");
+        until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if matches!(c.read, super::super::channel::Read::Ready))));
+        frames(&mut rt, 1);
+        rt.click("channel-shelf");
+        until(&mut rt, settled);
+        let mut shelf: Value = serde_json::from_str(crate::fixtures::shelf::IDENTITIES).unwrap();
+        shelf["tickets"][0]["state"] = json!("done");
+        shelf["items"][0]["title"] = json!("new-external-file.pdf");
+        fake.serve("/api/direct/flywheel/shelf", shelf.to_string());
+        rt.frame(11.0);
+        until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Shelf(s) if matches!(&s.read, Read::Ready(r) if r.tickets[0].state.as_deref() == Some("done") && r.items[0].title == "new-external-file.pdf"))));
+        frames(&mut rt, 1);
+        assert!(texts(&rt).iter().any(|t| t.contains("new-external-file.pdf")), "{:?}", texts(&rt));
+        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        let before = fake.asked().iter().filter(|url| url.ends_with("/api/direct/flywheel/shelf")).count();
+        rt.frame(11.0);
+        let after = fake.asked().iter().filter(|url| url.ends_with("/api/direct/flywheel/shelf")).count();
+        assert_eq!(after, before, "a covered shelf must not refresh");
+    }
+}
+
 /// The writes whose address ends with `tail`, by method and body.
 fn writes(fake: &Fake, tail: &str) -> Vec<(Method, Value)> {
     fake.written()
