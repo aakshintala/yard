@@ -204,6 +204,12 @@ pub(super) struct CheckRun {
     pub(super) status: String,
     pub(super) conclusion: Option<String>,
     pub(super) app: Option<CheckApp>,
+    pub(super) check_suite: Option<CheckSuite>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CheckSuite {
+    pub(super) id: i64,
 }
 
 #[derive(Deserialize)]
