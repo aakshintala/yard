@@ -164,7 +164,7 @@ fn remove(st: &mut State) {
     );
 }
 
-pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(p: &Picture, k: &Kit, back: bool, device: &Device) -> El {
     let now = if p.hash.is_some() {
         "Your picture now."
     } else {
@@ -223,7 +223,7 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(body),
+                .child(super::settings::column(body, k, device)),
         )
 }
 

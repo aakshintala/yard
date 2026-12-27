@@ -83,7 +83,6 @@ screens! {
     Thread: thread,
     Ticket: ticket,
     TextFile: text_file,
-    TextSize: text_size,
     Recent: recent,
     TicketSheet: ticket_sheet,
     Tickets: tickets,
@@ -139,6 +138,7 @@ mod system_tabs;
 mod system_work;
 mod tabbed;
 mod tables;
+pub mod text_size;
 pub mod theme;
 
 use layout::{CARD_GAP, narrow_target};

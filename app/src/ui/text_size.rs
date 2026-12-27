@@ -1,17 +1,16 @@
 //! The app's own text size (app.md, Text size): seven steps that multiply the device's size, 115%
 //! on the Mac and 100% on iPhone at first. The step is kept in the device's settings, never sent
-//! to `yardd`. Settings' "Text size" opens this screen; the Mac's menu moves it a step at a time.
+//! to `yardd`. Settings' "Text size" row and the Mac's menu move it a step at a time.
 //!
 //! The Mac's menu items are Larger Text, Smaller Text and Actual Size.
 
 use std::cell::Cell;
 
 use rune::prefs::Prefs;
-use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Type};
+use rune::{TextStyle, Tx};
+use rune_kit::{Kit, Type};
 
-use super::settings::{head, heading};
-use super::{Device, Screen, State};
+use super::State;
 
 /// The steps, in percent of the device's own text size.
 pub const STEPS: [u32; 7] = [85, 100, 115, 130, 150, 175, 200];
@@ -102,7 +101,10 @@ fn set(st: &mut State, to: u32) {
 /// The step `by` places from `now`, if there is one.
 fn moved(now: u32, by: isize) -> Option<u32> {
     let at = STEPS.iter().position(|s| *s == now)? as isize + by;
-    usize::try_from(at).ok().and_then(|at| STEPS.get(at)).copied()
+    usize::try_from(at)
+        .ok()
+        .and_then(|at| STEPS.get(at))
+        .copied()
 }
 
 /// Whether there is a step above `now`, and one below it: the Mac's Larger text and Smaller text.
@@ -130,103 +132,9 @@ pub fn actual(st: &mut State, _: &mut Tx) {
     st.unset(KEY);
 }
 
-/// The steps screen. `pointed` is the step under the pointer, whose size the sample shows.
-#[derive(Default)]
-pub struct TextSize {
-    pub pointed: Option<u32>,
-}
-
-/// Opens the steps screen over Settings.
-pub fn open(st: &mut State) {
-    super::push(st, Screen::TextSize(TextSize::default()));
-}
-
-/// Moves the pointer onto or off a step's row.
-fn point(st: &mut State, step: u32, on: bool) {
-    if let Screen::TextSize(s) = st.top_mut() {
-        if on {
-            s.pointed = Some(step);
-        } else if s.pointed == Some(step) {
-            s.pointed = None;
-        }
-    }
-}
-
-/// A step as Settings and this screen show it: "115%".
-pub fn percent(step: u32) -> String {
-    format!("{step}%")
-}
-
-fn step_row(step: u32, now: u32, k: &Kit) -> El {
-    let on = step == now;
-    row()
-        .key(format!("text-size-{step}"))
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
-        .center_y()
-        .role("button")
-        .label(percent(step))
-        .a11y_selected(on)
-        .child(
-            text(percent(step))
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(
-            if on {
-                super::icons::mark(&super::icons::CHECK, k.ty.ui.size, k.c.text_base)
-            } else {
-                rune::el().w(k.ty.ui.size).h(k.ty.ui.size)
-            },
-        )
-        .on_press(move |st: &mut State| set(st, step))
-        .on_hover_change(move |st: &mut State, on, _: &mut Tx| point(st, step, on))
-}
-
-pub fn view(s: &TextSize, k: &Kit, back: bool, device: &Device) -> El {
-    let now = device.text_size;
-    let shown = s.pointed.unwrap_or(now);
-    // `k` draws at `now` times the device's size; the sample at `shown` is that type by the ratio.
-    let body = scale_style(k.ty.body, shown as f32 / now as f32);
-    let mut steps = col().key("text-size-steps").w_full();
-    for step in STEPS {
-        steps = steps.child(step_row(step, now, k));
-    }
-    let sample = text("Yard keeps the threads, tickets and roles of the factory.")
-        .key("text-size-sample")
-        .font(body)
-        .color(k.c.text_base)
-        .wrap()
-        .px(16.0)
-        .py(12.0);
-    let reset = row().w_full().px(16.0).py(8.0).child(
-        Button::new("Actual size")
-            .variant(ButtonVariant::Outline)
-            .on_press(actual)
-            .build(k)
-            .key("text-size-actual"),
-    );
-    col()
-        .key("text-size")
-        .w_full()
-        .h_full()
-        .child(head("Text size", back, k))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(heading(&format!("Sample at {}", percent(shown)), k))
-                .child(sample)
-                .child(heading("Steps", k))
-                .child(steps)
-                .child(reset),
-        )
+/// The size in points of the app's row text at `step`, with the device's own size left out.
+pub fn points(step: u32) -> u32 {
+    (super::theme::kit(false).ty.ui.size * step as f32 / 100.0).round() as u32
 }
 
 #[cfg(test)]
@@ -238,11 +146,11 @@ mod tests {
 
     use super::*;
     use crate::fixtures::Fake;
-    use crate::ui::{mac, settings};
     use crate::profile::Profile;
+    use crate::ui::{Screen, mac};
     use crate::ui_tests::{
-        KEPT, MAC, PHONE, compare, device, has, headless, home_settled, kept, read, rect,
-        settings_open, texts, until,
+        KEPT, MAC, PHONE, click, device, element, headless, home_settled, kept, read,
+        settings_open, until,
     };
 
     /// Home on a device that starts at its own first step: 115% on the Mac, 100% on iPhone.
@@ -256,16 +164,6 @@ mod tests {
         rt
     }
 
-    /// The steps screen over Settings, as the Mac's Settings menu item opens it.
-    fn steps_on_the_mac(fake: &Arc<Fake>) -> Runtime<State> {
-        let mut rt = home(fake, kept(KEPT), MAC);
-        rt.update(settings::open_from_menu);
-        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
-        rt.update(|st, _| open(st));
-        rt.frame(1.0 / 60.0);
-        rt
-    }
-
     fn step(rt: &mut Runtime<State>) -> u32 {
         read(rt, |st| st.text_size)
     }
@@ -274,93 +172,40 @@ mod tests {
         read(rt, |st| st.prefs.get::<u32>(KEY))
     }
 
-    fn shows(rt: &Runtime<State>, words: &str) -> bool {
-        texts(rt).iter().any(|t| t == words)
-    }
-
     #[test]
-    fn the_settings_row_opens_seven_steps_and_a_pressed_step_is_drawn_and_kept() {
+    fn minus_and_plus_on_the_settings_row_change_the_kept_step_and_the_number_resets_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, kept(KEPT), PHONE);
         settings_open(&mut rt);
-        assert!(shows(&rt, "100%"), "{:?}", texts(&rt));
-        crate::ui_tests::tap(&mut rt, "settings-text-size");
-        rt.frame(1.0 / 60.0);
-        assert!(has(&rt, "text-size"));
-        for s in STEPS {
-            assert!(has(&rt, &format!("text-size-{s}")), "no {s}%");
-        }
-        // The tap leaves the pointer over a step, which the sample would show.
-        rt.pointer_move(1.0, 1.0);
-        rt.frame(1.0 / 60.0);
-        compare(&mut rt, "text-size-phone");
-        let before = rect(&rt, "text-size-sample")[3];
-        crate::ui_tests::tap(&mut rt, "text-size-150");
-        rt.frame(1.0 / 60.0);
-        assert_eq!(step(&mut rt), 150);
-        assert_eq!(stored(&mut rt), Some(150));
-        assert!(shows(&rt, "Sample at 150%"));
-        // The whole app draws larger, the sample with it.
-        assert!(rect(&rt, "text-size-sample")[3] > before);
-        rt.update(|st, _| crate::ui::back(st));
-        for _ in 0..40 {
+        let name = |rt: &Runtime<State>| element(rt, "text-size-value").unwrap().accessible_name;
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            click(rt, key);
             rt.frame(1.0 / 60.0);
+            assert!(
+                read(rt, |st| matches!(st.top(), Screen::Settings(_))),
+                "{key} opens nothing"
+            );
+        };
+        assert_eq!(name(&rt).as_deref(), Some("Text size, 13 points"));
+        press(&mut rt, "text-size-larger");
+        assert_eq!((step(&mut rt), stored(&mut rt)), (115, Some(115)));
+        assert_eq!(name(&rt).as_deref(), Some("Text size, 15 points"));
+        press(&mut rt, "text-size-smaller");
+        press(&mut rt, "text-size-smaller");
+        assert_eq!((step(&mut rt), stored(&mut rt)), (85, Some(85)));
+        assert_eq!(name(&rt).as_deref(), Some("Text size, 11 points"));
+        let off = |rt: &Runtime<State>, key: &str| element(rt, key).unwrap().disabled;
+        assert!(off(&rt, "text-size-smaller") && !off(&rt, "text-size-larger"));
+        for _ in 0..6 {
+            press(&mut rt, "text-size-larger");
         }
-        assert!(shows(&rt, "150%"), "{:?}", texts(&rt));
+        assert_eq!(step(&mut rt), 200);
+        assert_eq!(name(&rt).as_deref(), Some("Text size, 26 points"));
+        assert!(off(&rt, "text-size-larger") && !off(&rt, "text-size-smaller"));
+        press(&mut rt, "text-size-value");
+        assert_eq!((step(&mut rt), stored(&mut rt)), (100, None));
         // Kept on the device: nothing is sent to `yardd`.
         assert!(fake.written().is_empty(), "{:?}", fake.written());
-    }
-
-    #[test]
-    fn on_the_mac_the_steps_start_at_115_and_the_sample_follows_the_pointer() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = steps_on_the_mac(&fake);
-        assert_eq!(step(&mut rt), 115);
-        compare(&mut rt, "text-size-mac");
-        assert!(shows(&rt, "Sample at 115%"));
-        let before = rect(&rt, "text-size-sample")[3];
-        let [x, y, w, h] = rect(&rt, "text-size-200");
-        rt.pointer_move(x + w / 2.0, y + h / 2.0);
-        rt.frame(1.0 / 60.0);
-        assert!(shows(&rt, "Sample at 200%"), "{:?}", texts(&rt));
-        assert!(rect(&rt, "text-size-sample")[3] > before);
-        // Pointing changes nothing kept.
-        assert_eq!(step(&mut rt), 115);
-        rt.pointer_move(1.0, 1.0);
-        rt.frame(1.0 / 60.0);
-        assert!(shows(&rt, "Sample at 115%"));
-    }
-
-    /// The height of the sample on the steps screen with the device at `system` and the app at
-    /// `step`, with `pointed` pointed at when it is given. Pointed by the state, not the pointer:
-    /// the rows move as the sample shrinks.
-    fn sample(system: f32, step: u32, pointed: Option<u32>) -> f32 {
-        let fake = Arc::new(Fake::console());
-        let mut rt = steps_on_the_mac(&fake);
-        rt.set_system_text_scale(system);
-        while self::step(&mut rt) != step {
-            rt.update(if step > 115 { larger } else { smaller });
-        }
-        if let Some(to) = pointed {
-            rt.update(move |st, _| point(st, to, true));
-        }
-        for _ in 0..5 {
-            rt.frame(1.0 / 60.0);
-        }
-        if let Some(to) = pointed {
-            assert!(shows(&rt, &format!("Sample at {to}%")), "{:?}", texts(&rt));
-        }
-        rect(&rt, "text-size-sample")[3]
-    }
-
-    #[test]
-    fn the_sample_is_the_pointed_step_times_the_devices_size_even_past_the_kits_top() {
-        // The device at 200% and the app at 200%: the product is 4, past the kit's top of 3.
-        // Pointing at 100% draws the sample as the app does once 100% is kept: at 2.0.
-        assert_eq!(sample(2.0, 200, Some(100)), sample(2.0, 100, None));
-        // The device at 300% and the app at 200%: pointing at 85% is 2.55.
-        assert_eq!(sample(3.0, 200, Some(85)), sample(3.0, 85, None));
-        assert!(sample(3.0, 200, Some(85)) < sample(3.0, 200, None));
     }
 
     #[test]
@@ -370,7 +215,10 @@ mod tests {
         assert!((body(3.0, 115) / body(1.0, 115) - 3.0).abs() < 1e-4);
         assert!((body(3.0, 115) / body(3.0, 100) - 1.15).abs() < 1e-4);
         // Under the top the kit's own scaling is used as it is.
-        assert_eq!(body(1.5, 115), Kit::neutral(false).with_text_scale(1.725).ty.body.size);
+        assert_eq!(
+            body(1.5, 115),
+            Kit::neutral(false).with_text_scale(1.725).ty.body.size
+        );
         // A device size past 3.0 is held to it before the step multiplies it; nonsense is 1.0.
         assert_eq!(body(5.0, 115), body(3.0, 115));
         assert_eq!(body(f32::NAN, 115), body(1.0, 115));
@@ -383,7 +231,9 @@ mod tests {
     fn larger_and_smaller_stop_at_the_end_steps_and_actual_size_goes_back() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, kept(KEPT), MAC);
-        let on = |rt: &mut Runtime<State>| read(rt, |st| (mac::enabled(st).larger, mac::enabled(st).smaller));
+        let on = |rt: &mut Runtime<State>| {
+            read(rt, |st| (mac::enabled(st).larger, mac::enabled(st).smaller))
+        };
         assert_eq!(on(&mut rt), (true, true));
         for _ in 0..10 {
             rt.update(larger);

@@ -59,9 +59,9 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 ## 6. Settings and its children
 
 1. `size iphone`, `tap home-settings` (shot).
-   - Expected: the groups and rows of console-api.md, Settings, each row opening a screen of its own (console-api.md, Settings). Drawing: `settings-phone.txt`.
+   - Expected: the groups and rows of console-api.md, Settings, each row but Theme and Text size opening a screen of its own (console-api.md, Settings). Drawing: `settings-phone.txt`.
 2. A row below the fold is reached with `scroll-to <key>` (the list scrolls until the row is fully visible), then tapped by its key from `elements`. For each row, tap it, shot it, then `back`:
-   - "Text size": the seven steps, the current one checked, a sample line (app.md, Text size; drawing `text-size-phone.txt`);
+   - "Text size" opens nothing: on its row, `tap text-size-larger`, `tap text-size-smaller`, then `tap text-size-value` for the default (app.md, Text size; no `back` for it);
    - "Notifications" (app.md, Notifications; `notifications-off-phone.txt`);
    - "Hidden channels" (console-api.md, Settings);
    - "Your picture" (`picture-set-phone.txt`);

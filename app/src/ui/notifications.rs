@@ -139,7 +139,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(n: &Notifications, k: &Kit, back: bool, device: &Device) -> El {
     let off = n.push.as_ref().and_then(|p| p.app_off.clone());
     let mut body = col().w_full();
     body = match &off {
@@ -165,7 +165,7 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(body),
+                .child(super::settings::column(body, k, device)),
         )
 }
 

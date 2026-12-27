@@ -593,7 +593,7 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     menu.build_overlay(k, layer);
 }
 
-pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(s: &Setting, k: &Kit, back: bool, device: &Device) -> El {
     let mut body = col().w_full().px(16.0).pt(8.0).gap(8.0).child(control(s, k));
     if let Some(bound) = &s.op.bound {
         body = body.child(text(bound.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("setting-bound"));
@@ -647,9 +647,9 @@ pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head(&s.op.key, back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body.pb(16.0)));
+        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(super::settings::column(body.pb(16.0), k, device)));
     if let Some(l) = &s.line {
-        out = out.child(note(l.clone(), k).key("setting-line"));
+        out = out.child(super::settings::column(note(l.clone(), k).w_full().key("setting-line"), k, device));
     }
     out
 }

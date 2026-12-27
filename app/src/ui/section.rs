@@ -209,7 +209,7 @@ fn backups(system: &System, k: &Kit) -> El {
         .child(note(format!("Copies go to {}", b.target), k))
 }
 
-pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(s: &Section, k: &Kit, back: bool, device: &Device) -> El {
     let body = match (s.kind, &s.read, &s.system) {
         (Kind::Models | Kind::Limits, Some(read), _) => operating(s, read, k),
         (Kind::Files, Some(read), _) => files(read, k),
@@ -231,7 +231,7 @@ pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(list),
+                .child(super::settings::column(list, k, device)),
         )
 }
 
