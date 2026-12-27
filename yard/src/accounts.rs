@@ -96,7 +96,10 @@ pub fn groups(name: &str) -> Option<Vec<u32>> {
         };
         if result >= 0 {
             groups.truncate(count as usize);
+            #[cfg(target_os = "macos")]
             return Some(groups.into_iter().map(|gid| gid as u32).collect());
+            #[cfg(not(target_os = "macos"))]
+            return Some(groups);
         }
         if count <= capacity || count as usize > MOST {
             return None;
