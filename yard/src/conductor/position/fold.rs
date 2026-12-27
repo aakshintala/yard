@@ -792,6 +792,7 @@ impl Facts {
                     files,
                     after_job,
                     failed,
+                    check_failed,
                 } => {
                     facts.settle_owed();
                     facts.merge_repair = Some(MergeRepair {
@@ -800,6 +801,7 @@ impl Facts {
                         job: None,
                         after_job: *after_job,
                         failed: failed.clone(),
+                        check_failed: check_failed.clone(),
                         rerooted: false,
                     });
                 }
@@ -831,6 +833,12 @@ impl Facts {
                         }
                         _ => {}
                     }
+                    if let Some(repair) = &facts.merge_repair
+                        && !repair.check_failed.is_empty()
+                    {
+                        facts.check_merged_failure =
+                            Some((commit.clone(), repair.check_failed.clone()));
+                    }
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
@@ -839,6 +847,7 @@ impl Facts {
                         job: Some(*job),
                         after_job: None,
                         failed: Vec::new(),
+                        check_failed: Vec::new(),
                         rerooted: false,
                     });
                     facts.repairs.push(Repaired {

@@ -202,7 +202,14 @@ impl Conductor<'_> {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
+                self.start_merge_repair(
+                    ticket,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (failed, check_failed),
+                )?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -265,7 +272,14 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                self.start_merge_repair(
+                    ticket.id,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (Vec::new(), Vec::new()),
+                )?;
                 return Ok(false);
             }
         };
@@ -437,8 +451,9 @@ impl Conductor<'_> {
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
-        failed: Vec<String>,
+        failures: (Vec<String>, Vec<String>),
     ) -> Result<(), Halt> {
+        let (failed, check_failed) = failures;
         self.overlap_gate(ticket, step, worktree, &files)?;
         // A head past the record is the work a stopped job left, which the
         // merge committed: the repair merges onto it, and reviews see it.
@@ -459,6 +474,7 @@ impl Conductor<'_> {
                 files,
                 after_job,
                 failed,
+                check_failed,
             },
         )?;
         if !generated.is_empty() {
