@@ -243,6 +243,9 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
 
+    /// Names the file a `format_probe` child writes to; set only on that child.
+    const PROBE: &str = "YARD_TEST_FORMAT_PROBE";
+
     /// A repo with one commit holding `lib.rs`, badly formatted.
     fn repo(name: &str) -> TempDir {
         let dir = TempDir::new("format", name);
@@ -397,23 +400,47 @@ mod tests {
     }
 
     /// t-1959: a format command given no mark sees `YARD_CHECK_ID` unset, even
-    /// when the supervisor itself inherited one.
+    /// when the supervisor itself inherited one. The inherited value is given
+    /// to a child process only, so the parallel tests keep their environment.
     #[test]
     fn an_unmarked_format_command_has_no_inherited_mark() {
-        let dir = repo("inherited-mark");
-        let started = head(&dir);
         let scratch = TempDir::new("format", "inherited-mark-out");
-        let mark = scratch.join("mark");
+        let out = scratch.join("probe");
+        let exe = std::env::current_exe().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let child = crate::testing::command(exe)
+            .args([
+                "--exact",
+                &format!("{module}::format_probe"),
+                "--test-threads=1",
+            ])
+            .env(PROBE, &out)
+            .env(CHECK_ID, "/inherited-mark")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert_eq!(fs::read_to_string(out).unwrap(), "unset");
+    }
+
+    /// Runs only as the child of the test above: it returns at once unless
+    /// `YARD_TEST_FORMAT_PROBE` names the file to write the formatter's view to.
+    #[test]
+    fn format_probe() {
+        // hermetic: the parent test sets it on this child process only.
+        let Some(out) = std::env::var_os(PROBE) else {
+            return;
+        };
+        let dir = repo("format-probe");
+        let started = head(&dir);
         let command = format!(
             "if [ -n \"${{YARD_CHECK_ID+x}}\" ]; then printf set; else printf unset; fi > '{}'",
-            mark.display()
+            Path::new(&out).display()
         );
-        // SAFETY: a value no other test reads, removed again below.
-        unsafe { std::env::set_var(CHECK_ID, "/inherited-mark") };
-        let line = run(&command, &dir, started.as_deref(), FORMAT_TIMEOUT, None);
-        unsafe { std::env::remove_var(CHECK_ID) };
-        assert_eq!(line, None);
-        assert_eq!(fs::read_to_string(mark).unwrap(), "unset");
+        let _ = run(&command, &dir, started.as_deref(), FORMAT_TIMEOUT, None);
     }
 
     #[test]
