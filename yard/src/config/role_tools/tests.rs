@@ -32,6 +32,22 @@ fn config(model: &str) -> Config {
     config
 }
 
+/// Load a config whose activating coordinator has the keys `table`, with the
+/// authority and rules files set.
+fn load(dir: &Path, table: &str) -> Result<Config, String> {
+    let charter = format!("# Coordinator\n{}", testing::MAY_DECIDE);
+    std::fs::write(dir.join("charter.md"), charter).unwrap();
+    testing::authority_file(dir);
+    testing::rules_file(dir);
+    let text = format!(
+        "{}\n[harness.grok]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n\
+         [roles]\nauthority = \"authority.md\"\nauto_mode_rules = \"auto-mode.json\"\n\
+         [roles.coordinator]\ncharter = \"charter.md\"\nactivations = true\n{table}",
+        testing::full("yard.db")
+    );
+    testing::parse(&text, dir).map_err(|error| error.to_string())
+}
+
 /// A tool that can run a role, with or without a reviewer.
 fn tool(reviewer: bool) -> RoleCapabilities {
     RoleCapabilities {
@@ -97,6 +113,62 @@ fn with_no_reviewer_only_what_is_missing_is_listed() {
         refusal(&format!("{ACCOUNT}; enforce is \"warn\""))
     );
     assert_eq!(said(true, Enforce::On), Ok(()));
+}
+
+#[test]
+fn an_account_shared_with_yardd_or_another_role_is_not_the_roles_own() {
+    let said = |mine: &str, other: &str| {
+        let mut config = config(GROK);
+        config.identity.enforce = Enforce::On;
+        let roles = config.roles.as_mut().unwrap();
+        let mut second = roles["coordinator"].clone();
+        second.account = Some(other.to_string());
+        roles.get_mut("coordinator").unwrap().account = Some(mine.to_string());
+        roles.insert("surveyor".to_string(), second);
+        check(&config, &unreviewed)
+    };
+    for (mine, other) in [("yard", "yard-role-b"), ("yard-role-a", "yard-role-a")] {
+        let error = said(mine, other).unwrap_err();
+        assert!(
+            error.contains("[roles.coordinator]")
+                && error.contains("Missing: its own account (set account in"),
+            "{mine}, {other}: {error}"
+        );
+    }
+    assert_eq!(said("yard-role-a", "yard-role-b"), Ok(()));
+}
+
+#[test]
+fn config_load_refuses_a_role_whose_fallback_is_on_a_tool_that_cannot_hold_it() {
+    let dir = crate::testing::TempDir::new("role-tools", "load");
+    let error = load(dir.path(), &format!("model = [{SOL}, {GROK}]\n")).unwrap_err();
+    assert!(
+        error.contains(
+            "[roles.coordinator]: model \"grok-x\" runs on grok, which can't run a role yet"
+        ),
+        "{error}"
+    );
+    load(dir.path(), &format!("model = {SOL}\n")).unwrap();
+}
+
+#[test]
+fn an_owner_thread_model_is_reached_like_any_other() {
+    let dir = crate::testing::TempDir::new("role-tools", "owner-threads");
+    let thread = "{ model = \"claude-thread\", effort = \"medium\", family = \"family-b\" }";
+    let table = format!(
+        "model = {SOL}\n[roles.coordinator.owner_threads]\nstart = \"sonnet\"\nsonnet = {thread}\n"
+    );
+    let mut config = load(dir.path(), &table).unwrap();
+    // The owner-thread model is now served by grok alone.
+    let claude = config.harness.get_mut("claude").unwrap();
+    claude.models.retain(|model| model != "claude-");
+    let grok = config.harness.get_mut("grok").unwrap();
+    grok.models.push("claude-".to_string());
+    let error = check(&config, &declared).unwrap_err();
+    assert!(
+        error.contains("model \"claude-thread\" runs on grok"),
+        "{error}"
+    );
 }
 
 #[test]

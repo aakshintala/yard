@@ -177,6 +177,50 @@ mod tests {
     }
 
     #[test]
+    fn the_rules_are_needed_only_for_a_role_that_can_reach_claude_code() {
+        let dir = crate::testing::TempDir::new("auto-mode", "reach");
+        testing::authority_file(dir.path());
+        let charter = format!("# Coordinator\n{}", testing::MAY_DECIDE);
+        std::fs::write(dir.path().join("charter.md"), charter).unwrap();
+        let load = |table: &str| {
+            let text = format!(
+                "{}\n[roles]\n{AUTHORITY}[roles.coordinator]\ncharter = \"charter.md\"\n{table}",
+                testing::full("yard.db")
+            );
+            crate::config::testing::parse(&text, dir.path())
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        let fiber = "{ model = \"fiber/x\", effort = \"medium\", family = \"family-b\" }";
+        let claude = "{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }";
+        // No Claude model: the rules are not asked for, and what refuses the
+        // role is its tool.
+        let error = load(&format!("model = {fiber}\n")).unwrap_err();
+        assert!(error.contains("runs on fiber"), "{error}");
+        assert!(!error.contains("auto_mode_rules"), "{error}");
+        // Claude only as a fallback, or only on owner threads.
+        let thread = "{ model = \"claude-thread\", effort = \"medium\", family = \"family-a\" }";
+        for table in [
+            format!("model = [{fiber}, {claude}]\n"),
+            format!(
+                "model = {fiber}\n[roles.coordinator.owner_threads]\nstart = \"sonnet\"\n\
+                 sonnet = {thread}\n"
+            ),
+        ] {
+            let error = load(&table).unwrap_err();
+            assert!(
+                error.contains("[roles] auto_mode_rules is not set"),
+                "{table}: {error}"
+            );
+        }
+        let authority = Authority {
+            path: Some(testing::authority_file(dir.path())),
+            ..Authority::default()
+        };
+        assert_eq!(check(&authority, Some("coordinator"), None), Ok(()));
+    }
+
+    #[test]
     fn with_no_activating_role_neither_file_is_needed() {
         let dir = crate::testing::TempDir::new("auto-mode", "no-activation");
         testing::authority_file(dir.path());

@@ -16,21 +16,25 @@ fn with_role(dir: &Path, script: &str) -> Config {
         format!("# Coordinator\n{}", testing::MAY_DECIDE),
     )
     .unwrap();
-    let text = fs::read_to_string(&path).unwrap()
+    testing::authority_file(dir);
+    testing::rules_file(dir);
+    let mut text = fs::read_to_string(&path).unwrap();
+    for key in [
+        "authority = \"authority.md\"",
+        "auto_mode_rules = \"auto-mode.json\"",
+    ] {
+        let unset = format!("\n# {key}\n");
+        assert!(text.contains(&unset), "{key}");
+        text = text.replacen(&unset, &format!("\n{key}\n"), 1);
+    }
+    let text = text
         + "\n[roles.coordinator]\ncharter = \"charter.md\"\nmodel = { model = \"model-a\", \
-           effort = \"medium\", family = \"family-a\" }\nactivations = false\n";
+           effort = \"medium\", family = \"family-a\" }\nactivations = true\n";
     fs::write(&path, text).unwrap();
     let claude = dir.join("bin/claude");
     fs::write(&claude, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut config = Config::load(&path).unwrap();
-    config
-        .roles
-        .as_mut()
-        .and_then(|roles| roles.get_mut("coordinator"))
-        .unwrap()
-        .activations = true;
-    config
+    Config::load(&path).unwrap()
 }
 
 fn said(config: &Config) -> (Option<String>, Option<String>) {
@@ -45,7 +49,10 @@ fn said(config: &Config) -> (Option<String>, Option<String>) {
 fn a_missing_program_and_a_missing_login_each_fail() {
     let dir = temp_dir("role-tool");
     // It prints what a status command might, which must not be repeated.
-    let mut config = with_role(&dir, "echo secret; test \"$1 $2\" != 'auth status'");
+    let mut config = with_role(
+        &dir,
+        "test \"$1\" = auth && echo secret; test \"$1 $2\" != 'auth status'",
+    );
     assert_eq!(
         said(&config),
         (
@@ -53,6 +60,20 @@ fn a_missing_program_and_a_missing_login_each_fail() {
             None
         )
     );
+    // The command says it too.
+    let mut out = Vec::new();
+    let path = dir.join("yard.toml").into_os_string();
+    let code = super::super::run(["doctor".into(), "--config".into(), path], &mut out);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "FAIL [roles.coordinator] claude tool: claude's login is missing in this \
+             user's account\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("secret"), "{out}");
     config.harness.get_mut("claude").unwrap().program = "no-such-claude".to_string();
     assert_eq!(
         said(&config),

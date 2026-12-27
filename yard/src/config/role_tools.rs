@@ -7,12 +7,14 @@ use harness::{Driver, RoleCapabilities};
 
 use super::{Config, Enforce, Role, Tier};
 
-/// The harnesses the role's model steps can reach, each with the first of the
-/// models that reaches it. A model no harness serves is left to
-/// `check_harnesses`.
+/// The harnesses the role's model steps (`model`, `wake_models` and
+/// `owner_threads`) can reach, each with the first of the models that reaches
+/// it. A model no harness serves is left to `check_harnesses`.
 pub(crate) fn reached<'a>(config: &'a Config, role: &'a Role) -> Vec<(&'a str, &'a str)> {
     let mut found: Vec<(&str, &str)> = Vec::new();
-    for (_, step) in role.model_steps() {
+    let owner_steps = (role.owner_threads.iter()).flat_map(|owner| owner.entries());
+    let steps = role.model_steps().into_iter().map(|(_, step)| step);
+    for step in steps.chain(owner_steps.map(|(_, step)| step)) {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
             if let Some((name, _)) = config.harness_for(&entry.model)
                 && !found.iter().any(|(harness, _)| *harness == name)
