@@ -224,6 +224,22 @@ fn a_failed_check_with_no_test_gives_what_its_log_names() {
 }
 
 #[test]
+fn a_save_refused_for_the_workflows_permission_is_not_a_repeat() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Edits the workflow", &[]).id;
+    let refused = "git push failed: remote: refusing to allow a GitHub App to create or \
+         update workflow `.github/workflows/ci.yml` without `workflows` permission";
+    for _ in 0..2 {
+        event(&store, id, "wip.failed", json!({"error": refused, "after_job": 1}));
+    }
+    let (text, _) = pack(&store);
+    assert!(
+        !part(&text, "Stopped or failed").contains("Edits the workflow"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_repeated_park_carries_the_owner_marks() {
     let (store, _) = activating();
     let stopped = ticket(&store, "Stopped twice", &[]).id;
