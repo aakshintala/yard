@@ -568,6 +568,18 @@ class YarddHostTests(Case):
 
 
 class LaneHostTests(Case):
+    def test_excluded_review_crash_does_not_undo_install(self):
+        # The current deploy order for --without worker:review sends this same
+        # install request: it has no field for the deploy's exclusion.
+        review = "yard-review.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, review])
+        self.assertIn(review, host.up)
+        host.broken.add((review, NEW))
+        host.request(action="install", commit=NEW)
+        result = host.run()
+        self.assertEqual(result["outcome"], "installed", result["reason"])
+        self.assertEqual(host.installed(), NEW)
+
     def test_an_install_ends_after_60_seconds_up(self):
         host = self.host(yardd=False)
         host.request(action="install", commit=NEW, id="deploy-1")
