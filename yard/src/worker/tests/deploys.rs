@@ -13,6 +13,7 @@ use crate::service::deploy::{Engine, Watch, apply_all};
 use crate::store::{Caps, Deploy, DeployEnding, DeployStep, REVIEW_WORKER};
 use crate::update_helper::testing::{Host, RUNNER_FAILED, Services};
 
+mod left_out;
 mod review_worker;
 mod token;
 

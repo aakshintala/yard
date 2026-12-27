@@ -732,6 +732,7 @@ class Helper:
     def fetch(self, value, github_factory):
         commit = value["commit"]
         github = github_factory(self.settings["repo"], value["token"])
+        self.name_installed(github)
         data, metadata = verified_download(github, commit, self.settings["platform"])
         with opened(directory("builds", self.root, self.uid)) as builds:
             try:
@@ -765,6 +766,21 @@ class Helper:
                     shutil.rmtree(stale, ignore_errors=True)
             finally:
                 os.fchdir(self.root)
+
+    def name_installed(self, github):
+        """A build installed by hand says only 12 digits of its commit, and
+        going back to it takes all 40. This fetch can ask GitHub for them. One
+        that cannot say leaves state.json as it was, and the fetch goes on."""
+        with contextlib.suppress(*FAILURES):
+            running = stamp(f"{self.settings['binaries']}/yard")
+            known = self.state["installed"]
+            if running is None or (known is not None and known[:12] == running):
+                return
+            commit = github.get(f"/commits/{running}")["sha"]
+            require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit.startswith(running),
+                    "not the commit of the installed build")
+            self.state["installed"] = commit
+            self.save()
 
     # A build's files: yard, yardd and briefs/*.md. A source is builds/<commit>
     # or saved-<n>.
@@ -972,9 +988,13 @@ class Helper:
             try:
                 self.services.start(name)
             except FAILURES as error:
-                failed = error
+                if name not in self.already_down():
+                    failed = error
         if failed:
             raise Refused("a service did not start") from None
+
+    def already_down(self):
+        return (self.state.get("operation") or {}).get("down", [])
 
     def start_down(self):
         """A run by hand with nothing to do: start what the gate kept down, after
@@ -1019,9 +1039,10 @@ class Helper:
     def wait_stable(self):
         began = self.clock.monotonic()
         pids = None
+        names = [name for name in self.settings["services"] if name not in self.already_down()]
         while True:
             now = self.clock.monotonic()
-            seen = [self.services.pid(name) for name in self.settings["services"]]
+            seen = [self.services.pid(name) for name in names]
             if pids is None and None not in seen:
                 pids, since = seen, now
             elif pids is None:
@@ -1066,6 +1087,10 @@ class Helper:
             "request": value, "step": "saving", "old": old,
             "slot": 1 if self.state["slot"] == 0 else 0,
             "replaced": False, "from": None, "to": None,
+            # A review service that was down before cannot show a fault of the
+            # new build; yardd knows whether the deploy needs it.
+            "down": [name for name in self.settings["services"]
+                     if name.startswith("yard-review-") and self.services.pid(name) is None],
             # The old build is whole until `stopping`.
             "services": process(os.getpid())}
         try:

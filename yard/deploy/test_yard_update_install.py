@@ -18,6 +18,8 @@ import threading
 import unittest
 from unittest import mock
 
+from test_yard_update import FakeGitHub
+
 SPEC = importlib.util.spec_from_file_location("yard_update", Path(__file__).with_name("yard-update.py"))
 update = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(update)
@@ -192,12 +194,12 @@ class Host:
     def state(self):
         return json.loads((self.root / "state.json").read_text())
 
-    def run(self, boot=False):
+    def run(self, boot=False, github=update.GitHub):
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         Host.helper = next(self.helpers)
         try:
             update.Helper(fd, self.settings, uid=os.getuid(), services=self,
-                          clock=self.clock, ask=self.ask).run(boot=boot)
+                          clock=self.clock, ask=self.ask).run(github, boot=boot)
         finally:
             Host.helper = None
             os.close(fd)
@@ -279,6 +281,15 @@ class YarddHostTests(Case):
     def test_bootstrap_undo_reports_old_build_for_worker_rollback(self):
         host = self.host()
         (host.root / "state.json").unlink()
+        # The fetch before an install is where the helper can learn the whole
+        # name of a build of which the binary says only 12 digits.
+        shutil.rmtree(host.root / "builds" / NEW)
+        github = FakeGitHub()
+        listed = github.get
+        github.get = lambda path: {"sha": OLD} if path == "/commits/" + OLD[:12] else listed(path)
+        self.patch(update.time, "time", lambda: host.clock.now)
+        host.request(action="fetch", commit=NEW, token="read")
+        self.assertEqual(host.run(github=lambda repo, token: github)["outcome"], "fetched")
         host.request(action="install", commit=NEW)
         host.when_answering(action="undo")
         result = host.run()
@@ -596,6 +607,24 @@ class LaneHostTests(Case):
                 host.request(action="install", commit=NEW)
                 host.run()
                 self.assertEqual(self.whole(host, OLD, "restored")["reason"], reason)
+
+    def test_a_review_worker_that_was_already_down_does_not_undo_the_install(self):
+        """It cannot start with either build, as with a token file it cannot
+        read. yardd decides whether the deploy needs it."""
+        review = "yard-review-worker.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, "yard-review-runner.service", review])
+        real = host.start
+
+        def start(name):
+            real(name)
+            if name == review:
+                host.up.pop(name)  # it starts, then exits at once
+        host.start = start
+        host.up.pop(review)
+        host.request(action="install", commit=NEW)
+        result = host.run()
+        self.assertEqual((result["outcome"], host.installed()), ("installed", NEW))
+        self.assertNotIn(review, host.up)
 
     def test_a_worker_that_dies_within_60_seconds_gives_the_old_build_back(self):
         host = self.host(yardd=False)

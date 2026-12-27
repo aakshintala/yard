@@ -235,7 +235,7 @@ impl Helpers {
     }
 
     /// A read-only GitHub token for a helper's fetch from yard's own repo:
-    /// `kept`, the one the running deploy began with, else the config's.
+    /// `kept`, the one a deploy recorded, else the config's.
     pub fn token(
         &self,
         config: &Config,
@@ -276,7 +276,8 @@ impl Helpers {
     /// that was rolled back, each puts back the build yardd is on again;
     /// after one that was kept, each host it left out gets its build. Never
     /// one for yardd's own host: its binaries come from the helper there.
-    /// With the order comes the repo the deploy began with, while it runs.
+    /// With the order comes the repo the deploy began with: while it runs,
+    /// and after it only when the config names none.
     fn wanted(
         &self,
         config: &Config,
@@ -321,6 +322,10 @@ impl Helpers {
         let Some((deploy, outcome)) = store.deploy_that_changed_builds()? else {
             return Ok(None);
         };
+        let kept = deploy
+            .own_repo
+            .clone()
+            .filter(|_| config.own_repo().is_none());
         // An id no request of the deploy had.
         let id = format!("{}-{}", deploy.name(), deploy.request + 1);
         if outcome == "done" {
@@ -329,14 +334,14 @@ impl Helpers {
             return Ok(left_out
                 .then(|| order(id, OrderKind::Previous, deploy.commit))
                 .flatten()
-                .map(|order| (None, order)));
+                .map(|order| (kept, order)));
         }
         Ok(own
             .answer()
             .ok()
             .and_then(|last| last.running)
             .and_then(|running| order(id, OrderKind::Previous, running))
-            .map(|order| (None, order)))
+            .map(|order| (kept, order)))
     }
 
     /// yardd refuses the worker of the lane host `host` for its build, and

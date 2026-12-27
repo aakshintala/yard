@@ -522,6 +522,41 @@ fn a_running_deploy_keeps_the_own_repo_it_started_with() {
     assert_eq!(next.own_repo.as_deref(), Some("example/widgets"));
 }
 
+/// The drain's zero caps hold until the deploy ends: a raised one would start
+/// a job or a check that the restart then cuts off.
+#[test]
+fn caps_are_not_raised_on_a_drained_host() {
+    let world = world("drain-caps");
+    world.deploy(&["start"]).unwrap();
+    let deploy = world.store.deploy().unwrap().unwrap();
+    let hosts: Vec<(String, Caps)> = world
+        .server
+        .config
+        .get()
+        .hosts
+        .keys()
+        .map(|host| (host.clone(), CAPS))
+        .collect();
+    assert!(world.store.begin_drain(deploy.id, &hosts).unwrap());
+    let caps = |args: &[&str]| {
+        let words = ["yard", "--config", "c", "caps", "--host", "lane-b"];
+        let cli = crate::cli::Cli::try_parse_from(words.iter().chain(args)).unwrap();
+        world.server.caps_command(&cli.command)
+    };
+    for args in [["--builds", "1"], ["--jobs", "1"]] {
+        let error = caps(&args).unwrap_err();
+        assert!(
+            matches!(error, CliError::Deploying(_)),
+            "{args:?}: {error:?}"
+        );
+        assert_eq!(world.store.job_cap("lane-b").unwrap(), Some(0), "{args:?}");
+        let builds = world.store.caps("lane-b").unwrap().unwrap().builds;
+        assert_eq!(builds, 0, "{args:?}");
+    }
+    // Lowering a cap, or setting the lanes the drain leaves, opens nothing.
+    caps(&["--builds", "0", "--jobs", "0", "--lanes", "2"]).unwrap();
+}
+
 #[test]
 fn start_refuses_a_commit_that_is_short_not_green_or_running() {
     let world = world("commits");
