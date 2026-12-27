@@ -48,6 +48,9 @@ use super::workflow_question::APPROVE;
 /// token: `None` when the branch is not there.
 pub type BranchHeads = Arc<dyn Fn(&str, &str) -> Result<Option<CommitSha>, String> + Send + Sync>;
 
+/// The ticket record and remote head observed before a release transaction.
+pub(crate) type WorkflowSnapshot = (Vec<EventRow>, Option<Result<Option<String>, String>>);
+
 impl Store {
     /// The store with `heads` as the way an unpark of a `workflow_edit` park
     /// reads the remote branch.
@@ -235,7 +238,7 @@ impl Store {
     pub(crate) fn workflow_snapshot(
         &self,
         ticket: TicketId,
-    ) -> Result<(Vec<EventRow>, Option<Result<Option<String>, String>>), StoreError> {
+    ) -> Result<WorkflowSnapshot, StoreError> {
         let rows = self.events(ticket)?;
         let head = self.workflow_heads(ticket, &rows);
         Ok((rows, head))

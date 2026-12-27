@@ -9,6 +9,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::workflow_edits::WorkflowSnapshot;
 use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
 use crate::ports::job_runner::JobKind;
@@ -556,7 +557,7 @@ impl Store {
         by: &str,
         (recheck, why): (bool, Option<&str>),
         moved: Option<(JobKind, &str)>,
-        snapshot: Option<(Vec<EventRow>, Option<Result<Option<String>, String>>)>,
+        snapshot: Option<WorkflowSnapshot>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
         let (snapshot, head) = match snapshot {
