@@ -2001,6 +2001,34 @@ fn the_first_poll_after_an_import_does_not_reread_an_unchanged_closed_issue() {
 }
 
 #[test]
+fn an_untouched_import_is_redacted_on_sync() {
+    use crate::ports::github::redact::{Redacting, Redactor};
+    const TOKEN: &str = "ghs_held0123456789token";
+    let (store, clock) = store();
+    let github = FakeCodeHost::new();
+    github.hold_tokens(&[TOKEN]);
+    github.set_time(store.now());
+    let mut imported = issue(1, "member", &["yard"]);
+    imported.body = format!("A token: {TOKEN}");
+    github.add_issue(imported);
+    clock.advance(std::time::Duration::from_secs(5));
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    let redacting = Redacting {
+        code_host: &github,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| redacting.clean(text);
+    crate::import::github(&store, &config(), &github, REPO, &[], false, "surveyor").unwrap();
+    for _ in 0..2 {
+        poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+        publish(&store, &config(), &redacting, REPO, &clean).unwrap();
+    }
+    let body = github.issue(IssueNumber(1)).unwrap().body;
+    assert!(!body.contains(TOKEN), "imported body was not redacted");
+    assert_eq!(replaced_notices(&store), 0);
+}
+
+#[test]
 fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();
