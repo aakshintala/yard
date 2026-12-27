@@ -2,8 +2,7 @@
 //! job warns with its time and ten slowest tests, in the step then running and
 //! again at its end, and never fails for it.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 
@@ -131,8 +130,8 @@ fn a_step_still_running_at_the_mark_warns_then_and_once() {
         &dir,
         100,
         &format!(
-            r#"echo "        PASS [   7.012s] (  1/120) yard::restarts quick"
-echo "        SLOW [> 60.000s] (───────) yard::restarts stuck" >&2
+            r#"echo "        PASS [   7.012s] (  1/120) yard::suite restarts::quick"
+echo "        SLOW [> 60.000s] (───────) yard::suite restarts::stuck" >&2
 echo {} > "$CLOCK.new"
 mv "$CLOCK.new" "$CLOCK"
 until [ -e "$RUNNER_TEMP/slow-job-warned" ]; do sleep 0.1; done
@@ -147,7 +146,7 @@ echo ended
     assert_eq!(
         lines[2],
         "::warning title=Slow job::the job took 8m01s, over 80%25 of its 10-minute limit.\
-         %0ASlowest tests:%0A>60s yard::restarts stuck%0A7s yard::restarts quick"
+         %0ASlowest tests:%0A>60s yard::suite restarts::stuck%0A7s yard::suite restarts::quick"
     );
     assert_eq!(lines[3], "ended");
 

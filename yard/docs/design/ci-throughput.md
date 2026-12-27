@@ -172,7 +172,7 @@ The local check runs, on the slot's checkout of the head:
 - clippy;
 - the build of every test target;
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
-- every build-script test binary when `build.rs` or `build_version.rs` changes;
+- every build-script test when `build.rs` or `build_version.rs` changes;
 - the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`);
 - the console check when `console/`, `console-api.md` or `app.md` change, and the eval unit test when `eval/` changes.
 
@@ -191,14 +191,16 @@ The check's receipt is keyed by the head and the base it was diffed against, sin
 Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
 
 - a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
-- a file under `yard/tests/<name>` selects that test binary;
-- a script selects its `tests/<name>_script.rs`;
+- a file under `yard/tests/<name>` selects that file's tests (below);
+- a script selects the tests in its `tests/<name>_script.rs`;
 - a crate root, `testing`, a Cargo file, a brief, or anything outside `yard/` and `app/`, selects every test of yard's crates;
 - `yard/build.rs` selects `build_script` and `build_version`;
 - `yard/src/service` or `types` selects the app's `live_tests`, and the console contract test;
 - `console/` and the two docs select `console/check.sh`;
 - `eval/` selects the eval unit tests;
 - `app/` selects the app's own fmt, clippy and tests.
+
+Yard's test files are built as one program, `suite` (`yard/tests/suite.rs`, which names each as a module), so that a rebuild links once, not once per file (t-2318). `autotests` is off, and a test fails when a file in `tests/` is in no program. `lane_uid` stays its own program, since a root step in CI starts it by name. A changed test file is therefore chosen by filter, `cargo test --test suite -- <file>::`, with `lane_uid` run by `--test lane_uid`, and a change to `suite.rs` runs the whole program. Under `cargo test` the modules share one process (nextest gives each test its own), so a test that changes process-wide state, such as `TZ`, runs itself in a child process (`tests/support/own_process.rs`). `harness/tests/` is built the same way.
 
 After the build, `yard-check-listed` lists yard's compiled tests with libtest (`cargo test --all-targets -- --list --format terse`) and runs `quarantine-skips.sh yard --check-listed` over that list, the guard CI runs over nextest's; after the app's tests, `app-check-listed` does the same for the app, whenever the app is selected (t-1252). So a branch that renames or deletes a quarantined test fails its lane check with the script's message, not CI. Docs and the quarantine list select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
 
