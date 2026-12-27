@@ -682,6 +682,25 @@ pub(super) fn standing_list() -> String {
     list.to_string()
 }
 
+#[test]
+fn another_roles_direct_thread_opens_as_an_ordinary_thread() {
+    for size in [PHONE, MAC] {
+        let fake = talked();
+        let mut list: serde_json::Value = serde_json::from_str(&page(90..91, None)).unwrap();
+        list["topics"][0]["title"] = "A design conversation".into();
+        list["topics"][0]["from"] = "design".into();
+        list["topics"][0]["root_text"] = "Please look".into();
+        list["topics"][0]["place"] = "design".into();
+        list["topics"][0]["subscribers"] = serde_json::json!(["owner", "design", "flywheel"]);
+        fake.serve("/api/topics?state=any&role=flywheel", list.to_string());
+        let mut rt = direct_page(&fake, size);
+        open_from_name(&mut rt);
+        press(&mut rt, "sheet-tab-threads");
+        press(&mut rt, "sheet-thread-90");
+        assert!(read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Thread(t) if t.id == 90))), "{size:?}");
+    }
+}
+
 /// D-1480-1: the standing topic's row is the role's own conversation, so it opens the Direct page.
 #[test]
 fn the_standing_topics_row_opens_the_direct_page_and_back_returns_to_the_sheet() {

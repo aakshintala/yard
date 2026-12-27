@@ -746,6 +746,9 @@ fn land(
     t.title = thread.title.clone();
     t.cards.start(&thread);
     let answered = t.cards.settle(&thread, writing);
+    if let Some(role) = thread.direct_role() {
+        mention::direct_read(t, role);
+    }
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
