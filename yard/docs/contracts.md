@@ -38,6 +38,8 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 
 ## Events
 
+The GitHub port's main-run cache shares successful run lists per repo and commit between verdict and local-test readers. Main's commit list is read each time. Lists expire after 60 seconds, except older fully completed lists with a cancelled push run, which expire after ten minutes. A yard-requested rerun invalidates its commit; an unsuccessful read is never kept (order.md section 4).
+
 A step that finishes appends `<step>.done` to the ticket's record. The store keeps `seq`, `ticket`, `name`, `payload` (a JSON object) and `at`.
 
 The dispatcher reads a ticket PR's state through `Lanes::ticket_pr_state` on its periodic refresh (pipeline.md, "The watch"). A change is recorded as `pr.observed_closed` or `pr.observed_open`, carrying `{pr}`; these observations are not close requests. Failed or unavailable readings keep the previous observation.

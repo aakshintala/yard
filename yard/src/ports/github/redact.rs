@@ -443,6 +443,9 @@ impl Redacting<'_> {
 }
 
 impl GitHub for Redacting<'_> {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         let request = OpenPr {
             title: self.clean(&request.title),
