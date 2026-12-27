@@ -428,6 +428,12 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, 1);",
     ),
     (
+        // A shelf item belongs to at most one work or Direct shelf.
+        "shelf_items",
+        "INSERT INTO shelf_items (work, kind, ref, title, by, at, topic, pinned_by, pinned_at)
+             VALUES ('x', 'file', 'x', 'x', 'x', 1, (SELECT MIN(id) FROM posts), 'x', 1);",
+    ),
+    (
         // A work needs its identity, scope and timestamps.
         "works",
         "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
