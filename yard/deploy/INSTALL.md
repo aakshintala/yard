@@ -7,6 +7,25 @@ build and installs, confirms or undoes it when a request file asks. The manual
 steps here work with or without it. One command installs it, under "The update
 helper" below.
 
+## Checking the role accounts
+
+Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
+
+```sh
+sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
+```
+
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket.
+
+| Flag | What it does |
+| --- | --- |
+| `--read-only` | Only the account, file and socket checks. Starts nothing and may run beside real tickets; a file that does not exist yet, such as the session settings of a role that never ran, is a `FAIL`. Takes no other flag. |
+| `--deploy` | Also deploys and rolls back under a running session. |
+| `--moved-conversation` | Also tells a session of `yardd`'s user a random word, copies its conversation with `copy-role-conversations.py`, and resumes it as the first role. |
+| `--lost-conversation` | Also deletes a throwaway conversation of the first role and prints the answers from before and from a fresh session side by side. |
+
+The two conversation flags need a harness login in `yardd`'s account and in both role accounts. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
+
 ## Before you start
 
 You need a user with `sudo` on the host (the commands were written for Ubuntu 24.04), admin rights on each GitHub repo yard will serve, and logins for models of two families (section 7). Install `git`, a C compiler and `curl`, then Rust for yourself, the person building, and check out this repository:
@@ -28,13 +47,22 @@ Each successful main push of the `yard` workflow keeps `yard-release-linux` (Lin
 
 Build a commit a full run has passed, never main's head as it stands (`docs/design/worker.md`, section 9a).
 
-On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success`, then build and install it. Paste the whole block, parentheses included: it stops at the first command that fails, so a refused or unreadable answer from GitHub (its limit on anonymous requests, for one) or a failed checkout builds and installs nothing.
+**A Mac takes only a commit a Mac has tested.** The macOS tests, `check-macos`, are not in the push run: the `yard-macos` workflow runs them on main's newest commit every three hours, unless they already passed on it. `check-macos` has passed on a commit when a run of it there ended `success` and none failed; each workflow run counts by its newest attempt that ran the tests, so a later timed run that skipped them changes nothing. Unfinished, skipped or never run is not passed: the commit may still go on Linux hosts, and not on a Mac. A failed or cancelled `check-macos` keeps the commit off every host, Linux too; re-running that failed run in Actions replaces its result. `scripts/mac_check.py` checks a commit for the host it runs on, and the blocks below run it before they build. To start the tests (a hand start tests main's newest commit, so build that one):
+
+```sh
+gh workflow run yard-macos.yml --repo <owner/name> --ref main
+```
+
+`yard deploy start` refuses a deploy with a Mac in it until then, and names that command; `--without <mac>` leaves the Mac out. The update helper checks the same before it fetches.
+
+On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success` and that `check-macos` allows on this host (above), then build and install it. Paste the whole block, parentheses included: it stops at the first command that fails, so a refused or unreadable answer from GitHub (its limit on anonymous requests, for one) or a failed checkout builds and installs nothing.
 
 ```sh
 (
   set -euo pipefail
-  answer=$(curl -fsSL 'https://api.github.com/repos/aakshintala/yard/actions/workflows/yard.yml/runs?branch=main&event=push&status=success&per_page=1')
-  commit=$(grep -m1 '"head_sha"' <<<"$answer" | cut -d'"' -f4)
+  answer=$(curl -fsSL 'https://api.github.com/repos/aakshintala/yard/actions/workflows/yard.yml/runs?branch=main&event=push&status=success&per_page=30')
+  commits=$(grep '"head_sha"' <<<"$answer" | cut -d'"' -f4)
+  commit=$(python3 scripts/mac_check.py aakshintala/yard $commits)
   [[ $commit =~ ^[0-9a-f]{40}$ ]]
   git checkout --detach "$commit"
   cargo build --release
@@ -52,6 +80,10 @@ On a host that already runs `yardd` (the Upgrade section), build the commit `yar
 pick=$(sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard deploy pick --repo <owner/name>)
 printf '%s\n' "$pick"
 commit=$(printf '%s\n' "$pick" | head -n 1)
+# From main: the checkout may be from before the script.
+git fetch origin main
+mac_check=$(git show origin/main:yard/scripts/mac_check.py)
+python3 -c "$mac_check" <owner/name> "$commit"
 git checkout --detach "$commit"
 cargo build --release
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
@@ -1132,7 +1164,7 @@ Before `rollback` to a build from before the key, take the key out and reload. W
 
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
-Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build), then:
+Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build) after section 1's Upgrade block has checked (its `mac_check.py` lines), checked out and built it, then:
 
 ```sh
 sudo systemctl stop yardd
