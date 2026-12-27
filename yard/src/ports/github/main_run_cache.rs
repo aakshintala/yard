@@ -189,7 +189,29 @@ mod tests {
         };
         github.put_commit_run("decided", run(1, 1, "success"));
         github.put_commit_run("skipped", run(2, 1, "cancelled"));
+        github.put_commit_run("unfinished", run(4, 1, "cancelled"));
+        let mut in_progress = run(5, 1, "success");
+        in_progress.status = "in_progress".into();
+        in_progress.conclusion = None;
+        github.put_commit_run("unfinished", in_progress);
         let read_at = |commit, older| read(&github, "repo", commit, older, &|| clock.monotonic());
+        assert_eq!(read_at("unfinished", true).unwrap().len(), 2);
+        assert!(read_at("empty", true).unwrap().is_empty());
+        github.put_commit_run("unfinished", run(5, 2, "success"));
+        github.put_commit_run("empty", run(6, 1, "success"));
+        clock.advance(Duration::from_secs(59));
+        assert_eq!(
+            read_at("unfinished", true).unwrap()[1].status,
+            "in_progress"
+        );
+        assert!(read_at("empty", true).unwrap().is_empty());
+        assert_eq!(github.commit_run_reads("unfinished"), 1);
+        assert_eq!(github.commit_run_reads("empty"), 1);
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(read_at("unfinished", true).unwrap()[1].run.attempt, 2);
+        assert_eq!(read_at("empty", true).unwrap()[0].run.run, 6);
+        assert_eq!(github.commit_run_reads("unfinished"), 2);
+        assert_eq!(github.commit_run_reads("empty"), 2);
         assert_eq!(read_at("decided", true).unwrap()[0].run.attempt, 1);
         assert_eq!(read_at("skipped", true).unwrap()[0].run.attempt, 1);
         github.put_commit_run("decided", run(1, 2, "success"));
