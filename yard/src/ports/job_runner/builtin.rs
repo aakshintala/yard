@@ -1500,7 +1500,7 @@ mod tests {
         std::fs::write(dir.join(EVENTS), "{\"kind\":\"said\"}\n".repeat(100_000)).unwrap();
         let (lines, _) = read_events(&dir, 0, u64::MAX).unwrap();
         let rchar = || -> u64 {
-            std::fs::read_to_string("/proc/self/io")
+            std::fs::read_to_string("/proc/thread-self/io")
                 .unwrap()
                 .lines()
                 .find_map(|line| line.strip_prefix("rchar: "))
@@ -1509,6 +1509,11 @@ mod tests {
                 .unwrap()
         };
         let before = rchar();
+        // Other tests may read much more than the idle-log budget in parallel.
+        let path = dir.join(EVENTS);
+        std::thread::spawn(move || std::fs::read(path).unwrap())
+            .join()
+            .unwrap();
         let (new, _) = read_events(&dir, lines.len() as u64, u64::MAX).unwrap();
         let bytes = rchar() - before;
         assert!(new.is_empty());
