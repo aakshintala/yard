@@ -141,6 +141,19 @@ impl Facts {
             .collect()
     }
 
+    /// The PR's head is `commit` now: a merge sent at another head is
+    /// refused by GitHub from here on.
+    fn head_past_merges(&mut self, commit: &CommitSha) {
+        self.merges_sent.retain(|head| head == commit);
+        self.head_moving = false;
+    }
+
+    /// The PR reads merged or closed: no merge sent is unresolved.
+    fn merges_over(&mut self) {
+        self.merges_sent.clear();
+        self.head_moving = false;
+    }
+
     /// No review has read the head: every `review` node runs again.
     fn clear_reviews(&mut self) {
         self.reviewed.clear();
@@ -245,6 +258,12 @@ impl Facts {
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
+                // The notes around a merge call: the same merge sent again
+                // is no step without progress (t-1847).
+                Event::MergeSent { .. }
+                | Event::MergeAnswered { .. }
+                | Event::MergeHeadMoving { .. }
+                | Event::MergeHeadMoved { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
@@ -723,6 +742,7 @@ impl Facts {
                 Event::Pushed { commit } => {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
+                    facts.head_past_merges(commit);
                 }
                 // The same tree as the head it replaced: the check and a
                 // command's pass on that head hold for it (a receipt is for
@@ -756,6 +776,35 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                     facts.clear_reviews();
+                    facts.head_past_merges(commit);
+                }
+                Event::MergeSent { head, .. } => facts.merges_sent.push(head.clone()),
+                // The newest one only: an earlier request at the same head
+                // had no answer, and this is not its.
+                Event::MergeAnswered { head, .. } => {
+                    if let Some(at) = facts.merges_sent.iter().rposition(|sent| sent == head) {
+                        facts.merges_sent.remove(at);
+                    }
+                }
+                Event::MergeHeadMoving { .. } => facts.head_moving = true,
+                // A new pushed head: checked, waited on and reviewed as any
+                // other. What the move was for (a fix owed, a merge owed, an
+                // open finding) stays due. A head not pushed yet stays the
+                // head: its own push puts it on this one.
+                Event::MergeHeadMoved { from, commit, .. } => {
+                    facts.pushed = Some(commit.clone());
+                    facts.pushed_all.push(commit.clone());
+                    facts.head_past_merges(commit);
+                    if facts.head.as_ref() == Some(from) {
+                        facts.head = Some(commit.clone());
+                        facts.head_job = None;
+                        facts.check_failed = None;
+                        facts.checked = None;
+                        facts.ci_passed = None;
+                        if !facts.fix_unverified {
+                            facts.clear_reviews();
+                        }
+                    }
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::PrMarkedReady { .. } => {
@@ -1330,6 +1379,7 @@ impl Facts {
                 Event::Merged { commit, .. } => {
                     facts.merged = true;
                     facts.merge_commit = Some(commit.clone());
+                    facts.merges_over();
                 }
                 Event::CloseRequested { reason, by } => {
                     facts.close_reason.get_or_insert_with(|| reason.clone());
@@ -1349,7 +1399,10 @@ impl Facts {
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
-                Event::PrClosed { .. } => facts.pr_closed = true,
+                Event::PrClosed { .. } => {
+                    facts.pr_closed = true;
+                    facts.merges_over();
+                }
                 Event::SaveUnused { .. } => facts.save_unused = true,
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
@@ -1387,6 +1440,9 @@ impl Facts {
                     facts.parked_failure = facts.parked_failure_of(report);
                     facts.parked_unrecorded = facts.parked_unrecorded_of(report);
                     last_park = Some(report.reason);
+                    if report.reason == ParkReason::PrClosed {
+                        facts.merges_over();
+                    }
                     park_step = Some(report.step);
                     // A fix a surveyor ruling started that parks before
                     // `fix.done` is still that ruling's fix: the retry keeps

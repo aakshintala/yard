@@ -600,6 +600,9 @@ mod role_capability_tests {
 /// How Claude Code starts an activation ([`Spec::startup`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
+    /// One request and no more: a single turn, and no session file kept
+    /// (`--max-turns 1 --no-session-persistence`).
+    pub one_shot: bool,
     /// The file whose text is appended to Claude Code's system prompt: the
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.

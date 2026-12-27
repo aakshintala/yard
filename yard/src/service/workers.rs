@@ -23,6 +23,7 @@ use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, WorkerSent};
+use crate::ports::job_runner::split::check_of;
 
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
@@ -770,29 +771,32 @@ impl Listener {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
-            // An activation or a summary belongs to no ticket: its engine
+            // An activation belongs to no ticket: its engine
             // ends it, at its limit or on a stop, so a register never stops
             // it for ticket 0. Nor a helper job, which the engine stops with
             // its activation.
             if matches!(
                 key_kind(&job.key),
-                Some(JobKind::Activation | JobKind::Summarise | JobKind::Helper)
+                Some(JobKind::Activation | JobKind::Helper)
             ) {
                 continue;
             }
-            let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
+            // A check's test job, rerun and base run have no row of their own:
+            // the check's says where they belong.
+            let owner = check_of(&job.key);
+            let ticket = key_ticket(owner).and_then(|ticket| ticket.parse::<TicketId>().ok());
             let keep = match ticket {
                 Some(ticket) => match store.ticket(ticket) {
                     Ok(row) => {
                         let events = store.events(ticket)?;
                         let placed = dispatcher::placed(&events);
-                        let cross_host_check = if key_kind(&job.key) == Some(JobKind::Check)
-                            && store.job_host(&job.key)?.as_deref() == Some(host)
+                        let cross_host_check = if key_kind(owner) == Some(JobKind::Check)
+                            && store.job_host(owner)?.as_deref() == Some(host)
                         {
                             let check = store
                                 .jobs(ticket)?
                                 .into_iter()
-                                .find(|row| row.key == job.key && row.state.is_none());
+                                .find(|row| row.key == owner && row.state.is_none());
                             match check {
                                 Some(check) => store.runs(ticket)?.iter().any(|run| {
                                     run.id == check.run && placed == Some(run.host.as_str())

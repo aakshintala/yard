@@ -347,7 +347,6 @@ fn the_config_names_a_model_for_every_model_job_kind() {
         JobKind::Questions,
         JobKind::Fix,
         JobKind::Verify,
-        JobKind::Summarise,
         JobKind::Plan,
         JobKind::PlanVerify,
     ] {
@@ -355,7 +354,7 @@ fn the_config_names_a_model_for_every_model_job_kind() {
             assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
         }
     }
-    assert_eq!(models.len(), 10 * 3);
+    assert_eq!(models.len(), 9 * 3);
     // A plan runs on the build list, its verify on the verify list.
     assert_eq!(
         models[&(JobKind::Plan, Tier::Normal)],
@@ -364,11 +363,6 @@ fn the_config_names_a_model_for_every_model_job_kind() {
     assert_eq!(
         models[&(JobKind::PlanVerify, Tier::Normal)],
         models[&(JobKind::Verify, Tier::Normal)]
-    );
-    // With no `summarise` step, a summary runs on the `fix` list.
-    assert_eq!(
-        models[&(JobKind::Summarise, Tier::Small)],
-        models[&(JobKind::Fix, Tier::Small)]
     );
     assert_eq!(
         models[&(JobKind::Behaviour, Tier::Small)][0].family,

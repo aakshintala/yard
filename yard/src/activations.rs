@@ -32,6 +32,9 @@ pub(crate) mod edit;
 mod helpers;
 mod start_failure;
 mod wake_model;
+mod warm;
+#[cfg(test)]
+pub(crate) use warm::deny_every_tool;
 
 #[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
 pub(crate) use brief::brief_of;
@@ -111,6 +114,8 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             }
         }
     }
+    // After the starts, so a session started now counts as the cache's use.
+    warm::pass(store, config, jobs);
     Ok(started)
 }
 
@@ -926,6 +931,7 @@ fn start(
         worktree,
         text,
         ActivationJob {
+            warm_up: false,
             outputs: None,
             id: row.id,
             model: name.clone(),

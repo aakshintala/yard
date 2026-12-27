@@ -284,6 +284,41 @@ impl JobRunner for Gated<'_> {
         self.slots.number(key)
     }
 
+    fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+        let (ticket, kind) = (spec.ticket, spec.kind);
+        let slots = match host {
+            crate::store::REVIEW_WORKER => self.review_slots?,
+            _ if host == self.host() => self.slots,
+            _ => return None,
+        };
+        // A failed read leaves the cap the slots have.
+        if let Err(error) = (self.apply_caps)() {
+            eprintln!("yardd: reading the build cap of {host}: {error}");
+        }
+        // The rank the job's own build or check asks with.
+        let mut need = Need {
+            first: spec.command.is_some(),
+            ..(self.need)(ticket)
+        }
+        .on_host(self.store, host);
+        // With no job slot free its job could not start, so no slot that
+        // comes free is held for it.
+        need.takes_job = takes_a_job(kind);
+        let pool = self.pool(self.to_review(kind));
+        let can_start = pool.job_room_now(ticket, &need);
+        // Jobs counted on another host's slots are read here alone.
+        need.takes_job &= std::ptr::eq(pool, slots);
+        let kept = can_start && slots.keep_for(ticket, &need);
+        if !kept {
+            // It still waits for its job slot, behind the build slot.
+            self.slots.keep_job_waiter(ticket);
+            if let Some(review) = self.review_slots {
+                review.keep_job_waiter(ticket);
+            }
+        }
+        Some(kept)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.launch(key, spec, |spec, route| {
             self.jobs.start_routed(key, spec, route)
@@ -374,6 +409,9 @@ impl JobRunner for Gated<'_> {
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         let state = self.jobs.wait(job)?;
+        if self.renew_token(job, state)? {
+            return self.wait(job);
+        }
         if !self.built_alone(job, state) {
             self.free_handle(job);
             self.slots.end_split(job);
@@ -394,6 +432,9 @@ impl JobRunner for Gated<'_> {
         let Some(state) = self.jobs.wait_for(job, timeout)? else {
             return Ok(None);
         };
+        if self.renew_token(job, state)? {
+            return Ok(None);
+        }
         self.free_handle(job);
         if !self.built_alone(job, state) {
             self.slots.end_split(job);
@@ -413,6 +454,28 @@ impl Gated<'_> {
     /// whose tests have not started.
     fn built_alone(&self, job: &JobHandle, state: JobState) -> bool {
         state == JobState::Succeeded && self.jobs.awaits_test(job)
+    }
+
+    /// Whether the check `job`, which ended a wait in `state`, only wanted a
+    /// new lane token to go on, and has it now: its slot stays held.
+    fn renew_token(&self, job: &JobHandle, state: JobState) -> Result<bool, PortError> {
+        Ok(state == JobState::Failed && self.give_token(job)?)
+    }
+
+    /// Mint the check `job` a new lane token when its runner restarted and
+    /// lost the one it was launched with (worker.md section 6a). Whether it
+    /// needed one. With this holder's claim gone nothing is minted, and the
+    /// next holder's wait finds the check as it was.
+    fn give_token(&self, job: &JobHandle) -> Result<bool, PortError> {
+        if !self.jobs.needs_token(job) {
+            return Ok(false);
+        }
+        let ticket = crate::worker::key_ticket(&job.0)
+            .and_then(|ticket| ticket.parse().ok())
+            .ok_or_else(|| failed(format!("key {} names no ticket", job.0)))?;
+        let token = self.lane_token(ticket, &job.0, JobKind::Check)?;
+        self.jobs.give_token(job, token)?;
+        Ok(true)
     }
 
     /// Take a test slot for the split check `job` within `bound` and start
@@ -442,7 +505,9 @@ impl Gated<'_> {
             self.slots.free_test(&key);
             return Ok(());
         }
-        let started = self.jobs.start_test(job, number, self.slots.test_threads());
+        let started = self
+            .give_token(job)
+            .and_then(|_| self.jobs.start_test(job, number, self.slots.test_threads()));
         if started.is_err() {
             self.slots.free_test(&key);
         }
@@ -720,8 +785,14 @@ impl Gated<'_> {
         };
         match started {
             Ok(handle) => {
+                // A build slot kept for the ticket is its job's to claim.
+                if job {
+                    for slots in [Some(self.slots), self.review_slots].into_iter().flatten() {
+                        slots.keep_until(spec.ticket, key);
+                        slots.bind(key, &handle);
+                    }
+                }
                 self.slots.bind(key, &handle);
-                job_slots.bind(key, &handle);
                 if build_only {
                     self.slots
                         .mark_split(&handle, key, (self.need)(spec.ticket));

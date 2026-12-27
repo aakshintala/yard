@@ -138,7 +138,7 @@ impl Conductor<'_> {
         retry: bool,
         read: Option<u32>,
     ) -> Result<Option<(JobId, JobState, JobResult, bool)>, Halt> {
-        self.continue_slot_wait(step, spec)?;
+        let turn = self.continue_slot_wait(step, spec)?;
         let kind = spec.kind;
         // A job whose result this runner cannot give is not started: the
         // ticket stays at this step for `yardd` (D-474-1).
@@ -200,6 +200,10 @@ impl Conductor<'_> {
             ));
         }
         self.limit_reads(&mut filled)?;
+        let kept_note = self.slot_kept_note(spec, turn)?;
+        if let Some(note) = &kept_note {
+            filled.brief.push_str(note);
+        }
         let spec = filled.as_ref();
         // Write before reserving the first job: an unfinished job without an
         // event belongs to a legacy build and must keep its old recovery rule.
@@ -359,6 +363,7 @@ impl Conductor<'_> {
         if let Err(error) = self.store.wait_end(spec.ticket) {
             eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
         }
+        self.end_slot_wait(spec.ticket, turn)?;
         let key = job.key.clone();
         let job = job.id;
         let state = self.wait_to_end(step, spec, job, &key, &handle, on)?;

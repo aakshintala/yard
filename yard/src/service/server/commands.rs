@@ -185,6 +185,15 @@ impl Server {
                     &guard,
                 )
             }
+            // GitHub is read before an external hold is written, with
+            // the token of the ticket's repo (move.md, section 3).
+            Command::Ticket {
+                command: TicketCommand::Hold(args),
+            } if args.reads_github() => {
+                let repo = store.ticket(args.ticket)?.repo;
+                let (_, github) = self.lanes.move_ports(&repo)?;
+                crate::cli::hold_external(&store, &*github, args)
+            }
             // A ticket made in yard gets its issue before the
             // command returns (`docs/design/move.md`, section 5).
             Command::Ticket {
