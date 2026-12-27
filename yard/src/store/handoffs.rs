@@ -374,7 +374,12 @@ pub fn configured_form(name: &str, spec: &crate::conductor::pipeline_load::FormS
     };
     let own = spec.iter().map(|(field, given)| Field {
         name: leak(field),
-        shape: Shape::Text,
+        // The four author fields take a list here too (t-2520).
+        shape: if JOINED_FIELDS.contains(&field.as_str()) {
+            Shape::Joined
+        } else {
+            Shape::Text
+        },
         need: if given.required {
             Need::Filled
         } else {
@@ -1403,6 +1408,28 @@ mod tests {
         );
     }
 
+    /// t-2520: a list in a job end's author fields is stored as its joined
+    /// string, and the same list sent again is the same result.
+    #[test]
+    fn a_list_form_is_stored_joined_and_its_retry_is_the_same_result() {
+        let (store, _) = store();
+        let (ticket, job, key) = running(&store, "work");
+        let mut form: Value = serde_json::from_str(GOOD).unwrap();
+        form["rejected"] = json!(["a retry loop", "a lock"]);
+        let form = form.to_string();
+
+        let handoff = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", &form)
+            .unwrap();
+
+        assert_eq!(handoff.form["rejected"], json!("a retry loop\na lock"));
+        assert_eq!(store.handoff(job).unwrap(), Some(handoff.clone()));
+        let again = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", &form)
+            .unwrap();
+        assert_eq!(again, handoff);
+    }
+
     #[test]
     fn a_done_whose_job_then_failed_is_not_the_pr_s_handoff() {
         let (store, _) = store();
@@ -2060,8 +2087,10 @@ mod tests {
     fn a_job_node_s_configured_form_is_what_its_end_is_checked_against() {
         let (mut store, _) = store();
         let spec: crate::conductor::pipeline_load::FormSpec =
-            toml::from_str("[summary]\nrequired = true\nmax_lines = 1\n[notes]\nmax_bytes = 5\n")
-                .unwrap();
+            toml::from_str(
+                "[summary]\nrequired = true\nmax_lines = 1\n[notes]\nmax_bytes = 5\n[traps]\nmax_lines = 1\n",
+            )
+            .unwrap();
         store.forms.insert("short".to_string(), spec);
         let (ticket, key) = running_of(&store, JobKind::Build);
         let job = store.jobs(ticket).unwrap()[0].id;
@@ -2078,9 +2107,26 @@ mod tests {
         ));
         assert!(reason.contains("`summary`: required"), "{reason}");
         assert!(reason.contains("`notes`: 8 bytes, at most 5"), "{reason}");
-        store
-            .end_job_with_form(ticket, Some(&key), &key, "done", r#"{"summary": "ok"}"#)
+        // A list in a configured `traps` is joined, and its limit applies to
+        // the joined text (t-2520).
+        let reason = refusal(store.end_job_with_form(
+            ticket,
+            Some(&key),
+            &key,
+            "done",
+            r#"{"summary": "ok", "traps": ["one", "two"]}"#,
+        ));
+        assert!(reason.contains("`traps`: 2 lines, at most 1"), "{reason}");
+        let handoff = store
+            .end_job_with_form(
+                ticket,
+                Some(&key),
+                &key,
+                "done",
+                r#"{"summary": "ok", "traps": ["one"]}"#,
+            )
             .unwrap();
+        assert_eq!(handoff.form["traps"], json!("one"));
     }
 
     /// A configured form's `pr` readers choose the fields a PR body gets.
