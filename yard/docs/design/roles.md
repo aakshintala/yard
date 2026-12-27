@@ -64,6 +64,8 @@ Measured from the transcripts of four long role sessions, one week or less each.
 
 ## 1. What a role is
 
+`[roles.<name>.owner_threads]` may set `prompt_cache = "5m"` or `"1h"`; any other value is refused at config load. When present it overrides wake and role cache settings for the owner's covered threads, including runs after a move to the normal model; when absent the existing wake and role settings apply. It changes no other wake. No role enables it by default.
+
 | Part | What it is | Who writes it | Where it lives |
 |---|---|---|---|
 | Charter | Stable text: what the role is responsible for and what it may decide | The owner | A file named by `[roles.<name>] charter` |
@@ -1107,6 +1109,8 @@ What the guard does not prevent: a decision posted with reach `ticket` that shou
 - The self-improvement run's list of the role's `ticket` decisions whose text recurs on other tickets (section 4, input "Reach"). The run opens a topic to `owner` naming them; a `repo` decision then replaces the habit.
 
 ## 6. Cost
+
+A covered owner thread with `owner_threads.prompt_cache` set resumes within the harness's own lifetime regardless of transcript size, even after a `5m` run; a reply after the cache expires rewrites its context. After the harness lifetime the usual size limit applies. Other sessions retain the recorded-cache rule (pipeline.md section 4).
 
 A long session that idles past the cache lifetime writes its whole context to the cache on the next wake. A fresh activation re-reads a brief. The brief is built so its first part is the same bytes every time, and so is read from the cache when another activation of the role ran within the cache lifetime.
 

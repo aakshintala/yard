@@ -27,7 +27,8 @@
 //! `deploy.rs` starts a yardd in the middle of a deploy, on the same kit: it
 //! must start no work and write nothing to GitHub until the updater's result
 //! confirms the deploy (worker.md section 9a, t-1387). `deploy_ends.rs` ends a
-//! job in that time, and then keeps the build or restores the store (t-1389).
+//! job in that time, and then keeps the build or restores the store (t-1389);
+//! in two cases a stand-in yardd refuses the job's end until then (t-2411).
 //!
 //! Edit it for: a case for a state a restart must survive.
 

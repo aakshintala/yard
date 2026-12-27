@@ -21,7 +21,7 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
 - `check`: at most 5 lines, each a command with the result to expect (`<test command> widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
-- `left_out`: what the ticket asks for that the branch does not do, and why; `""` when nothing.
+- `left_out`: what the ticket asks for that the branch does not do, and why; `""` when nothing. When a refused command was not needed and you carried on without it, also say here what it left out of the branch, and why.
 - `weakened`: each test the branch deleted, skipped or made assert less, and why; `"none"` when none.
 - `claims`: one entry per finding, keyed `F-<id>`, each `{"claim": ..., "line": ...}` with `claim` one of:
   - `fixed`, for a fix or a proposed doc line; `line` is `<file>:<line> <test name>`, or `<file>:<line> no test: <why>`.
@@ -38,6 +38,7 @@ Before you claim `fixed`, read the finding again and check the code at the line 
 
 - `environment` when the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program). `details`: what failed, with the command and its last error line.
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
+  A command is needed when the ticket names it, or when without it you cannot make the change or prove it. When a refused command is not needed, such as tidying, carry on without it and end as you otherwise would. Never reword, split or wrap a refused command, or reach the same effect another way. A skipped test or check is never "not needed": a job that cannot prove its change still ends `denied`.
 - `flake`, only when this is a CI fix and its section below says when.
 - `other` for anything else, with `details` saying what stops you.
 
