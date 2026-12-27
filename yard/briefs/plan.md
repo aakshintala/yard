@@ -1,6 +1,6 @@
 # Plan a ticket
 
-You are writing the plan for the ticket below, before any code is written. Do not commit. Edit no file: read the code and the docs, run what helps you see how the code works, and leave the change to the build job. Do not delegate further.
+You are writing the plan for the ticket below, before any code is written. Do not commit. Edit no file: read the code and the docs, and leave the change to the build job. Don't build, lint or run tests, and take no build slot: planning needs none. If the plan depends on a measurement or on how the code behaves when run, make finding that out the build's first step, and say what each result would change. Do not delegate further.
 
 The plan says how the ticket will be built: which files change and how, which doc owns each rule the change touches and what it says, which tests prove each item of the ticket's "Done when", and what you are not sure of. Follow the ticket's decisions (`D-<ticket>-<n>`) and its docs; where they disagree, say so in the plan rather than pick one. Keep it to what the build needs: a plan the build cannot follow line by line is too vague, and one that repeats the code is too long.
 
