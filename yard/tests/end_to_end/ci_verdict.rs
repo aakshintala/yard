@@ -17,6 +17,7 @@ fn gate() -> CiVerdictGate {
         test_jobs: vec![TestJob {
             job: JOB.to_string(),
             artifact: ARTIFACT.to_string(),
+            parts: vec![],
         }],
     }
 }
