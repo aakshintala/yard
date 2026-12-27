@@ -13,7 +13,7 @@ use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::TicketKind;
 
-use crate::world::*;
+use super::world::*;
 
 /// The author's account of its own reasoning, each a value no other part of
 /// a brief holds: a reviewer's brief must hold none of them.

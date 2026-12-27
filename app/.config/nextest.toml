@@ -1,3 +1,14 @@
+experimental = ["setup-scripts"]
+
+# Build before the live tests contend for the shared target. Each test still
+# asks Cargo to check freshness under the same lock before taking its own copy.
+[scripts.setup.live-build]
+command = 'python3 .config/live-build.py'
+
+[[profile.ci.scripts]]
+filter = 'test(/^live_tests::/)'
+setup = 'live-build'
+
 # cargo-nextest's settings for this workspace. CI runs the suite with
 # `--profile ci`: every test runs whatever fails, and the results, with each
 # test's time, are written as JUnit XML to target/nextest/ci/junit.xml, which
@@ -8,11 +19,10 @@ fail-fast = false
 [profile.ci.junit]
 path = "junit.xml"
 
-# The longest tests start first, so the rest run beside them and none starts
-# late and finishes last: the screen compares of every System read, and the
-# three live tests, which each build yardd. Priorities need nextest 0.9.91.
+# The longest tests start first, so the rest run beside them. Priorities need
+# nextest 0.9.91.
 [[profile.ci.overrides]]
-filter = "test(=ui::system_tests::each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark)"
+filter = "test(/^ui::system_tests::each_read_is_drawn_on_the_phone_and_the_mac_/)"
 priority = 100
 
 [[profile.ci.overrides]]

@@ -3,8 +3,7 @@
 //! connects, and passes when it does not. A client with no address of its
 //! own, no environment and an empty `HOME` errors and connects nowhere.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 use std::process::Output;

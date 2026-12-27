@@ -1,20 +1,9 @@
 //! A slot guard survives a worker and yardd restart before its command starts.
 
-#[allow(dead_code)]
-#[path = "support/freer.rs"]
-mod freer_support;
-#[allow(dead_code)]
-#[path = "restarts/harness.rs"]
-mod harness;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-#[allow(dead_code)]
-#[path = "restarts/worker.rs"]
-mod worker;
+use crate::hermetic;
+use crate::restarts::{harness, worker};
 
 use std::time::Duration;
-
-const START_SPACING: Duration = Duration::from_secs(1);
 
 #[test]
 fn a_guard_keeps_its_recorded_hosts_slot_across_both_restarts_before_the_command() {

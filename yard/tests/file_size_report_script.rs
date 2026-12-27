@@ -4,8 +4,7 @@
 //! exclusions, as `lines commits path`, by lines x commits on main in the last
 //! 7 days, then by lines, then by path.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
