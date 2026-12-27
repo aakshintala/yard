@@ -44,19 +44,6 @@ fn with_no_commit_named_it_picks_the_newest_green_commit() {
 }
 
 #[test]
-fn a_named_green_commit_is_printed() {
-    let github = history();
-    let picked = pick(&github, REPO, Some(&sha('0')), None).unwrap();
-    assert_eq!(
-        picked,
-        Pick::Picked {
-            sha: sha('0'),
-            rollback_from: None
-        }
-    );
-}
-
-#[test]
 fn a_named_commit_that_is_not_green_is_refused_naming_its_state_and_the_last_green() {
     let github = history();
     let cases = [
@@ -166,15 +153,21 @@ fn a_pick_older_than_the_running_build_says_it_is_a_rollback() {
             "{running}"
         );
     }
-    // A named `0` is older than a running `f`.
-    let picked = pick(&github, REPO, Some(&sha('0')), Some("ffffffff")).unwrap();
-    assert_eq!(
-        picked,
-        Pick::Picked {
-            sha: sha('0'),
-            rollback_from: Some("ffffffff".to_string())
-        }
-    );
+    // A named `0` is older than a running `f`; without a running build,
+    // it is still selected without a rollback warning.
+    for (running, rollback_from) in [
+        (Some("ffffffff"), Some("ffffffff".to_string())),
+        (None, None),
+    ] {
+        let picked = pick(&github, REPO, Some(&sha('0')), running).unwrap();
+        assert_eq!(
+            picked,
+            Pick::Picked {
+                sha: sha('0'),
+                rollback_from
+            }
+        );
+    }
     // A running build not on main's list says nothing.
     let picked = pick(&github, REPO, None, Some("12345678")).unwrap();
     assert_eq!(
