@@ -374,7 +374,6 @@ pub fn status(
     };
     let job_cap = dispatcher::job_caps(&store, config, shared, &config.service.host, lane_cap)?.cap;
     let mut hosts = Vec::new();
-    let open_waits = store.open_waits()?;
     let mut host_lines = Vec::new();
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
@@ -384,10 +383,7 @@ pub fn status(
         let released = here.released.len();
         let taking = here.taking;
         let in_use = taking.len();
-        let waiting_here = open_waits
-            .iter()
-            .filter(|wait| wait.reason == "lane_cap" && wait.host.as_deref() == Some(name.as_str()))
-            .count();
+        let waiting_here = waiting(&taking, &host_slots);
         // The lanes held for a repo here, each with the lanes its tickets
         // take now (repos.md section 5, "Lanes held for a repo").
         let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
