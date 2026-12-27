@@ -186,6 +186,19 @@ mod tests {
     }
 
     #[test]
+    fn expired_repeated_windows_are_removed_and_reported() {
+        let (drops, at) = clocked();
+        for peer in 0..=KEPT {
+            drops.note(&peer.to_string(), "reason");
+            drops.note(&peer.to_string(), "reason");
+        }
+        at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
+        drops.note("trigger", "reason");
+        assert_eq!(drops.windows.lock().unwrap().len(), 1);
+        assert_eq!(drops.lines().iter().filter(|line| line.contains("1 more since")).count(), KEPT + 1);
+    }
+
+    #[test]
     fn ended_windows_are_forgotten_past_the_table_size() {
         let (drops, at) = clocked();
         for peer in 0..=KEPT {
