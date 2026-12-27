@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::cli::{LivePorts, live_ports as direct_ports};
+use crate::cli::{LivePorts, live_job_runner, live_ports as direct_ports};
 use crate::conductor::{ConductorError, MainSince, Report};
 use crate::config::Config;
 use crate::dispatcher::{self, MainRun};
@@ -374,36 +374,39 @@ impl Lanes for LiveLanes {
 
     fn harness_gap(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
     ) -> Option<bool> {
         // The gap reads the list, the host's refusals and the marks only.
-        self.pick_via(ticket, host, kind, tier, &Default::default(), false)
+        self.pick_via(store, ticket, host, kind, tier, &Default::default(), false)
             .map(|pick| pick.harness_gap)
     }
 
     fn pick(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        self.pick_via(ticket, host, kind, tier, quota, true)
+        self.pick_via(store, ticket, host, kind, tier, quota, true)
     }
 
     fn fit_pick(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        self.pick_via(ticket, host, kind, tier, quota, false)
+        self.pick_via(store, ticket, host, kind, tier, quota, false)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
@@ -751,8 +754,10 @@ impl LiveLanes {
     /// The pick on `host`'s own job runner, or through the router the passes
     /// launch by when `by_trust`: a review the review worker serves is then
     /// judged on its list. Fit is the host's alone (models.md M6).
+    #[allow(clippy::too_many_arguments)] // the pick's question, and the store to read it from
     fn pick_via(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
@@ -760,19 +765,18 @@ impl LiveLanes {
         quota: &crate::ports::job_runner::QuotaView,
         by_trust: bool,
     ) -> Option<crate::ports::job_runner::Pick> {
-        let config = self.config.get();
-        let store = Store::open_configured(&config, Arc::new(SystemClock)).ok()?;
+        crate::dispatcher::counts::picked();
         let ticket = store.ticket(ticket).ok()?;
         // The lists in force, stored values over the file: a `yard set`
         // that frees a host-fit or quota wait is seen by this pick.
-        let config = crate::settings::in_force(&config, &store).ok()?;
-        let live = live_ports(&config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
-        let jobs = self.jobs(host, live.jobs).ok()?;
+        let config = crate::settings::in_force_shared(&self.config.get(), store).ok()?;
+        let runner = live_job_runner(&config, &self.yard, Some(&ticket.repo)).through_tool();
+        let jobs = self.jobs(host, runner).ok()?;
         let routed = match by_trust {
             true => Some(ReviewRouter {
                 lanes: &*jobs,
                 review: self.review_jobs(&config, &ticket.repo).ok()?,
-                store: &store,
+                store,
             }),
             false => None,
         };
@@ -796,6 +800,7 @@ impl LiveLanes {
             builder: None,
             tier,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -985,7 +990,7 @@ impl LiveLanes {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
-            policy: live_ports(config, &self.yard, Some(repo), &self.tokens)?.jobs,
+            policy: live_job_runner(config, &self.yard, Some(repo)).through_tool(),
             review: Some(repo.to_string()),
             order_review: Some(crate::ports::job_runner::remote::order_review_in(
                 &self.config.get(),

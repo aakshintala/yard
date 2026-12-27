@@ -3,8 +3,8 @@
 //! unknown-model stream. Send and stop replay real recorded turns; the send
 //! recording is split at its first result to simulate the driver's held turn.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::serial;
 
 use harness::{
     Driver, Event, Handle, Sent, Spec, Usage,
@@ -156,11 +156,6 @@ fn errors_limits_unreadable_and_missing_results_are_not_success() {
         replay(&format!("{START}broken"), true).error.as_deref(),
         Some("unreadable Antigravity stream")
     );
-}
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn stand_in() -> PathBuf {

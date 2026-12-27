@@ -160,7 +160,7 @@ mod tests {
     /// A hub that answers the two commands with `replies`, and the commands
     /// it read.
     fn hub(replies: Vec<Value>) -> (Vec<(String, String)>, mpsc::Receiver<Value>) {
-        let home = crate::muse::hermetic::temp_path("stop");
+        let home = crate::hermetic::temp_path("stop");
         std::fs::create_dir_all(home.join("run")).unwrap();
         let listener = UnixListener::bind(home.join("run/hub")).unwrap();
         let (read, commands) = mpsc::channel();
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn no_hub_is_not_stopped() {
-        let home = crate::muse::hermetic::temp_path("stop");
+        let home = crate::hermetic::temp_path("stop");
         let env = vec![("FIBER_HOME".to_string(), home.display().to_string())];
 
         assert_eq!(stop(&env, "s_1", WITHIN), Stopped::default());
