@@ -29,13 +29,28 @@ fn hub(home: &Path) {
     });
 }
 
+/// The test binary is not a macOS platform binary, so the session mark in
+/// its environment remains visible to the cleanup scan.
+#[test]
+fn detached_tool_sleeper() {
+    // hermetic: spawn_detached sets this only in the child test process.
+    if std::env::var_os("YARD_TEST_FIBER_DETACHED").is_some() {
+        thread::sleep(Duration::from_secs(300));
+    }
+}
+
 /// Start a command with `env` in a session of its own, which outlives the
 /// turn, as a tool that called `setsid` does. Answers its pid.
 fn spawn_detached(env: &[(String, String)]) -> String {
     use std::os::unix::process::CommandExt;
-    let mut command = crate::testing::command("sleep");
+    let mut command = crate::testing::command(std::env::current_exe().unwrap());
+    let test = format!(
+        "{}::detached_tool_sleeper",
+        module_path!().split_once("::").unwrap().1
+    );
     command
-        .arg("300")
+        .args(["--exact", &test])
+        .env("YARD_TEST_FIBER_DETACHED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -268,7 +283,8 @@ fn a_stopped_fiber_jobs_detached_tool_ends_with_the_job() {
 
 #[test]
 fn a_timed_out_fiber_jobs_detached_tool_ends_with_the_job() {
-    let limit = Some(Duration::from_secs(20));
+    // This test sets its own timeout; the runner's default stays unchanged.
+    let limit = Some(Duration::from_secs(10));
     ends_the_detached_command("fiber-mark-time", limit, |_, _| {});
 }
 

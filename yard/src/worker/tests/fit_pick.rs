@@ -41,10 +41,17 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
         lane_tokens: LaneTokens::default(),
     };
 
-    let gap = lanes.harness_gap(lane.ticket, "lane-host", JobKind::Review, Tier::Normal);
+    let gap = lanes.harness_gap(
+        &lane.store,
+        lane.ticket,
+        "lane-host",
+        JobKind::Review,
+        Tier::Normal,
+    );
     assert_eq!(gap, Some(true), "the lane host refuses {harness}");
     let routed = lanes
         .pick(
+            &lane.store,
             lane.ticket,
             "lane-host",
             JobKind::Review,
@@ -55,6 +62,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
     assert!(!routed.harness_gap, "the review worker refuses nothing");
     let fit = lanes
         .fit_pick(
+            &lane.store,
             lane.ticket,
             "lane-host",
             JobKind::Review,
@@ -80,6 +88,7 @@ fn an_admission_pick_reads_the_stored_lists() {
     let chosen = |lanes: &LiveLanes| {
         lanes
             .fit_pick(
+                &lane.store,
                 lane.ticket,
                 "lane-host",
                 JobKind::Build,
@@ -101,5 +110,23 @@ fn an_admission_pick_reads_the_stored_lists() {
         "claude weekly at 9%",
     )
     .unwrap();
+    assert_eq!(chosen(&lanes), "model-a-large");
+    let with_set = crate::settings::in_force(&lane.config, &lane.store).unwrap();
+
+    crate::settings::set(
+        &lane.config,
+        &lane.store,
+        "models.build.normal",
+        None,
+        "flywheel",
+        "quota is back",
+    )
+    .unwrap();
+    assert_eq!(chosen(&lanes), "model-a");
+
+    // A reload whose file has another list for the step.
+    let mut reloaded = lane.config.clone();
+    reloaded.models.build = with_set.models.build.clone();
+    lanes.config.replace(reloaded, Default::default());
     assert_eq!(chosen(&lanes), "model-a-large");
 }
