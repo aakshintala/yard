@@ -2637,6 +2637,15 @@ mod tests {
     }
 
     #[test]
+    fn chief_can_change_its_own_setting() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.roles.as_mut().unwrap().get_mut("flywheel").unwrap().chief = true;
+        set(&file, &store, "waits.ci_minutes", Some("90"), "flywheel", "w").unwrap();
+        set(&file, &store, "waits.ci_minutes", Some("30"), "flywheel", "w").unwrap();
+    }
+
+    #[test]
     fn chief_values_are_held_from_all_roles_and_preserve_events() {
         let (store, _) = store();
         let mut file = file("");
