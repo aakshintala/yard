@@ -77,6 +77,20 @@ impl Conductor<'_> {
         job: JobId,
         _log: &str,
     ) -> Result<Option<Halt>, Halt> {
+        let Some(host) = self.recorded_slot_wait(ticket, job)? else {
+            return Ok(None);
+        };
+        self.store.begin_slot_wait(self.held(ticket))?;
+        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+    }
+
+    /// The host of the slot wait yardd recorded for `job`, when its cause
+    /// is one a ticket waits out.
+    pub(super) fn recorded_slot_wait(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<Option<String>, Halt> {
         let Some(wait) = self.store.slot_wait(ticket)? else {
             return Ok(None);
         };
@@ -92,7 +106,6 @@ impl Conductor<'_> {
         {
             return Ok(None);
         }
-        self.store.begin_slot_wait(self.held(ticket))?;
-        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+        Ok(Some(host))
     }
 }

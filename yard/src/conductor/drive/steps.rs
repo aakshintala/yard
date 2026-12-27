@@ -1891,29 +1891,60 @@ impl Conductor<'_> {
             }
         }
         let elsewhere = filed_elsewhere;
-        // A verify that could not check any remaining finding because its
-        // own slot request timed out must be retried, not recorded as a
-        // verdict that sends the ticket to fix. Use the effective causes
-        // after refusing unsupported environment claims and filing findings.
+        // A verify whose every failed command is a slot wait yardd recorded
+        // for it is run again, whatever else is open (parks.md section 1).
+        // Its verdict is not recorded, so nothing closes and no fix starts;
+        // its new and branch findings are kept for the next verify. Use the
+        // effective causes after refusing unsupported environment claims
+        // and filing findings.
         let current = self.store.open_findings(ticket.id)?;
-        let remaining: Vec<_> = current
+        let mut environment = current
             .iter()
             .filter(|finding| open.contains(&finding.id))
             .filter(|finding| !preexisting.iter().any(|(filed, _)| *filed == finding.id))
-            .collect();
-        if !remaining.is_empty()
-            && new.is_empty()
-            && branch.is_empty()
-            && remaining.iter().all(|finding| {
+            .filter(|finding| {
                 causes
                     .iter()
                     .find(|(known, _)| *known == finding.id)
                     .map_or(finding.cause, |(_, cause)| *cause)
                     == crate::store::Cause::Environment
             })
-            && let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)?
+            .peekable();
+        // A cause that stands keeps the command an earlier verify named.
+        if environment.peek().is_some()
+            && failed.iter().all(|(_, text)| is_slot_wait(text))
+            && environment.all(|finding| {
+                failed
+                    .iter()
+                    .chain(&facts.verify_failed)
+                    .find(|(known, _)| *known == finding.id)
+                    .is_some_and(|(_, text)| is_slot_wait(text))
+            })
+            && self.recorded_slot_wait(ticket.id, job)?.is_some()
         {
-            return Err(wait);
+            let node = self.shape(ticket).pipeline.verify_node(facts).to_string();
+            self.store.keep_verify_findings(
+                self.held(ticket.id),
+                NewFindings {
+                    commit: &commit,
+                    job,
+                    new: &new,
+                    blocks_main: &blocks_main,
+                    branch: &branch,
+                },
+                |findings| {
+                    Event::VerifyFindingsKept {
+                        job,
+                        commit: commit.clone(),
+                        findings: findings.to_vec(),
+                        node: Some(node),
+                    }
+                    .to_row()
+                },
+            )?;
+            if let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)? {
+                return Err(wait);
+            }
         }
         let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
@@ -1986,6 +2017,12 @@ fn names_the_failure(text: &str) -> bool {
     rest.match_indices("`:").any(|(at, delimiter)| {
         !rest[..at].trim().is_empty() && !rest[at + delimiter.len()..].trim().is_empty()
     })
+}
+
+/// Whether a verify's failed evidence is `yard slot run` giving up on a
+/// slot ([`crate::cli::slot_run::no_slot_line`]).
+fn is_slot_wait(text: &str) -> bool {
+    text.contains("no build slot")
 }
 
 /// The names of the failed checks on a ready read; none on any other.

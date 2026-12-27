@@ -797,6 +797,18 @@ pub enum Event {
         finding: FindingId,
         ticket: TicketId,
     },
+    /// The verify job `job` on `commit` waits for a build slot, so it has
+    /// no `verify.done` and runs again; `findings` are the new and branch
+    /// findings it raised, open and sent to that next verify. `node` is the
+    /// `review` node the verify is the job of.
+    #[serde(rename = "verify.findings_kept")]
+    VerifyFindingsKept {
+        job: JobId,
+        commit: CommitSha,
+        findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// A verify saw the defect `text` in code the fix did not touch, and
     /// `ticket` was filed for it. Filed once per `text` across every record; it
     /// joins no round.
@@ -1718,6 +1730,7 @@ impl Event {
                         | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
+                        | "verify.findings_kept"
                         | "command.done"
                         | "command.failed"
                         | "ticket.placed"

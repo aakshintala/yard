@@ -378,13 +378,193 @@ fn verify_recorded_full_slot_wait_with_open_code_finding_waits() {
     );
 }
 
+const NO_SLOT: &str = "`cargo test`: yard: no build slot within 540 s; run it again \
+                       (still waiting: all build slots are taken)";
+
+/// The t-2203 shape: four findings, and a verify that leaves all open, one
+/// per entry of `failed` as `environment`, with `new` and `elsewhere`.
+fn four_findings(
+    world: &World,
+    ticket: TicketId,
+    failed: [&str; 2],
+    new: &[&str],
+    elsewhere: &[&str],
+) -> Report {
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: vec![],
+            findings: (1..=4)
+                .map(|n| (format!("Defect {n}"), Cause::Implementation))
+                .collect(),
+            notes: vec![],
+        },
+    );
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        JobOutput::Verify {
+            quotes: [2, 4]
+                .map(|n| {
+                    (
+                        FindingId(n),
+                        yard::ports::job_runner::Quote {
+                            file: "src/example.rs".into(),
+                            line: "defect".into(),
+                            why: "not fixed".into(),
+                        },
+                    )
+                })
+                .into(),
+            reading: None,
+            open: (1..=4).map(FindingId).collect(),
+            blocks_main: vec![],
+            new: new.iter().map(|body| body.to_string()).collect(),
+            surveyor: vec![],
+            preexisting: vec![],
+            causes: vec![
+                (FindingId(1), Cause::Environment),
+                (FindingId(3), Cause::Environment),
+            ],
+            elsewhere: elsewhere.iter().map(|text| text.to_string()).collect(),
+            titles: Default::default(),
+            failed: vec![
+                (FindingId(1), failed[0].into()),
+                (FindingId(3), failed[1].into()),
+            ],
+        },
+    );
+    let started = |kind| {
+        if kind == JobKind::Verify {
+            let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+            world
+                .store
+                .record_slot_wait(ticket, &job.key, "full")
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    }
+    .run(ticket)
+    .unwrap()
+}
+
+fn assert_waits_without_a_second_fix(world: &World, report: &Report) {
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::BuildSlot(_),
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+}
+
 #[test]
-fn verify_with_mixed_findings_does_not_wait_for_slot() {
+fn verify_with_two_slot_findings_and_two_code_findings_waits() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = four_findings(&world, ticket, [NO_SLOT, NO_SLOT], &[], &[]);
+    assert_waits_without_a_second_fix(&world, &report);
+    assert_eq!(world.store.open_findings(ticket).unwrap().len(), 4);
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}
+
+#[test]
+fn verify_waiting_for_a_slot_keeps_its_new_findings() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    let report = four_findings(&world, ticket, [NO_SLOT, NO_SLOT], &["A new defect"], &[]);
+    assert_waits_without_a_second_fix(&world, &report);
+    let open = world.store.open_findings(ticket).unwrap();
+    assert_eq!(open.len(), 5);
+    assert_eq!(open[4].body, "A new defect");
+    assert_eq!(open[4].cause, Cause::Regression);
+
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    world.run(ticket);
+    let verifies: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Verify)
+        .collect();
+    assert_eq!(verifies.len(), 2);
+    assert_eq!(verifies[1].head, verifies[0].head);
     assert!(
-        matches!(verify_slot_case(&world, ticket, true, true).outcome, Outcome::Park(p) if p.reason == ParkReason::Environment)
+        verifies[1]
+            .findings
+            .iter()
+            .any(|f| f.body.starts_with("A new defect"))
     );
+}
+
+#[test]
+fn verify_with_a_slot_wait_and_another_failure_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let other = "`cargo test`: No space left on device";
+    let report = four_findings(&world, ticket, [NO_SLOT, other], &[], &[]);
+    assert!(
+        matches!(&report.outcome, Outcome::Park(p) if p.reason == ParkReason::Environment),
+        "{:?}",
+        report.outcome
+    );
+}
+
+#[test]
+fn review_and_fix_blocked_on_a_slot_wait_wait() {
+    for kind in [JobKind::Review, JobKind::Fix] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        if kind == JobKind::Fix {
+            world.jobs.script(
+                JobKind::Review,
+                JobState::Succeeded,
+                JobOutput::Review {
+                    blocks_main: vec![],
+                    findings: vec![("A defect".into(), Cause::Implementation)],
+                    notes: vec![],
+                },
+            );
+        }
+        let report = blocked_kind(&world, ticket, kind, Some("full"), &|_| {});
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    on: Wait::BuildSlot(_),
+                    ..
+                }
+            ),
+            "{kind:?}: {report:?}"
+        );
+    }
 }
 
 #[test]
