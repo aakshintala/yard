@@ -595,6 +595,7 @@ pub fn run(
             &order.worktree,
             started.as_deref(),
             super::format::FORMAT_TIMEOUT,
+            ends_all.then_some(dir),
         ) {
             errors.push_str(&format!("\n{line}\n"));
             if let Err(error) = super::format::keep_note(dir, &line) {
