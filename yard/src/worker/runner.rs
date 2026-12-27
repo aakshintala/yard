@@ -357,6 +357,10 @@ impl Runner {
                     .map_err(|e| failed(e.to_string())),
             ),
             Message::Cargo { id, repos } => (id, self.cargo(&repos)),
+            Message::Build { id } => (
+                id,
+                Ok(Answer::Value(serde_json::json!(super::protocol::BUILD))),
+            ),
             Message::ToolsTree {
                 id,
                 repo,

@@ -10,8 +10,8 @@
 # already (deploy/INSTALL.md): this makes no user, and restarts no service.
 #
 # It can be run again. It replaces the program and the units, and never
-# replaces an existing config: it only adds to its `services` each review
-# service installed here and missing there, then prints how that one differs
+# replaces an existing config: it only adds installed review services and role
+# runner instances to its `services`, then prints how that one differs
 # from the one it would write. It checks what it can before the first change. It ends by
 # saying whether the helper accepts this host, and exits 1 if not.
 set -eu
@@ -140,7 +140,7 @@ for name in "$state/builds" "$state/request"; do
   [ ! -e "$R$name" ] || [ -d "$R$name" ] || die "$name is not a folder"
 done
 
-review=""
+review="" roles=""
 if [ "$platform" != macos ]; then
   services=""
   for name in yardd.service yard-runner.service yard-worker.service; do
@@ -161,7 +161,19 @@ if [ "$platform" != macos ]; then
       review="$review $name"
     fi
   done
-  services="$services$review"
+  # Enabled instances are symlinks in systemd's target wants directories.
+  roles=""
+  for unit in "$R$units"/*.wants/yard-role-runner@*.service; do
+    [ -e "$unit" ] || continue
+    name=${unit##*/}
+    instance=${name#yard-role-runner@}
+    instance=${instance%.service}
+    case $instance in '' | *[!a-z0-9_-]*) continue ;; esac
+    directory=${unit%/*}
+    root_dir "${directory#"$R"}"
+    case " $roles " in *" $name "*) ;; *) roles="$roles $name" ;; esac
+  done
+  services="$services$roles$review"
   for name in $services; do
     root_dir "$units/$name.d" later
     plain "$units/$name.d/yard-update.conf"
@@ -215,9 +227,9 @@ if [ ! -e "$R$config" ]; then
   echo "wrote $config"
 else
   # A deploy stops and starts only the services the config names.
-  if [ -n "$review" ]; then
+  if [ -n "$review$roles" ]; then
     # shellcheck disable=SC2086 # One argument for each service.
-    added=$(/usr/bin/python3 -I - "$R$config" "$wanted/added" $review 2>/dev/null <<'PY'
+    added=$(/usr/bin/python3 -I - "$R$config" "$wanted/added" $roles $review 2>/dev/null <<'PY'
 import json
 import sys
 path, output, *installed = sys.argv[1:]
