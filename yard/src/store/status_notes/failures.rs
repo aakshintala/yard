@@ -54,7 +54,7 @@ fn event_reason(name: &str, payload: &Value) -> Option<String> {
         "ci.tests_failed" => list(payload, "tests"),
         "wait_ci.failed" => list(payload, "new").or_else(|| list(payload, "checks")),
         "command.failed" => list(payload, "files"),
-        "wip.failed" => string(payload, "error").map(|error| save_reason(&error)),
+        "wip.failed" => string(payload, "error").and_then(|error| save_reason(&error)),
         // The end of the merge's output is where it says what broke.
         "merge_check.failed" => string(payload, "output").map(|output| {
             let mut last: Vec<&str> = output
@@ -74,10 +74,11 @@ fn event_reason(name: &str, payload: &Value) -> Option<String> {
 
 /// The cause of a failed save: what git's error says after its first
 /// ` failed: `, without a first line that starts `To ` (git's push report). An
-/// error with no ` failed: ` is given whole, and so is one with no cause left.
-fn save_reason(error: &str) -> String {
+/// error with no ` failed: ` is given whole. None when no cause is left, so the
+/// line says no reason rather than the command.
+fn save_reason(error: &str) -> Option<String> {
     let Some((_, cause)) = error.split_once(" failed: ") else {
-        return error.to_string();
+        return Some(error.to_string());
     };
     let mut lines = cause.lines();
     let first = lines.next().unwrap_or("");
@@ -87,11 +88,7 @@ fn save_reason(error: &str) -> String {
         std::iter::once(first).chain(lines).collect()
     };
     let text = kept.join("\n");
-    if text.trim().is_empty() {
-        error.to_string()
-    } else {
-        text
-    }
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn reason_line(reason: Option<String>) -> String {

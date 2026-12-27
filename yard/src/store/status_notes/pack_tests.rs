@@ -312,6 +312,72 @@ fn a_save_failed_another_way_gives_git_s_cause_not_its_command() {
 }
 
 #[test]
+fn a_save_failed_with_git_s_push_report_gives_the_line_after_it() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Rejected", &[]).id;
+    let error = "git: git push --quiet origin \
+         +0123456789abcdef0123456789abcdef01234567:refs/yard/wip/yard/t-1 failed: To origin\n \
+         ! [rejected] main -> main (fetch first)";
+    for _ in 0..2 {
+        event(
+            &store,
+            id,
+            "wip.failed",
+            json!({"error": error, "after_job": 1}),
+        );
+    }
+    let (text, _) = pack(&store);
+    assert_eq!(
+        part(&text, "Stopped or failed"),
+        format!(
+            "- {id} Rejected: wip.failed 2 times\n  - ! [rejected] main -> main (fetch first)\n  - ! [rejected] main -> main (fetch first)"
+        ),
+    );
+}
+
+#[test]
+fn a_save_whose_cause_is_only_git_s_remote_line_gives_no_reason() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Only remote", &[]).id;
+    let error = "git: git push --quiet origin \
+         +0123456789abcdef0123456789abcdef01234567:refs/yard/wip/yard/t-1 failed: To origin";
+    for _ in 0..2 {
+        event(
+            &store,
+            id,
+            "wip.failed",
+            json!({"error": error, "after_job": 1}),
+        );
+    }
+    let (text, _) = pack(&store);
+    assert_eq!(
+        part(&text, "Stopped or failed"),
+        format!(
+            "- {id} Only remote: wip.failed 2 times\n  - no reason recorded\n  - no reason recorded"
+        ),
+    );
+}
+
+#[test]
+fn a_save_error_with_no_failed_delimiter_is_given_whole() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Disk", &[]).id;
+    for _ in 0..2 {
+        event(
+            &store,
+            id,
+            "wip.failed",
+            json!({"error": "disk full", "after_job": 1}),
+        );
+    }
+    let (text, _) = pack(&store);
+    assert_eq!(
+        part(&text, "Stopped or failed"),
+        format!("- {id} Disk: wip.failed 2 times\n  - disk full\n  - disk full"),
+    );
+}
+
+#[test]
 fn a_repeated_park_carries_the_owner_marks() {
     let (store, _) = activating();
     let stopped = ticket(&store, "Stopped twice", &[]).id;
