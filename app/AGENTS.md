@@ -51,11 +51,11 @@ A change to a part many screens draw (the left column, the phone's bottom bar, a
 
 ```sh
 yard slot run -- sh -c 'cd app && UPDATE_SCREENS=1 cargo test --locked --lib'
-git diff screens/
+git diff app/screens/
 yard slot run -- sh -c 'cd app && cargo test --locked --lib'
 ```
 
-Read `git diff screens/` each time and keep only the changes the ticket explains. A drawing that changed for another reason is a bug to report, not one to commit.
+Read `git diff app/screens/` each time and keep only the changes the ticket explains. A drawing that changed for another reason is a bug to report, not one to commit.
 
 ### Screenshots
 
