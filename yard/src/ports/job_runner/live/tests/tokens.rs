@@ -342,24 +342,24 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
 }
 
 /// A runner that restarted while a check ran has lost the check's lane token,
-/// which is never on disk. It starts no base run, which would run with none
-/// and could fail to authenticate: the check fails marked `token_lost`, so
-/// the conductor runs it again with a fresh token (D-497-1). A check
-/// launched with no token has nothing to lose, and its base run starts.
+/// which is never on disk. It starts no rerun or base run with none: the
+/// wait ends with the check wanting a token. Given a new one, in memory only,
+/// the next wait runs both with it and collects the check's own result
+/// (t-2330). A check launched with no token has nothing to lose.
 #[test]
-fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
-    for (name, token, lost) in [
-        ("lane-token-restart", Some("yard_lane_gone"), true),
-        ("lane-token-restart-none", None, false),
+fn a_restarted_runner_reruns_a_check_only_once_it_has_a_new_token() {
+    for (name, token) in [
+        ("lane-token-restart", Some("yard_lane_gone")),
+        ("lane-token-restart-none", None),
     ] {
         let setup = Setup::new(name);
         let lane = setup.repo();
         let mut config = setup.config();
         config.check = setup.script(
             "check.sh",
-            "echo 'test widgets::a ... FAILED'
-             exit 101
-",
+            "echo \"token=${YARD_TOKEN-unset}\"\n\
+             echo 'test widgets::a ... FAILED'\n\
+             exit 101\n",
         );
         config.check_tests = Some(config.check.clone());
         let key = "t-3-check-1-1";
@@ -375,36 +375,190 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
             .unwrap();
         // A new runner: the first one's memory is gone.
         let restarted = LiveJobRunner::new(config);
-        let waited = restarted.wait_for(&job, wait::bound());
-        let base = setup.root.join("state").join(base_key(key));
-        match lost {
-            true => {
-                assert_eq!(waited.unwrap(), Some(JobState::Failed));
-                assert!(!base.join("lock").exists());
-                // The rerun is stopped before it starts, not an error that
-                // hides the check's own failure.
-                let rerun = setup.root.join("state").join(rerun_key(key));
-                assert!(!rerun.join("stdout").exists());
-                assert_eq!(
-                    fs::read_to_string(rerun.join("exit")).unwrap().trim(),
-                    "stopped"
-                );
-            }
-            false => {
-                assert_eq!(waited.unwrap(), Some(JobState::Failed));
-                assert!(base.join("lock").exists());
-            }
-        }
-        match restarted.result(&job).unwrap().output {
+        assert_eq!(
+            restarted.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        let state = setup.root.join("state");
+        let (rerun, base) = (state.join(rerun_key(key)), state.join(base_key(key)));
+        let lost = |runner: &LiveJobRunner| match runner.result(&job).unwrap().output {
             JobOutput::Check {
                 token_lost, failed, ..
             } => {
-                assert_eq!(token_lost, lost);
                 assert_eq!(failed, vec!["widgets::a".to_string()]);
+                token_lost
             }
             other => panic!("{other:?}"),
+        };
+        assert_eq!(restarted.needs_token(&job), token.is_some());
+        assert_eq!(lost(&restarted), token.is_some());
+        if token.is_some() {
+            assert!(!rerun.join("lock").exists(), "a rerun with no token");
+            assert!(!base.join("lock").exists(), "a base run with no token");
+            assert!(state.join(key).join(BASE_WAIT).exists(), "it is not over");
+            restarted
+                .give_token(&job, LaneToken("yard_lane_new".to_string()))
+                .unwrap();
+            assert!(!restarted.needs_token(&job));
+            assert_eq!(
+                restarted.wait_for(&job, wait::bound()).unwrap(),
+                Some(JobState::Failed)
+            );
+            assert!(!lost(&restarted));
         }
+        let want = match token {
+            Some(_) => "token=yard_lane_new",
+            None => "token=unset",
+        };
+        for dir in [&rerun, &base] {
+            let log = fs::read_to_string(dir.join("stdout")).unwrap();
+            assert!(log.contains(want), "{log}");
+            assert!(!dir.join(BASE_WAIT).exists());
+            for file in [ORDER, "lock"] {
+                let text = fs::read_to_string(dir.join(file)).unwrap_or_default();
+                assert!(!text.contains("yard_lane_"), "{text}");
+            }
+        }
+        assert!(!state.join(key).join(BASE_WAIT).exists(), "it is over");
+        assert!(restarted.tokens.lock().unwrap().is_empty());
     }
+}
+
+/// The runner restarts while a check's failing tests run on the base: that
+/// run starts again, with a new token, whether it still runs or its
+/// supervisor died. The check itself does not run again.
+#[test]
+fn a_base_run_interrupted_by_a_runner_restart_starts_again() {
+    for (name, died) in [("base-run-restart", false), ("base-run-died", true)] {
+        let setup = Setup::new(name);
+        let lane = setup.repo();
+        let runs = setup.root.join("runs");
+        let mut config = setup.config();
+        config.check = format!(
+            "echo check >> '{}'; echo 'test widgets::a ... FAILED'; exit 101",
+            runs.display()
+        );
+        // The first run of these is the rerun on the head; the second the
+        // base's, which never ends; the third the base's again.
+        config.check_tests = Some(format!(
+            "echo tests >> '{runs}'; \
+             if [ $(grep -c tests '{runs}') = 2 ]; then sleep 600; fi; \
+             echo 'test widgets::a ... FAILED'; exit 101",
+            runs = runs.display(),
+        ));
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            head: None,
+            token: Some(LaneToken("yard_lane_gone".to_string())),
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let before = LiveJobRunner::new(config.clone());
+        let job = before.start(key, &spec).unwrap();
+        let until = Instant::now() + wait::bound();
+        // Waits that do not block, and none once the base run's start is
+        // under way: its result is left uncollected, as a wait that timed
+        // out leaves it.
+        let base_dir = setup.root.join("state").join(base_key(key));
+        while !base_dir.exists() {
+            assert!(Instant::now() < until, "the base run never started");
+            assert_eq!(before.wait_for(&job, Duration::ZERO).unwrap(), None);
+            thread::sleep(Duration::from_millis(10));
+        }
+        while fs::read_to_string(&runs).map_or(0, |runs| runs.lines().count()) < 3 {
+            assert!(Instant::now() < until, "the base run never ran");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(before);
+        let restarted = LiveJobRunner::new(config);
+        if died {
+            let base = base_key(key);
+            let lock = fs::read_to_string(setup.root.join("state").join(&base).join("lock"));
+            restarted
+                .end(&base, &lock.unwrap(), "lost", "its supervisor died")
+                .unwrap();
+        }
+        assert_eq!(
+            restarted.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        assert!(restarted.needs_token(&job), "the new base run needs one");
+        restarted
+            .give_token(&job, LaneToken("yard_lane_new".to_string()))
+            .unwrap();
+        assert_eq!(
+            restarted.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        let JobOutput::Check {
+            failed_on_base,
+            token_lost,
+            ..
+        } = restarted.result(&job).unwrap().output
+        else {
+            panic!("expected a check");
+        };
+        assert_eq!(failed_on_base, vec!["widgets::a".to_string()]);
+        assert!(!token_lost);
+        assert_eq!(
+            fs::read_to_string(&runs).unwrap(),
+            "check\ntests\ntests\ntests\n"
+        );
+    }
+}
+
+/// A check whose order is gone after a restart is lost, even one that passed.
+#[test]
+fn a_passed_check_with_no_order_is_lost() {
+    let setup = Setup::new("check-order-gone");
+    let mut config = setup.config();
+    config.check = "true".to_string();
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        worktree: setup.repo(),
+        ..setup.spec(JobKind::Check)
+    };
+    let runner = LiveJobRunner::new(config);
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    fs::remove_file(setup.root.join("state").join(key).join(ORDER)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(runner.result(&job).unwrap().output, JobOutput::lost_check());
+}
+
+/// An order another build of yard wrote, which this one cannot read, makes
+/// the check lost, to run again, and never a failure of the change.
+#[test]
+fn a_check_whose_order_cannot_be_read_is_lost_and_not_failed() {
+    let setup = Setup::new("check-order-unread");
+    let mut config = setup.config();
+    config.check = "echo 'test widgets::a ... FAILED'; exit 101".to_string();
+    let key = "t-3-check-1-1";
+    let job = LiveJobRunner::new(config.clone())
+        .start(key, &setup.spec(JobKind::Check))
+        .unwrap();
+    fs::write(
+        setup.root.join("state").join(key).join(ORDER),
+        "{\"of\": \"another build\"}",
+    )
+    .unwrap();
+    let restarted = LiveJobRunner::new(config);
+    assert_eq!(
+        restarted.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let output = restarted.result(&job).unwrap().output;
+    let JobOutput::Check { exit, failed, .. } = output else {
+        panic!("expected a check: {output:?}");
+    };
+    assert_eq!((exit.as_str(), failed.len()), ("lost", 0));
 }
 
 /// t-497: a wait on a failed check whose lane token a restart lost must not

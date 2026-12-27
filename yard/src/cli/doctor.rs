@@ -24,8 +24,9 @@ use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
-    CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF, MERGE_BRIEF,
-    MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF, TASK_QUESTIONS_BRIEF,
+    CODE_REVIEW_BRIEF, ENDING_BRIEF, EVERY_JOB_BRIEF, FIX_AGAIN_BRIEF, HOST_CPU_BRIEF,
+    JOB_WORKTREE_BRIEF, MERGE_BRIEF, MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF,
+    RESUMED_BRIEF, TASK_QUESTIONS_BRIEF, TESTS_BRIEF,
 };
 
 /// One thing checked and what is wrong with it, if anything.
@@ -97,9 +98,12 @@ pub fn brief_files() -> Vec<String> {
             ENDING_BRIEF,
             EVERY_JOB_BRIEF,
             HOST_CPU_BRIEF,
+            JOB_WORKTREE_BRIEF,
             CODE_REVIEW_BRIEF,
             FIX_AGAIN_BRIEF,
+            TESTS_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
+            crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
@@ -297,6 +301,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(roles::checks(config, Path::new("/etc/yard-update.json")));
     checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
@@ -1496,6 +1501,7 @@ fn report(
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod roles;
 mod sleep;
 #[cfg(test)]
 mod tests;

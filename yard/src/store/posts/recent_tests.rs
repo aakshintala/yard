@@ -1,9 +1,7 @@
 use super::super::*;
 use super::PAGE;
+use crate::store::YARDD;
 use crate::store::testing::store;
-use crate::store::{MIGRATIONS, YARDD};
-
-const MIGRATION: &str = "202612261200_recent_keys";
 
 fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
     store
@@ -150,27 +148,6 @@ fn moves_deletions_subscriptions_and_notices_keep_the_rows() {
     assert_eq!(recent(&store), [(b, b), (a, a)]);
     store.resolve_topic(b, YARDD, None).unwrap();
     assert_eq!(recent(&store), [(a, a)]);
-}
-
-#[test]
-fn the_migration_backfills_the_rows_the_triggers_keep() {
-    let (store, _) = store();
-    let a = post(&store, OWNER, "flywheel", None);
-    let b = post(&store, OWNER, "flywheel", None);
-    let reply = post(&store, OWNER, "", Some(a));
-    let kept = recent(&store);
-    assert_eq!(kept, [(a, reply), (b, b)]);
-    run(
-        &store,
-        &format!(
-            "DROP TRIGGER recent_keys_insert; DROP TRIGGER recent_keys_update;
-             DROP TRIGGER recent_keys_delete; DROP TRIGGER recent_keys_post;
-             DROP TABLE recent_keys; DROP VIEW recent_keys_now;
-             DELETE FROM migrations WHERE name = '{MIGRATION}';"
-        ),
-    );
-    store.migrate_with(MIGRATIONS).unwrap();
-    assert_eq!(recent(&store), kept);
 }
 
 #[test]

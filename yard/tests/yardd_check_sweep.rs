@@ -3,8 +3,7 @@
 //! `yard status` before its sweep of their check worktrees ends, and the
 //! sweep reads Fiber's hub once a tick, not twice a worktree.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
