@@ -604,6 +604,13 @@ pub enum Event {
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
+    /// A clean first-push workflow merge carries a passed local check from
+    /// `before` to `commit`; CI still checks the resulting PR head.
+    #[serde(rename = "workflow_merge.check_carried")]
+    WorkflowCheckCarried {
+        before: CommitSha,
+        commit: CommitSha,
+    },
     /// Merging main commit `main` into the branch conflicted in `files` at the
     /// CI wait, the merge step or before a rerun after a failed check. The
     /// merge is left in progress in the worktree and a fix job is sent to
@@ -796,6 +803,18 @@ pub enum Event {
     FindingDeferred {
         finding: FindingId,
         ticket: TicketId,
+    },
+    /// The verify job `job` on `commit` waits for a build slot, so it has
+    /// no `verify.done` and runs again; `findings` are the new and branch
+    /// findings it raised, open and sent to that next verify. `node` is the
+    /// `review` node the verify is the job of.
+    #[serde(rename = "verify.findings_kept")]
+    VerifyFindingsKept {
+        job: JobId,
+        commit: CommitSha,
+        findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// A verify saw the defect `text` in code the fix did not touch, and
     /// `ticket` was filed for it. Filed once per `text` across every record; it
@@ -1722,6 +1741,7 @@ impl Event {
                         | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
+                        | "verify.findings_kept"
                         | "command.done"
                         | "command.failed"
                         | "ticket.placed"
