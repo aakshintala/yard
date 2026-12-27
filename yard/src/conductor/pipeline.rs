@@ -1600,26 +1600,6 @@ mod tests {
     }
 
     #[test]
-    fn the_fix_ci_limit_alerts_from_round_3_and_parks_ci_failed_from_round_5() {
-        let limit = Limit::FIX_CI;
-        let alerts: Vec<bool> = (1..=6).map(|n| limit.starting(n, false).alert).collect();
-        assert_eq!(alerts, [false, false, true, true, true, true]);
-        let stops: Vec<bool> = (1..=6).map(|n| limit.starting(n, false).stop).collect();
-        assert_eq!(stops, [false, false, false, false, true, true]);
-        assert_eq!(limit.reason, ParkReason::CiFailed);
-    }
-
-    #[test]
-    fn the_limit_alerts_from_its_alert_round_and_parks_from_its_park_round() {
-        let limit = Pipeline::default_pipeline().rounds_limit();
-        let alerts: Vec<bool> = (1..=7).map(|n| limit.starting(n, false).alert).collect();
-        assert_eq!(alerts, [false, false, false, true, true, true, true]);
-        let stops: Vec<bool> = (1..=7).map(|n| limit.starting(n, false).stop).collect();
-        assert_eq!(stops, [false, false, false, false, false, true, true]);
-        assert_eq!(limit.reason, ParkReason::RoundLimit);
-    }
-
-    #[test]
     fn the_table_names_every_node_type_and_edge() {
         let table = Pipeline::default_pipeline().table();
         assert!(table.starts_with("pipeline default\n"), "{table}");

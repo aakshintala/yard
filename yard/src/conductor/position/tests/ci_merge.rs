@@ -246,18 +246,7 @@ fn a_refused_merge_is_tried_again_up_to_the_cap_then_parks() {
 
     events.push(Event::Parked(parked));
     assert!(matches!(at(&events, Some(&green)), Position::Park(_)));
-    events.push(Event::Unparked {
-        by: "flywheel".to_string(),
-        ruling: None,
-        findings: Vec::new(),
-        not_a_gap: false,
-        causes: Default::default(),
-        ci_job: None,
-        waive_proof: false,
-        recheck: false,
-        why: None,
-        pushed: None,
-    });
+    events.push(unparked(None));
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
 
@@ -500,18 +489,7 @@ fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
     assert_eq!(facts.merge_repair, None);
     // The park holds until its unpark; then a conflicting read merges
     // main again, and a conflict gets a repair of its own.
-    events.push(Event::Unparked {
-        by: "flywheel".to_string(),
-        ruling: None,
-        findings: Vec::new(),
-        not_a_gap: false,
-        causes: Default::default(),
-        ci_job: None,
-        waive_proof: false,
-        recheck: false,
-        why: None,
-        pushed: None,
-    });
+    events.push(unparked(None));
     assert_eq!(
         at_published(&events, Some(&conflicting())),
         Position::Run(Step::MergeMain)

@@ -530,18 +530,7 @@ fn after_an_unpark_a_stuck_finding_parks_again_after_two_more_verifies() {
     events.extend(round_open(1, &[1], &[]));
     events.extend(round_open(2, &[1], &[]));
     events.push(Event::Parked(stuck_on(&events)));
-    events.push(Event::Unparked {
-        by: "flywheel".to_string(),
-        ruling: None,
-        findings: Vec::new(),
-        not_a_gap: false,
-        causes: Default::default(),
-        ci_job: None,
-        waive_proof: false,
-        recheck: false,
-        why: None,
-        pushed: None,
-    });
+    events.push(unparked(None));
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
     events.extend(round_open(3, &[1], &[]));
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
@@ -1197,18 +1186,7 @@ fn an_unpark_with_every_finding_settled_and_a_green_head_goes_on_to_merge() {
         seen: "no commit".to_string(),
         logs: Vec::new(),
     }));
-    events.push(Event::Unparked {
-        by: "flywheel".to_string(),
-        ruling: None,
-        findings: Vec::new(),
-        not_a_gap: false,
-        causes: Default::default(),
-        ci_job: None,
-        waive_proof: false,
-        recheck: false,
-        why: None,
-        pushed: None,
-    });
+    events.push(unparked(None));
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }

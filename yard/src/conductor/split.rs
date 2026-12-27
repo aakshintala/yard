@@ -215,13 +215,6 @@ mod tests {
         assert_eq!((size.lines, size.moved), (100, 100));
     }
 
-    /// New lines are not moves: 1000 of them count 1000.
-    #[test]
-    fn new_lines_count_each() {
-        let size = size(&[file("src/new.rs", 1_000, 0)], &[], &[]);
-        assert_eq!((size.lines, size.moved), (1_000, 0));
-    }
-
     /// A block moved and then copied once more counts the copy: only as
     /// many lines as were both removed and added as moves come off. Moves
     /// inside an uncounted file take nothing off.

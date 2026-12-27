@@ -236,42 +236,23 @@ mod tests {
     }
 
     #[test]
-    fn a_forty_character_run_of_the_why_quotes_it() {
-        let run = &WHY[4..44];
-        assert_eq!(run.chars().count(), QUOTE_RUN);
-        let line = format!("Already fixed: \"{run}\" no longer holds, the test waits on a pipe.");
-        assert!(quotes_why(&line, WHY));
-        // One character short of a run is not a quote.
-        let short = format!("Already fixed: \"{}\"", &WHY[4..43]);
-        assert!(!quotes_why(&short, WHY));
-    }
-
-    #[test]
-    fn a_paraphrase_of_the_why_does_not_quote_it() {
-        let line = "Already fixed: round 3 closes the race between the child and the watchdog.";
-        assert!(!quotes_why(line, WHY));
-    }
-
-    #[test]
-    fn a_short_why_quoted_whole_quotes_it() {
-        let why = "`review_sent` is set before `ready()`.";
-        assert!(why.chars().count() < QUOTE_RUN);
-        assert!(quotes_why(
-            "Already fixed: `REVIEW_SENT` is set before `ready()`. No longer: it moved.",
-            why
-        ));
-        assert!(!quotes_why(
-            "Already fixed: `review_sent` is set before the send.",
-            why
-        ));
-    }
-
-    #[test]
-    fn a_quote_split_across_a_line_wrap_quotes_it() {
-        let line = "Already fixed. The verify said:\n> the test fails if it is\n> descheduled for 32 s.\nIt now waits on a pipe.";
-        assert!(quotes_why(line, WHY));
-        let wrapped = "the real-time smoke test's child\n   (`sleep 30`) races the watchdog: gone.";
-        assert!(quotes_why(wrapped, WHY));
+    fn an_answer_quotes_a_why_by_a_long_run_or_the_whole_of_a_short_one() {
+        let short = "`review_sent` is set before `ready()`.";
+        assert!(short.chars().count() < QUOTE_RUN);
+        let run = &WHY[4..4 + QUOTE_RUN];
+        let under = &WHY[4..3 + QUOTE_RUN];
+        for (line, why, quotes) in [
+            (format!("Already fixed: \"{run}\" no longer holds."), WHY, true),
+            (format!("Already fixed: \"{under}\""), WHY, false),
+            ("Already fixed: round 3 closes the race between the child and the watchdog.".to_string(), WHY, false),
+            ("Already fixed: `REVIEW_SENT` is set before `ready()`. No longer: it moved.".to_string(), short, true),
+            ("Already fixed: `review_sent` is set before the send.".to_string(), short, false),
+            // Split across a line wrap.
+            ("Already fixed. The verify said:\n> the test fails if it is\n> descheduled for 32 s.\nIt now waits on a pipe.".to_string(), WHY, true),
+            ("the real-time smoke test's child\n   (`sleep 30`) races the watchdog: gone.".to_string(), WHY, true),
+        ] {
+            assert_eq!(quotes_why(&line, why), quotes, "{line}");
+        }
     }
 
     #[test]

@@ -251,72 +251,55 @@ mod tests {
     const IGNORE_DOCS: &str =
         "name: ci\non:\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\n      - '*.md'\n";
 
+    /// The workflow, the changed paths, and whether it may run for them.
     #[test]
-    fn paths_ignore_drops_a_change_it_covers_whole() {
-        let changed = paths(&["docs/a/b.txt", "README.md"]);
-        assert_eq!(verdict(IGNORE_DOCS, &changed), Verdict::Ignored);
-    }
-
-    #[test]
-    fn paths_ignore_lets_a_path_it_does_not_cover_through() {
-        let changed = paths(&["docs/a.txt", "src/lib.rs"]);
-        assert_eq!(verdict(IGNORE_DOCS, &changed), Verdict::May);
-        // `*` stops at `/`: a nested markdown file is not ignored.
-        assert_eq!(
-            verdict(IGNORE_DOCS, &paths(&["src/NOTES.md"])),
-            Verdict::May
-        );
-    }
-
-    #[test]
-    fn paths_includes_only_what_it_lists() {
-        let text = "on:\n  push:\n    paths:\n      - 'src/**'\n      - '!src/gen/**'\n";
-        assert_eq!(
-            verdict(text, &paths(&["docs/a.md", "src/gen/x.rs"])),
-            Verdict::Ignored
-        );
-        assert_eq!(
-            verdict(text, &paths(&["docs/a.md", "src/lib.rs"])),
-            Verdict::May
-        );
-    }
-
-    #[test]
-    fn a_trigger_with_no_filter_or_an_unread_file_may_run() {
-        let changed = paths(&["docs/a.md"]);
-        assert_eq!(verdict("on: push\n", &changed), Verdict::May);
-        assert_eq!(
-            verdict("on:\n  push:\n    branches: [main]\n", &changed),
-            Verdict::May
-        );
-        assert_eq!(verdict("nothing: here\n", &changed), Verdict::May);
-        let unsure = "on:\n  push:\n    paths: ['src/[ab]*']\n";
-        assert_eq!(verdict(unsure, &changed), Verdict::May);
-    }
-
-    #[test]
-    fn a_quoted_flow_pattern_with_a_comma_is_not_understood() {
-        let text = "on:\n  push:\n    paths: ['src/a,b/**']\n";
-        assert_eq!(verdict(text, &paths(&["src/a,b/file.rs"])), Verdict::May);
-        assert_eq!(verdict(text, &paths(&["src/a/file.rs"])), Verdict::May);
-        // An open quote is not understood: the workflow may run.
-        let broken = "on:\n  push:\n    paths: ['src/a,b/**, docs]\n";
-        assert_eq!(verdict(broken, &paths(&["x"])), Verdict::May);
-    }
-
-    #[test]
-    fn one_filtered_trigger_does_not_hide_an_unfiltered_one() {
-        let text = "on:\n  push:\n  pull_request:\n    paths-ignore: [docs/**]\n";
-        assert_eq!(verdict(text, &paths(&["docs/a.md"])), Verdict::May);
-    }
-
-    #[test]
-    fn a_workflow_with_no_push_or_pull_request_trigger_makes_no_check() {
-        let text = "on:\n  schedule:\n    - cron: '0 0 * * *'\n";
-        assert_eq!(verdict(text, &paths(&["a"])), Verdict::NotTriggered);
-        assert_eq!(
-            verdict("on: workflow_dispatch\n", &paths(&["a"])),
-            Verdict::NotTriggered
-        );
+    fn a_workflow_is_skipped_only_when_its_filters_are_sure_to_drop_the_change() {
+        use Verdict::{Ignored, May, NotTriggered};
+        let listed = "on:\n  push:\n    paths:\n      - 'src/**'\n      - '!src/gen/**'\n";
+        let comma = "on:\n  push:\n    paths: ['src/a,b/**']\n";
+        let cases: &[(&str, &[&str], Verdict)] = &[
+            (IGNORE_DOCS, &["docs/a/b.txt", "README.md"], Ignored),
+            (IGNORE_DOCS, &["docs/a.txt", "src/lib.rs"], May),
+            // `*` stops at `/`: a nested markdown file is not ignored.
+            (IGNORE_DOCS, &["src/NOTES.md"], May),
+            (listed, &["docs/a.md", "src/gen/x.rs"], Ignored),
+            (listed, &["docs/a.md", "src/lib.rs"], May),
+            ("on: push\n", &["docs/a.md"], May),
+            ("on:\n  push:\n    branches: [main]\n", &["docs/a.md"], May),
+            ("nothing: here\n", &["docs/a.md"], May),
+            (
+                "on:\n  push:\n    paths: ['src/[ab]*']\n",
+                &["docs/a.md"],
+                May,
+            ),
+            // A quoted flow pattern with a comma, and an open quote, are not
+            // understood: the workflow may run.
+            (comma, &["src/a,b/file.rs"], May),
+            (comma, &["src/a/file.rs"], May),
+            (
+                "on:\n  push:\n    paths: ['src/a,b/**, docs]\n",
+                &["x"],
+                May,
+            ),
+            // One filtered trigger does not hide an unfiltered one.
+            (
+                "on:\n  push:\n  pull_request:\n    paths-ignore: [docs/**]\n",
+                &["docs/a.md"],
+                May,
+            ),
+            (
+                "on:\n  schedule:\n    - cron: '0 0 * * *'\n",
+                &["a"],
+                NotTriggered,
+            ),
+            ("on: workflow_dispatch\n", &["a"], NotTriggered),
+        ];
+        for (text, changed, expected) in cases {
+            assert_eq!(
+                verdict(text, &paths(changed)),
+                *expected,
+                "{text:?} {changed:?}"
+            );
+        }
     }
 }

@@ -202,6 +202,37 @@ fn up_to_review(findings: &[i64]) -> Vec<Event> {
     events
 }
 
+fn fixed(commit: &str, round: u32) -> Event {
+    Event::Fixed {
+        job: JobId(4),
+        commit: sha(commit),
+        report: None,
+        round,
+        findings: Vec::new(),
+        unclaimed: Vec::new(),
+        claims: Vec::new(),
+        evidence_notes: Vec::new(),
+        node: None,
+    }
+}
+
+fn verified(commit: &str, open: &[i64], surveyor: &[i64]) -> Event {
+    let ids = |ids: &[i64]| ids.iter().copied().map(FindingId).collect();
+    Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
+        reading: None,
+        job: JobId(5),
+        commit: sha(commit),
+        open: ids(open),
+        surveyor: ids(surveyor),
+        causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
+    }
+}
+
 /// One whole round that leaves finding `number` open, and only it: fix,
 /// check, push, CI, verify.
 fn round(number: u32) -> Vec<Event> {
@@ -210,33 +241,10 @@ fn round(number: u32) -> Vec<Event> {
 
 /// One whole round whose verify leaves `open` open and holds `surveyor`.
 fn round_open(number: u32, open: &[i64], surveyor: &[i64]) -> Vec<Event> {
-    let ids = |ids: &[i64]| ids.iter().copied().map(FindingId).collect();
     let commit = format!("f{number}");
-    let mut events = vec![Event::Fixed {
-        job: JobId(4),
-        commit: sha(&commit),
-        round: number,
-        report: None,
-        findings: Vec::new(),
-        unclaimed: Vec::new(),
-        claims: Vec::new(),
-        evidence_notes: Vec::new(),
-        node: None,
-    }];
+    let mut events = vec![fixed(&commit, number)];
     events.extend(shipped(&commit));
-    events.push(Event::Verified {
-        unquoted: Vec::new(),
-        node: None,
-        warning: None,
-        reading: None,
-        job: JobId(5),
-        commit: sha(&commit),
-        open: ids(open),
-        surveyor: ids(surveyor),
-        causes: Default::default(),
-        failed: Vec::new(),
-        refused: Vec::new(),
-    });
+    events.push(verified(&commit, open, surveyor));
     events
 }
 
@@ -309,6 +317,14 @@ fn unparked(ruling: Option<&str>) -> Event {
         why: None,
         pushed: None,
     }
+}
+
+fn unparked_by(who: &str) -> Event {
+    let mut event = unparked(None);
+    if let Event::Unparked { by, .. } = &mut event {
+        *by = who.to_string();
+    }
+    event
 }
 
 /// GitHub accepted a rerun of Actions run `run` on `commit`, to attempt 2.

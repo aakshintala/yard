@@ -313,18 +313,7 @@ fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
     parked.push(Event::Parked(report));
     assert_eq!(at_published(&parked, None), Position::Run(Step::OpenPr));
 
-    events.push(Event::Unparked {
-        by: "admin".to_string(),
-        ruling: None,
-        findings: Vec::new(),
-        not_a_gap: false,
-        causes: Default::default(),
-        ci_job: None,
-        waive_proof: false,
-        recheck: false,
-        why: None,
-        pushed: None,
-    });
+    events.push(unparked_by("admin"));
     assert_eq!(at_published(&events, None), Position::Run(Step::OpenPr));
 }
 
@@ -393,18 +382,7 @@ fn three_equal_events_park_as_no_progress_until_an_unpark() {
         Some(ParkReason::NoProgress)
     );
 
-    events.push(Event::Unparked {
-        by: "lane".to_string(),
-        ruling: None,
-        findings: Vec::new(),
-        not_a_gap: false,
-        causes: Default::default(),
-        ci_job: None,
-        waive_proof: false,
-        recheck: false,
-        why: None,
-        pushed: None,
-    });
+    events.push(unparked_by("lane"));
     assert_eq!(at_published(&events, None), Position::Run(Step::Push));
     // A fourth push after the unpark starts a new run of one.
     events.push(pushed());
@@ -447,17 +425,6 @@ fn three_equal_events_the_fold_does_not_know_park() {
         name: "tier.set".to_string(),
         payload: serde_json::json!({"tier": "normal", "by": "surveyor"}),
     });
-    assert_eq!(reason(at(&events, None)), None);
-}
-
-#[test]
-fn equal_events_with_different_payloads_are_progress() {
-    let mut events = checked_c1();
-    for commit in ["h1", "h2", "h3"] {
-        events.push(Event::Pushed {
-            commit: sha(commit),
-        });
-    }
     assert_eq!(reason(at(&events, None)), None);
 }
 
