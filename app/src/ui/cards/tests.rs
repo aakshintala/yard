@@ -1258,6 +1258,7 @@ fn a_date_that_is_not_on_the_calendar_or_outside_its_bounds_is_not_sent() {
 }
 
 mod close;
+mod decimal;
 mod layout;
 mod words;
 

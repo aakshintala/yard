@@ -1969,36 +1969,38 @@ impl Conductor<'_> {
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
-            let commit = commit.clone();
-            Event::Verified {
-                reading: reading.clone(),
-                job,
-                commit,
-                unquoted: unquoted
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                failed: failed
-                    .iter()
-                    .filter(|(id, _)| open.contains(id))
-                    .cloned()
-                    .collect(),
-                refused: refused
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                open,
-                surveyor,
-                causes: causes.clone(),
-                node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
-                warning: warning.clone(),
-            }
-            .to_record()
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
+                let commit = commit.clone();
+                Event::Verified {
+                    reading: reading.clone(),
+                    job,
+                    commit,
+                    unquoted: unquoted
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    failed: failed
+                        .iter()
+                        .filter(|(id, _)| open.contains(id))
+                        .cloned()
+                        .collect(),
+                    refused: refused
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    unsent: unsent.to_vec(),
+                    open,
+                    surveyor,
+                    causes: causes.clone(),
+                    node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
+                    warning: warning.clone(),
+                }
+                .to_record()
+            };
         let verdict = Verdict {
             commit: &commit,
             job,
@@ -2013,9 +2015,11 @@ impl Conductor<'_> {
             branch: &branch,
         };
         let by = self.recorded_by(job, JobKind::Verify)?;
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                event(open, surveyor, causes, unsent)
+                    .map(|record| recorded_by(record, by.as_deref()))
+            };
         self.store
             .record_verify(self.held(ticket.id), verdict, event)?;
         self.defer_for_red_main(ticket)?;

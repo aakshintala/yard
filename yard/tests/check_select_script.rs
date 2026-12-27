@@ -158,6 +158,16 @@ fn would_run(paths: &[&str]) -> String {
 }
 
 #[test]
+fn app_target_is_inside_the_guarded_slot_target() {
+    let text = run(
+        "local-check.sh",
+        &["--dry-run", "app/src/main.rs"],
+        &[("CARGO_TARGET_DIR", "/slot/target")],
+    );
+    assert!(text.contains("CARGO_TARGET_DIR=/slot/target/app"), "{text}");
+}
+
+#[test]
 fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
     let text = would_run(&["yard/src/conductor/mod.rs"]);
     for part in [
