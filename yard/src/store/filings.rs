@@ -1039,6 +1039,21 @@ mod tests {
         assert_eq!(store.merged_fix(&repo, "a").unwrap(), None);
     }
 
+    #[test]
+    fn reclosed_flake_reopening_names_previous_fix() {
+        let (store, _) = store();
+        let (fixed, _) = filed_flake(&store);
+        store.append_event(fixed, "merge.done", &json!({"pr": 42, "commit": "fix"})).unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        store.append_event(fixed, "close.requested", &json!({"reason": "fixed"})).unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        let (payload, note) = reopened(&store, fixed);
+        assert_eq!(payload["fix"], json!(42));
+        assert!(note.contains("PR #42"));
+    }
+
     /// The `ticket.reopened` of `ticket` and the note yard posted on it.
     fn reopened(store: &Store, ticket: TicketId) -> (Value, String) {
         let events = store.events(ticket).unwrap();
