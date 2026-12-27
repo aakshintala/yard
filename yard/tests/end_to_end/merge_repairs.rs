@@ -1390,25 +1390,18 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     assert!(world.store.live_tokens().unwrap().is_empty());
 }
 
-/// t-1510: a merge repair a role stopped is not a repair that failed: the
-/// unpark starts a new one.
+/// t-1510: a stopped repair starts again after an unpark, whether the ticket
+/// is placed at fix or its worktree has to be made again.
 #[test]
-fn a_stopped_merge_repair_gets_a_new_job_after_the_unpark() {
-    stopped_merge_repair(None, None);
-}
-
-/// t-1510: the same, with the ticket placed at fix after the unpark.
-#[test]
-fn a_stopped_merge_repair_placed_at_fix_gets_a_new_job() {
-    stopped_merge_repair(Some("fix"), None);
-}
-
-/// t-1510: the worktree made again after the unpark holds no merge in
-/// progress: main is merged again, and the new job gets that merge.
-#[test]
-fn a_stopped_merge_repair_in_a_rerooted_worktree_merges_main_again() {
-    stopped_merge_repair(None, Some("c1"));
-    stopped_merge_repair(Some("fix"), Some("c1"));
+fn a_stopped_merge_repair_starts_again_after_the_unpark() {
+    for (node, rerooted) in [
+        (None, None),
+        (Some("fix"), None),
+        (None, Some("c1")),
+        (Some("fix"), Some("c1")),
+    ] {
+        stopped_merge_repair(node, rerooted);
+    }
 }
 
 /// t-1510: the merge made again in the new worktree may no longer conflict,
