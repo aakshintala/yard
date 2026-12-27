@@ -22,7 +22,10 @@ From `yard/`:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test <module>
+cargo test --test suite <file>::   # one file in tests/
 ```
+
+The files in `tests/` are modules of one program, `tests/suite.rs` (`lane_uid` apart); a new file is added there.
 
 From the repo root (the directory holding `yard/`), not `yard/`:
 

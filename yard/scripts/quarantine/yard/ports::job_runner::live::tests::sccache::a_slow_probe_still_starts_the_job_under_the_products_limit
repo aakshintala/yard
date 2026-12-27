@@ -1,0 +1,2 @@
+t-2496
+Failed on macOS when a 3.3 s stub probe missed a 4 s limit (run 52053390253, commit d239678d).

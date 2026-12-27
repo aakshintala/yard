@@ -3,8 +3,7 @@
 //! socket, with no token, whatever `YARD_CONFIG`, `YARD_URL` or `[client]
 //! url` hold, and git's answer is the App's token.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
