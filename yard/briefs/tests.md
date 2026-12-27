@@ -1,0 +1,3 @@
+Write the fewest tests that prove the change, each at the fastest layer that can catch the fault. Change an existing test before adding one. Do not prove at the command line, the service or end to end what a faster test already proves. When you find a test in the files you change that another test makes pointless, delete it and name both under `weakened`.
+
+A good test checks what a caller can see through the public interface, not private functions or which internal calls were made: a refactor that keeps the behaviour keeps the test passing. Take each expected value from the spec, a worked example or a known-good literal, never by computing it the way the code does. A test for a bug or a finding must fail with the fix taken out.

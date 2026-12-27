@@ -1582,12 +1582,12 @@ fn journaling(store: Store, role: &str, ticket: TicketId) -> Store {
 fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_roles() {
     let (store, _) = store();
     let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
-    let other = write(&store, PostKind::Post, Some(t2), "on the other ticket");
+    let other = write(&store, PostKind::Alert, Some(t2), "on the other ticket");
     let store = journaling(store, ROLE, t1);
     let line = store
         .add_journal("rejected the retry: the flake is in the fixture", None)
         .unwrap();
-    let built = brief(&store, &format!("topic:{}", other.id));
+    let built = brief(&store, &format!("post:{}", other.id));
     let journal = part(&built, "Your journal");
     assert!(
         journal.contains(&format!(
@@ -1602,7 +1602,7 @@ fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_r
         &store,
         "surveyor",
         &Role::default(),
-        Subject::parse(&format!("topic:{}", other.id)).unwrap(),
+        Subject::parse(&format!("post:{}", other.id)).unwrap(),
         PREAMBLE,
         AUTHORITY,
         CHARTER,
@@ -1616,7 +1616,7 @@ fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_r
     // A closed line is in no brief.
     let closing = store.add_journal("retry done", Some(line.id)).unwrap();
     let journal = part(
-        &brief(&store, &format!("topic:{}", other.id)),
+        &brief(&store, &format!("post:{}", other.id)),
         "Your journal",
     )
     .to_string();
@@ -1680,7 +1680,7 @@ fn two_hundred_journal_lines_stay_within_both_budgets_with_the_left_out_count() 
 fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full() {
     let (store, clock) = store();
     let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
-    let root = write(&store, PostKind::Post, Some(t1), "subject");
+    let root = write(&store, PostKind::Alert, Some(t1), "subject");
     let store = journaling(store, ROLE, t1);
     let old = store
         .add_journal("holding: surveyor owes the scope ruling", None)
@@ -1694,7 +1694,7 @@ fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full()
     }
     let role = Role::default();
     let journal = part(
-        &brief_with(&store, &role, &format!("topic:{}", root.id)),
+        &brief_with(&store, &role, &format!("post:{}", root.id)),
         "Your journal",
     )
     .to_string();
@@ -1711,9 +1711,9 @@ fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full()
         "{rest}"
     );
     // Another ticket's brief leaves the old line out.
-    let other = write(&store, PostKind::Post, Some(t2), "the other");
+    let other = write(&store, PostKind::Alert, Some(t2), "the other");
     let journal = part(
-        &brief_with(&store, &role, &format!("topic:{}", other.id)),
+        &brief_with(&store, &role, &format!("post:{}", other.id)),
         "Your journal",
     )
     .to_string();
