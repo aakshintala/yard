@@ -36,16 +36,27 @@ fn issues_since_keeps_an_issue_when_an_earlier_issue_moves_between_pages() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let requests = AtomicUsize::new(0);
     let stub = Stub::serve(move |line| {
-        if line.ends_with("/installation") { return installation(); }
-        if line.ends_with("/access_tokens") { return token(1); }
+        if line.ends_with("/installation") {
+            return installation();
+        }
+        if line.ends_with("/access_tokens") {
+            return token(1);
+        }
         let request = requests.fetch_add(1, Ordering::SeqCst);
-        let issue = |number: u32, updated: &str| serde_json::json!({
-            "number": number, "title": "Issue", "body": "", "labels": [],
-            "milestone": null, "user": {"login": "member"}, "state": "open",
-            "updated_at": updated
-        });
+        let issue = |number: u32, updated: &str| {
+            serde_json::json!({
+                "number": number, "title": "Issue", "body": "", "labels": [],
+                "milestone": null, "user": {"login": "member"}, "state": "open",
+                "updated_at": updated
+            })
+        };
         let items: Vec<Value> = match request {
-            0 => (1..=100).map(|n| issue(n, "2026-12-01T10:00:00Z")).collect(),
+            0 => (1..=100)
+                .map(|n| issue(n, "2026-12-01T10:00:00Z"))
+                .collect(),
+            1 if line.contains("sort=created") && line.contains("page=2") => {
+                vec![issue(101, "2026-12-01T10:00:10Z")]
+            }
             _ => vec![issue(1, "2026-12-01T10:00:20Z")],
         };
         reply("", 200, &serde_json::to_string(&items).unwrap())
@@ -54,8 +65,13 @@ fn issues_since_keeps_an_issue_when_an_earlier_issue_moves_between_pages() {
     let first = h.code_host.issues_since(REPO, None).unwrap();
     let cursor = first.iter().map(|p| p.updated_at.as_str()).max().unwrap();
     let second = h.code_host.issues_since(REPO, Some(cursor)).unwrap();
-    assert!(first.iter().chain(&second).any(|p| p.issue.number == IssueNumber(101)),
-        "issue 101, updated at 10:00:10, was missing from both reads");
+    assert!(
+        first
+            .iter()
+            .chain(&second)
+            .any(|p| p.issue.number == IssueNumber(101)),
+        "issue 101, updated at 10:00:10, was missing from both reads"
+    );
 }
 
 #[test]
@@ -64,7 +80,7 @@ fn issues_since_lists_every_state_by_update_and_leaves_out_pulls() {
         installation(),
         token(1),
         reply(
-            "GET /repos/example/widgets/issues?state=all&sort=updated&direction=asc\
+            "GET /repos/example/widgets/issues?state=all&sort=created&direction=asc\
              &since=2026-12-01T09%3A59%3A59Z&per_page=100&page=1",
             200,
             r#"[
