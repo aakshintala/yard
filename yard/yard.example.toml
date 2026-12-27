@@ -312,7 +312,8 @@ check_env = []
 # (cargo, gh) and the harnesses live in.
 path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
-# before it is stopped and fails, in seconds. Default 300.
+# before it is stopped and fails, in seconds. Default 300. A Fiber job
+# waits 60 s longer than this (t-2562).
 # idle_secs = 300
 # Optional: the same while a tool the model called runs. Default 1800.
 # tool_idle_secs = 1800

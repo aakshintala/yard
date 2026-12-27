@@ -943,6 +943,10 @@ impl GitHub for Redacting<'_> {
         self.code_host.commit_main_state(repo, commit, counted)
     }
 
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.code_host.commit_check_passed(repo, commit, name)
+    }
+
     fn commit_passed(
         &self,
         repo: &str,

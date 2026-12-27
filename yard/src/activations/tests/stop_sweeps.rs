@@ -30,6 +30,8 @@ fn stops_reminders_and_alerts_share_a_run_that_leaves_out_what_was_lifted() {
     let (kept, seq) = stopped(&h, "kept", "job_failed");
     let (lifted, _) = stopped(&h, "lifted", "job_failed");
     let (closed, _) = stopped(&h, "closed", "round_limit");
+    let wait = h.store.stop_sweep_wait(kept).unwrap().unwrap();
+    assert_eq!((wait.since, wait.at), (1_000, 900_000));
     let reminder = remind(&h, "water");
     let (_, post) = alert(&h, "stall");
     assert!(h.tick().is_empty());
@@ -38,6 +40,8 @@ fn stops_reminders_and_alerts_share_a_run_that_leaves_out_what_was_lifted() {
     h.store.close_ticket(closed).unwrap();
     let [id] = boundary(&h).try_into().unwrap();
     assert!(h.row(id).subject.starts_with("due:S-"));
+    assert!(h.store.stop_sweep_wait(kept).unwrap().is_none());
+    assert!(h.store.stop_sweep_wait(lifted).unwrap().is_none());
     assert_eq!(h.row(id).wake_reason.as_deref(), Some("sweep"));
     let brief = brief(&h, 0);
     for shown in [
@@ -65,7 +69,10 @@ fn a_batch_whose_stops_were_all_lifted_starts_no_session() {
     h.clock.advance(15 * Duration::from_secs(60));
     h.store.sweep_roles().unwrap();
     assert_eq!(h.rows().len(), 1);
+    let wait = h.store.stop_sweep_wait(t).unwrap().unwrap();
+    assert_eq!((wait.since, wait.at), (900_000, 1_800_000));
     unpark(&h, t);
+    assert!(h.store.stop_sweep_wait(t).unwrap().is_none());
     assert!(h.tick().is_empty());
     assert!(h.jobs.started().is_empty());
 }
@@ -251,6 +258,27 @@ fn a_moved_stop_leaves_the_sweep_and_one_moved_in_waits_for_it() {
     let held = h.store.current_sweep_items(batch(&h, id)).unwrap();
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(brief(&h, 0).contains(&format!("Park E-{seq}")));
+}
+
+#[test]
+fn a_frozen_stop_moved_to_another_role_shows_the_new_roles_sweep() {
+    let h = shared(
+        "[roles.other]\ncharter = {CHARTER}\nmodel = { model = \"model-a\", effort = \"medium\", family = \"family-a\" }\n",
+        10,
+    );
+    let (t, _) = stopped(&h, "moved while frozen", "job_failed");
+    h.clock.advance(15 * Duration::from_secs(60));
+    h.store.sweep_roles().unwrap();
+    // Keep the first role's frozen part unlaunched while the new taker waits.
+    h.store
+        .move_park(t, "other", "chief", Some("theirs"), || Ok(()))
+        .unwrap();
+    let wait = h.store.stop_sweep_wait(t).unwrap().unwrap();
+    assert_eq!((wait.since, wait.at), (901_000, 1_800_000));
+    h.clock.advance(15 * Duration::from_secs(60));
+    h.store.sweep_roles().unwrap();
+    let wait = h.store.stop_sweep_wait(t).unwrap().unwrap();
+    assert_eq!((wait.since, wait.at), (901_000, 1_800_000));
 }
 
 #[test]
