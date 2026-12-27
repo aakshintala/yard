@@ -66,6 +66,7 @@
 //!
 //! Edit it for: What a builtin job writes (`docs/design/harness.md`).
 
+mod incremental;
 mod repeated_error;
 
 use std::fs::{self, File, OpenOptions};
@@ -1302,8 +1303,17 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// the line. One that is not JSON keeps its number as an `unreadable`
 /// event. No file is no lines.
 pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
-    let (lines, eof, _) = read_events_at(dir, 0, from, max)?;
+    let (lines, eof, _) = read_events_with_partial(dir, from, max)?;
     Ok((lines, eof))
+}
+
+/// Read a worker's next batch and report whether the running log ends in a partial line.
+pub fn read_events_with_partial(
+    dir: &Path,
+    from: u64,
+    max: u64,
+) -> io::Result<(Vec<Value>, bool, bool)> {
+    incremental::read(dir, from, max)
 }
 
 /// [`read_events`] from the line that starts at byte `at`, or after `skip`
