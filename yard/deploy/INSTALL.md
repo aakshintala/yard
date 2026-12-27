@@ -24,7 +24,7 @@ It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidd
 | `--moved-conversation` | Also tells a session of `yardd`'s user a random word, copies its conversation with `copy-role-conversations.py`, and resumes it as the first role. |
 | `--lost-conversation` | Also deletes a throwaway conversation of the first role and prints the answers from before and from a fresh session side by side. |
 
-The two conversation flags need a harness login in `yardd`'s account and in both role accounts. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
+Logins, by flag. Without `--read-only`, both role accounts need a harness login, since every session runs in its role's account; the script checks them before it posts or starts anything, names each missing one and stops with exit 1. `--moved-conversation` also needs one in `yardd`'s account (`yard`), the user it tells the word to. `--read-only` needs no login in any account, and `--lost-conversation` needs none in `yardd`'s account. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
 
 ## Before you start
 

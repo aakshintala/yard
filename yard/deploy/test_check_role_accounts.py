@@ -262,6 +262,26 @@ class RoleAccountCheck(unittest.TestCase):
         self.assertIn("FAIL  yard-role-judge has a harness login (missing", out)
         self.assertEqual((host.claude, host.posts), ([], []))
 
+    def test_a_plain_run_with_a_role_not_logged_in_posts_nothing(self):
+        host = FakeHost()
+        host.logged_out.add("yard-role-judge")
+        code, out = self.run_check(host)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  yard-role-judge has a harness login (missing", out)
+        self.assertNotIn("ok    scout", out)
+        self.assertEqual((host.posts, host.sessions), ([], []))
+
+    def test_read_only_needs_no_login_and_lost_conversation_needs_none_for_yardd(self):
+        host = FakeHost()
+        host.logged_out |= set(UIDS)
+        code, out = self.run_check(host, "--read-only")
+        self.assertEqual(code, 0, out)
+        host = FakeHost()
+        host.logged_out.add("yard")
+        code, out = self.run_check(host, "--lost-conversation")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("has a harness login", out)
+
 
 if __name__ == "__main__":
     unittest.main()
