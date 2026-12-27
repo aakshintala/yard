@@ -151,12 +151,7 @@ impl<'a> Watch<'a> {
 /// Whether `answer` is a 401 `sign_in`: no credential, or an expired session. A 403 `forbidden`
 /// is not, and asks for no sign-in.
 fn signs_in(answer: &Result<Answer, NoAnswer>) -> bool {
-    let Ok(answer) = answer else {
-        return false;
-    };
-    answer.status == 401
-        && serde_json::from_str::<serde_json::Value>(&answer.body)
-            .is_ok_and(|v| v["error"] == "sign_in")
+    answer.as_ref().is_ok_and(crate::client::is_sign_in)
 }
 
 impl Fetch for Watch<'_> {

@@ -44,6 +44,8 @@ struct Stops(
     std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
     /// What a pass reports, for a test that runs one.
     std::sync::Mutex<Option<crate::conductor::Report>>,
+    /// A branch read's deterministic concurrent write, for an unpark race.
+    std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
 );
 
 impl Stops {
@@ -112,6 +114,24 @@ impl Lanes for Stops {
         _: TicketId,
     ) -> Result<Option<crate::ports::git::WorktreeState>, crate::conductor::ConductorError> {
         Ok(self.4.lock().unwrap().clone())
+    }
+
+    fn branch_head(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<crate::types::CommitSha>, crate::conductor::ConductorError> {
+        if let Some(write) = self.6.lock().unwrap().as_ref() {
+            write();
+            Ok(Some(crate::types::CommitSha("c1".into())))
+        } else {
+            Err(crate::conductor::ConductorError::Port(
+                crate::ports::PortError::Failed {
+                    port: "github",
+                    message: "this yardd reads no remote branch".into(),
+                },
+            ))
+        }
     }
 
     fn adopt(
@@ -199,8 +219,6 @@ fn world_from(
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
-        summary_reserve_tokens: 20_000,
-        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: Some("surveyor".to_string()),
         yardd_replies_to: None,
@@ -251,8 +269,6 @@ fn world_from(
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
-            summary_reserve_tokens: 20_000,
-            max_summary_tokens_per_day: 200_000,
             signed_writes,
             triage: Some("surveyor".to_string()),
             yardd_replies_to: None,

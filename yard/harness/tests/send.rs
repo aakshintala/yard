@@ -4,19 +4,13 @@
 //! with `--replay-user-messages`, and a stand-in `grok`, which
 //! takes no message mid-run. No model is started.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::serial;
 
 use harness::{Driver, Handle, Sent, Spec};
 use std::path::{Path, PathBuf};
 
 use std::time::Duration;
-
-/// One test at a time: see `run.rs`.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// A scratch dir with a stand-in harness. Attempt N writes its argv to
 /// `N.argv` and its prompt line to `N.stdin`, then runs `N.sh`, which has
@@ -349,6 +343,37 @@ fn a_message_unread_at_a_turns_end_keeps_the_session_open_for_it() {
     );
 }
 
+/// A replay after the first result starts another turn in the same process.
+#[test]
+fn a_second_turn_that_goes_silent_reports_a_model_request() {
+    let _serial = serial();
+    let dir = fake();
+    script(
+        &dir,
+        1,
+        "mark writing\ntake\nmark taken\nwait_for sent\nresult 'first\\n\\nSTATUS: DONE'\n\
+         replay\nmark second-turn\nwait_for never\n",
+    );
+    let handle = Handle::default();
+    let mut s = spec(&dir);
+    s.idle = Duration::from_secs(5);
+    s.grace = Duration::from_millis(100);
+    let h = handle.clone();
+    let run = std::thread::spawn(move || harness::run(&s, &h, &mut |_| {}));
+    wait_for(&dir, "writing");
+    let sent = send(&handle, "late news");
+    wait_for(&dir, "taken");
+    mark(&dir, "sent");
+    assert_eq!(sent.join().unwrap(), Sent::Sent);
+    wait_for(&dir, "second-turn");
+    let done = run.join().unwrap();
+    assert_eq!(done.last.ended, harness::Ended::Idle);
+    assert_eq!(
+        done.last.in_flight,
+        Some(harness::InFlight::ModelRequest { after_tool: None })
+    );
+}
+
 /// A message too big for the pipe, to a harness that does not read it: the
 /// stream's reader and the watchdog are not held by the write, so the idle
 /// window still ends the run, and the message is held.
@@ -378,6 +403,7 @@ fn a_message_the_harness_does_not_read_does_not_hold_the_watchdog() {
         .recv_timeout(Duration::from_secs(60))
         .expect("the run never ended: the watchdog was held");
     assert_eq!(finished.last.ended, harness::Ended::Idle);
+    assert_eq!(finished.last.in_flight, Some(harness::InFlight::Neither));
     assert_eq!(sent.join().unwrap(), Sent::Held);
 }
 
@@ -746,7 +772,7 @@ fn live_claude_holds_each_owner_message_as_its_own_user_message() {
 /// Claude Code, on the model the build list names first, is sent a message
 /// while a tool call runs; the message is `sent`, and the model acts on it.
 /// Starts a model, so it runs only when asked:
-/// `cargo test -p harness --test send -- --ignored`. `HARNESS_CLAUDE` names
+/// `cargo test -p harness --test suite send:: -- --ignored`. `HARNESS_CLAUDE` names
 /// the program (default `claude`) and `HARNESS_MODEL` the model.
 #[test]
 #[ignore = "starts a real model"]

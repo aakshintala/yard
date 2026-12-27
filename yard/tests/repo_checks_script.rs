@@ -4,8 +4,7 @@
 //! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only. The
 //! features check runs `cargo tree`; here, on this tree, `true` stands in.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 
@@ -79,30 +78,44 @@ fn release_workflow_guard_tests_pass() {
 }
 
 /// The update helper's installer, units and plists, on both platforms, with
-/// fake system commands and a temporary folder for `/` (t-1358).
-#[test]
-fn update_helper_setup_tests_pass() {
-    let output = hermetic::command("python3")
-        .args([
-            "-B",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "deploy",
-            "-p",
-            "test_yard_update_setup.py",
-        ])
-        .current_dir(CRATE)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// fake system commands and a temporary folder for `/` (t-1358). The Python
+/// discovery guard checks that these parts cover every discovered case.
+macro_rules! update_helper_tests {
+    ($(($name:ident, $part:literal)),+ $(,)?) => {
+        const UPDATE_HELPER_PARTS: &[&str] = &[$($part),+];
+        $(
+        #[test]
+        fn $name() {
+            let output = hermetic::command("python3")
+                .args([
+                    "-B", "-m", "unittest", "discover", "-s", "deploy",
+                    "-p", "test_yard_update_setup.py",
+                ])
+                .env("YARD_UPDATE_TEST_PART", $part)
+                .env("YARD_UPDATE_TEST_PARTS", UPDATE_HELPER_PARTS.join(","))
+                .current_dir(CRATE)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        )+
+    };
 }
+update_helper_tests!(
+    (update_helper_setup_part_00, "0"),
+    (update_helper_setup_part_01, "1"),
+    (update_helper_setup_part_02, "2"),
+    (update_helper_setup_part_03, "3"),
+    (update_helper_setup_part_04, "4"),
+    (update_helper_setup_part_05, "5"),
+    (update_helper_setup_part_06, "6"),
+    (update_helper_setup_part_07, "7"),
+);
 
 /// `yard-setup`, with fake system commands and a temporary folder for `/`
 /// (t-2047).
@@ -168,21 +181,13 @@ fn release_macos_uses_macos_latest() {
     ));
 }
 
-/// The Linux suite outgrew 25 minutes, and a cancelled job gives no verdict
-/// (t-1527).
-#[test]
-fn check_job_has_35_minutes() {
-    let workflow =
-        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
-    assert!(workflow.contains("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35 "));
-}
-
 /// The macOS suite now takes 27 to 35 minutes on main, and a cancelled job
 /// gives no verdict (t-1538).
 #[test]
 fn check_macos_job_has_50_minutes() {
     let workflow =
-        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard-macos.yml"))
+            .unwrap();
     let job = workflow.split("\n  check-macos:\n").nth(1).unwrap();
     let limit = job
         .lines()

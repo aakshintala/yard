@@ -116,6 +116,12 @@ pub fn tick_on(pass: &Pass) {
 #[test]
 fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     let mut pass = with_role("deploy", Held::Nothing);
+    // This case needs an activation already queued before the deploy, not a
+    // role ask waiting for the example config's fifteen-minute sweep.
+    pass.rig.yard.edit_config(|text| {
+        assert!(text.contains("sweep_minutes = 15"));
+        text.replacen("sweep_minutes = 15", "sweep_minutes = 0", 1)
+    });
     pass.open();
     let ticket = pass.ticket();
     // The configured store queues the activation a post makes due. It is

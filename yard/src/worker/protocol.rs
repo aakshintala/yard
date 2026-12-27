@@ -10,6 +10,10 @@ use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::TicketId;
 use crate::update_helper::{Answer, UpdateOrder};
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 mod calls;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 
@@ -173,6 +177,23 @@ pub struct Ended {
     /// Absent for jobs that did not opt in and older workers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<crate::ports::job_runner::live::outputs::Manifest>,
+}
+
+impl Ended {
+    /// The end of a check whose result cannot be read.
+    pub fn lost_check() -> Ended {
+        Ended {
+            state: JobState::Failed,
+            exit: crate::ports::job_runner::supervise::LOST.to_string(),
+            log: "stdout".to_string(),
+            tokens: None,
+            usage: Usage::default(),
+            output: JobOutput::lost_check(),
+            cut: false,
+            files: Vec::new(),
+            manifest: None,
+        }
+    }
 }
 
 /// The reply to `fetch`: up to `max` bytes from `offset`, base64, and
@@ -384,6 +405,9 @@ pub enum Message {
         id: u64,
         ticket: TicketId,
         base_branch: String,
+        /// Number of ticket.reopened events when yardd sent this call.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        reopens: u64,
         #[serde(flatten)]
         call: GitCall,
         /// The lane's token, which the git command gets as `YARD_TOKEN`;
@@ -469,6 +493,8 @@ pub enum Message {
     /// environment a check gets, so a repo's `rust-toolchain.toml` picks
     /// the toolchain. The reply carries a [`CargoReport`] (D-1067-1).
     Cargo { id: u64, repos: Vec<String> },
+    /// Doctor asks the runner which build is running, not which is on disk.
+    Build { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -609,6 +635,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
@@ -644,6 +671,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }

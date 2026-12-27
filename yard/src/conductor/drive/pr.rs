@@ -464,21 +464,28 @@ impl Conductor<'_> {
             .into_iter()
             .map(|(test, host)| (test, Some(host)))
             .collect();
-        let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) else {
-            return Ok(known);
-        };
-        let pattern = self
-            .settings()
-            .failed_test_pattern()
-            .as_ref()
-            .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
-        let github = self.code_host.for_ticket(ticket.id);
-        for FailedLog { log, .. } in github.ended_failed_logs(&ticket.repo, &commit)? {
-            for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
-                if !known.iter().any(|(listed, _)| *listed == test) {
-                    known.push((test, fix));
-                }
+        let mut add = |test: String| {
+            if !known.iter().any(|(listed, _)| *listed == test) {
+                known.push((test, fix));
+            }
+        };
+        if let Some(failures) = self.finished_failures(ticket)? {
+            failures
+                .into_iter()
+                .flat_map(|failure| failure.tests)
+                .for_each(&mut add);
+        } else if let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) {
+            let pattern = self
+                .settings()
+                .failed_test_pattern()
+                .as_ref()
+                .and_then(|patterns| patterns.compile().ok());
+            let github = self.code_host.for_ticket(ticket.id);
+            for FailedLog { log, .. } in github.ended_failed_logs(&ticket.repo, &commit)? {
+                crate::ports::github::log_failed_tests(pattern.as_ref(), &log)
+                    .into_iter()
+                    .for_each(&mut add);
             }
         }
         Ok(known)

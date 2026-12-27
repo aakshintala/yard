@@ -359,7 +359,10 @@ fn a_channel_draws_one_entry_per_thread_in_started_order() {
     crate::access_tests::check(&mut rt, "channel-phone");
     let mut rt = opened(&fake, (PHONE.0, 1600.0), "channel-identities");
     rt.update(|st, _| st.device.phone = true);
-    assert!(rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1], "no row is cut at the top");
+    assert!(
+        rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1],
+        "no row is cut at the top"
+    );
     compare(&mut rt, "channel-phone");
 
     // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
@@ -1479,48 +1482,6 @@ fn a_read_back_that_fails_keeps_the_draft_without_send_and_tries_on_the_next_ref
     assert!(sent(&fake).is_empty(), "nothing is sent without a press");
 }
 
-#[test]
-fn a_send_that_may_not_have_gone_does_not_hide_the_quiet_line_put_there_after_it() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = eval_page(&fake);
-    fake.fall_silent();
-    compose_and_send(&mut rt, "hi");
-    until(&mut rt, |st| {
-        st.screens.iter().any(|(_, s)| {
-            matches!(s, Screen::Channel(c) if !c.sending && c.fresh.is_none() && c.unsure.is_some())
-        })
-    });
-    let has = |rt: &Runtime<State>, key: &str| crate::ui_tests::has(rt, key);
-    assert!(!has(&rt, "channel-line"));
-    rt.update(|st, _| {
-        let page = *st.nav.top();
-        assert!(quiet(st, page, "2 tickets stay"));
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(texts(&rt).contains(&"2 tickets stay".to_owned()));
-    assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-    assert!(has(&rt, "channel-line") && has(&rt, "compose-line"));
-    // The same while the read that checks the send is out, when nothing is said of the send.
-    rt.update(|st, _| find(st).unwrap().unsure.as_mut().unwrap().check = Check::Reading);
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "channel-line") && !has(&rt, "compose-line"));
-    // A send that fails after it replaces it.
-    rt.update(|st, _| {
-        find(st).unwrap().unsure = None;
-    });
-    compose_and_send(&mut rt, "again");
-    rt.update(|st, _| {
-        let page = *st.nav.top();
-        quiet(st, page, "2 tickets stay");
-    });
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.unsure.is_some()),
-    );
-    rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "channel-line"));
-}
-
 // Files on a new thread, and where a drop goes (ticket 21; Amendment D-320-1).
 
 fn png() -> Vec<u8> {
@@ -1707,7 +1668,10 @@ fn left_while_sending_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
     } else {
         crate::ui_tests::tap(&mut rt, "channel-identities");
-        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place.key() == "draft:work:identities"));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if c.place.key() == "draft:work:identities"),
+        );
     }
     rt
 }

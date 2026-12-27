@@ -33,6 +33,7 @@ fn a_repos_check_timeout_reaches_its_check() {
         builder: None,
         tier: crate::types::Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -114,6 +115,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         builder: None,
         tier: crate::types::Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -129,7 +131,12 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     };
     let prompt = |repo: Option<&str>| {
         let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();
-        live.jobs.prepare(&spec).unwrap().prompt.unwrap()
+        let prompt = live.jobs.prepare(&spec).unwrap().prompt.unwrap();
+        let guidance = include_str!("../../../briefs/tests.md").trim_end();
+        prompt
+            .strip_prefix(&format!("{guidance}\n\n"))
+            .expect("build prompts start with the shared test guidance")
+            .to_string()
     };
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-1 t-1"));
     assert!(prompt(Some("example/gadgets")).starts_with("# Build a ticket\n"));

@@ -181,6 +181,25 @@ fn an_unknown_key_is_an_error_at_any_depth() {
         let error = Config::parse(&text, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
+    for (section, key) in [
+        ("models", ["summ", "arise"].concat()),
+        ("console", ["summary", "reserve", "tokens"].join("_")),
+        (
+            "console",
+            ["max", "summary", "tokens", "per", "day"].join("_"),
+        ),
+    ] {
+        let text = if section == "models" {
+            full.replacen("[models]", &format!("[models]\n{key} = 1"), 1)
+        } else {
+            format!("{full}\n[{section}]\n{key} = 1\n")
+        };
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(
+            error.contains("unknown field") && error.contains(&key),
+            "{error}"
+        );
+    }
 }
 
 /// The shipped example serves every model it lists, each by one
@@ -209,33 +228,6 @@ fn the_example_serves_every_model_it_lists() {
     let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
     assert_eq!(name, "fiber");
     assert!(!fiber.carries_env);
-    let (name, muse) = config.harness_for("muse/muse-spark-1.3").unwrap();
-    assert_eq!(name, "muse");
-    assert_eq!(muse.program, "muse");
-}
-
-/// A Muse model loads with `[harness.muse]` and fails without it.
-#[test]
-fn a_muse_model_needs_the_muse_harness() {
-    let text = testing::full("yard.db").replacen(
-        "model = \"model-b\"",
-        "model = \"muse/muse-spark-1.3\"",
-        1,
-    );
-    assert!(Config::parse(&text, Path::new("")).is_ok());
-    let without = text.replacen(
-        "[harness.muse]\nprogram = \"muse\"\nmodels = [\"muse/\"]\n",
-        "",
-        1,
-    );
-    assert_ne!(without, text);
-    let error = Config::parse(&without, Path::new(""))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("model \"muse/muse-spark-1.3\" is served by no harness"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -263,36 +255,6 @@ fn a_model_two_harnesses_serve_fails_naming_both() {
     assert!(error.contains("model \"model-a\""), "{error}");
     assert!(error.contains("[harness.claude]"), "{error}");
     assert!(error.contains("[harness.fiber]"), "{error}");
-}
-
-/// The `summarise` list is checked like every other: a model no harness
-/// serves, or two serve, fails the load.
-#[test]
-fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
-    let with = |model: &str| {
-        testing::full("yard.db")
-            + &format!(
-                "\n[models.summarise]\nsmall = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
-                     normal = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
-                     deep = [{{ model = \"{model}\", family = \"family-a\" }}]\n"
-            )
-    };
-    let error = Config::parse(&with("nobody-serves-this"), Path::new(""))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("[models] summarise: model \"nobody-serves-this\" is served by no harness"),
-        "{error}"
-    );
-    let both = with("model-a").replacen(
-        "models = [\"fiber/\"]",
-        "models = [\"fiber/\", \"model-\"]",
-        1,
-    );
-    let error = Config::parse(&both, Path::new("")).unwrap_err().to_string();
-    assert!(error.contains("model \"model-a\""), "{error}");
-    assert!(error.contains("[harness.fiber]"), "{error}");
-    Config::parse(&with("model-a"), Path::new("")).unwrap();
 }
 
 /// `equal` is of an entry's place on a list: it loads on any entry but a
@@ -341,17 +303,16 @@ fn an_equal_mark_loads_after_the_first_entry_and_nowhere_else() {
 #[test]
 fn a_harness_yard_has_no_driver_for_fails_to_load() {
     let full = testing::full("yard.db");
-    let other =
-        full + "\n[harness.example-agent]\nprogram = \"example-agent\"\nmodels = [\"other-\"]\n";
+    let other = full + "\n[harness.muse]\nprogram = \"muse\"\nmodels = [\"other-\"]\n";
     let error = Config::parse(&other, Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("[harness.example-agent]: yard has no driver for harness"),
+        error.contains("[harness.muse]: yard has no driver for harness"),
         "{error}"
     );
     assert!(
-        error.contains("claude, fiber, muse, grok, antigravity"),
+        error.contains("claude, fiber, grok, antigravity"),
         "{error}"
     );
     let via = testing::full("yard.db").replacen(
@@ -797,7 +758,6 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     unset.cache_ttl_minutes = None;
     assert_eq!(unset.cache_ttl("claude"), min(60));
     assert_eq!(unset.cache_ttl("fiber"), min(30));
-    assert_eq!(unset.cache_ttl("muse"), min(30));
     assert_eq!(unset.cache_ttl("grok"), min(30));
     assert_eq!(unset.cache_ttl("antigravity"), min(5));
     unset.cache_ttl_minutes = Some(7);
@@ -889,7 +849,9 @@ fn a_wake_models_entry_is_refused_where_a_model_would_be() {
         "reminder",
         "alert",
         "status",
+        "status_prep",
         "post",
+        "topic",
         "wake_on",
         "park.job_failed",
     ] {
@@ -935,4 +897,28 @@ fn a_roles_account_names_its_runners_socket() {
     ] {
         assert!(parse(bad).is_err(), "{bad}");
     }
+}
+
+/// t-2267: `keep_cache_warm_minutes` is off unless set, and takes no 0.
+#[test]
+fn keep_cache_warm_minutes_is_off_unless_set_and_refuses_zero() {
+    let full = testing::full("yard.db");
+    let claude = "model = { model = \"claude-role\", family = \"family-a\" }";
+    let parse = |more: &str| {
+        let text = format!("{full}\n[roles.flywheel]\n{claude}\n{more}");
+        crate::config::testing::parse(&text, Path::new(""))
+    };
+    let setting = |more: &str| {
+        parse(more)
+            .unwrap()
+            .role("flywheel")
+            .keep_cache_warm_minutes
+    };
+    assert_eq!(setting(""), None);
+    assert_eq!(setting("keep_cache_warm_minutes = 120\n"), Some(120));
+    let error = parse("keep_cache_warm_minutes = 0\n").unwrap_err();
+    assert!(
+        error.to_string().contains("keep_cache_warm_minutes is 0"),
+        "{error}"
+    );
 }

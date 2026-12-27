@@ -1,4 +1,5 @@
 use super::*;
+use yard::dispatcher::running_jobs;
 
 #[test]
 fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_runner_has() {
@@ -32,6 +33,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -649,6 +651,7 @@ impl World {
             builder: None,
             tier: Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -1100,5 +1103,41 @@ fn a_pass_waiting_on_a_job_its_host_lost_counts_no_failure() {
     assert!(
         runs.iter()
             .any(|job| job.log.as_deref() == Some(yard::service::LOST_ON_REGISTER))
+    );
+}
+
+/// worker.md section 6b: a job running when its ticket is blocked is read
+/// when it ends, so the ticket waits with no running mark and no stall alert.
+#[test]
+fn a_ticket_blocked_under_a_build_waits_with_no_running_mark_or_stall() {
+    let mut world = World::new("blocked-build");
+    let a = world.ticket("a", TicketKind::Task);
+    let on = world.ticket("on", TicketKind::Task);
+    world.ask(&["ticket", "mark", &on.to_string(), "run"]);
+    // The second job a task is sent is its build: the pass that starts it
+    // ends before reading it, and the job runs on.
+    world.lanes.jobs.lock().unwrap().drop_host_after_waits(1);
+    assert_eq!(world.tick(), [a]);
+    let under_way = world.store.unfinished_jobs(a).unwrap();
+    assert_eq!(under_way.len(), 1);
+    assert_eq!(under_way[0].kind, JobKind::Build);
+    world.store.block(a, on).unwrap();
+
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+    let jobs = world.store.jobs(a).unwrap().len();
+    // Past the stall alert's 45 minutes of quiet.
+    for _ in 0..2 {
+        world.clock.advance(Duration::from_secs(46 * 60));
+        assert_eq!(world.tick(), []);
+    }
+
+    assert_eq!(world.store.jobs(a).unwrap().len(), jobs);
+    assert!(!running_jobs(world.config(), &world.shared).contains(&a));
+    let open = world.store.open_conditions().unwrap();
+    assert!(
+        !open.iter().any(|c| c.name == format!("stall:{a}")),
+        "{open:?}"
     );
 }

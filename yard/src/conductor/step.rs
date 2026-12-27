@@ -132,7 +132,8 @@ pub enum Wait {
         host: String,
         detail: String,
     },
-    /// Open blocker tickets prevent the merge, but not the preceding work.
+    /// Open blocker tickets prevent the merge, but not the preceding work;
+    /// with no pushed head, they stop the next job or step.
     /// The ticket gives its lane up until the blockers close.
     Blockers(String),
     /// Merging main conflicts in files an open ticket ahead also changes:
