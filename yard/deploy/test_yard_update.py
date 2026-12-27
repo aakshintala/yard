@@ -434,7 +434,11 @@ class ConfigAndNetworkTests(unittest.TestCase):
         for action in ("install", "previous"):
             value = {"id": "deploy-1", "action": action, "commit": COMMIT}
             self.assertEqual(update.request(value), value)
-            for wrong in (dict(value, token="secret"), {"id": "deploy-1", "action": action}):
+            self.assertEqual(update.request(dict(value, review_left_out=True)),
+                             dict(value, review_left_out=True))
+            for wrong in (dict(value, token="secret"), {"id": "deploy-1", "action": action},
+                          dict(value, review_left_out=False), dict(value, review_left_out=1),
+                          dict(value, review_left_out=None)):
                 with self.subTest(wrong=wrong), self.assertRaises(update.Refused):
                     update.request(wrong)
         for identifier in ("../escape", "", 123, "a" * 129):

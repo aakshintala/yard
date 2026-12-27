@@ -44,6 +44,8 @@ pub(crate) struct Host {
     pub no_fetch: Option<String>,
     /// The reason every `install` is refused with, if any.
     pub no_install: Option<String>,
+    /// Warning returned when a review worker was left out.
+    pub review_warning: Option<String>,
     /// What an install that is not on yardd's own host waits on.
     pub services: Services,
     /// Every request taken, in order.
@@ -130,7 +132,14 @@ impl Host {
         }
         match self.yardds {
             true => ("answering", String::new()),
-            false => ("installed", String::new()),
+            false => (
+                "installed",
+                if request["review_left_out"] == true {
+                    self.review_warning.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                },
+            ),
         }
     }
 }
