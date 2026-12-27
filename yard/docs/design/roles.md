@@ -920,7 +920,7 @@ The brief is `briefs/status.md` (the rules and the template), the authority file
 
 The template. One post, sections in this order, an empty section left out:
 
-1. The opening sentence: the one thing the owner most needs to know.
+1. The opening sentence: when there is an item in Needs you, state the most urgent one, what it is and the action ("Choose whether 1.0 supports Grok Build in place of Cursor"). Otherwise state what changed most ("17 tickets merged; long threads now open at once"). Never open by saying that something, or nothing, needs the owner.
 2. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
 3. `## Done since the last update`: related tickets grouped, in plain words.
 4. `## Running now`: each running ticket and its step in one short line.
