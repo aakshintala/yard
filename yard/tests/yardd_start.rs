@@ -2,10 +2,8 @@
 //! is ended as not started, so the next pass runs it again and the ticket
 //! does not park for it.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-#[path = "support/roles_d.rs"]
-mod roles_d;
+use crate::hermetic;
+use crate::roles_d;
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
