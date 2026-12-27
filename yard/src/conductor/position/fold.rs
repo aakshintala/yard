@@ -261,6 +261,7 @@ impl Facts {
                 // appended with its end neither join nor break a run of
                 // fixes (t-803).
                 Event::Verified { .. }
+                | Event::VerifyFindingsKept { .. }
                 | Event::Reviewed { .. }
                 | Event::FindingEvidence { .. }
                 | Event::FixEvidence { .. }
@@ -1203,6 +1204,10 @@ impl Facts {
                 }
                 Event::FixEvidence { job, text } => {
                     facts.free_evidence = Some((*job, text.clone()));
+                }
+                Event::VerifyFindingsKept { findings, node, .. } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), findings);
+                    facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Verified {
                     job,

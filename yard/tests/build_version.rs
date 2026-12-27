@@ -48,8 +48,7 @@ fn suffix(text: &str) -> &str {
 }
 
 /// A branch whose ref `git gc` packed has no file of its own. Advancing it
-/// makes one, which changes neither `HEAD` nor `packed-refs`, so what the
-/// script watches must contain the place the file appears.
+/// makes one; a watched path must change when that commit advances.
 #[test]
 fn a_packed_branch_that_advances_is_seen_by_what_the_script_watches() {
     let repo = Dir::new("packed");
@@ -67,11 +66,25 @@ fn a_packed_branch_that_advances_is_seen_by_what_the_script_watches() {
         before.watch
     );
 
+    let watched_before: Vec<_> = before
+        .watch
+        .iter()
+        .map(|path| {
+            if path.is_file() {
+                Some(std::fs::read(path).unwrap())
+            } else {
+                None
+            }
+        })
+        .collect();
     git(dir, &["commit", "-q", "--allow-empty", "-m", "second"]);
     assert!(loose.exists(), "advancing the branch makes its ref file");
     assert!(
-        before.watch.iter().any(|path| loose.starts_with(path)),
-        "{loose:?} is under none of {:?}",
+        before.watch.iter().zip(&watched_before).any(|(path, old)| {
+            old.as_ref()
+                .is_some_and(|old| std::fs::read(path).ok().as_ref() != Some(old))
+        }),
+        "no watched file changed: {:?}",
         before.watch
     );
     assert_ne!(before.text, Version::of(dir).text);
