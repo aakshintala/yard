@@ -98,7 +98,11 @@ fn the_press_sends_one_write_and_empties_the_list_and_leaves_needs_you() {
         landed(&mut rt);
         assert_eq!(
             sent(&fake),
-            [(Method::Json, "in=inbox".to_owned(), json!({"through": 86, "mark": 0}))]
+            [(
+                Method::Json,
+                "in=inbox".to_owned(),
+                json!({"through": 86, "mark": 0})
+            )]
         );
         assert_eq!(rows(&rt), [false; 4], "{:?}", texts(&rt));
         assert!(has(&rt, "all-read") && !has(&rt, BUTTON));
@@ -160,7 +164,8 @@ fn a_failed_write_keeps_the_rows_and_says_why_until_the_next_press() {
     landed(&mut rt);
     assert_eq!(rows(&rt), [true; 4], "{:?}", texts(&rt));
     assert!(
-        has(&rt, "inbox-read-all-line") && texts(&rt).iter().any(|t| t.contains("the store is busy")),
+        has(&rt, "inbox-read-all-line")
+            && texts(&rt).iter().any(|t| t.contains("the store is busy")),
         "{:?}",
         texts(&rt)
     );
@@ -179,7 +184,11 @@ fn an_empty_list_has_no_control_and_the_iphones_is_44_points_tall() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/inbox", NONE_UNREAD);
         let rt = inbox(&fake, size);
-        assert!(has(&rt, "all-read") && !has(&rt, BUTTON), "{:?}", texts(&rt));
+        assert!(
+            has(&rt, "all-read") && !has(&rt, BUTTON),
+            "{:?}",
+            texts(&rt)
+        );
     }
     let fake = Arc::new(Fake::console());
     let rt = inbox(&fake, PHONE);

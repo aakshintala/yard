@@ -245,6 +245,29 @@ fn named<'a>(cmds: &'a [Value], name: &str) -> Vec<&'a Value> {
 }
 
 #[test]
+fn pinned_tools_reach_fiber_session() {
+    let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&hub);
+    s.env.extend([
+        ("YARD_TOOLS".into(), "/state/job/tools".into()),
+        ("PATH".into(), "/state/job/tools/bin:/usr/bin:/bin".into()),
+        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
+    ]);
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    let cmds = commands(&hub);
+    let start = named(&cmds, "start")[0];
+    let env = start["args"]["env"].as_array().cloned().unwrap_or_default();
+    assert!(
+        env.contains(&json!("YARD_TOOLS=/state/job/tools"))
+            && env.contains(&json!("PATH=/state/job/tools/bin:/usr/bin:/bin"))
+            && env.contains(&json!("PYTHONDONTWRITEBYTECODE=1")),
+        "pinned tools missing from Fiber start.env: {}",
+        start["args"]
+    );
+}
+
+#[test]
 fn a_clean_end() {
     let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
     let mut events = Vec::new();
@@ -884,6 +907,32 @@ fn the_jobs_temp_dir_reaches_the_session_in_its_environment() {
             "TMPDIR=/yard-tmp/a9",
             "YARD_FIBER_SESSION=/jobs/a9"
         ])
+    );
+}
+
+/// A new Fiber session needs the yard connection pairs so its tools can
+/// run plain `yard` commands without naming credentials in each call.
+#[test]
+fn a_new_fiber_session_receives_the_yard_connection_environment() {
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.env.push(("YARD_URL".into(), "http://yardd".into()));
+    s.env
+        .push(("YARD_TOKEN_FILE".into(), "conversation/token".into()));
+    s.env
+        .push(("YARD_TOKEN".into(), "test-secret-not-for-start".into()));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    let sent = &named(&cmds, "start")[0]["args"]["env"];
+    assert_eq!(
+        sent,
+        &json!([
+            "YARD_URL=http://yardd",
+            "YARD_TOKEN_FILE=conversation/token",
+            "YARD_TOKEN="
+        ]),
+        "Fiber start must receive yard connection pairs, never the token value"
     );
 }
 

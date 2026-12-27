@@ -224,6 +224,7 @@ fn ending_hub(home: &Path) -> mpsc::Receiver<(String, Option<String>)> {
         let (conn, _) = listener.accept().unwrap();
         let mut out = conn.try_clone().unwrap();
         let mut seq = 0u64;
+        let mut env = Vec::new();
         let mut send = |out: &mut UnixStream, mut line: Value| {
             if line["kind"] != "command_accepted" {
                 seq += 1;
@@ -240,11 +241,14 @@ fn ending_hub(home: &Path) -> mpsc::Receiver<(String, Option<String>)> {
             let id = cmd["id"].as_str().unwrap().to_string();
             let accept = |result: Value| json!({"kind":"command_accepted","payload":{"command_id":id,"result":result}});
             match cmd["command"].as_str().unwrap() {
-                "start" => send(&mut out, accept(json!({"session_id": SESSION}))),
+                "start" => {
+                    env = serde_json::from_value(cmd["args"]["env"].clone()).unwrap();
+                    send(&mut out, accept(json!({"session_id": SESSION})));
+                }
                 "prompt" => {
                     send(&mut out, accept(Value::Null));
                     let prompt = cmd["args"]["content"][0]["text"].as_str().unwrap();
-                    let ran = ending_command(prompt).map(|command| run_shell(&command));
+                    let ran = ending_command(prompt).map(|command| run_shell(&command, &env));
                     tx.send((prompt.to_string(), ran)).unwrap();
                     for line in [
                         json!({"kind":"turn_started","session_id":SESSION,"schema_version":1,
@@ -287,12 +291,13 @@ fn ending_command(prompt: &str) -> Option<String> {
 
 /// Run `script` in a shell with no environment but `PATH`; what it printed
 /// comes back.
-fn run_shell(script: &str) -> String {
+fn run_shell(script: &str, env: &[String]) -> String {
     let out = hermetic::command("/bin/sh")
         .arg("-c")
         .arg(script)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .envs(env.iter().filter_map(|pair| pair.split_once('=')))
         .output()
         .unwrap();
     format!(
@@ -403,7 +408,9 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     assert!(status.success(), "{stderr}");
     let ran = ran.unwrap_or_else(|| panic!("the prompt gives no ending command:\n{prompt}"));
     assert_eq!(ran.trim(), "recorded", "{prompt}");
-    assert!(prompt.contains(&url), "{prompt}");
+    for absent in [url.as_str(), "env -u", "YARD_TOKEN", "/token"] {
+        assert!(!prompt.contains(absent), "{absent}: {prompt}");
+    }
     let handoff = store.handoff(job.id).unwrap().expect("no handoff recorded");
     assert_eq!(handoff.outcome, "approved");
     assert!(!dir.join("token").exists());

@@ -9,6 +9,7 @@
 #   sh yard/scripts/repo-checks.sh [<check>...]
 # Each check named runs, default all, in this order:
 #   merge-check  no two migrations at one version (`migration_clashes`, below),
+#                warn when more than 50 migrations follow the baseline,
 #                then scripts/merge-check.sh's clippy on the merged tree when
 #                main has moved (its header has the rule; CARGO names its cargo)
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
@@ -423,6 +424,10 @@ check_merge_check() {
   if [ ! -s "$scratch/migrations" ]; then
     echo "yard/src/store/migrations:1: no migrations"
     return 1
+  fi
+  migration_count=$(awk '$0 != "0000_baseline.sql" { n++ } END { print n+0 }' "$scratch/migrations")
+  if [ "$migration_count" -gt 50 ]; then
+    echo "yard/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
   fi
   if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
     echo "Rename the newer migration to a version after every migration on the base branch:"
