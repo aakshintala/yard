@@ -86,17 +86,15 @@ impl Taken {
                     || (!order::goes_before(need, waits) && *since < began)
             })
             .filter(|(waits, _)| self.held(cap, waits).is_none())
-            .min_by_key(|(waits, since)| {
-                let tier = if waits.fix {
-                    0
-                } else if waits.level == crate::types::Priority::Urgent {
-                    1
-                } else if waits.first {
-                    2
+            .min_by(|(a, a_since), (b, b_since)| {
+                use std::cmp::Ordering;
+                if order::goes_before(a, b) {
+                    Ordering::Less
+                } else if order::goes_before(b, a) {
+                    Ordering::Greater
                 } else {
-                    3
-                };
-                (tier, tier > 1 && !waits.marked, *since)
+                    a_since.cmp(b_since).then_with(|| a.ticket.cmp(&b.ticket))
+                }
             })
     }
 

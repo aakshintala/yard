@@ -849,6 +849,47 @@ fn a_merge_check_takes_a_kept_slot_no_command_has_claimed() {
     assert!(ask(&slots, "job.slot.1", &of(1, run())).is_err());
 }
 
+/// A marked waiting ticket retains its turn over an unmarked merge check,
+/// including when the two would compete for the host's memory.
+#[test]
+fn a_marked_seeker_goes_before_an_unmarked_merge_seeker() {
+    for cap in [1, 2] {
+        let (slots, clock) = timed(cap);
+        slots.set_gauges(Some(reading(13_000, 100)));
+        slots.reserve("occupied-1", None);
+        if cap == 2 {
+            slots.reserve("occupied-2", None);
+        }
+        let marked = Need {
+            marked: true,
+            mem_mb: 8_000,
+            ..of(1, check())
+        };
+        let merge = Need {
+            first: true,
+            mem_mb: 4_000,
+            ..of(2, check())
+        };
+        assert!(!slots.keep_for(TicketId(1), &marked));
+        slots.end_pass(TicketId(1));
+        clock.advance(Duration::from_secs(1));
+        assert!(!slots.keep_for(TicketId(2), &merge));
+        slots.end_pass(TicketId(2));
+        clock.advance(Duration::from_secs(1));
+        slots.free_key("occupied-1");
+        if cap == 2 {
+            slots.free_key("occupied-2");
+        }
+        let later = Need {
+            first: true,
+            mem_mb: 4_000,
+            ..of(3, check())
+        };
+        assert_eq!(ask(&slots, "later", &later), QUEUED);
+        assert!(slots.keep_for(TicketId(1), &marked));
+    }
+}
+
 /// One slot is kept at a time, so the second ticket goes on once the first's
 /// job has claimed its slot, whichever's pass comes first.
 #[test]
