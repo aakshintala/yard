@@ -4,6 +4,7 @@
 use super::{Early, Home, Lists, Read, TITLE_GONE, find, open_needs};
 use crate::client::inbox::{self, Unread};
 use crate::client::nav;
+use crate::client::ReadError;
 use crate::client::needs_you::{self, NeedsYou};
 use crate::ui::{State, channel, mark, needs};
 
@@ -107,7 +108,23 @@ fn failed(home: &mut Home) -> f64 {
     if home.fails >= TRIES {
         home.down = true;
     }
-    backoff(home.fails)
+    retry(home)
+}
+
+/// Counts a read answered 401 `sign_in`. It is an answer, not an outage: it clears Down and the
+/// failed count, as any answer does, and the retry waits as after a failed read. Returns how
+/// soon to read again.
+fn refused(home: &mut Home) -> f64 {
+    home.fails = 0;
+    home.down = false;
+    retry(home)
+}
+
+/// How soon to read again after a read that did not land: [`backoff`] of the reads since the
+/// last one that did.
+fn retry(home: &mut Home) -> f64 {
+    home.misses += 1;
+    backoff(home.misses)
 }
 
 /// The app came back to the screen or the front: Home reads again at once, whatever its health,
@@ -188,12 +205,20 @@ fn reread(st: &mut State) {
         };
         home.reading = None;
         finish_pull(home);
-        if answer.is_ok() {
-            home.down = false;
-            home.fails = 0;
-        } else {
-            let wait = failed(home);
-            st.due = Some(st.clock + wait);
+        match &answer {
+            Ok(_) => {
+                home.down = false;
+                home.fails = 0;
+                home.misses = 0;
+            }
+            Err(ReadError::SignIn) => {
+                let wait = refused(home);
+                st.due = Some(st.clock + wait);
+            }
+            Err(_) => {
+                let wait = failed(home);
+                st.due = Some(st.clock + wait);
+            }
         }
         let Some(home) = find(st) else {
             return;

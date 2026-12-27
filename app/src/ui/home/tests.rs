@@ -4,6 +4,7 @@ use rune::Runtime;
 use rune::prefs::Prefs;
 
 use super::*;
+use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, until};
 
@@ -771,11 +772,36 @@ fn five_sign_in_answers_do_not_show_down() {
     fake.require_session("reader-token");
     fake.require_reader();
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| crate::ui::signin::forward(st));
     for _ in 0..5 {
         rt.update(|st, _| refresh(st));
         until(&mut rt, |st| !reading(st));
     }
     assert_ne!(read(&mut rt, health), Some(Health::Down));
+    assert!(read(&mut rt, |st| st.signin.open), "the sign-in sheet is not open");
+}
+
+/// A 401 `sign_in` between failed reads is an answer: it clears the failed count, so Down shows
+/// only after three failed reads in a row again, and the retry after it waits as a failed read's
+/// does (4 s after the third read in a row that did not land).
+#[test]
+fn a_sign_in_answer_between_failed_reads_is_not_down() {
+    let fake = Arc::new(Fake::console());
+    fake.require_session("reader-token");
+    fake.require_reader();
+    fake.set_token(KEPT, Some("reader-token".into()));
+    let mut rt = running(&fake);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until_never_down(&mut rt, |st| fails(st) == 2 && !reading(st));
+    fake.require_session("expired");
+    until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
+    let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+    assert!((3.0..=4.0).contains(&wait), "the retry after sign-in waits {wait} s");
+    fake.require_session("reader-token");
+    until_never_down(&mut rt, |st| fails(st) == 2 && !reading(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    assert_eq!(read(&mut rt, fails), TRIES);
 }
 
 /// Home's failed reads in a row.

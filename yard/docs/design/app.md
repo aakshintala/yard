@@ -260,7 +260,6 @@ The unchanged app builds, and its own binary starts and draws the sample data in
 | Formatting shortcuts and plain paste are dead (read in code, not pressed) | `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, which is Linux's command key | S |
 | The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
 | No package or installer | `install.py` is for the Mac | M |
-| Signed out, the sidebar says "Could not reach Yard" behind the sign-in sheet | Home counts each refused read (401 `sign_in`) as a failed one, and draws that line after three with nothing read (`ui/home/reads.rs`; not Linux's alone) | S |
 
 Untested on a real Linux desktop: opening a file or picture, saving a picture, dragging and dropping files, and opening links. Also untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
 
@@ -738,11 +737,11 @@ The System and Tickets reads wait up to 30 seconds for an answer, where every ot
 
 ## When Home shows Down
 
-Home reads the nav, Needs you and the inbox every 10 s (t-1258). The health dot shows Down, and the System row its word, when three reads in a row fail (the first and two retries), at launch or after a read that landed. One failed or slow read shows no Down: before any read has landed Home shows Loading, and after one it keeps the board as it was.
+Home reads the nav, Needs you and the inbox every 10 s (t-1258). The health dot shows Down, and the System row its word, when three reads in a row fail (the first and two retries), at launch or after a read that landed. One failed or slow read shows no Down: before any read has landed Home shows Loading, and after one it keeps the board as it was. A read answered 401 `sign_in` is an answer, not a failure: it counts toward neither Down nor the three, clears the failed count and any Down showing, and opens the sign-in sheet (below). Signed out, Home shows no Down and no "Could not reach Yard"; the sidebar keeps what it last read, or stays empty.
 
 How the app recovers, with no relaunch:
 
-- A failed read (an error status, no answer, or the client's 10 s timeout) is read again after 1 s, then 2, 4 and 8 s, then every 10 s, the page's own schedule. The first read that lands clears Down and returns to the 10 s schedule.
+- A failed read (an error status, no answer, or the client's 10 s timeout) is read again after 1 s, then 2, 4 and 8 s, then every 10 s, the page's own schedule. A read answered 401 `sign_in` waits on the same schedule, counted with the failed reads, so being signed out never reads faster. The first read that lands clears Down and returns to the 10 s schedule.
 - A read whose answer never lands (a connection a `yardd` restart or a network change dropped mid-read) is given up 35 s after it started, the three requests at the client's limit each and some. It counts as a failed read and a new read starts; the lost answer, if it ever lands, is dropped.
 - Coming back to the screen or the front reads at once, whatever Home's health, giving up the read that is out.
 - With the Mac's window closed no frame runs, so the nav read's 35 s is counted in the closed 10 s ticks that find it still out: the fourth gives it up and reads again.
