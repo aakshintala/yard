@@ -241,6 +241,7 @@ pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use check_sightings::CheckSighting;
+pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -875,6 +876,11 @@ pub(crate) mod testing {
     }
 
     pub(crate) use super::work::count_operation;
+
+    /// Replace the clock on an in-memory fixture.
+    pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
+        store.clock = clock;
+    }
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]

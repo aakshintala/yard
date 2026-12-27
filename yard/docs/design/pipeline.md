@@ -236,7 +236,7 @@ A branch whose diff against main is empty has nothing to merge: main already car
 
 When it says so, the ticket's close is requested by yardd with the reason `already_on_main: the branch's diff against main is empty; main carries the change in <commit>`, where `<commit>` is the first main commit since the branch left it that touches a path the branch's own commits touched and holds the branch's version of each of them (a later unrelated edit of the file is not it); with no such commit found the reason stops after "empty". Nothing is pushed, and the close runs as any other: an open PR closes unmerged with the comment `Closed without a merge: <the reason's words after "already_on_main: ">.`, and the issue's resolution note says the same.
 
-A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only and app.yml for a change outside `app/`. The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
+A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only, and app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml (ci-throughput.md, section 1, "The split"). The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
 
 ### How the position is derived
 
@@ -370,6 +370,8 @@ It has three uses, and each field is for one or more of them.
 A reviewer and a verifier are sent `changed`, `check`, `left_out` and `weakened`, and for a bug `symptoms`, `cause` and `verdict`, beside the ticket and every decision on it in full, as today. `changed`, `check`, `left_out` and `weakened` are required of `build`, `fix` and `repair` alike and describe the whole branch, so the newest author handoff always holds all four. The review briefs say what they are: the author's claims, to be run and checked, not facts. A `weakened` that says `none` on a diff that adds an ignore attribute is a finding. They are never sent `approach`, `rejected`, `traps` or `state`. Those are the author's account of its own reasoning, and a reviewer that reads why the author thinks the change is right reviews the argument and not the code. What a PR's description would say is what a reviewer may read.
 
 A fresh author session (section 4) is sent the newest handoff of each earlier author node of the ticket, whole.
+
+`approach`, `rejected`, `traps` and `state` are strings, and a job may give each as a list of strings instead (t-2520): yard joins the items with newlines, checks the joined string against the field's limits and stores that string, so every reader gets a string. An empty list is an empty string. A list holding anything but strings is refused, as is a list in any other text field.
 
 Forms are config beside the pipeline: `[forms.<name>]` lists each field with `required`, `max_lines` or `max_bytes`, and `readers` (`pr`, `reviewer`, `author`, `role`). The shipped forms are the table above. Every text field passes the leak scan before it is stored, and a form over 16 KB is refused.
 
