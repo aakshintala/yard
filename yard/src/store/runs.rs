@@ -677,14 +677,14 @@ impl Store {
     }
 
     /// How many started jobs a deploy's drain waits for (worker.md section
-    /// 9a): checks and the review worker's jobs too, on every host. A row with
-    /// no handle is queued, and a helper belongs to a role's activation, which
-    /// goes on; the drain waits for neither.
+    /// 9a): the review worker's jobs too, on every host. A row with no handle
+    /// is queued, a helper belongs to a role's activation, which goes on, and
+    /// a check runs on through the restart; the drain waits for none of them.
     pub fn jobs_a_drain_waits_for(&self) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM jobs
-             WHERE state IS NULL AND handle IS NOT NULL AND kind != ?1",
-            [text(&JobKind::Helper)?],
+             WHERE state IS NULL AND handle IS NOT NULL AND kind NOT IN (?1, ?2)",
+            [text(&JobKind::Helper)?, text(&JobKind::Check)?],
             |row| row.get(0),
         )?)
     }
@@ -1058,16 +1058,13 @@ mod tests {
     }
 
     #[test]
-    fn a_drain_waits_for_started_checks_and_reviews_but_no_queued_job_or_helper() {
+    fn a_drain_waits_for_started_jobs_and_reviews_but_no_check_helper_or_queued_job() {
         let (store, _) = store();
         let id = ticket(&store, "work", &[]).id;
         let run = store.start_run(id, "test-host").unwrap();
         let waits = || store.jobs_a_drain_waits_for().unwrap();
         let mut started = Vec::new();
-        for (n, kind) in [JobKind::Build, JobKind::Check, JobKind::Review]
-            .into_iter()
-            .enumerate()
-        {
+        for (n, kind) in [JobKind::Build, JobKind::Review].into_iter().enumerate() {
             let job = store.new_job(run, id, kind).unwrap();
             assert_eq!(waits(), n as i64, "a queued {kind} job");
             store.set_job_handle(job.id, &job.key).unwrap();
@@ -1076,12 +1073,15 @@ mod tests {
         }
         let helper = store.new_caller_helper("chief", "a-model").unwrap();
         store.set_job_handle(helper.id, "helper-1").unwrap();
-        assert_eq!(waits(), 3, "a role's helper");
+        assert_eq!(waits(), 2, "a role's helper");
+        let check = store.new_job(run, id, JobKind::Check).unwrap();
+        store.set_job_handle(check.id, &check.key).unwrap();
+        assert_eq!(waits(), 2, "a check runs on through the deploy");
         for (n, job) in started.into_iter().enumerate() {
             store
                 .finish_job(job, JobState::Succeeded, "logs/job.log", None)
                 .unwrap();
-            assert_eq!(waits(), 2 - n as i64);
+            assert_eq!(waits(), 1 - n as i64);
         }
     }
 

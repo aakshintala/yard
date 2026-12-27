@@ -48,6 +48,7 @@ impl Lanes for Gate {
 
     fn harness_gap(
         &self,
+        _: &Store,
         ticket: TicketId,
         _: &str,
         _: crate::ports::job_runner::JobKind,

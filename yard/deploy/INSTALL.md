@@ -745,7 +745,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
          clone https://github.com/owner/name.git /var/lib/yard-lane/clones/owner/name'
    ```
 
-9. The daemons. The plists are the launchd form of the systemd units: `UserName` and `GroupName` in place of `User=` and `Group=`, `AbandonProcessGroup` in place of `KillMode=process` (a model job outlives a runner restart), and the same open-file limits. The runner's reads `harness.env`, so no secret is in a plist, which every user can read. Each daemon logs to `log` in its own home.
+9. The daemons. The plists are the launchd form of the systemd units: `UserName` and `GroupName` in place of `User=` and `Group=`, `AbandonProcessGroup` in place of `KillMode=process` (a job outlives a runner restart), and the same open-file limits. The runner's reads `harness.env`, so no secret is in a plist, which every user can read. Each daemon logs to `log` in its own home.
 
    Yard's Fiber driver starts no hub: it connects to `/var/lib/yard-lane/.fiber/run/hub`. Install `dev.yard.fiber-hub.plist` to keep that hub running as `yard-lane`, with `FIBER_HOME=/var/lib/yard-lane/.fiber`. It runs `fiber hub serve --installed`: `serve` is named in Fiber 1.0.0's [invocation reference, “The hub”](https://github.com/aakshintala/fiber/blob/v1.0.0/docs/invocation.md#the-hub), linked from its `docs/user/hub-clients.md`. Fiber's [service template](https://github.com/aakshintala/fiber/blob/v1.0.0/crates/cli/src/hub_unit.rs) adds `--installed` to disable idle exit and wait for an existing hub's run lock. Do not use `fiber hub install` here: its macOS service targets `gui/<uid>`, not the hidden account's `user/<uid>` domain. No login or auto-login is needed for this system daemon. `fiber ask` alone does not test this socket.
 
@@ -893,7 +893,7 @@ sudo systemctl enable --now yard-role-runner@<name>
 sudo -u yard ls -l /run/yard-role-<name>/runner.sock    # srw-rw---- yard-role-<name> yard-role-<name>
 ```
 
-It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), add `yard-role-runner@<name>.service` to `services` in `/etc/yard-update.json` and run its installer again, so a deploy moves this runner to the new build and gates it.
+It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), run its installer again after enabling the runner. It adds the enabled instance to `services` and installs its gate. Deploy and rollback restart the runner without ending its running role sessions; an unfinished install keeps it down at the gate. `yard doctor` fails, naming the runner, if it is missing, down, on another build from `yardd`, or absent from the helper's `services`. It says when it cannot check; in particular the root-only helper config needs read access for the services check. Before returning to a build that does not know the role `account` setting, remove that setting first.
 
 ### Copying a role's conversations
 
