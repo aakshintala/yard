@@ -80,13 +80,6 @@ macro_rules! exception {
 pub(crate) const EXCEPTIONS: &[Exception] = &[
     exception!(
         TICK,
-        ClosedTickets,
-        Steps,
-        "t-2434",
-        "`list_tickets` reads every ticket, closed too, many times a tick"
-    ),
-    exception!(
-        TICK,
         TicketEvents,
         Steps,
         "t-2435",

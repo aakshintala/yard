@@ -85,10 +85,7 @@ impl Dispatcher {
         // A ticket placed on a host that left `[hosts]` waits, whether it
         // holds a claim, is blocked or is a candidate below. One whose repo
         // the config does not name can never run (repos.md, S2).
-        for ticket in self.store.list_tickets()? {
-            if ticket.state != TicketState::Open {
-                continue;
-            }
+        for ticket in self.store.open_tickets()? {
             if !self.config.repos.contains_key(&ticket.repo) {
                 let why = format!("repo {} is not in the config", ticket.repo);
                 unplaced.insert(ticket.id, (ticket.repo.clone(), why));
