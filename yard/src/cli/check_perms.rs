@@ -373,14 +373,16 @@ pub fn lines(
             accounts.groups(account),
             accounts.group(account),
             accounts.group("yard-clients"),
-            accounts.group("yard"),
-            accounts.group("yard-worker"),
         ) {
-            (Some(groups), Some(own), Some(clients), Some(yard), Some(worker)) => {
+            (Some(groups), Some(own), Some(clients)) => {
                 if groups.contains(&own)
                     && groups.contains(&clients)
-                    && !groups.contains(&yard)
-                    && !groups.contains(&worker)
+                    && !accounts
+                        .group("yard")
+                        .is_some_and(|gid| groups.contains(&gid))
+                    && !accounts
+                        .group("yard-worker")
+                        .is_some_and(|gid| groups.contains(&gid))
                     && groups.iter().all(|g| *g == own || *g == clients)
                 {
                     Outcome::Ok

@@ -35,11 +35,24 @@ fn enforce_requires_distinct_accounts_for_activated_roles() {
         )
     };
     assert!(
-        parse(&with(&own))
+        parse(&with("yard"))
             .unwrap_err()
             .to_string()
             .contains("yardd's user")
     );
+    // A role CLI may parse its own account; only the daemon checks its own uid.
+    if own != "yard"
+        && crate::accounts::user("yard").is_none_or(|(uid, _)| uid != unsafe { libc::geteuid() })
+    {
+        let config = parse(&with(&own)).unwrap();
+        assert!(
+            config
+                .check_daemon_role_uid(unsafe { libc::geteuid() })
+                .unwrap_err()
+                .contains("[roles.surveyor]")
+        );
+        assert!(config.check_daemon_role_uid(u32::MAX).is_ok());
+    }
     let valid = with("yard-test-role-a");
     assert!(parse(&valid).is_ok());
     let shared = valid.replace(

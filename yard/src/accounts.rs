@@ -194,6 +194,10 @@ mod tests {
         assert_eq!(user(&name).map(|(uid, _)| uid), Some(uid));
         let group_named = group_name(gid).unwrap();
         assert_eq!(group(&group_named), Some(gid));
+        assert!(home(&name).is_some());
+        assert!(groups(&name).unwrap().contains(&user(&name).unwrap().1));
+        assert_eq!(home("no-such-user-yard-test"), None);
+        assert_eq!(groups("no-such-user-yard-test"), None);
         assert_eq!(user("no-such-user-yard-test"), None);
         assert_eq!(group("no-such-group-yard-test"), None);
     }

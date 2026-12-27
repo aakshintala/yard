@@ -10,6 +10,8 @@ fn role_home_and_forbidden_group_are_reported() {
     struct RoleAccounts {
         fake: Fake,
         home: PathBuf,
+        groups: Vec<u32>,
+        worker_present: bool,
     }
     impl Accounts for RoleAccounts {
         fn user(&self, name: &str) -> Option<(u32, u32)> {
@@ -17,10 +19,10 @@ fn role_home_and_forbidden_group_are_reported() {
         }
         fn group(&self, name: &str) -> Option<u32> {
             match name {
-                "role-user" => Some(10),
-                "yard-clients" => Some(11),
-                "yard" => Some(12),
-                "yard-worker" => Some(13),
+                "role-user" => Some(self.fake.gid),
+                "yard-clients" => Some(3_000_000_001),
+                "yard" => Some(3_000_000_002),
+                "yard-worker" if self.worker_present => Some(3_000_000_003),
                 _ => None,
             }
         }
@@ -34,7 +36,7 @@ fn role_home_and_forbidden_group_are_reported() {
             Some(self.home.clone())
         }
         fn groups(&self, _: &str) -> Option<Vec<u32>> {
-            Some(vec![10, 11, 12])
+            Some(self.groups.clone())
         }
     }
     let dir = temp_dir("role-checks");
@@ -49,21 +51,49 @@ fn role_home_and_forbidden_group_are_reported() {
     let home = dir.join("role-home");
     fs::create_dir(&home).unwrap();
     mode(&home, 0o755);
-    let result = lines(
-        &config,
-        Some(&worker),
-        &credentials,
-        &RoleAccounts {
-            fake: Fake::new(),
-            home,
-        },
-    );
+    let socket = dir.join("role.sock");
+    config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("surveyor")
+        .unwrap()
+        .runner = Some(socket.clone());
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    mode(&socket, 0o660);
+    let fake = Fake::new();
+    let own = fake.gid;
+    let mut accounts = RoleAccounts {
+        fake,
+        home: home.clone(),
+        groups: vec![own, 3_000_000_001, 3_000_000_002],
+        worker_present: false,
+    };
+    let result = lines(&config, Some(&worker), &credentials, &accounts);
     let found = outcomes(&result);
     assert!(matches!(found["role surveyor home"], Outcome::Mismatch(_)));
     assert!(matches!(
         found["role surveyor groups"],
         Outcome::Mismatch(_)
     ));
+    assert_eq!(found["role surveyor runner socket"], Outcome::Ok);
+    mode(&socket, 0o600);
+    mode(&home, 0o700);
+    accounts.groups.pop();
+    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    let found = outcomes(&result);
+    assert_eq!(found["role surveyor home"], Outcome::Ok);
+    assert_eq!(found["role surveyor groups"], Outcome::Ok);
+    assert!(matches!(
+        found["role surveyor runner socket"],
+        Outcome::Mismatch(_)
+    ));
+    mode(&socket, 0o660);
+    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    assert_eq!(
+        outcomes(&result)["role surveyor runner socket"],
+        Outcome::Ok
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

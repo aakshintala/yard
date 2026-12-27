@@ -187,6 +187,27 @@ impl Config {
         }
     }
 
+    /// Refuse activated roles running as yardd's actual uid, only in yardd.
+    pub fn check_daemon_role_uid(&self, daemon_uid: u32) -> Result<(), String> {
+        if self.identity.enforce == Enforce::On {
+            for (name, role) in self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+            {
+                if let Some(account) = &role.account
+                    && crate::accounts::user(account).is_some_and(|(uid, _)| uid == daemon_uid)
+                {
+                    return Err(format!(
+                        "[roles.{name}] account {account:?} is yardd's user: set account to a distinct role user, or turn enforce down"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Why review trust (identities.md ticket 6) cannot hold under this
     /// config, or `None` when it can: `enforce` is not `on`, or `yardd`
     /// runs some host's jobs as its own children, which makes them admin.
@@ -1164,13 +1185,11 @@ impl Config {
                 let account = role.account.as_deref().ok_or_else(|| serde::de::Error::custom(format!(
                     "[roles.{name}] has activations on with no account: set account to a distinct role user, or turn enforce down"
                 )))?;
-                // SAFETY: geteuid has no preconditions.
-                let own = unsafe { libc::geteuid() };
-                if crate::accounts::user(account).is_some_and(|(uid, _)| {
-                    uid == own
-                        || crate::accounts::user("yard")
-                            .is_some_and(|(yard_uid, _)| uid == yard_uid)
-                }) {
+                if account == "yard"
+                    || crate::accounts::user(account).is_some_and(|(uid, _)| {
+                        crate::accounts::user("yard").is_some_and(|(yard_uid, _)| uid == yard_uid)
+                    })
+                {
                     return Err(serde::de::Error::custom(format!(
                         "[roles.{name}] account {account:?} is yardd's user: set account to a distinct role user, or turn enforce down"
                     )));
