@@ -480,6 +480,8 @@ A version is a commit of the tools' repo, named by its first 12 hex characters (
 | A role moves a job | `yard job retool <id> [--to <version>]`, by a role or the owner, moves the job's link to `current` or the version named, and the conductor appends `tools.changed` {`from`, `to`, `by`}. The job's next call of a tool gets it. It is how a running lane takes a fix it is waiting on without being stopped |
 | A version is removed | By the worker, when no pending or running job on the host names it (a check's base run counts as a job on its check's version: it runs through the check's link after the check's own shell has ended) and it is not `current`, at each job's end (the job that just ended no longer counts), after each deploy and at the worker's start. The list of jobs and the removals are one step that no launch or `retool` picks a version in. That gate is the rule; the newest three are also kept regardless. A job cannot remove one |
 
+A pinned Fiber session starts with `YARD_TOOLS` and its `PATH` entry through `fiber-tools` in the session's first job directory. That link points to the current job's own `tools` link; each resume redirects it before the session runs, so retooling the current job affects the next tool call without changing the earlier job's pin. Fiber also receives `PYTHONDONTWRITEBYTECODE`. A session started before pinned tools were passed to Fiber has no such environment to redirect.
+
 The link is a pin, not a control: a job runs as the runner's user and can move its own link, as it can edit its own checkout. The versions and `current` are the worker's and a job cannot write them.
 
 A brief names a tool by its name on `PATH`, or under `$YARD_TOOLS`, never by a path in a home directory.

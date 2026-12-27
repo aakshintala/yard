@@ -108,6 +108,11 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String
                     .filter_map(|pair| pair.as_str()?.split_once('='))
                     .map(|(name, value)| (name.to_string(), value.to_string()))
                     .collect();
+                fs::write(
+                    home.join("start-env.json"),
+                    serde_json::to_vec(&env).unwrap(),
+                )
+                .unwrap();
                 json!({"session_id": SESSION})
             }
             // A resume: the session's history up to `last_seq` comes first.
@@ -170,7 +175,9 @@ fn runner(setup: &Setup, home: &Path) -> LiveJobRunner {
     // there only when these tests run in a job; yardd has none.
     let yard = setup.bin("yard-fiber");
     let script = format!(
-        "#!/bin/sh\nunset YARD_JOB\nFIBER_HOME='{}' exec '{}' \"$@\"\n",
+        "#!/bin/sh\nunset YARD_JOB\nif [ -f '{}/pin' ]; then export YARD_TOOLS='{}/pin'; export PATH=\"$YARD_TOOLS/bin:$PATH\"; export PYTHONDONTWRITEBYTECODE=1; fi\nFIBER_HOME='{}' exec '{}' \"$@\"\n",
+        home.display(),
+        home.display(),
         home.display(),
         config.yard.display()
     );
@@ -212,6 +219,26 @@ fn ends_the_detached_command(
     assert_eq!(state, JobState::Failed);
     assert!(!tool.runs(), "a detached Fiber tool outlived its job");
     assert!(other.runs(), "another session's command was ended");
+}
+
+#[test]
+fn supervisor_forwards_pinned_tools_to_fiber_start() {
+    let setup = Setup::new("fiber-pinned-env");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(home.join("pin"), "").unwrap();
+    let runner = runner(&setup, &home);
+    let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let env: Vec<(String, String)> =
+        serde_json::from_slice(&fs::read(home.join("start-env.json")).unwrap()).unwrap();
+    let alias = setup.job_dir(&key(9)).join("fiber-tools");
+    assert!(env.contains(&("YARD_TOOLS".into(), p(&alias).into())));
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "PATH" && std::env::split_paths(v).any(|p| p == alias.join("bin")))
+    );
+    assert!(env.contains(&("PYTHONDONTWRITEBYTECODE".into(), "1".into())));
 }
 
 /// A detached command the hub started for the job's session ends with the
