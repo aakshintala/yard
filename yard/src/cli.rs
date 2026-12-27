@@ -1053,6 +1053,12 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         let output = run_live(cli, &yard)?;
         return written(&cli.command, output);
     }
+    run_remote(cli, env)
+}
+
+/// Send a command to yardd after the local-only commands are handled.
+/// Keeping its config out of the local dispatch frame bounds the CLI stack.
+fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let token = token(config.as_ref(), env)?;
     let url = env("YARD_URL");
