@@ -171,8 +171,15 @@ fn a_step_that_starts_past_the_mark_warns() {
 fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
     let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
     let workflow = std::fs::read_to_string(path).unwrap();
+    let path = Path::new(CRATE).join("../.github/workflows/yard-macos.yml");
+    let macos = std::fs::read_to_string(path).unwrap();
     // Parsed, as a step may be an alias of another job's.
-    let workflow = &yaml_rust2::YamlLoader::load_from_str(&workflow).unwrap()[0];
+    let parse = |text: &str| {
+        yaml_rust2::YamlLoader::load_from_str(text)
+            .unwrap()
+            .remove(0)
+    };
+    let (workflow, macos) = (parse(&workflow), parse(&macos));
     let is_action = |step: &yaml_rust2::Yaml| step["uses"].as_str().is_some();
     let warns = |step: &yaml_rust2::Yaml| {
         let script = "slow-job-warning.py";
@@ -187,7 +194,12 @@ fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
         ("lint", 2),
         ("root", 3),
     ] {
-        let job = &workflow["jobs"][name];
+        let file = if name == "check-macos" {
+            &macos
+        } else {
+            &workflow
+        };
+        let job = &file["jobs"][name];
         let limit = job["timeout-minutes"].as_i64().unwrap();
         let steps = job["steps"].as_vec().unwrap();
         let mut seen = 0;
@@ -221,8 +233,11 @@ fn a_step_keeps_its_output_and_its_status() {
 /// repeats it: the two must agree. Its steps run under the script.
 #[test]
 fn each_job_that_warns_passes_its_own_time_limit() {
-    let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
-    let workflow = std::fs::read_to_string(path).unwrap();
+    let workflow: String = ["yard.yml", "yard-macos.yml"]
+        .iter()
+        .map(|file| Path::new(CRATE).join("../.github/workflows").join(file))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
     let after = |text: &str, key: &str| -> Option<u64> {
         let rest = &text[text.find(key)? + key.len()..];
         rest.split_whitespace().next()?.parse().ok()
@@ -255,11 +270,11 @@ fn each_job_that_warns_passes_its_own_time_limit() {
         warned,
         [
             "check:",
-            "check-macos:",
             "build:",
             "tests:",
             "lint:",
-            "root:"
+            "root:",
+            "check-macos:"
         ]
     );
 }

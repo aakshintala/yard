@@ -165,7 +165,7 @@ pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod role_sweeps;
-pub use role_sweeps::{SweepCost, SweepItem};
+pub use role_sweeps::{SweepCost, SweepItem, SweepWait};
 mod sessions;
 mod settings;
 pub use headline_writes::{Write, WriteKind};
@@ -184,7 +184,6 @@ pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
 mod stop_notice;
-mod summaries;
 pub use standing::{STANDING_RESTORE_LINE, direct_by_subscribers};
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
@@ -201,8 +200,10 @@ mod triage;
 mod typed_answer;
 mod verdicts;
 mod wake_models;
+mod warmups;
 pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
+pub use warmups::{OpenWarmup, RecentSession, WarmupDay, WarmupEnd};
 mod waits;
 mod wal;
 mod work_edit;
@@ -357,12 +358,12 @@ pub use service::{
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
 pub use stale_quarantine::{StaleQuarantine, entry_ticket};
-pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
-    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
-    RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
-    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket, TicketEdit,
-    TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
+    Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
+    NewTicket, PRIORITY_WHY_MAX, RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED,
+    TICKET_SUMMARY, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, bad_summary,
+    mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -387,6 +388,8 @@ pub struct Store {
     /// Which store this is in the process: what tells two stores in memory
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
+    /// Waiters shared by connections to this store for this process's lifetime.
+    merge_waiters: Arc<std::sync::Mutex<claims::MergeWaiters>>,
     clock: Arc<dyn Clock>,
     /// The histories kept while a dispatcher pass runs
     /// ([`Store::keep_histories`]).
@@ -401,6 +404,9 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
+    /// What the redactor has replaced since [`Store::take_masks`] was last
+    /// called: `yard post` tells its sender (t-1896).
+    masks: std::cell::Cell<crate::ports::github::redact::Masks>,
     /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
@@ -690,15 +696,19 @@ impl Store {
         let mut conn = conn;
         #[cfg(test)]
         work::install(&mut conn);
+        let instance = next_instance();
+        let merge_waiters = claims::merge_waiters(&conn, instance);
         let store = Store {
             conn,
-            instance: next_instance(),
+            instance,
+            merge_waiters,
             clock,
             histories: Default::default(),
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
+            masks: Default::default(),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),

@@ -701,8 +701,8 @@ fn api_system_is_draining_only_at_a_deploys_drain_step() {
     let draining = || json_of(&world, "/api/system")["draining"].clone();
     let ticket = ticket(&world, "Work", &[]);
     let run = world.store.start_run(ticket, "lane-host").unwrap();
-    // A check holds a build slot and no job slot, and a review may run on a
-    // review worker that `hosts` leaves out: the drain waits for both.
+    // A review may run on a review worker that `hosts` leaves out, and the
+    // drain waits for it. A check runs on through the deploy.
     for kind in [JobKind::Check, JobKind::Review] {
         let job = world.store.new_job(run, ticket, kind).unwrap();
         world.store.set_job_handle(job.id, &job.key).unwrap();
@@ -712,7 +712,7 @@ fn api_system_is_draining_only_at_a_deploys_drain_step() {
     let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
     for (step, expected) in [
         (DeployStep::Fetch, Value::Null),
-        (DeployStep::Drain, json!({"jobs": 2})),
+        (DeployStep::Drain, json!({"jobs": 1})),
         (DeployStep::Yardd, Value::Null),
         (DeployStep::Workers, Value::Null),
         (DeployStep::Caps, Value::Null),
