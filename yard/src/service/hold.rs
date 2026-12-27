@@ -360,6 +360,15 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.issue_comments(repo, issue)
     }
 
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<crate::ports::github::ExternalIssue, PortError> {
+        self.code_host.external_issue(as_repo, repo, number)
+    }
+
     fn repo_comments(
         &self,
         repo: &str,
