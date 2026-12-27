@@ -10,6 +10,10 @@ Read the module's `//!` header before editing it: it says what the file holds an
 
 Name yard's parts with the spec's vocabulary (`docs/spec.md`, section 3).
 
+## Read work
+
+A dispatcher pass or a console request reads one ticket's history at most once. `from`, `after`, filters and limits apply in SQL or by file position, never after loading. A console `GET` makes no writes, except a lookup record kept on purpose.
+
 ## Check
 
 From `yard/`:
@@ -20,4 +24,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test <module>
 ```
 
+From the repo root (the directory holding `yard/`), not `yard/`:
+
+```sh
+sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic
+```
+
 Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A console change also runs `bash console/check.sh`, which needs headless Chrome.
+
+Run `repo-checks.sh` last, before the job ends, and after any edit to `briefs/` too: its `briefs` scan checks that headings and phrases other code depends on are still there.

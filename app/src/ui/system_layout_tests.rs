@@ -379,6 +379,11 @@ fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
                     v["quota"][0]["left"] = left.into();
                     v["quota"][0]["rate_per_day"] = rate.into();
                     v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+                    v["quota"][0]["at_reset"] = rate.map(|r| left - (2.0 * r) as i64).into();
+                    v["quota"][0]["runs_out_at"] = rate
+                        .filter(|r| *r > 0.0)
+                        .map(|r| NOW + (left as f64 / r * DAY as f64) as i64)
+                        .into();
                 });
                 let all: Value = serde_json::from_str(&body).unwrap();
                 let name = all["quota"][0]["name"].as_str().unwrap().to_owned();

@@ -30,6 +30,7 @@ mod nav;
 mod needs_you;
 #[cfg(test)]
 mod read_legacy;
+pub mod recent;
 pub mod search;
 mod show;
 mod standup;

@@ -81,7 +81,7 @@ pub struct Subject {
     pub id: Option<i64>,
     /// For a `due` subject: the record a `wake_on` trigger matched, written
     /// `due:E-<seq>`, `due:P-<id>` or `due:F-<id>`, or a sweep's reminder
-    /// batch, `due:R-<id>`. None for one commitment and for
+    /// batch, `due:R-<id>`, or the shared sweep's, `due:S-<id>`. None for one commitment and for
     /// every other kind.
     pub wake: Option<Wake>,
 }
@@ -99,6 +99,9 @@ pub enum Wake {
     Fire,
     /// A sweep's batch of timed reminders, written `R-<id>`.
     Reminders,
+    /// One part of the shared sweep's batch of reminders and alerts, written
+    /// `S-<id>` (roles.md section 2a).
+    Sweep,
 }
 
 impl Subject {
@@ -121,6 +124,7 @@ impl Subject {
             Some(Wake::Ticket) => format!("t-{id}"),
             Some(Wake::Fire) => format!("F-{id}"),
             Some(Wake::Reminders) => format!("R-{id}"),
+            Some(Wake::Sweep) => format!("S-{id}"),
             None => id.to_string(),
         })
     }
@@ -140,7 +144,7 @@ impl Subject {
             (SubjectKind::Improve, None) => None,
             (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
             (_, Some(id)) => {
-                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-", "R-"]
+                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-", "R-", "S-"]
                     .iter()
                     .find_map(|prefix| id.strip_prefix(prefix).map(|digits| (*prefix, digits)))
                     .unwrap_or(("", id));
@@ -151,6 +155,7 @@ impl Subject {
                         "t-" => Some(Wake::Ticket),
                         "F-" => Some(Wake::Fire),
                         "R-" => Some(Wake::Reminders),
+                        "S-" => Some(Wake::Sweep),
                         _ => None,
                     };
                 }

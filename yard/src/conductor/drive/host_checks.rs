@@ -82,6 +82,32 @@ impl Conductor<'_> {
             if self.store.receipt(&key, Duration::MAX)?.is_some() {
                 continue;
             }
+            // Recovery may have ended a later attempt while no pass was
+            // waiting to count it. The earlier loss supplies this step's
+            // identity; do not count its own job again after one reboot.
+            if let Some((commit, counted)) = self.lost_check(ticket.id, step, &check.host)?
+                && commit == *pushed
+                && let Some(job) = self
+                    .store
+                    .jobs(ticket.id)?
+                    .into_iter()
+                    .rev()
+                    .find(|job| job.kind == JobKind::Check)
+                && counted.is_none_or(|counted| job.id.0 > counted.0)
+                && job.commit.as_ref() == Some(pushed)
+                && matches!(
+                    job.log.as_deref(),
+                    Some(crate::store::LOST_UNREAD | crate::store::LOST_ON_REGISTER)
+                )
+                && self.store.job_host(&job.key)?.as_deref() == Some(check.host.as_str())
+            {
+                return Err(unreachable(
+                    step,
+                    check,
+                    "its worker or the check's job was lost twice in a row while the check ran"
+                        .into(),
+                ));
+            }
             let Some(others) = self.others else {
                 return Err(Halt::Error(ConductorError::NeedsYardd {
                     ticket: ticket.id,

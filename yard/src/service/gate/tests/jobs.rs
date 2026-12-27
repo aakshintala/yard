@@ -1768,7 +1768,11 @@ fn a_free_slot_is_not_given_past_an_older_equal_build() {
     let small = need("small", 0, 0);
     assert!(slots.take("older", Duration::ZERO, &small).is_err());
     slots.free_key("x");
-    let later = slots.take("later", Duration::ZERO, &small);
+    let another = Need {
+        ticket: Some(TicketId(2)),
+        ..small.clone()
+    };
+    let later = slots.take("later", Duration::ZERO, &another);
     assert!(later.is_err(), "the later build took the slot: {later:?}");
     assert_eq!(slots.take("older", Duration::ZERO, &small), Ok(1));
 }

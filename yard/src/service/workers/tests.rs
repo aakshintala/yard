@@ -16,6 +16,48 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 #[test]
+fn reconnect_preserves_a_running_check_on_its_execution_host() {
+    let dir = crate::testing::TempDir::new("worker-register", "cross-host-check");
+    let config = config(dir.path(), "127.0.0.1:0", TOKEN);
+    let store = store_of(&config);
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    store
+        .append_event(
+            ticket,
+            dispatcher::PLACED,
+            &serde_json::json!({"host": "lane-host"}),
+        )
+        .unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store.set_job_host(check.id, "check-host").unwrap();
+    store.set_job_handle(check.id, &check.key).unwrap();
+    let listener = serving(config.into(), Arc::new(Shared::new(1)));
+    let listed = [JobEntry {
+        key: check.key.clone(),
+        state: JobDirState::Running,
+        tools: None,
+    }];
+    assert!(
+        listener
+            .stop_list("check-host", &listed)
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .append_event(
+            ticket,
+            dispatcher::PLACED,
+            &serde_json::json!({"host": "new-host"}),
+        )
+        .unwrap();
+    assert_eq!(
+        listener.stop_list("check-host", &listed).unwrap(),
+        [check.key]
+    );
+}
+
+#[test]
 fn a_placed_helpers_log_is_accepted_from_a_remote_build_host() {
     let (store, _) = crate::store::testing::as_running_activation(
         crate::store::testing::store().0,

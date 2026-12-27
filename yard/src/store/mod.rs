@@ -164,6 +164,8 @@ pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
+mod role_sweeps;
+pub use role_sweeps::{SweepCost, SweepItem};
 mod sessions;
 mod settings;
 pub use headline_writes::{Write, WriteKind};
@@ -189,6 +191,8 @@ pub use standup::{
     ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
 };
 mod hand_verdicts;
+mod thread_moves;
+pub use thread_moves::ThreadMove;
 mod tickets;
 mod tokens;
 mod tools;
@@ -380,6 +384,9 @@ pub struct Store {
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
     clock: Arc<dyn Clock>,
+    /// The histories kept while a dispatcher pass runs
+    /// ([`Store::keep_histories`]).
+    histories: std::cell::RefCell<Option<events::Histories>>,
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,
@@ -674,10 +681,15 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         days::add_zone_date(&conn, clock.clone())?;
+        #[cfg(test)]
+        let mut conn = conn;
+        #[cfg(test)]
+        work::install(&mut conn);
         let store = Store {
             conn,
             instance: next_instance(),
             clock,
+            histories: Default::default(),
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -838,6 +850,9 @@ fn parsed<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<
 }
 
 #[cfg(test)]
+mod work;
+
+#[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -846,6 +861,19 @@ pub(crate) mod testing {
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
+
+    /// Seed unrelated posts for a test of an activation's write list. The
+    /// posts trigger records each write just as it does for a normal post.
+    pub(crate) fn seed_activation_posts(store: &Store, activation: i64, count: i64) {
+        store.conn.execute(
+            "WITH RECURSIVE n(x) AS (SELECT 1 WHERE ?2 > 0 UNION ALL SELECT x + 1 FROM n WHERE x < ?2)
+             INSERT INTO posts (at, sender, addressee, kind, body, activation)
+             SELECT ?1, 'flywheel', 'surveyor', 'post', 'hello', ?3 FROM n",
+            rusqlite::params![store.now().0, count, activation],
+        ).unwrap();
+    }
+
+    pub(crate) use super::work::count_operation;
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]

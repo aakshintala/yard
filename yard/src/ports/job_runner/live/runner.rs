@@ -392,6 +392,11 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        // An activation's limit counts all of its time (D-2137-1).
+        match kind {
+            JobKind::Activation => command.env_remove(slot_waits::ENV),
+            _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
+        };
         if self.config.sender_uid.is_some() {
             command.env("YARD_URL", super::SOCKET_URL);
         }
@@ -1116,12 +1121,17 @@ impl LiveJobRunner {
     }
 
     /// The tests a failed check's rerun runs by name, or `None` when it runs
-    /// the whole check: when the check's recorded order has no `check_tests`
-    /// or its log names no failed test.
+    /// the whole check: when the check's recorded order has no `check_tests`,
+    /// its log names no failed test, or a scan failed alongside the tests.
+    /// A test-only rerun cannot establish whether that scan still fails.
     pub(super) fn rerun_names(&self, key: &str) -> Result<Option<Vec<String>>, PortError> {
         let names = self.check_failed(key)?;
+        let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
         let tests = self.recorded_check_order(key)?.check_tests;
-        Ok((tests.is_some() && !names.is_empty()).then_some(names))
+        Ok(
+            (tests.is_some() && !names.is_empty() && failed_scans(&log).is_empty())
+                .then_some(names),
+        )
     }
 
     /// The check settings the order of `key` recorded; this runner's own when

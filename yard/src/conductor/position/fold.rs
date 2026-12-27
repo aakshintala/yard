@@ -495,6 +495,13 @@ impl Facts {
                     facts.failed_last.clear();
                     facts.unnamed_checks = 0;
                 }
+                Event::CheckMergeRepairGranted { commit } => {
+                    if facts.head.as_ref() == Some(commit) && facts.main_merged_head.as_ref() == Some(commit) {
+                        facts.head_job = Some(if facts.fixes == 0 { JobKind::Build } else { JobKind::Fix });
+                        facts.merge_grant = true;
+                        facts.repaired = false;
+                    }
+                }
                 Event::CheckFailed {
                     job,
                     commit,
@@ -763,6 +770,7 @@ impl Facts {
                     }
                 }
                 Event::MainMerged { commit } => {
+                    facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
                     facts.recheck = false;
@@ -1624,6 +1632,16 @@ impl Facts {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
+                    }
+                }
+                // A confirmed refusal means the recorded attempt was never
+                // cancelled. Do not remove a later cancellation of the run.
+                Event::Other { name, payload }
+                    if name == super::super::CI_REQUEUED
+                        && payload["reason"] == "cancel refused" =>
+                {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| *known != run);
                     }
                 }
                 // A role's hand mark naming the host the diagnosis chose and

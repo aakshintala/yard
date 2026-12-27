@@ -114,6 +114,103 @@ fn returning_a_reopened_unmerged_run_withdraws_its_question() {
 }
 
 #[test]
+fn a_held_close_is_requested_again_after_its_workflow_park_is_released() {
+    let (store, _) = store();
+    let id = ticket(&store, "held close", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    assert!(store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "close.held", &serde_json::json!({}))
+        .unwrap();
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "workflow_edit", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(
+        store.close_requested().unwrap().contains(&id),
+        "a released workflow save must keep its close request"
+    );
+}
+
+#[test]
+fn a_close_parked_for_another_reason_at_after_merge_stays_out_once_unparked() {
+    let (store, _) = store();
+    let id = ticket(&store, "failed close", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "job_failed", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+}
+
+#[test]
+fn a_close_stopped_by_the_owner_stays_out_once_unparked() {
+    let (store, _) = store();
+    let id = ticket(&store, "stopped close", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+}
+
+#[test]
+fn a_workflow_save_release_does_not_end_a_close_a_later_failed_park_ends() {
+    let (store, _) = store();
+    let id = ticket(&store, "released then failed", &[]).id;
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &serde_json::json!({"reason": "abandon", "by": "owner"}),
+        )
+        .unwrap();
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "workflow_edit", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    assert!(store.close_requested().unwrap().contains(&id));
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "job_failed", "step": "after_merge", "seen": "", "logs": []}))
+        .unwrap();
+    assert!(!store.close_requested().unwrap().contains(&id));
+}
+#[test]
 fn a_new_ticket_gets_the_next_id_and_reads_back() {
     let (store, _) = store();
     let first = ticket(&store, "first", &[]);
@@ -1196,14 +1293,14 @@ fn asking_which_tickets_close_or_are_started_reads_no_ticket_record() {
     event(stopped, "close.requested", serde_json::json!({}));
     event(built, "build.done", serde_json::json!({}));
     store
-        .atomically(|| {
-            for n in 0..2_000 {
-                for id in [plain, closing, stopped, built] {
-                    store.append_event(id, "other", &serde_json::json!({ "n": n }))?;
-                }
-            }
-            Ok::<_, StoreError>(())
-        })
+        .conn
+        .execute(
+            "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 1999),
+         ids(id) AS (VALUES (?1), (?2), (?3), (?4))
+         INSERT INTO events (ticket_id, name, payload, at)
+         SELECT id, 'other', json_object('n', x), ?5 FROM n CROSS JOIN ids",
+            rusqlite::params![plain.0, closing.0, stopped.0, built.0, store.now().0],
+        )
         .unwrap();
     event(closing, "parked", serde_json::json!({ "step": "build" }));
     event(

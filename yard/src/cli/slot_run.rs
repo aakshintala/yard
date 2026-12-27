@@ -34,6 +34,7 @@ use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::build_tree;
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
+use crate::ports::job_runner::slot_waits::{self, Wait};
 use crate::ports::job_runner::slots::{
     self, SlotPaths, fill_check_env, mark_group, mark_guard, mark_guard_copying, unmark_group,
     unmark_guard,
@@ -54,6 +55,62 @@ pub const MAX_WAIT_SECS: u64 = 540;
 /// The descriptor the guard reads to see the caller die: the read end of a
 /// pipe whose write end only `yard slot run` holds.
 const LIVENESS_FD: i32 = 3;
+
+/// The private copy a macOS caller gives its guard. Both can remove it:
+/// the guard does so after starting any freer, even if its caller has died.
+#[cfg(any(target_os = "macos", test))]
+struct StagedExecutable(PathBuf);
+
+#[cfg(any(target_os = "macos", test))]
+impl StagedExecutable {
+    fn copy(source: &Path) -> std::io::Result<Self> {
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut template = std::env::temp_dir()
+            .join("yard-slot-XXXXXX")
+            .into_os_string()
+            .into_vec();
+        template.push(0);
+        // SAFETY: mkdtemp receives a writable, NUL-terminated template.
+        if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        template.pop();
+        let dir = PathBuf::from(std::ffi::OsString::from_vec(template));
+        let staged = Self(dir.join("yard"));
+        let mut input = std::fs::File::open(source)?;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&staged.0)?;
+        std::io::copy(&mut input, &mut output)?;
+        drop(output);
+        Ok(staged)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn adopt(path: std::ffi::OsString) -> Self {
+        Self(path.into())
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.clone()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for StagedExecutable {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+const STAGED_EXECUTABLE_ENV: &str = "YARD_SLOT_STAGED_EXECUTABLE";
 
 /// The line `yard slot run` ends with when no slot came within `secs`,
 /// naming what it was still waiting on.
@@ -76,9 +133,18 @@ pub fn run(
         .map(Path::as_os_str)
         .unwrap_or_default()
         .to_os_string();
-    run_with(job, command, max_wait, config, ask, &Instant::now, &|key| {
-        free_slot(key, &config_os, None)
-    })
+    // Time before the command starts is left out of the job's timeout.
+    let waiting = Wait::start(slot_waits_dir().as_deref());
+    run_with(
+        job,
+        command,
+        max_wait,
+        config,
+        ask,
+        &Instant::now,
+        &|key, exe| free_slot(key, &config_os, None, exe),
+        waiting,
+    )
 }
 
 /// How long past the cap a take may go unanswered before `yard slot run`
@@ -89,7 +155,14 @@ const ANSWER_GRACE: Duration = Duration::from_millis(300);
 /// gave no answer.
 const UNREACHABLE_PAUSE: Duration = Duration::from_secs(2);
 
-/// [`run`] with the clock it reads the cap by.
+/// Where the calling job records its slot waits.
+fn slot_waits_dir() -> Option<PathBuf> {
+    std::env::var_os(slot_waits::ENV).map(PathBuf::from)
+}
+
+/// [`run`] with the clock it reads the cap by, and the record of its wait,
+/// over when the guard is started or the run gives up.
+#[allow(clippy::too_many_arguments)]
 fn run_with(
     job: &str,
     command: &[String],
@@ -97,8 +170,17 @@ fn run_with(
     config: Option<&Path>,
     ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
     now: &dyn Fn() -> Instant,
-    give_back: &dyn Fn(&str),
+    give_back: &dyn Fn(&str, &Path),
+    waiting: Option<Wait>,
 ) -> Result<Output, CliError> {
+    // Stage before waiting: macOS cannot exec an open unlinked binary.
+    #[cfg(target_os = "macos")]
+    let staged = StagedExecutable::copy(&std::env::current_exe().map_err(CliError::Exe)?)
+        .map_err(CliError::Exe)?;
+    #[cfg(target_os = "macos")]
+    let exe = staged.path();
+    #[cfg(target_os = "linux")]
+    let exe = PathBuf::from("/proc/self/exe");
     // A cap too long for the clock to add is no cap.
     let deadline = (max_wait > 0)
         .then(|| now().checked_add(Duration::from_secs(max_wait)))
@@ -202,7 +284,7 @@ fn run_with(
                     // Given back with retries, and a freer of its own if yardd
                     // stays out of reach: the run still ends with 75.
                     if let Some(key) = answer["key"].as_str() {
-                        give_back(key);
+                        give_back(key, &exe);
                     }
                     let why = "a slot came after the cap";
                     eprintln!("{}", no_slot_line(max_wait, why));
@@ -249,7 +331,6 @@ fn run_with(
     };
     let key = field("key")?;
     let timeout = taken["timeout_secs"].as_u64().unwrap_or(0);
-    let exe = std::env::current_exe().map_err(CliError::Exe)?;
     // The caller's end of the liveness pipe closes when this process ends.
     let (alive, caller) = match std::io::pipe() {
         Ok(ends) => ends,
@@ -259,7 +340,7 @@ fn run_with(
         }
     };
     let alive = alive.as_raw_fd();
-    let mut guard = Process::new(exe);
+    let mut guard = Process::new(&exe);
     guard
         .arg("slot-guard")
         .arg(&key)
@@ -267,7 +348,21 @@ fn run_with(
         .arg(config.map_or_else(PathBuf::new, Path::to_path_buf))
         .arg(taken.to_string())
         .args(command)
-        .stdin(Stdio::inherit());
+        .stdin(Stdio::inherit())
+        .env_remove(slot_waits::HANDED);
+    // The guard takes the wait over open: it has no gap while it starts.
+    let handed = waiting
+        .as_ref()
+        .is_some_and(|wait| match wait.hand_over(&mut guard) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("yard: could not hand the slot wait to the guard: {error}");
+                false
+            }
+        });
+    guard.env_remove("YARD_SLOT_EXECUTABLE_FD");
+    #[cfg(target_os = "macos")]
+    guard.env(STAGED_EXECUTABLE_ENV, &exe);
     // SAFETY: setsid, dup2 and fcntl take plain integers and are
     // async-signal-safe.
     unsafe {
@@ -295,6 +390,10 @@ fn run_with(
             )));
         }
     };
+    match waiting {
+        Some(wait) if handed => wait.handed(),
+        ended => drop(ended),
+    }
     // Held open until this process ends: the guard reads its end of file as
     // the caller gone.
     let _caller = caller;
@@ -986,7 +1085,7 @@ fn freer_of(args: &[std::ffi::OsString]) -> Option<(String, &std::ffi::OsStr, Op
 /// the slot is never left held for want of three tries. `peak_mem_mb`, the
 /// build's measured peak memory, goes with both, so a build freed after an
 /// outage keeps its figure.
-fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
+fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>, exe: &Path) {
     let peak = peak_args(peak_mem_mb);
     let mut permanent = None;
     let freed = retried(3, Duration::from_secs(1), || {
@@ -1001,7 +1100,7 @@ fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
     if let Some(error) = permanent {
         record_freer_error(key, &error);
     } else {
-        free_or_hand_off(|| freed, || start_freer(key, config, peak_mem_mb));
+        free_or_hand_off(|| freed, || start_freer(key, config, peak_mem_mb, exe));
     }
 }
 
@@ -1016,10 +1115,7 @@ fn free_or_hand_off(try_free: impl FnOnce() -> bool, hand_off: impl FnOnce()) {
 const FREER_PID_ENV: &str = "YARD_TEST_FREER_PID";
 
 /// Start the detached freer of `key`.
-fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
+fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>, exe: &Path) {
     let mut freer = Process::new(exe);
     freer
         .arg("slot-guard")
@@ -1108,6 +1204,21 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     if let Some((key, config, peak)) = freer_of(args) {
         return run_freer(key, config, peak, FREER_AGE, record_freer_error);
     }
+    #[cfg(target_os = "linux")]
+    let exe = PathBuf::from("/proc/self/exe");
+    #[cfg(target_os = "macos")]
+    let staged = std::env::var_os(STAGED_EXECUTABLE_ENV).map(StagedExecutable::adopt);
+    #[cfg(target_os = "macos")]
+    let exe = match staged.as_ref() {
+        Some(staged) => staged.path(),
+        None => match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                eprintln!("yard slot-guard: finding its executable: {error}");
+                return 1;
+            }
+        },
+    };
     let [key, timeout, config, taken, command @ ..] = args else {
         eprintln!("yard slot-guard: started without its arguments");
         return 2;
@@ -1116,6 +1227,13 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         eprintln!("yard slot-guard: no command");
         return 2;
     };
+    // The claim and the slot's directory are still the job's wait.
+    let handed = std::env::var(slot_waits::HANDED).ok();
+    let waiting = std::cell::RefCell::new(match handed.and_then(|fd| fd.parse().ok()) {
+        // SAFETY: `run` named the descriptor it passed for this alone.
+        Some(fd) => unsafe { Wait::adopt(fd) },
+        None => Wait::start(slot_waits_dir().as_deref()),
+    });
     let key = key.to_string_lossy().into_owned();
     let pid = vec!["--pid".to_string(), std::process::id().to_string()];
     let (gone, caller_gone) = mpsc::channel();
@@ -1127,6 +1245,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         .map(Duration::from_secs);
     let mut process = Process::new(program);
     process.args(&command[1..]);
+    process.env_remove("YARD_SLOT_EXECUTABLE_FD");
+    process.env_remove("YARD_SLOT_STAGED_EXECUTABLE");
     // A file naming this guard's pids, so its host's worker can tell a
     // restarted yardd the slot is still in use (repos.md section 3). The
     // guard runs nothing without it: with no file, a restart would drop the
@@ -1222,6 +1342,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             // does not take in time fails the build: the command is stopped,
             // not left to run under the guard's pid alone.
             started: &|group| {
+                // The command runs: the wait is over.
+                waiting.take();
                 let Ok(group) = u32::try_from(group) else {
                     return false;
                 };
@@ -1286,7 +1408,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     unmark_group(&paths.slot_dir, group);
                 }
                 let peak = sampler.take().and_then(Sampler::stop);
-                free_slot(&key, config, peak);
+                free_slot(&key, config, peak, &exe);
             },
         },
     );
@@ -1414,6 +1536,7 @@ fn run_guarded(
     for name in SLOT_RUN_DROPPED_ENV {
         command.env_remove(name);
     }
+    command.env_remove(slot_waits::HANDED);
     match guard_with(
         command,
         timeout,
@@ -1465,6 +1588,26 @@ use copy::SlotCopy;
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn staged_executable_keeps_the_original_and_is_private_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::testing::TempDir::new("slot", "staged-executable");
+        let source = root.join("source");
+        std::fs::write(&source, "#!/bin/sh\nexit 0\n").unwrap();
+        let staged = StagedExecutable::copy(&source).unwrap();
+        let path = staged.path();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::fs::write(&source, "#!/bin/sh\nexit 42\n").unwrap();
+        assert!(Process::new(&path).status().unwrap().success());
+        let dir = path.parent().unwrap().to_path_buf();
+        drop(staged);
+        assert!(!path.exists());
+        assert!(!dir.exists());
+    }
 
     /// A claim the host's CPU pressure holds is asked again until it goes
     /// through, or the caller leaves; any other refusal ends it at once
@@ -1608,7 +1751,8 @@ mod tests {
             None,
             &mut ask,
             &clock,
-            &|_| {},
+            &|_, _| {},
+            None,
         )
         .unwrap();
         assert_eq!(output.code, 75);
@@ -1696,7 +1840,8 @@ mod tests {
             None,
             &mut ask,
             &clock,
-            &|_| {},
+            &|_, _| {},
+            None,
         )
         .unwrap();
         assert!(calls > 1, "the full-slot timeout was not reported to yardd");
@@ -1729,7 +1874,8 @@ mod tests {
                 None,
                 &mut ask,
                 &|| base + at.get(),
-                &|_| {},
+                &|_, _| {},
+                None,
             )
             .unwrap();
             assert_eq!(output.code, 75);
@@ -1785,7 +1931,8 @@ mod tests {
                 None,
                 &mut ask,
                 &|| base + at.get(),
-                &|key| given.borrow_mut().push(key.to_string()),
+                &|key, _| given.borrow_mut().push(key.to_string()),
+                None,
             )
             .unwrap();
             assert_eq!(output.code, 75);
@@ -1814,7 +1961,12 @@ mod tests {
                 notes: Vec::new(),
             })
         };
-        let give_back = |key: &str| given.borrow_mut().push(key.to_string());
+        let give_back = |key: &str, exe: &Path| {
+            assert!(exe.is_file(), "the late free needs the pinned executable");
+            #[cfg(target_os = "macos")]
+            assert_ne!(exe, std::env::current_exe().unwrap());
+            given.borrow_mut().push(key.to_string());
+        };
         let output = run_with(
             "job",
             &["true".to_string()],
@@ -1823,6 +1975,7 @@ mod tests {
             &mut ask,
             &clock,
             &give_back,
+            None,
         )
         .unwrap();
         assert_eq!(output.code, 75);
@@ -1849,7 +2002,8 @@ mod tests {
             None,
             &mut ask,
             &clock,
-            &|_| {},
+            &|_, _| {},
+            None,
         )
         .unwrap();
         assert_eq!(output.code, 75);
@@ -1865,7 +2019,8 @@ mod tests {
             None,
             &mut early,
             &clock,
-            &|_| {},
+            &|_, _| {},
+            None,
         );
         assert!(matches!(early, Err(CliError::Service(_))));
     }

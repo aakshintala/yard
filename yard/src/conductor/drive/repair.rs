@@ -653,7 +653,7 @@ impl Conductor<'_> {
     /// The newest job from before the ticket's last placement, `JobId(0)` with
     /// none. A placement recorded without its `after_job` counts the jobs
     /// started up to its time.
-    fn placed_after(&self, ticket: TicketId, facts: &Facts) -> Result<JobId, Halt> {
+    pub(super) fn placed_after(&self, ticket: TicketId, facts: &Facts) -> Result<JobId, Halt> {
         if let Some(job) = facts.placed_after {
             return Ok(job);
         }

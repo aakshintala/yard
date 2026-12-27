@@ -300,16 +300,17 @@ pub(crate) fn attempt(
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
-    let login = Command::new(&spec.program)
-        .args(["login", "--status"])
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn();
+    let login = handle.spawn(
+        Command::new(&spec.program)
+            .args(["login", "--status"])
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0),
+    );
     let login = match login {
         Ok(child) => process::watch(
             child,
@@ -361,20 +362,21 @@ pub(crate) fn attempt(
         };
     }
     let mut parser = Parser::new();
-    let child = Command::new(&spec.program)
-        .args(argv(
-            &spec.model,
-            spec.effort.as_deref(),
-            spec.resume.as_deref(),
-        ))
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn();
+    let child = handle.spawn(
+        Command::new(&spec.program)
+            .args(argv(
+                &spec.model,
+                spec.effort.as_deref(),
+                spec.resume.as_deref(),
+            ))
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0),
+    );
     let mut child = match child {
         Ok(child) => child,
         Err(e) => {
