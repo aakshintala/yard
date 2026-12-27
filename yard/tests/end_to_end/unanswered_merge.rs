@@ -308,42 +308,68 @@ fn a_ci_fix_starts_once_the_head_has_moved() {
     assert_eq!(world.git.pushed()[..2], [sha("c1"), sha("c2")]);
 }
 
-/// A failed merge check sends the build back, and one that conflicts starts
-/// a merge repair: under the merge lock too, the head moves first.
+/// Main has moved past the head: the merge check's merge of main, clean or
+/// not, waits for the head to move. With main still in the head the check
+/// runs, and the repair its failure leads to waits too.
 #[test]
 fn a_merge_check_that_finds_work_moves_the_head_before_it() {
-    for conflicts in [false, true] {
+    for case in ["passes", "fails", "conflicts"] {
         let world = World::new();
         let ticket = world.ticket(TicketKind::Task, &[]);
         world.code_host.time_out_next_merge(PrState::Open, 0);
         merge_checked(&world).run(ticket).unwrap();
         assert_eq!(merge_events(&world, ticket), ["merge.sent"]);
         let builds = jobs_of(&world, JobKind::Build).len();
-        match conflicts {
-            true => conflict_against(&world, 1),
-            false => {
-                world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+        world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+        let mut checks = jobs_of(&world, JobKind::Check).len();
+        match case {
+            "conflicts" => conflict_against(&world, 1),
+            "fails" => {
+                world.code_host.queue_base_heads(&["c0"]);
                 world
                     .jobs
                     .script(JobKind::Check, JobState::Failed, local_failure(&["a"], &[]));
+                checks += 1;
             }
+            _ => {}
         }
 
         let outcome = merge_checked(&world).run(ticket).unwrap().outcome;
 
-        assert!(stale(&outcome), "{conflicts}: {outcome:?}");
+        assert!(stale(&outcome), "{case}: {outcome:?}");
         assert_eq!(
             merge_events(&world, ticket),
             ["merge.sent", "merge.head_moving"],
-            "{conflicts}"
+            "{case}"
         );
         assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
         assert_eq!(jobs_of(&world, JobKind::Build).len(), builds);
+        assert_eq!(jobs_of(&world, JobKind::Check).len(), checks, "{case}");
 
         world.git.set_merge_main(MergeMain::UpToDate);
         let outcome = drive_with(&world, &merge_checked(&world), ticket);
-        assert_eq!(outcome, Outcome::Done, "{conflicts}");
+        assert_eq!(outcome, Outcome::Done, "{case}");
     }
+}
+
+/// With main already in the head, the merge check starts no merge of main:
+/// the same merge is checked and sent again with no empty commit.
+#[test]
+fn a_merge_checked_head_that_holds_main_is_sent_again_with_no_empty_commit() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.time_out_next_merge(PrState::Open, 0);
+    merge_checked(&world).run(ticket).unwrap();
+    world.code_host.queue_base_heads(&["c0", "c0"]);
+
+    let outcome = merge_checked(&world).run(ticket).unwrap().outcome;
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(
+        merge_events(&world, ticket),
+        ["merge.sent", "merge.sent", "merge.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
 /// The pass dies inside the merge call, yardd starts again and another lane

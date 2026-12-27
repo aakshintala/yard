@@ -348,7 +348,8 @@ impl Conductor<'_> {
                     // is a wait, and the next pass checks the merge with the
                     // new base. The sliver after the second read is GitHub's.
                     let before = github.base_head(&ticket.repo)?;
-                    if !self.merge_check(ticket, run, facts, head, command, step)? {
+                    let check = (command.as_str(), before.as_ref());
+                    if !self.merge_check(ticket, run, facts, head, check, step)? {
                         return Ok(());
                     }
                     checked_base = Some(before);
