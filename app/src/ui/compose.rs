@@ -1450,6 +1450,17 @@ mod tests {
     }
 
     #[test]
+    fn general_with_one_tagged_role_stays_in_general() {
+        let mut d = Draft::at(Named::Channel(None));
+        typed(&mut d, "@surveyor hi", true);
+        let n = d.new_thread();
+        assert_eq!(n.work, None);
+        assert_eq!(n.to, None, "General must not become a Direct message");
+        assert_eq!(n.tags, ["surveyor"]);
+        assert!(n.cc.is_empty());
+    }
+
+    #[test]
     fn general_or_no_channel_and_one_tagged_role_is_direct() {
         for start in [Draft::at(Named::Channel(None)), Draft::new()] {
             let mut d = start;
