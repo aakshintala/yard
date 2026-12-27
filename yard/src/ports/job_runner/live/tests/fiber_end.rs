@@ -283,7 +283,8 @@ fn a_stopped_fiber_jobs_detached_tool_ends_with_the_job() {
 
 #[test]
 fn a_timed_out_fiber_jobs_detached_tool_ends_with_the_job() {
-    let limit = Some(Duration::from_secs(20));
+    // This test sets its own timeout; the runner's default stays unchanged.
+    let limit = Some(Duration::from_secs(10));
     ends_the_detached_command("fiber-mark-time", limit, |_, _| {});
 }
 

@@ -1263,7 +1263,8 @@ impl Store {
 }
 
 #[cfg(test)]
-mod sent_migration_tests;
+mod sent_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

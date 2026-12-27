@@ -126,7 +126,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
 | `owner_threads` | absent | A table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`, which does not apply to the threads this covers (section 10, "Owner threads") |
-| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
+| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `status_prep`, `post`, `topic`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
@@ -1354,10 +1354,12 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 | An alert batch | `alert` |
 | A part of the shared sweep | each member's own, `reminder`, `alert` or `park.<reason>`: see below |
 | A status note | `status` |
+| A status note's preparation run, unless it includes a refused command | `status_prep` |
 | A park | `park.<reason>` |
-| Any other `post` or `topic` wake | `post` |
+| A thread wake not caused by the owner | `topic`, or `post` when `topic` is absent |
+| Any other `post` wake | `post` |
 
-Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a status note's preparation run (`status` is the note's own run), a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
+Always on `model`: a preparation run that includes a refused command, a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
 
 A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
 
@@ -1561,7 +1563,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - It takes at most 8,000 bytes, or a third of `subject_max_bytes` when that is less. The topic's own posts get the rest, and any room the block does not use. The 5 pairs fit at the default. At a lower setting the oldest pairs go first, and the last line counts them; a setting too low for that line gets no block. There is no key for these sizes (D-1928-2).
 - It is context only: it marks no post shown, read or answered. Threads placed in a channel are not in it.
 
-**The move of the old conversations** (migration `202612251901_direct_threads`, `src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. The migration gives every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
+**The move of the old conversations** (`src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. A one-time migration, since squashed into the baseline (t-2454), gave every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
 
 - Post ids do not change, so links and quotes hold. The standing topic's other subscribers are subscribed to each thread. Questions stay as they were.
 - Read state is kept: nothing read becomes unread, and nothing unread or marked unread becomes read. A thread whose unread post no single read mark can keep unread is marked unread instead.
@@ -1570,9 +1572,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - An activation running on the old `dm` session during the update can still post: its reply lands in the thread of the post it answers. The `dm` session stays readable.
 - An old message replied to after the move starts a new session from a full brief.
 
-Only the migrations read the old layout: t-1975 removed the code for the standing topic.
-
-**The check before the migration merges.** `scripts/check-direct-migration.sh <store copy>` counts on its own copy, applies every pending migration, counts again and fails on any difference, naming posts by id only; its header owns the rule. Yard's role, not the lane, runs it on the newest backup once CI is green and posts the numbers. A merge hold stays until they match. A later change to the migration means a new run.
+Nothing reads the old layout now: t-1975 removed the code for the standing topic.
 
 ### Looking things up
 
