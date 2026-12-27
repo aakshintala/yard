@@ -550,6 +550,33 @@ fn a_model_jobs_end_spares_a_hub_it_started() {
     assert!(log.contains(named.trim()), "{named} is not named: {log}");
 }
 
+/// A formatter must carry the job mark used to find detached children on macOS.
+#[test]
+fn a_model_jobs_format_command_sees_its_cleanup_mark() {
+    let setup = Setup::new("model-job-format-mark");
+    setup.record("DONE", "built");
+    let lane = setup.repo();
+    let mark = setup.root.join("format-mark");
+    let mut config = setup.harnessed(&[]);
+    config.format = Some(format!(
+        "printf '%s' \"${{YARD_CHECK_ID-}}\" > '{}'",
+        mark.display()
+    ));
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Build)
+    };
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(
+        fs::read_to_string(mark).unwrap(),
+        setup.job_dir(key).to_string_lossy(),
+        "the format command did not receive the job's cleanup mark"
+    );
+}
+
 /// t-1757: what a format command that succeeds leaves running is ended too.
 #[test]
 fn a_model_job_ends_what_a_successful_format_left_running() {
