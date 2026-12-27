@@ -2,6 +2,8 @@
 
 Status: operating settings, reload and repo settings are built. Later proposals and unchecked claims are marked below.
 
+Which keys are in use, might change or can be fixed: `docs/design/settings-audit.md`.
+
 ## The problem
 
 Running yard means changing things in answer to the day: a provider is out of quota, a host is short of memory, a check has become slower, a model is too weak for a step. Three things stand in the way.
@@ -56,10 +58,10 @@ Operating settings, the whole list:
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
-| `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
-| `limits.saved_work_days` | 30 | At least 1. A role may only raise it: a lower value deletes saved work sooner |
-| `limits.git_timeout_secs` | 600 | 30 to 7200 |
-| `limits.github_timeout_secs` | 30 | 5 to 300 |
+| `limits.spend_factor` | 8 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
+| `limits.saved_work_days` | 30 | Not read yet: a constant of 30 days is in force. At least 1. A role may only raise it: a lower value deletes saved work sooner |
+| `limits.git_timeout_secs` | 600 | 30 to 7200. Not read yet: a constant of 600 is in force |
+| `limits.github_timeout_secs` | 30 | 5 to 300. Not read yet: a constant of 30 is in force |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role was sent may wait, with no later post or command from it, before System calls the role silent (console-api.md (System)) |
 | `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `"<chief of staff>"` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)). The default is the role with `chief = true`; with no chief, the role `[tickets] unknown_filer` names (D-1708-1) |
