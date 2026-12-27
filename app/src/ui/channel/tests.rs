@@ -10,6 +10,21 @@ use crate::ui_tests::{
 };
 
 #[test]
+fn returning_to_a_visited_channel_shows_kept_rows_immediately() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, _| {
+        let c = find(st).expect("open channel");
+        assert!(!c.rows.is_empty(), "fixture has channel rows");
+        let place = c.place.clone();
+        crate::ui::back(st);
+        open_as(st, place, false);
+        let c = find(st).expect("reopened channel");
+        assert!(matches!(c.read, Read::Ready) && !c.rows.is_empty(), "return should show kept rows without loading");
+    });
+}
+
+#[test]
 fn failed_unread_seek_waits_before_retrying() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");
