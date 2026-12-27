@@ -40,6 +40,14 @@ fn owner_threads_accept_model_steps_and_check_every_tier() {
         .unwrap();
     assert_eq!(owner.entries().count(), 2);
     assert_eq!(owner.start, "sonnet");
+    assert!(
+        parse("\n[roles.surveyor.owner_threads]\nstart = \"opus\"\nprompt_cache = \"5m\"\n")
+            .is_ok()
+    );
+    assert!(
+        parse("\n[roles.surveyor.owner_threads]\nstart = \"opus\"\nprompt_cache = \"1h\"\n")
+            .is_ok()
+    );
     assert!(parse(&table.replace("claude-opus", "model-a")).is_err());
     assert!(parse(&table.replace("start = \"sonnet\"", "start = \"haiku\"")).is_ok());
 }
@@ -50,6 +58,7 @@ fn owner_threads_refuse_invalid_configurations() {
         "",
         "start = \"haiku\"",
         "start = \"sonnet\"\nhaiku = { model = \"claude-haiku\", family = \"anthropic\" }",
+        "start = \"opus\"\nprompt_cache = \"10m\"",
         "start = \"other\"",
         "start = \"opus\"\nopus = { model = \"claude-opus\", family = \"anthropic\" }",
         "start = \"opus\"\nunknown = { model = \"claude-haiku\", family = \"anthropic\" }",

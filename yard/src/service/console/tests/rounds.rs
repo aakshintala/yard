@@ -445,7 +445,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
     };
     let added = world
         .store
-        .record_verify(held, verdict, |open, _, causes| {
+        .record_verify(held, verdict, |open, _, causes, unsent| {
             Event::Verified {
                 job,
                 commit: sha("b"),
@@ -458,6 +458,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
                 warning: None,
                 failed: Vec::new(),
                 refused: Vec::new(),
+                unsent: unsent.to_vec(),
             }
             .to_row()
         })
@@ -552,7 +553,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
             };
             world
                 .store
-                .record_verify(held, verdict, |open, _, causes| {
+                .record_verify(held, verdict, |open, _, causes, unsent| {
                     Event::Verified {
                         job,
                         commit: sha("b"),
@@ -565,6 +566,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
                         warning: None,
                         failed: Vec::new(),
                         refused: Vec::new(),
+                        unsent: unsent.to_vec(),
                     }
                     .to_row()
                 })

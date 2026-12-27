@@ -14,7 +14,7 @@ use crate::types::{CommitSha, Tier};
 /// How many of main's newest commits are read back for the last green run.
 pub const GREEN_LOOKBACK: usize = 30;
 
-/// The lines of a failed job's log a fix ticket quotes, from its end.
+/// The lines of a failed job's log a fix ticket quotes before cleanup.
 const OUTPUT_LINES: usize = 40;
 
 /// The bytes of one failed job's log a fix ticket quotes, at most.
@@ -221,7 +221,7 @@ impl Dispatcher {
             0 | 1 => String::new(),
             n => format!(" and {} more", n - 1),
         };
-        let new = NewTicket {
+        let mut new = NewTicket {
             github_issue: None,
             repo: repo.to_string(),
             title: format!("Main is red at {head}: {first}{more}"),
@@ -233,8 +233,67 @@ impl Dispatcher {
             tier: Tier::Normal,
         };
         let why = format!("main of {} is red at {head}", cut_name(repo, 60));
-        self.store
-            .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?;
+        self.store.joined::<_, StoreError>(|| {
+            // Recheck inside the transaction before creating uploads.
+            if self.store.main_run_filed(repo, &run.key)? {
+                return Ok(());
+            }
+            let limits = crate::settings::file_limits(&self.config, &self.store);
+            let mut files = Vec::new();
+            for log in &logs {
+                if excerpt(&log.log) == log.log.trim_end() {
+                    continue;
+                }
+                let mut start = log.log.len().saturating_sub(limits.max_bytes as usize);
+                while !log.log.is_char_boundary(start) {
+                    start += 1;
+                }
+                match self.store.add_file(
+                    &format!("{}.log", log.job),
+                    &log.log.as_bytes()[start..],
+                    crate::store::YARDD,
+                    &limits,
+                ) {
+                    Ok(file) => {
+                        new.body.push_str(&format!(
+                            "\n\nFull log of `{}`: `yard file get {} --out \"$TMPDIR/{}.log\"`.",
+                            log.job, file.id, log.job
+                        ));
+                        if start > 0 {
+                            new.body.push_str(&format!(
+                                " Only the last {} bytes were kept (file size limit).",
+                                log.log.len() - start
+                            ));
+                        }
+                        files.push(file.id);
+                    }
+                    Err(_) => new.body.push_str(&format!(
+                        "\n\nFull log of `{}` was not kept: the file store refused it.",
+                        log.job
+                    )),
+                }
+            }
+            if let Some(ticket) =
+                self.store
+                    .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?
+                && !files.is_empty()
+            {
+                for files in files.chunks(10) {
+                    // A self-addressed evidence post has no role recipient or tags.
+                    let post = self.store.new_post(&crate::store::NewPost {
+                        sender: crate::store::YARDD.to_string(),
+                        addressee: Some(crate::store::YARDD.to_string()),
+                        kind: crate::store::PostKind::Post,
+                        ticket: Some(ticket),
+                        reply_to: None,
+                        body: "Failed main run logs".to_string(),
+                    })?;
+                    self.store
+                        .attach_files(post.id, files, crate::store::YARDD)?;
+                }
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -329,9 +388,9 @@ fn body(
     }
     for log in logs {
         text.push_str(&format!(
-            "Output of `{}`, its last lines:\n\n```\n{}\n```\n\n",
+            "Output of `{}`, before post-job cleanup:\n\n```\n{}\n```\n\n",
             log.job,
-            tail(&log.log)
+            excerpt(&log.log)
         ));
     }
     text.push_str(
@@ -358,13 +417,69 @@ fn noted(run: &MainRun, checks: &[&Check], names: &[String], added: &[String]) -
     text
 }
 
-/// The end of a job's log: its last [`OUTPUT_LINES`] lines, cut to
-/// [`OUTPUT_BYTES`] from the end.
+/// Failure contexts share one per-job budget; never reach back beyond
+/// the failed step's Run group. Logs without Actions errors use the tail.
+fn excerpt(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let errors: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| line.contains("##[error]").then_some(i))
+        .collect();
+    if errors.is_empty() {
+        return tail(log).to_string();
+    }
+    let mut selected = std::collections::BTreeSet::new();
+    let mut bytes = 0;
+    // Work backwards in rounds so each failure gets its nearest context
+    // before an earlier step can spend the entire budget.
+    let starts: Vec<usize> = errors
+        .iter()
+        .map(|&end| {
+            (0..=end)
+                .rev()
+                .find(|&i| lines[i].contains("##[group]Run "))
+                .unwrap_or(0)
+        })
+        .collect();
+    for distance in 0..OUTPUT_LINES {
+        for (&end, &start) in errors.iter().zip(&starts) {
+            let Some(i) = end.checked_sub(distance).filter(|&i| i >= start) else {
+                continue;
+            };
+            if selected.contains(&i) || selected.len() == OUTPUT_LINES {
+                continue;
+            }
+            if bytes + lines[i].len() < OUTPUT_BYTES {
+                selected.insert(i);
+                bytes += lines[i].len() + 1;
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .map(|i| lines[i])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The end of the log before GitHub Actions' post-job cleanup, bounded by
+/// [`OUTPUT_LINES`] and [`OUTPUT_BYTES`].
 fn tail(log: &str) -> &str {
-    let lines: Vec<&str> = log.trim_end().lines().collect();
-    let from = lines.len().saturating_sub(OUTPUT_LINES);
-    let skipped: usize = lines[..from].iter().map(|line| line.len() + 1).sum();
-    let mut text = log.trim_end().get(skipped..).unwrap_or_default();
+    let log = log
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .find(|(_, line)| line.contains("Post job cleanup:") || line.contains("Post job cleanup."))
+        .map_or(log, |(start, _)| &log[..start]);
+    let trimmed = log.trim_end();
+    let line_count = trimmed.lines().count();
+    let from = line_count.saturating_sub(OUTPUT_LINES);
+    let skipped: usize = trimmed.split_inclusive('\n').take(from).map(str::len).sum();
+    let mut text = &trimmed[skipped..];
     if text.len() > OUTPUT_BYTES {
         let mut start = text.len() - OUTPUT_BYTES;
         while !text.is_char_boundary(start) {

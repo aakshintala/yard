@@ -282,6 +282,7 @@ pub use issue_sync::{IssueImport, Published, github_time};
 #[cfg(test)]
 pub(crate) use journal::tests as journal_tests;
 pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
+pub(crate) use lessons::whole_word;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, park_reasons, render_always,
@@ -1015,6 +1016,18 @@ pub(crate) mod testing {
         (store.with_activation(row.id, role), row.id)
     }
 
+    /// Copy a store built by [`store`] to an independent test connection.
+    /// Both use the same test routing and fixed initial clock.
+    pub(crate) fn copy_store(source: &Store) -> Store {
+        let (mut copy, _) = store();
+        let backup = rusqlite::backup::Backup::new(&source.conn, &mut copy.conn).unwrap();
+        backup
+            .run_to_completion(128, std::time::Duration::ZERO, None)
+            .unwrap();
+        drop(backup);
+        copy
+    }
+
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::in_memory(clock.clone())
@@ -1265,6 +1278,30 @@ pub(crate) mod testing {
                 rusqlite::params![id, earlier],
             )
             .unwrap();
+    }
+
+    /// Run a bulk test fixture without per-row triggers. The fixture must
+    /// explicitly populate their derived rows and compare against real writes.
+    pub(crate) fn without_triggers<T>(store: &Store, f: impl FnOnce() -> T) -> T {
+        use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
+        struct Restore<'a>(&'a rusqlite::Connection, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, self.1)
+                    .unwrap();
+            }
+        }
+        let enabled = store
+            .conn
+            .db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER)
+            .unwrap();
+        store
+            .conn
+            .set_db_config(SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+            .unwrap();
+        let _restore = Restore(&store.conn, enabled);
+        f()
     }
 
     /// Run `sql` on the store's connection: a fixture no command writes.
