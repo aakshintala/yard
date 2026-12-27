@@ -78,28 +78,28 @@ dismissed-217 "" 300 553 891 52 bg=#e0e0e0 ink=#606060
 inbox-unread "Unread" 300 619 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 1078 613 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 1090 615 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 300 637 891 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Surveyor" 362 649 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 422 649 687 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 1113 649 62 20 bg=#e0e0e0 ink=#808080
-- "Found it: the runner keeps /run between jobs." 362 671 813 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Socket test fails on the box only" 362 693 813 12 bg=#e0e0e0 ink=#606060
-- "Switchyard" 362 730 69 20 bg=#e0e0e0 ink=#202020
-- "in General" 435 730 674 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:26" 1114 730 62 20 bg=#e0e0e0 ink=#808080
-- "The queue runs on the box from tonight." 362 752 813 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Moving the merge queue to the box" 362 774 813 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 316 811 36 36 empty
-- "Y" 330 823 8 12 empty
-- "You" 362 811 24 20 empty
-- "Direct" 390 811 722 20 empty
-- "2 Dec 13:10" 1116 811 59 20 empty
-- "Only for the signed writes." 362 833 813 20 empty
-- "Replying to: Touch ID on every answer" 362 855 813 12 empty
-- "Design" 362 892 43 20 empty
-- "Direct" 409 892 701 20 empty
-- "2 Dec 12:53" 1114 892 61 20 empty
-- "Filed t-1166: the Inbox row." 362 914 813 20 empty
+unread-50 "" 300 637 891 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 362 655 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 660 687 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 660 62 12 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 681 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 707 813 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 362 756 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 435 761 674 12 bg=#e0e0e0 ink=#a0a0a0
+- "2 Dec 13:26" 1114 761 62 12 bg=#c0c0c0 ink=#e0e0e0
+- "The queue runs on the box from tonight." 362 782 813 20 bg=#e0e0e0 ink=#a0a0a0
+- "Replying to: Moving the merge queue to the box" 362 808 813 12 empty
+mark-owner "" 316 857 36 36 empty
+- "Y" 330 869 8 12 empty
+- "You" 362 857 24 20 empty
+- "Direct" 390 862 722 12 empty
+- "2 Dec 13:10" 1116 862 59 12 empty
+- "Only for the signed writes." 362 883 813 20 empty
+- "Replying to: Touch ID on every answer" 362 909 813 12 empty
+- "Design" 362 958 43 20 empty
+- "Direct" 409 963 701 12 empty
+- "2 Dec 12:53" 1114 963 61 12 empty
+- "Filed t-1166: the Inbox row." 362 984 813 20 empty
 select-bar "" 300 751 892 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 762 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1104 760 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

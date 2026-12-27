@@ -126,6 +126,7 @@ mod pull;
 mod reports;
 pub mod rich;
 mod rounds;
+mod row_text;
 pub mod signin;
 pub mod split;
 mod system_fuel;

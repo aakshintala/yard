@@ -603,6 +603,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "inbox-mark-all-read",
         "all-read",
         "unread-50",
+        "unread-latest-13",
+        "unread-latest-14",
         "owed-about-1",
         "owed-about-215",
         "unread-about-50",

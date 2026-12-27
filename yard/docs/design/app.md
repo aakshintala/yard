@@ -530,11 +530,11 @@ The dot is 8pt, ringed 1.5pt in the row's background so it reads on any picture.
 
 ## Inbox rows
 
-An Unread row in Inbox (`GET /api/inbox`) leads with the newest post's writer and their 36-point picture or mark, name, place and time, then the post's text and, for a reply, "Replying to: <title>". The owner's name is "You". A divider begins at the text edge between rows. A press, including on the picture, opens the thread. A row for a post in a role's standing topic with the owner, or in a thread inside it, is the Direct conversation's, not a thread's (t-1169):
+An Unread row in Inbox (`GET /api/inbox`) leads with the newest post's writer and their 36-point picture or mark, then the name, place and time on one baseline (at the plain text size; at larger sizes they wrap with nothing overlapping), then the post's text and, for a reply, "Replying to: <title>". The owner's name is "You". A divider begins at the text edge between rows. A press, including on the picture, opens the thread. A row for a post in a role's standing topic with the owner, or in a thread inside it, is the Direct conversation's, not a thread's (t-1169):
 
 - Label: "Direct", never the channel the topic is stored under nor the read's `place`; otherwise "in <place>".
 - Title: the thread's title appears after "Replying to:" only for a reply, using `direct_thread.title` inside a Direct conversation; a top-level Direct message has no reply line.
-- Line: the newest post's text, at most two lines, or the full `root_text` when the newest post is the thread's root and that text is not empty. The standing topic's root is never shown.
+- Line: the newest post's text, at most two lines, or the full `root_text` when the newest post is the thread's root and that text is not empty. The standing topic's root is never shown. The text is one run of running text: its inline Markdown is drawn (bold, italic, strikethrough and inline code as spans; a heading bold; a link its label in the link colour, not pressable) and no marker shows, with headings, paragraphs, list items, quotes, table cells and code blocks joined by one space and line breaks removed. A style cut off by the two-line limit runs to the end without its opening marker. The same helper draws the Recent row's preview and the "Replying to:" title.
 - A press opens the Direct conversation scrolled to that post (`last_id`) when it is a top-level message, even if newer messages have come since; for a thread inside it, that thread's screen.
 
 The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, names the role or the thread's headline, never the root. `yardd` names a standing topic once, by its role, with place "Direct", and a thread inside it by its own headline with place "Direct · <role>" (console-api.md, the thread read); its root comes as an empty `root_text`. The app draws what `yardd` sends and matches no root text: every live server sends these fields (t-1257). The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
@@ -551,6 +551,8 @@ The Unread heading has "Mark all read" at its right, the words a channel uses, a
 - One press sends one write, `POST /api/seen?in=inbox` with the newest `last_id` the read held, and asks nothing first (console-api.md, Writes).
 - The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
 - A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
+
+The Unread row and Recent's row share one layout. From 900 points wide, on the Mac, a row has 18 points above and below its press row and 6 points between its lines; below 900 points it keeps 12 and 2. Recent's list is at most 1000 points wide and centred in its card, dividers and "Show older" included; its scroll area stays the full width. On Recent a read row's preview is `text_muted` at every width, and an unread row's stays `text_base`; the name is `text_base` on both.
 
 ## The ticket a thread is about
 
