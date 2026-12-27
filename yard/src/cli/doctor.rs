@@ -84,7 +84,6 @@ pub fn brief_files() -> Vec<String> {
         JobKind::Behaviour,
         JobKind::Fix,
         JobKind::Verify,
-        JobKind::Summarise,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
     files.extend(
@@ -103,6 +102,7 @@ pub fn brief_files() -> Vec<String> {
             FIX_AGAIN_BRIEF,
             TESTS_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
+            crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,

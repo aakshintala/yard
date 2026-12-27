@@ -154,6 +154,12 @@ pub struct Role {
     /// Settings reserved for owner threads; not used to select runs yet.
     #[serde(default)]
     pub owner_threads: Option<OwnerThreads>,
+    /// Keep the role's fixed part in the prompt cache: for this many minutes
+    /// after its last five-minute-cache session ends, `yardd` sends one small
+    /// request whenever its model's sessions have been quiet for four and a
+    /// half minutes. Unset: off (roles.md section 1).
+    #[serde(default)]
+    pub keep_cache_warm_minutes: Option<u64>,
     /// Cache lifetimes by the wake of each run.
     #[serde(default)]
     pub wake_cache: WakeCache,
@@ -354,6 +360,7 @@ impl Default for Role {
             prompt_cache: None,
             wake_models: WakeModels::default(),
             owner_threads: None,
+            keep_cache_warm_minutes: None,
             wake_cache: WakeCache::default(),
             account: None,
             runner: None,
@@ -651,6 +658,11 @@ impl Role {
         }) {
             return Err(format!(
                 "[roles.{name}] tools must be a nonempty list of nonblank names"
+            ));
+        }
+        if self.keep_cache_warm_minutes == Some(0) {
+            return Err(format!(
+                "[roles.{name}] keep_cache_warm_minutes is 0: leave it out to keep it off"
             ));
         }
         if let Some(value) = &self.prompt_cache

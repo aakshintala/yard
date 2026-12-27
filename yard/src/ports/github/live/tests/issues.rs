@@ -408,3 +408,33 @@ fn an_import_does_not_ask_for_comments_once_per_closed_issue() {
         "{asked} comment requests for {CLOSED} closed issues"
     );
 }
+
+#[test]
+fn an_external_issue_read_gives_its_state_and_newest_comment() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/other/tool/issues/8",
+            200,
+            r#"{"state": "closed", "pull_request": {"merged_at": "2026-12-01T10:00:00Z"}}"#,
+        ),
+        reply(
+            "GET /repos/other/tool/issues/8/comments?per_page=100&page=1",
+            200,
+            r#"[
+                {"user": {"login": "a"}, "body": "first", "html_url": "u1",
+                 "created_at": "2026-12-01T09:00:00Z"},
+                {"user": {"login": "b"}, "body": "last", "html_url": "u2",
+                 "created_at": "2026-12-01T09:30:00Z"}
+            ]"#,
+        ),
+    ]);
+    let h = harness(&stub, "external-issue");
+    let found = h
+        .code_host
+        .external_issue(REPO, "other/tool", IssueNumber(8))
+        .unwrap();
+    assert_eq!(found.state, crate::ports::github::ExternalState::Merged);
+    assert_eq!(found.newest_comment.unwrap().url, "u2");
+}

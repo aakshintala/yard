@@ -30,6 +30,34 @@ fn sheet(fake: &Arc<Fake>, role: &'static str) -> Runtime<State> {
     rt
 }
 
+#[test]
+fn a_visible_sheet_refreshes_role_changes() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = direct_page(&fake, size);
+        open_from_name(&mut rt);
+        let source = crate::fixtures::roles::ROLES.iter().find(|(name, _)| *name == "flywheel").unwrap().1;
+        let mut role: serde_json::Value = serde_json::from_str(source).unwrap();
+        role["state"] = serde_json::json!("idle");
+        role["running"] = serde_json::json!([]);
+        role["doing"] = serde_json::json!("A newly changed role");
+        role["posts"][0] = serde_json::json!({"id": 999, "at": 1796219880000_i64, "kind": "alert", "lines": ["A new alert arrived"], "decision": null});
+        fake.serve("/api/roles/flywheel", role.to_string());
+        rt.frame(11.0);
+        until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if matches!(&s.read, Read::Ready(role, _) if role.doing.as_deref() == Some("A newly changed role"))));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).iter().any(|t| t.contains("Idle")), "{:?}", texts(&rt));
+        assert!(!texts(&rt).iter().any(|t| t.contains("t-38 Split the panes")));
+        assert!(texts(&rt).iter().any(|t| t.contains("A new alert arrived")), "{:?}", texts(&rt));
+        rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        let before = fake.asked().iter().filter(|url| url.ends_with("/api/roles/flywheel")).count();
+        rt.frame(11.0);
+        let after = fake.asked().iter().filter(|url| url.ends_with("/api/roles/flywheel")).count();
+        assert_eq!(after, before, "a covered sheet must not refresh");
+    }
+}
+
 /// Flywheel's Direct page, read, as the owner opens it from Home, at [`LATER`].
 pub(super) fn direct_page(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
@@ -377,9 +405,16 @@ fn threads_count_the_total_and_show_older_adds_the_next_page() {
         _ => 0,
     };
     assert_eq!(read(&mut rt, read_rows), 20);
+    let role = crate::fixtures::roles::ROLES.iter().find(|(name, _)| *name == "flywheel").unwrap().1;
+    fake.hold_next_read("/api/roles/flywheel", role);
+    rt.frame(11.0);
+    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_some()));
     scroll_to(&mut rt, "sheet-older");
     press(&mut rt, "sheet-older");
     until(&mut rt, move |st| read_rows(st) == 25);
+    fake.release_next_read();
+    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()));
+    assert_eq!(read(&mut rt, read_rows), 25, "refresh keeps loaded older threads");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "sheet-older"), "no more to show");
     in_order(&rt, &["thread 25", "thread 6", "thread 5", "thread 1"]);
