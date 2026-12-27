@@ -287,12 +287,11 @@ Three things, and one that follows from the account:
 | Fiber (1.0.0) | `fiber login <name> --device`. Check: `fiber doctor`. Help | None: `fiber` takes no prompt. `fiber ask "<prompt>"`, then `fiber resume <id>`. Help | `fiber resume <id>`, `fiber continue`. Help | Linux, Mac |
 | Pi (1.11.0) | `pi auth login <provider>`; kept in `~/.pi/agent/auth.json`. Check: none found. UNVERIFIED | `pi --session-id <id> "<prompt>"`. UNVERIFIED | The same `--session-id`. UNVERIFIED | Linux, Mac. It has no permission questions at all, so only the account limits it. The person is told before picking it |
 | Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED |
-| Muse | A device code, by a third party's page only; Meta's pages we read do not give it. UNVERIFIED | None documented: `muse` opens its screen. `muse exec` with the prompt, then a resume. UNVERIFIED | `muse resume <id>`. UNVERIFIED | Linux, Mac. No login without a Keychain is known on a Mac |
 | Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED | `agy -i "<prompt>"`, from a third party's page. UNVERIFIED | `agy --conversation <id>`. UNVERIFIED | Linux, Mac. A service account has no keyring, so a subscription login may not hold |
 
 What the script offers is this table with two filters: the tool runs on this machine, and its login works in a service account here. A tool that fails the second is shown with the reason and cannot be picked. Until a tool's own ticket (section 8) has tried it on that system, the script does not list it. So the first release offers Claude Code, and says the others are coming.
 
-The pages read are listed in harness.md section 4, "The seven tools".
+The pages read are listed in harness.md section 4, "The six tools".
 
 ## 4. The interview
 
@@ -640,10 +639,9 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 10 | Fiber | The same | 8 |
 | 11 | Pi | The same | 8 |
 | 12 | Grok Build | The same | 8 |
-| 13 | Muse | The same | 8 |
-| 14 | Antigravity | The same | 8 |
+| 13 | 13 | Antigravity | The same | 8 |
 
-Rows 9 to 14 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
+Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
 
 ### What stops `yardd` from starting without GitHub
 
