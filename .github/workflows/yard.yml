@@ -384,6 +384,11 @@ jobs:
           }
           echo "LIB_TEST=$(built yard --lib)" >> "$GITHUB_ENV"
           echo "LANE_UID_TEST=$(built lane_uid --test lane_uid)" >> "$GITHUB_ENV"
+      # The test binary must not build `yard` again: sudo drops the flag the
+      # nextest step sets, and a plain YARD_TEST_BINARY path is ignored
+      # (hermetic.rs, handed_by), so each run would compile all of yard as
+      # root. YARD_TEST_BINARY_BUILT=1 says it is built, beside the test binary
+      # (target/debug/yard): by `cargo test --no-run` above, or in the archive.
       - &as_root
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: |
@@ -391,7 +396,7 @@ jobs:
           skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh yard)
           status=0
           sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
-            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            YARD_TEST_BINARY_BUILT=1 \
             "$LIB_TEST" cli::doctor:: ports::job_runner::live:: "${skips[@]}" || status=$?
           sudo chown -R "$me" target
           exit "$status"
@@ -430,7 +435,7 @@ jobs:
             YARD_TEST_SOCKET_GROUP=yard-test-clients \
             "$LANE_UID_TEST" --nocapture 2>&1 | tee -a "$log" || status=$?
           sudo -u "$me" env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
-            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            YARD_TEST_BINARY_BUILT=1 \
             YARD_TEST_LANE_USER=yard-test-lane \
             "$LIB_TEST" --exact --nocapture \
             worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment \

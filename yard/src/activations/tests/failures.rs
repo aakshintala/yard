@@ -447,7 +447,7 @@ fn positive_or_unknown_usage_does_not_trip_the_zero_token_hold() {
 
 impl Harness {
     /// Script `n` failed activation jobs.
-    fn fail(&self, n: usize) {
+    pub(super) fn fail(&self, n: usize) {
         for _ in 0..n {
             self.jobs
                 .script(JobKind::Activation, JobState::Failed, JobOutput::None);

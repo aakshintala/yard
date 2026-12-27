@@ -360,7 +360,10 @@ pub(super) fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
 
 /// [`enforcing`] under `on`, with `tables` added to the config.
 pub(super) fn enforcing_with(name: &str, tables: &str) -> World {
-    let tables = tables.to_string();
+    let tables = tables.replace(
+        "[roles.coordinator]\n",
+        "[roles.coordinator]\naccount = \"yard-test-coordinator\"\n",
+    );
     let world = World::with(name, move |text| {
         let text = text.replacen("enforce = \"off\"", "enforce = \"on\"", 1);
         let text = text
