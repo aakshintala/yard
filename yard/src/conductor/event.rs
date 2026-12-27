@@ -350,9 +350,10 @@ pub enum Event {
     /// the next loss parks with `environment`.
     ///
     /// `token_lost`: the check failed, but ran with a lane token its runner
-    /// lost in a restart, so it had no base run. It runs again once as a new
-    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]; a
-    /// second such loss in a row on the head parks with `job_failed` (D-497-1).
+    /// lost in a restart, and could be given no new one, so it had no base
+    /// run (t-2330). It runs again once as a new job with a fresh token, and
+    /// does not count toward [`LOST_CHECKS`]; a second such loss in a row on
+    /// the head parks with `job_failed` (D-497-1).
     ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
