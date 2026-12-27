@@ -69,7 +69,7 @@ class ReleaseTest(unittest.TestCase):
                 z.writestr('briefs/test.md', 'brief from CI')
             data = stream.getvalue(); builds[str(i)] = data.hex()
             artifacts.append({'id':i, 'name':name, 'expired':False, 'digest':'sha256:'+hashlib.sha256(data).hexdigest()})
-        self.save({'commit':self.commit, 'builds':builds, 'artifacts':artifacts, 'releases':[], 'assets':[], 'made':0, 'tag':False, 'compare':'ahead', 'runs':[{'id':7,'workflow_id':4,'name':'yard','path':'.github/workflows/yard.yml','head_sha':self.commit,'event':'push','head_branch':'main','status':'completed','conclusion':'success'}], 'checks':[{'name':'check-macos','status':'completed','conclusion':'success'}], 'statuses':[{'state':'success'}]})
+        self.save({'commit':self.commit, 'builds':builds, 'artifacts':artifacts, 'releases':[], 'assets':[], 'made':0, 'tag':False, 'compare':'ahead', 'runs':[{'id':7,'workflow_id':4,'name':'yard','path':'.github/workflows/yard.yml','head_sha':self.commit,'event':'push','head_branch':'main','status':'completed','conclusion':'success'}], 'checks':[{'name':'check-macos','status':'completed','conclusion':'success','id':1,'check_suite':{'id':1}}], 'statuses':[{'state':'success'}]})
 
     def save(self, state): self.state.write_text(json.dumps(state))
     def load(self): return json.loads(self.state.read_text())
@@ -91,7 +91,7 @@ class ReleaseTest(unittest.TestCase):
                 if mode == 'other-red': d['runs'].append(dict(d['runs'][0], id=8, name='app', path='.github/workflows/app.yml', conclusion='failure'))
                 if mode == 'queued': d['runs'].append(dict(d['runs'][0], id=8, status='queued', conclusion=None))
                 if mode == 'failed-check': d['checks'][0]['conclusion'] = 'failure'
-                if mode == 'pending-check': d['checks'][0]['status'] = 'in_progress'
+                if mode == 'pending-check': d['checks'][0].update(status='in_progress', conclusion=None)
                 if mode == 'bad-status': d['statuses'][0]['state'] = 'failure'
                 if mode == 'no-checks': d['checks'] = []; d['statuses'] = []
                 if mode == 'no-mac': d['checks'][0]['name'] = 'check'

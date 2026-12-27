@@ -35,6 +35,11 @@ def archive(version=COMMIT[:12], extra=None):
     return data.getvalue()
 
 
+def mac_run(conclusion, status="completed", run=1, suite=1):
+    return {"name": "check-macos", "status": status, "conclusion": conclusion,
+            "id": run, "check_suite": {"id": suite}}
+
+
 class FakeGitHub:
     def __init__(self, data=None):
         self.data = archive() if data is None else data
@@ -42,7 +47,7 @@ class FakeGitHub:
         self.runs = [{"id": 42, "workflow_id": 7, "head_sha": COMMIT, "head_branch": "main",
                       "event": "push", "status": "completed", "conclusion": "success",
                       "name": "yard", "path": update.WORKFLOW, "repository": {"id": 9}}]
-        self.checks = [{"name": "check-macos", "status": "completed", "conclusion": "success"}]
+        self.checks = [mac_run("success")]
         self.statuses = []
         self.workflow = {"name": "yard", "path": update.WORKFLOW}
         self.artifacts = [{"id": 123, "name": "yard-release-linux", "expired": False,
@@ -246,13 +251,12 @@ class FetchTests(unittest.TestCase):
                                  for platform in ("linux", "macos")]
         green = {"name": "check", "status": "completed", "conclusion": "success"}
         cases = {
-            "unfinished": ([{"name": "check-macos", "status": "in_progress", "conclusion": None}],
-                           "fetched", "refused"),
+            "unfinished": ([mac_run(None, "in_progress")], "fetched", "refused"),
             "not run": ([], "fetched", "refused"),
-            "skipped": ([{"name": "check-macos", "status": "completed", "conclusion": "skipped"}],
-                        "fetched", "refused"),
-            "failed": ([{"name": "check-macos", "status": "completed", "conclusion": "failure"}],
-                       "refused", "refused"),
+            "skipped": ([mac_run("skipped")], "fetched", "refused"),
+            "failed": ([mac_run("failure")], "refused", "refused"),
+            "passed, then skipped": ([mac_run("success"), mac_run("skipped", run=2, suite=2)],
+                                     "fetched", "fetched"),
         }
         for case, (mac, *outcomes) in cases.items():
             self.github.checks = [green, *mac]

@@ -16,8 +16,8 @@
 use serde::Deserialize;
 
 use super::{
-    App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PAGE,
-    PortError, query,
+    App, BaseCi, BaseRun, BaseRuns, Check, CheckRuns, CheckState, CommitSha, GitHub, LiveGitHub,
+    PAGE, PortError, query,
 };
 use crate::ports::github::{CommitCi, FinishedMainRun, MAC_CHECK, MAC_CHECK_DUE, MainReading};
 use std::collections::HashMap;
@@ -300,36 +300,90 @@ impl LiveGitHub {
         let mut checks = self.checks(repo, commit)?;
         // The timed Mac tests (yard-macos.yml) hold up no deploy while they
         // run; `deploy start` asks for their pass where a Mac is a host. A
-        // failed one still counts.
+        // failed one still counts, and the latest check runs may not show it.
+        let mac_failed = checks.iter().any(|check| check.name == MAC_CHECK)
+            && self.verdict_of_all_runs(repo, commit, MAC_CHECK)? == Some(false);
         checks.retain(|check| {
-            check.state != CheckState::Pending
-                || ![MAC_CHECK, MAC_CHECK_DUE].contains(&check.name.as_str())
+            check.name != MAC_CHECK
+                && (check.state != CheckState::Pending || check.name != MAC_CHECK_DUE)
         });
+        let mut failed: Vec<&str> = checks
+            .iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .map(|check| check.name.as_str())
+            .collect();
+        if mac_failed {
+            failed.push(MAC_CHECK);
+        }
+        if !failed.is_empty() {
+            return Ok(CommitCi::Ended(format!("failure ({})", failed.join(", "))));
+        }
         Ok(match base_state(&checks) {
-            BaseCi::Green => CommitCi::Green,
             BaseCi::Pending => CommitCi::Running("pending".to_string()),
-            BaseCi::Red => {
-                let failed: Vec<&str> = checks
-                    .iter()
-                    .filter(|check| check.state == CheckState::Failed)
-                    .map(|check| check.name.as_str())
-                    .collect();
-                CommitCi::Ended(format!("failure ({})", failed.join(", ")))
-            }
+            _ => CommitCi::Green,
         })
     }
 
-    /// Whether a check run `name` of `commit` ended `success`.
+    /// Whether check `name` of `commit` passed: some run of it ended
+    /// `success` and none failed.
     pub(super) fn read_commit_check_passed(
         &self,
         repo: &str,
         commit: &str,
         name: &str,
     ) -> Result<bool, PortError> {
-        Ok(self
-            .checks(repo, commit)?
-            .iter()
-            .any(|check| check.name == name && check.conclusion.as_deref() == Some("success")))
+        Ok(self.verdict_of_all_runs(repo, commit, name)? == Some(true))
+    }
+
+    /// `scripts/mac_check.py`'s `verdict` over every check run `name` of
+    /// `commit` (`filter=all`): each check suite counts by its newest attempt
+    /// that was not skipped. `Some(true)` passed, `Some(false)` failed.
+    fn verdict_of_all_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+        name: &str,
+    ) -> Result<Option<bool>, PortError> {
+        let what = format!("read every {name} run on {commit}");
+        let read: CheckRuns = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+                &format!(
+                    "/repos/{repo}/commits/{commit}/check-runs?{}",
+                    query(&[
+                        ("check_name", name),
+                        ("filter", "all"),
+                        ("per_page", &PAGE.to_string()),
+                    ])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        let mut newest = HashMap::new();
+        for run in &read.check_runs {
+            if run.name == name && run.conclusion.as_deref() != Some("skipped") {
+                let suite = run.check_suite.as_ref().map(|suite| suite.id);
+                let kept = newest.entry(suite).or_insert(run);
+                if run.id > kept.id {
+                    *kept = run;
+                }
+            }
+        }
+        let ended: Vec<Option<&str>> = newest.values().map(|r| r.conclusion.as_deref()).collect();
+        Ok(
+            if ended
+                .iter()
+                .any(|end| !matches!(end, None | Some("success" | "neutral")))
+            {
+                Some(false)
+            } else {
+                ended.contains(&Some("success")).then_some(true)
+            },
+        )
     }
 
     /// Main's colour at one commit by the checks that count (`counted`; all

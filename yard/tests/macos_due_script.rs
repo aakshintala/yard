@@ -8,15 +8,21 @@ use std::os::unix::fs::PermissionsExt;
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
-/// A `gh` that says `check-macos` passed on commit `tested`, and was skipped
-/// on every other.
+/// A `gh` with the `check-macos` runs of each commit; a check suite is one
+/// workflow run.
 const GH: &str = r#"#!/bin/sh
+run() { echo "{\"name\": \"check-macos\", \"id\": $1, \"check_suite\": {\"id\": $2}, \"conclusion\": \"$3\"}"; }
+page() { echo "[{\"check_runs\": [$1]}]"; }
 for path; do :; done
 case "$path" in
-  repos/example/widgets/commits/tested/check-runs\?check_name=check-macos\&*)
-    echo '[{"check_runs": [{"conclusion": "failure"}]}, {"check_runs": [{"conclusion": "success"}]}]' ;;
-  repos/example/widgets/commits/new/check-runs\?check_name=check-macos\&*)
-    echo '[{"check_runs": [{"conclusion": "skipped"}]}]' ;;
+  *\?check_name=check-macos\&filter=all\&*) ;;
+  *) exit 1 ;;
+esac
+case "$path" in
+  */commits/tested/*) page "$(run 1 1 success),$(run 2 2 skipped)" ;;
+  */commits/rerun/*) page "$(run 1 1 failure),$(run 2 1 success)" ;;
+  */commits/failed-later/*) page "$(run 1 1 success),$(run 2 2 failure)" ;;
+  */commits/new/*) page "" ;;
   *) exit 1 ;;
 esac
 "#;
@@ -46,6 +52,9 @@ fn due(event: &str, commit: &str) -> String {
 fn a_timed_run_skips_only_a_commit_that_already_passed() {
     assert_eq!(due("schedule", "tested"), "due=false\n");
     assert_eq!(due("schedule", "new"), "due=true\n");
+    // A rerun replaces its own run's failure; another run's does not.
+    assert_eq!(due("schedule", "rerun"), "due=false\n");
+    assert_eq!(due("schedule", "failed-later"), "due=true\n");
     // What cannot be read is tested, and a hand start always is.
     assert_eq!(due("schedule", "unreadable"), "due=true\n");
     assert_eq!(due("workflow_dispatch", "tested"), "due=true\n");

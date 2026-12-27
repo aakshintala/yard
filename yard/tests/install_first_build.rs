@@ -38,7 +38,8 @@ fn run(name: &str, curl: &str, git: &str) -> (bool, String) {
     }
     let status = hermetic::command("bash")
         .args(["-c", block()])
-        .current_dir(&dir)
+        // The guide runs it from `yard/`, for `scripts/mac_check.py`.
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
         .status()
         .unwrap();
@@ -46,9 +47,18 @@ fn run(name: &str, curl: &str, git: &str) -> (bool, String) {
     (status.success(), ran)
 }
 
+/// A `curl` that lists one green push run, and `checks` as its commit's
+/// `check-macos` runs.
+fn github(checks: &str) -> String {
+    format!(
+        "case \"$*\" in\n*check-runs*) echo '{{\"check_runs\": [{checks}]}}' ;;\n\
+         *) echo '  \"head_sha\": \"{COMMIT}\",' ;;\nesac"
+    )
+}
+
 #[test]
 fn a_successful_pick_is_checked_out_built_and_installed() {
-    let answer = format!("echo '  \"head_sha\": \"{COMMIT}\",'");
+    let answer = github("");
     let (ok, ran) = run("picked", &answer, "");
     assert!(ok, "{ran}");
     let start = format!("git checkout --detach {COMMIT}\ncargo build --release\nsudo install");
@@ -57,10 +67,14 @@ fn a_successful_pick_is_checked_out_built_and_installed() {
 
 #[test]
 fn a_failed_pick_or_checkout_builds_and_installs_nothing() {
-    let answer = format!("echo '  \"head_sha\": \"{COMMIT}\",'");
+    let answer = github("");
+    let failed = github(
+        r#"{"name": "check-macos", "id": 1, "check_suite": {"id": 1}, "conclusion": "failure"}"#,
+    );
     for (name, curl, git, expected) in [
         ("refused", "exit 22", "", String::new()),
         ("no-run", "echo '{\"total_count\": 0}'", "", String::new()),
+        ("mac-failed", failed.as_str(), "", String::new()),
         (
             "checkout",
             answer.as_str(),

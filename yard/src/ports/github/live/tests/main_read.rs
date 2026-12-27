@@ -423,12 +423,37 @@ fn the_failed_checks_of_one_commit_are_read_from_its_own_checks() {
 
 /// The Mac tests run on a timer (t-2337): an unfinished `check-macos` holds
 /// no commit back, a failed one does, and only a success counts as passed.
+/// Every `check-macos` run of the head, each `(id, suite, conclusion)`.
+fn mac_runs(runs: &[(i64, i64, &str)]) -> Reply {
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|(id, suite, conclusion)| {
+            format!(
+                r#"{{"id": {id}, "name": "check-macos", "status": "completed",
+                    "conclusion": {conclusion}, "check_suite": {{"id": {suite}}}}}"#
+            )
+        })
+        .collect();
+    reply(
+        &format!(
+            "GET /repos/example/widgets/commits/{HEAD}/check-runs\
+             ?check_name=check-macos&filter=all&per_page=100"
+        ),
+        200,
+        &format!(r#"{{"check_runs": [{}]}}"#, runs.join(",")),
+    )
+}
+
 #[test]
 fn an_unfinished_mac_check_holds_no_commit_and_a_failed_one_does() {
     use crate::ports::github::CommitCi::{Ended, Green};
-    let ok = r#""success""#;
+    let (ok, failed, skipped) = (r#""success""#, r#""failure""#, r#""skipped""#);
     let mut script = vec![installation(), token(1)];
-    for (status, conclusion) in [("in_progress", "null"), ("completed", r#""failure""#)] {
+    // The latest runs show the unfinished check, then only a skipped one.
+    for (status, conclusion, every) in [
+        ("in_progress", "null", vec![(1, 1, "null")]),
+        ("completed", skipped, vec![(1, 1, failed), (2, 2, skipped)]),
+    ] {
         script.push(commit_runs(HEAD, &[("completed", ok)]));
         script.extend(base(
             check_runs(&[
@@ -437,13 +462,10 @@ fn an_unfinished_mac_check_holds_no_commit_and_a_failed_one_does() {
             ]),
             statuses(&[]),
         ));
+        script.push(mac_runs(&every));
     }
-    for conclusion in [ok, r#""skipped""#] {
-        script.extend(base(
-            check_runs(&[("check-macos", "completed", conclusion)]),
-            statuses(&[]),
-        ));
-    }
+    script.push(mac_runs(&[(1, 1, ok), (2, 2, skipped)]));
+    script.push(mac_runs(&[(1, 1, skipped)]));
     let stub = Stub::start(script);
     let h = harness(&stub, "commit-mac-check");
     let commit = || h.code_host.commit_ci(REPO, HEAD).unwrap();
