@@ -158,6 +158,11 @@ pub struct Channel {
     fresh: Option<u64>,
     /// Where the list's viewport and each entry are, in window points, as last laid out.
     view: Option<[f32; 4]>,
+    /// The top of the rows as last laid out, in window points.
+    start: f32,
+    /// The blank over a short list's rows, held once a post is opened so it grows downwards
+    /// (console-api.md, "Text cut short"). `None` keeps the rows at the foot.
+    blank: Option<f32>,
     rects: HashMap<u64, [f32; 4]>,
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
@@ -238,6 +243,8 @@ impl Channel {
             round: 0,
             fresh: None,
             view: None,
+            start: 0.0,
+            blank: None,
             rects: HashMap::new(),
             feet: HashMap::new(),
             whole: HashMap::new(),
@@ -862,12 +869,14 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
         .w_full()
         .max_w(CHAT)
         .grow(1.0)
-        .justify_end()
         .pb(8.0)
         .child(
             // The top of the list: once it is on screen, the page of older threads is read.
             el().key("channel-top").w_full().h(1.0).on_layout(
                 |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                    if let Some(c) = find(st) {
+                        c.start = y;
+                    }
                     let shown = find(st)
                         .filter(|c| c.laid >= 2)
                         .and_then(|c| c.view)
@@ -886,6 +895,10 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 },
             ),
         );
+    rows = match c.blank {
+        Some(blank) => rows.pt(blank),
+        None => rows.justify_end(),
+    };
     if c.pull_busy {
         rows = rows.child(
             row().w_full().justify_center().py(8.0).child(

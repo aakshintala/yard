@@ -291,3 +291,47 @@ fn with_owner_post(words: &str, at: i64) -> String {
     }));
     body.to_string()
 }
+
+#[test]
+fn opening_a_long_post_or_a_detail_keeps_the_top_of_its_post_at_the_foot() {
+    let long = "A line of the post.\n".repeat(120);
+    // How many posts the thread holds: a short thread's rows sit at its foot under a blank.
+    for (size, count) in [(PHONE, 2), (MAC, 2), (PHONE, 30), (MAC, 30)] {
+        for button in ["more", "show-detail"] {
+            let case = format!("{size:?}, {count} posts, {button}");
+            let fake = Arc::new(Fake::console());
+            let mut thread: serde_json::Value = serde_json::from_str(
+                crate::fixtures::thread::serve("/api/topics/10").unwrap(),
+            )
+            .unwrap();
+            let post = thread["posts"][0].clone();
+            let posts: Vec<_> = (0..count)
+                .map(|n| {
+                    let mut post = post.clone();
+                    post["id"] = (900 + n).into();
+                    post["kind"] = "note".into();
+                    post["text"] = "Short.".into();
+                    if n + 1 == count && button == "more" {
+                        post["text"] = long.clone().into();
+                    } else if n + 1 == count {
+                        post["kind"] = "alert".into();
+                        post["detail"] = long.clone().into();
+                        post["card_rule"] = true.into();
+                    }
+                    post
+                })
+                .collect();
+            thread["posts"] = posts.into();
+            fake.serve("/api/topics/10", thread.to_string());
+            let mut rt = opened(&fake, size, 10);
+            rt.frame(1.0 / 60.0);
+            let id = 900 + count - 1;
+            let post = format!("post-{id}");
+            let top = rect(&rt, &post)[1];
+            rt.click(&format!("{button}-{id}"));
+            rt.frame(1.0 / 60.0);
+            let after = rect(&rt, &post)[1];
+            assert!((top - after).abs() <= 1.0, "{case}: moved from {top} to {after}");
+        }
+    }
+}
