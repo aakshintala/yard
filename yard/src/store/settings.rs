@@ -171,7 +171,8 @@ impl Store {
         };
         if !holds(by)
             && let Some(locked) = rows.iter().find(|row| {
-                (holds(&row.by) || chief == Some(row.by.as_str())) && overlaps(&row.key)
+                (holds(&row.by) || (chief == Some(row.by.as_str()) && chief != Some(by)))
+                    && overlaps(&row.key)
             })
         {
             let when = super::cards::when_words(locked.at, self.now());

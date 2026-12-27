@@ -6,6 +6,7 @@
 //!
 //! Edit it for: Leases, sweep path claims.
 
+use crate::ports::job_runner::JobKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,17 @@ use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
 use crate::types::{LockWatch, TicketId, Timestamp};
+
+/// Whether the current opening has a pushed or adopted head.
+pub(crate) fn blocker_allows_pass(events: &[super::EventRow]) -> bool {
+    let start = events
+        .iter()
+        .rposition(|event| event.name == "ticket.reopened")
+        .map_or(0, |at| at + 1);
+    events[start..]
+        .iter()
+        .any(|event| event.name == "push.done" || event.name == "head.adopted")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
@@ -105,7 +117,7 @@ impl Store {
     /// and the other gets [`StoreError::AlreadyClaimed`]. It fails while any
     /// live claim exists, the caller's own included; a claim whose lease has
     /// run out is dead and is replaced. A closed ticket, or a blocked ticket
-    /// without a pushed head, cannot be claimed.
+    /// with no pushed head and no job under way, cannot be claimed.
     pub fn claim(
         &self,
         ticket: TicketId,
@@ -146,8 +158,8 @@ impl Store {
             // cleared after admission is seen here, and one set after this
             // commits waits for it (identities.md section 3).
             self.refuse_marked(&row, holder, false)?;
-            let by = self.open_blockers(ticket)?;
-            if !by.is_empty() && !self.blocker_allows_pass(ticket)? {
+            if self.blocker_stops(ticket)? {
+                let by = self.open_blockers(ticket)?;
                 return Err(StoreError::Blocked { ticket, by });
             }
             // Only closing a ticket goes past a hold: a held ticket is not
@@ -203,14 +215,34 @@ impl Store {
 
     /// A recorded pushed head lets passes continue past an open blocker.
     pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        let start = events
-            .iter()
-            .rposition(|event| event.name == "ticket.reopened")
-            .map_or(0, |at| at + 1);
-        Ok(events[start..]
-            .iter()
-            .any(|event| event.name == "push.done" || event.name == "head.adopted"))
+        Ok(blocker_allows_pass(&self.events(ticket)?))
+    }
+
+    /// Whether a job of the ticket, of `kind` or of any, was started and its
+    /// end is not yet recorded: one still running, or ended and not read. A
+    /// role's helper is none of the ticket's work.
+    pub fn job_under_way(
+        &self,
+        ticket: TicketId,
+        kind: Option<JobKind>,
+    ) -> Result<bool, StoreError> {
+        for job in self.unfinished_jobs(ticket)? {
+            if job.kind != JobKind::Helper
+                && kind.is_none_or(|kind| job.kind == kind)
+                && (job.handle.is_some() || self.handoff(job.id)?.is_some())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether an open blocker keeps every pass off the ticket. A job under
+    /// way is let through to be read (worker.md section 6b).
+    pub fn blocker_stops(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(!self.open_blockers(ticket)?.is_empty()
+            && !self.blocker_allows_pass(ticket)?
+            && !self.job_under_way(ticket, None)?)
     }
 
     /// The holder of the ticket's live claim, when it has one.

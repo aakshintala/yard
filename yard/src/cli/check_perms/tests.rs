@@ -4,6 +4,99 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use super::*;
+
+#[test]
+fn role_home_and_forbidden_group_are_reported() {
+    struct RoleAccounts {
+        fake: Fake,
+        home: PathBuf,
+        groups: Vec<u32>,
+        worker_present: bool,
+    }
+    impl Accounts for RoleAccounts {
+        fn user(&self, name: &str) -> Option<(u32, u32)> {
+            self.fake.user(name)
+        }
+        fn group(&self, name: &str) -> Option<u32> {
+            match name {
+                "role-user" => Some(self.fake.gid),
+                "yard-clients" => Some(3_000_000_001),
+                "yard" => Some(3_000_000_002),
+                "yard-worker" if self.worker_present => Some(3_000_000_003),
+                _ => None,
+            }
+        }
+        fn user_name(&self, uid: u32) -> Option<String> {
+            self.fake.user_name(uid)
+        }
+        fn group_name(&self, gid: u32) -> Option<String> {
+            Some(gid.to_string())
+        }
+        fn home(&self, _: &str) -> Option<PathBuf> {
+            Some(self.home.clone())
+        }
+        fn groups(&self, _: &str) -> Option<Vec<u32>> {
+            Some(self.groups.clone())
+        }
+    }
+    let dir = temp_dir("role-checks");
+    let (mut config, worker, credentials) = the_box(&dir);
+    config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("surveyor")
+        .unwrap()
+        .account = Some("role-user".into());
+    let home = dir.join("role-home");
+    fs::create_dir(&home).unwrap();
+    mode(&home, 0o755);
+    let socket = dir.join("role.sock");
+    config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("surveyor")
+        .unwrap()
+        .runner = Some(socket.clone());
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    mode(&socket, 0o660);
+    let fake = Fake::new();
+    let own = fake.gid;
+    let mut accounts = RoleAccounts {
+        fake,
+        home: home.clone(),
+        groups: vec![own, 3_000_000_001, 3_000_000_002],
+        worker_present: false,
+    };
+    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    let found = outcomes(&result);
+    assert!(matches!(found["role surveyor home"], Outcome::Mismatch(_)));
+    assert!(matches!(
+        found["role surveyor groups"],
+        Outcome::Mismatch(_)
+    ));
+    assert_eq!(found["role surveyor runner socket"], Outcome::Ok);
+    mode(&socket, 0o600);
+    mode(&home, 0o700);
+    accounts.groups.pop();
+    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    let found = outcomes(&result);
+    assert_eq!(found["role surveyor home"], Outcome::Ok);
+    assert_eq!(found["role surveyor groups"], Outcome::Ok);
+    assert!(matches!(
+        found["role surveyor runner socket"],
+        Outcome::Mismatch(_)
+    ));
+    mode(&socket, 0o660);
+    let result = lines(&config, Some(&worker), &credentials, &accounts);
+    assert_eq!(
+        outcomes(&result)["role surveyor runner socket"],
+        Outcome::Ok
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 use crate::ports::clock::fake::FakeClock;
 use crate::store::Store;
 use crate::types::Timestamp;
@@ -40,6 +133,12 @@ impl Accounts for Fake {
     }
     fn user_name(&self, uid: u32) -> Option<String> {
         (uid == self.uid).then(|| self.name.clone())
+    }
+    fn home(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
+    fn groups(&self, _name: &str) -> Option<Vec<u32>> {
+        None
     }
     fn group_name(&self, gid: u32) -> Option<String> {
         (gid == self.gid).then(|| "yard-clients".to_string())
@@ -393,6 +492,12 @@ fn the_socket_yardd_binds_with_its_group_passes() {
         }
         fn user_name(&self, uid: u32) -> Option<String> {
             self.0.user_name(uid)
+        }
+        fn home(&self, name: &str) -> Option<PathBuf> {
+            System.home(name)
+        }
+        fn groups(&self, name: &str) -> Option<Vec<u32>> {
+            System.groups(name)
         }
         fn group_name(&self, gid: u32) -> Option<String> {
             (gid == self.0.gid).then(|| self.1.clone())

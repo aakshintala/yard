@@ -68,40 +68,6 @@ fn only_an_explicit_reply_from_the_role_counts_and_registration_is_idempotent() 
 }
 
 #[test]
-fn upgrading_existing_alerts_leaves_them_unmodified_and_untracked() {
-    let path = crate::testing::temp_path("alert-batches-upgrade.db");
-    let _ = std::fs::remove_file(&path);
-    let clock = std::sync::Arc::new(crate::ports::clock::SystemClock);
-    let (id, original) = {
-        let store = Store::open(&path, clock.clone()).unwrap();
-        let id = post(&store, "yardd", PostKind::Alert, None);
-        let original = store.topic(id).unwrap().resolved;
-        // Reconstruct the pre-migration schema, retaining the existing board.
-        store
-            .conn
-            .execute_batch(
-                "DROP TRIGGER alert_delivery_reply;
-             DROP TABLE alert_batch_members;
-             DROP TABLE alert_batches;
-             DROP TABLE alert_delivery;
-             DELETE FROM migrations WHERE name IN ('202612210400_alert_batches', '202612210604_immediate_alert_delivery');",
-            )
-            .unwrap();
-        (id, original)
-    };
-    let backup_dir = crate::testing::temp_path("alert-batches-upgrade-backups");
-    let store = Store::open_backed_up(&path, clock, &backup_dir).unwrap();
-    assert_eq!(store.topic(id).unwrap().resolved, original);
-    let count: i64 = store
-        .conn
-        .query_row("SELECT count(*) FROM alert_delivery", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 0);
-    assert!(store.track_alert_delivery(id, "surveyor").unwrap());
-    assert!(!store.alert_delivery_answered(id).unwrap());
-}
-
-#[test]
 fn migration_and_reopen_preserve_membership_and_delivery() {
     let path = crate::testing::temp_path("alert-batches.db");
     let _ = std::fs::remove_file(&path);

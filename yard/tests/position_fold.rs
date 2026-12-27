@@ -424,6 +424,12 @@ impl Model {
                         model.latest_read = None;
                     }
                 }
+                // A head not pushed yet stays the head.
+                Event::MergeHeadMoved { from, commit, .. } => {
+                    if model.head.as_ref() == Some(from) {
+                        model.head = Some(commit.clone());
+                    }
+                }
                 Event::CiPassed { commit } => model.ci_passed = Some(commit.clone()),
                 Event::Reviewed {
                     commit, findings, ..
@@ -1269,7 +1275,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(45) {
+    match rng.below(49) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1497,6 +1503,23 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             message: "Base branch was modified".to_string(),
             count: rng.below(6) as u32,
+        },
+        45 => Event::MergeSent {
+            pr: PrNumber(1),
+            head: commit,
+        },
+        46 => Event::MergeAnswered {
+            pr: PrNumber(1),
+            head: commit,
+        },
+        47 => Event::MergeHeadMoving {
+            pr: PrNumber(1),
+            head: commit,
+        },
+        48 => Event::MergeHeadMoved {
+            pr: PrNumber(1),
+            from: commit,
+            commit: sha(&format!("c{}", rng.below(4))),
         },
         _ => Event::Other {
             name: "board.posted".to_string(),
