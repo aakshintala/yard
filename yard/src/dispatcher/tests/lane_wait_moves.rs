@@ -287,6 +287,32 @@ fn an_active_build_slot_wait_is_not_relocated_by_a_lane_wait() {
     assert_eq!(rig.ran_on(id), [rig.to.clone()]);
 }
 
+/// A ticket waiting for a build slot whose host has no lane for it is held no
+/// freed slot: the next build has it at once (worker.md section 6, t-2493).
+#[test]
+fn a_freed_build_slot_passes_a_waiting_ticket_with_no_lane() {
+    let mut rig = rig("slot-wait-no-lane", |_| {});
+    let id = rig.waiting();
+    let slots = rig.shared.slots(&rig.from);
+    slots.set_cap(1);
+    slots.reserve("x", None);
+    let need = |ticket| crate::service::gate::Need {
+        ticket: Some(ticket),
+        retry_secs: 60,
+        ..Default::default()
+    };
+    assert!(!slots.keep_for(id, &need(id)));
+    slots.end_pass(id);
+    slots.free_key("x");
+    let next = || slots.take("next", Duration::ZERO, &need(TicketId(99)));
+    assert!(next().is_err(), "held for the ticket until the tick");
+    // Its next pass is not due yet, so only the lane is in its way.
+    let due = rig.clock.monotonic() + Duration::from_secs(60);
+    rig.shared.lock().not_before.insert(id, due);
+    rig.tick();
+    assert_eq!(next(), Ok(1));
+}
+
 /// Before the wait is long enough, the ticket stays.
 #[test]
 fn no_move_before_the_wait() {

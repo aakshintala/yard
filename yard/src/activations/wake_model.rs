@@ -86,7 +86,7 @@ pub(super) fn choose<'a>(
         return Ok(on_normal());
     }
     // A wake with no entry, or one naming the normal model, needs it.
-    let Some(wake) = wake_key(store, row, subject)? else {
+    let Some(wake) = wake_key(store, role, row, subject)? else {
         return Ok(on_normal());
     };
     // A part of the shared sweep goes by all its members' keys.
@@ -285,7 +285,12 @@ pub(super) fn run_reason(
 
 /// The `wake_models` key of the wake that queued `row`, or `None` for one
 /// that always runs on the role's `model`.
-fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<String>, String> {
+fn wake_key(
+    store: &Store,
+    role: &Role,
+    row: &Activation,
+    subject: Subject,
+) -> Result<Option<String>, String> {
     let failed = |error: StoreError| error.to_string();
     if row.standup.is_some()
         || subject.kind == SubjectKind::Improve
@@ -306,11 +311,20 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
     };
     let key = |key: &str| Some(key.to_string());
     Ok(match (subject.kind, subject.id) {
-        (SubjectKind::Improve | SubjectKind::StatusPrep, _) | (_, None) => None,
+        (SubjectKind::Improve, _) | (_, None) => None,
+        (SubjectKind::StatusPrep, Some(id))
+            if store.status_prep_has_denied(id).map_err(failed)? =>
+        {
+            None
+        }
+        (SubjectKind::StatusPrep, _) => key("status_prep"),
         (SubjectKind::Alerts, _) => key("alert"),
         (SubjectKind::Status, _) => key("status"),
         (SubjectKind::Post | SubjectKind::Topic, Some(id)) => match asks_more(id)? {
             true => None,
+            false if subject.kind == SubjectKind::Topic && role.wake_models.topic.is_some() => {
+                key("topic")
+            }
             false => key("post"),
         },
         (SubjectKind::Park, Some(seq)) => {

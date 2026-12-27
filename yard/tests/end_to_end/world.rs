@@ -257,6 +257,9 @@ impl World {
                     && name != "build.start_state"
                     && name != "questions.start_head"
                     && !name.starts_with("ci.queued_")
+                    // Before every merge call; `unanswered_merge.rs` reads it.
+                    && name != "merge.sent"
+                    && name != "merge.answered"
             })
             // A wip save follows every job; `wip_saves` reads them.
             .filter(|name| !name.starts_with("wip."))

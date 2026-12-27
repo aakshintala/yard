@@ -5,8 +5,10 @@
 //! merges against a main that is about to move (t-565, D-565-1).
 //!
 //! - Merged: the merge is recorded, and only then is the lock released.
-//! - Open: nothing merged; the lock is released and the merge is tried
-//!   again as for any failed call.
+//! - Open: nothing merged yet; the lock is released, the pass ends as a
+//!   wait and the merge is tried again. The request stays unresolved: it may
+//!   still land, so work that adds commits moves the head first
+//!   (`move_head.rs`, t-1847).
 //! - Closed and not merged: the lock is released and the ticket parks
 //!   `pr_closed`, as any PR closed without merging does.
 //! - No answer: the lock is kept, its lease renewed, and the read tried
@@ -25,7 +27,7 @@ use super::{Conductor, Facts, Halt, MergeLock, merge_lock_wait};
 use crate::conductor::event::Event;
 use crate::conductor::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
-use crate::ports::github::{GitHub, PrSnapshot, PrState};
+use crate::ports::github::{GitHub, PrSnapshot, PrState, Squash};
 use crate::store::Ticket;
 use crate::types::{CommitSha, PrNumber};
 
@@ -51,11 +53,64 @@ const BOUND: Duration = Duration::from_secs(10 * 60);
 pub(super) fn unanswered(error: &PortError) -> bool {
     matches!(
         error,
-        PortError::Failed { .. } | PortError::RateLimited { .. }
+        PortError::Failed { .. } | PortError::RateLimited { .. } | PortError::Unknown { .. }
     )
 }
 
+/// How long a pass waits after a merge that got no answer and did not read
+/// merged: as after any call an outage failed.
+const AGAIN: Duration = Duration::from_secs(60);
+
+/// The halt of a merge call that failed with `error` and did not merge: a
+/// merge with no answer is a wait, for the ticket is fine (#172).
+fn not_merged(error: PortError) -> Halt {
+    match error {
+        PortError::Unknown { .. } => Halt::Wait(Step::Merge, Wait::RateLimited(AGAIN)),
+        error => error.into(),
+    }
+}
+
 impl Conductor<'_> {
+    /// Record `merge.sent`, ask GitHub to merge `pr` at `head`, and give
+    /// [`Conductor::merge_result`]. Nothing is sent when the record fails.
+    #[inline(never)]
+    pub(super) fn send_merge(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+        facts: &Facts,
+        lock: Option<&MergeLock<'_>>,
+    ) -> Result<CommitSha, Halt> {
+        let github = self.code_host.for_ticket(ticket.id);
+        // A merge yard holds is not sent, and leaves no record.
+        if let Err(held) = github.merge_held(&ticket.repo, pr) {
+            return self.merge_result(ticket, pr, head, facts, lock, Err(held));
+        }
+        let sent = Event::MergeSent {
+            pr,
+            head: head.clone(),
+        };
+        self.append(ticket.id, &sent)?;
+        let merged = match lock {
+            Some(lock) => github.merge_unless_lost(&ticket.repo, pr, head, squash, &lock.watch()),
+            None => github.merge(&ticket.repo, pr, head, squash),
+        };
+        // Any error but `Unknown` says this request did not merge: it was
+        // refused, or never sent. An earlier one with no answer stays.
+        if let Err(error) = &merged
+            && !matches!(error, PortError::Unknown { .. })
+        {
+            let answered = Event::MergeAnswered {
+                pr,
+                head: head.clone(),
+            };
+            self.append(ticket.id, &answered)?;
+        }
+        self.merge_result(ticket, pr, head, facts, lock, merged)
+    }
+
     /// The merge call's result: the merge commit, or the halt the step ends
     /// with. Kept apart from `step`, whose frame is at its stack limit.
     pub(super) fn merge_result(
@@ -89,7 +144,7 @@ impl Conductor<'_> {
             // No clear refusal: read the PR back under the lock (t-565).
             Err(error) if unanswered(&error) => match lock {
                 Some(held) => self.read_back_merge(ticket, pr, held, error),
-                None => Err(error.into()),
+                None => Err(not_merged(error)),
             },
             merged => Ok(merged?),
         }
@@ -158,7 +213,7 @@ impl Conductor<'_> {
                 Ok(PrSnapshot {
                     state: PrState::Open,
                     ..
-                }) => return Err(error.into()),
+                }) => return Err(not_merged(error)),
                 Ok(PrSnapshot {
                     state: PrState::Closed,
                     ..

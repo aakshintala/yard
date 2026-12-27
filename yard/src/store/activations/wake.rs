@@ -328,17 +328,17 @@ impl Store {
             && (owner_reply
                 || post.topic.is_none()
                     && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision)));
+        // While a live session is attached to the thread, no post-triggered
+        // activation starts for it, including a wake_on match.
+        let attached = match post.topic {
+            Some(root) => self.attached_live(root)?.is_some(),
+            None => false,
+        };
         self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
-        // While a live session is attached to the thread, nothing starts
-        // for it, an owner's answer included (section 8).
-        let attached = match post.topic {
-            Some(root) => self.attached_live(root)?.is_some(),
-            None => false,
-        };
         if post.topic.is_some() && starts_addressee && !attached {
             self.queue_activation(
                 &post.addressee,
@@ -491,6 +491,11 @@ impl Store {
         post: &Post,
         started: Option<&str>,
     ) -> Result<(), StoreError> {
+        if let Some(root) = post.topic
+            && self.attached_live(root)?.is_some()
+        {
+            return Ok(());
+        }
         for (role, activating) in &self.routing.activating {
             if post.sender == *role || started == Some(role.as_str()) {
                 continue;

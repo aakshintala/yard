@@ -387,7 +387,9 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
             }
         ),
         "spend.stopped" => format!("Next: unpark if the rest is worth it (yard unpark {id})."),
-        "workflow_edit" => "Next: the owner approves the workflow change.".to_string(),
+        "workflow_edit" => format!(
+            "Next: the workflows grant holder follows the park's instructions, then unparks (yard unpark {id})."
+        ),
         "pr_closed" => "Next: reopen it and unpark, or close the ticket.".to_string(),
         "merge_workflow" => format!(
             "Next: merge the PR by hand with --match-head-commit, as the detail says, then \

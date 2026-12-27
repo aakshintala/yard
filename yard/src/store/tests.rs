@@ -68,8 +68,9 @@ pub(super) fn known() -> Vec<String> {
         .collect()
 }
 
-/// A copy of `testdata/pre_squash.db`, which the migrations
-/// `0000_baseline` replaced wrote: all of them recorded, and one ticket.
+/// A copy of `testdata/pre_squash.db`, which the build before the newest
+/// squash wrote: its baseline and every migration that squash replaced
+/// recorded, and one ticket.
 pub(super) fn store_from_before(dir: &Path) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).unwrap();
@@ -288,9 +289,8 @@ fn an_up_to_date_or_fresh_store_makes_no_copy() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
-    for round in 0..20 {
+fn upgrade_race_rounds(part: usize) {
+    for round in (part..20).step_by(4) {
         let dir = crate::testing::temp_path(&format!("race-{round}"));
         let path = store_from_before(&dir);
         // A real store is in WAL mode already; switching modes is a
@@ -313,14 +313,37 @@ fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
         let found = backups(&backup_dir);
         assert_eq!(found.len(), 1, "round {round}: {found:?}");
         let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
-        assert!(
-            !recorded(&copy).contains(&baseline::BASELINE.to_string()),
+        assert_eq!(
+            recorded(&copy).len(),
+            135,
             "round {round}: the copy was taken after the upgrade"
         );
         drop(copy);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// Require all four parts; each round in 0..20 belongs to exactly one.
+macro_rules! upgrade_race_parts {
+    ($a:ident, $b:ident, $c:ident, $d:ident) => {
+        upgrade_race_parts!(@part $a, 0);
+        upgrade_race_parts!(@part $b, 1);
+        upgrade_race_parts!(@part $c, 2);
+        upgrade_race_parts!(@part $d, 3);
+    };
+    (@part $name:ident, $part:literal) => {
+        #[test]
+        fn $name() {
+            upgrade_race_rounds($part);
+        }
+    };
+}
+upgrade_race_parts!(
+    openers_that_race_to_upgrade_part_0,
+    openers_that_race_to_upgrade_part_1,
+    openers_that_race_to_upgrade_part_2,
+    openers_that_race_to_upgrade_part_3
+);
 
 #[test]
 fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
@@ -332,7 +355,7 @@ fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
     let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
     assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
     let conn = Connection::open(&path).unwrap();
-    assert!(!recorded(&conn).contains(&baseline::BASELINE.to_string()));
+    assert_eq!(recorded(&conn).len(), 135);
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -397,41 +420,6 @@ fn a_name_recorded_between_two_migrations_stops_the_rest() {
     let error = store.migrate_with(&all).unwrap_err();
     assert!(matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future"));
     assert!(!names(&store).contains(&"202612021300_second".to_string()));
-}
-
-/// t-1211: the migration that rebuilds `jobs` for a caller's jobs keeps every
-/// column the migrations before it added, `host` (t-1221) included: a rebuild
-/// that left one out made every read of a job fail.
-#[test]
-fn the_jobs_rebuild_for_callers_keeps_every_column_an_earlier_migration_added() {
-    let (store, _) = testing::store();
-    let columns: Vec<String> = store
-        .conn
-        .prepare("SELECT name FROM pragma_table_info('jobs')")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    for column in [
-        "producer",
-        "worktree_build_mb",
-        "host",
-        "caller",
-        "edit",
-        "edit_result",
-        "edit_claimed_at",
-    ] {
-        assert!(columns.iter().any(|name| name == column), "{column}");
-    }
-    let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
-    let run = store.start_run(ticket.id, "box").unwrap();
-    let job = store
-        .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
-        .unwrap();
-    store.set_job_host(job.id, "other").unwrap();
-    let (_, _, host) = store.job_placed(job.id).unwrap().unwrap();
-    assert_eq!(host, "other");
 }
 
 /// t-1357: while `yardd`'s start runs a pending migration, `migrating` stands

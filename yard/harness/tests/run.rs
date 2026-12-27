@@ -523,6 +523,7 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     let settings = dir.join("settings.json");
     let stripped = Spec {
         startup: Some(harness::Startup {
+            one_shot: false,
             tools: Some(vec!["Bash".into()]),
             system_file: Some(system.clone()),
             settings_file: Some(settings.clone()),
