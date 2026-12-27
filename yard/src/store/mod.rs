@@ -54,7 +54,9 @@ mod fact_triggers;
 mod factory;
 mod files;
 mod finding_causes;
+mod finds;
 pub use finding_causes::{CauseReason, CauseSet};
+pub use finds::{Find, FindSource, NewFind};
 mod failure_groups;
 pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
 mod filings;
@@ -453,7 +455,7 @@ pub struct Store {
     tools_repo: Option<String>,
     /// The config in force as of the last read of the stored settings that
     /// succeeded, kept for a read that fails after it (settings.md).
-    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
+    pub(crate) last_settings: std::cell::RefCell<Option<Arc<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -645,6 +647,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
+        crate::dispatcher::counts::store_opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
@@ -875,7 +878,7 @@ pub(crate) mod testing {
         ).unwrap();
     }
 
-    pub(crate) use super::work::count_operation;
+    pub(crate) use super::work::{Taken, count_operation};
 
     /// Replace the clock on an in-memory fixture.
     pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {

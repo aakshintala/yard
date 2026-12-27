@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 use super::pass::{Held, Model, Pass};
+use yard::ports::job_runner::JobState;
 use yard::types::TicketId;
 
 /// worker.md: one ticket goes from pick to merge on a real yardd and worker
@@ -52,11 +53,32 @@ fn holding(name: &str, held: Held) -> (Pass, TicketId, String) {
 }
 
 /// Open the gate and wait for the ticket to settle: the held job outlived
-/// the restart or ran again once, and none ran twice.
+/// the restart, a check too (t-2330), and none ran twice.
 fn settles(pass: &Pass, ticket: TicketId, key: &str) {
     pass.open();
     pass.settle(ticket);
     pass.assert_once(ticket, key);
+    let held = pass.rig.jobs_of(ticket);
+    let held = held.iter().find(|job| job.key == key).unwrap();
+    assert_eq!(
+        held.state,
+        Some(JobState::Succeeded),
+        "{}",
+        pass.report(ticket)
+    );
+}
+
+/// The worker and its runner die together, as in a deploy of yard, while the
+/// held job runs under its supervisor.
+fn worker_and_runner_die(held: Held, name: &str) {
+    let (mut pass, ticket, key) = holding(name, held);
+    pass.rig.kill_worker();
+    pass.rig.kill_runner();
+    pass.rig.mark_unregistered();
+    pass.rig.start_runner();
+    pass.rig.start_worker();
+    pass.rig.wait_registered();
+    settles(&pass, ticket, &key);
 }
 
 /// yardd dies while the held job runs; a new yardd on the same root takes
@@ -109,13 +131,18 @@ fn a_check_running_when_yardd_dies_outlives_the_restart() {
 }
 
 #[test]
-fn a_check_running_when_its_worker_dies_outlives_the_restart_or_reruns() {
+fn a_check_running_when_its_worker_dies_outlives_the_restart() {
     worker_dies(Held::Check, "check-worker");
 }
 
 #[test]
-fn a_check_running_when_yardd_and_its_worker_die_outlives_them_or_reruns() {
+fn a_check_running_when_yardd_and_its_worker_die_outlives_them() {
     both_die(Held::Check, "check-both");
+}
+
+#[test]
+fn a_check_running_when_its_worker_and_runner_die_outlives_the_restart() {
+    worker_and_runner_die(Held::Check, "check-runner");
 }
 
 #[test]

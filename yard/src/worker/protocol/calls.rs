@@ -71,7 +71,8 @@ impl CallError {
 
 /// One call on the test half of a split check (ci-throughput.md section 5,
 /// D-874-1), answered by the runner: the hand-off runs on the check's own
-/// host, inside the gate, so these are the three job-runner calls of it.
+/// host, inside the gate. The two on its token serve a whole check too, one
+/// whose runner restarted (t-2330).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum TestCall {
@@ -85,6 +86,15 @@ pub enum TestCall {
     /// `NEXTEST_TEST_THREADS`. Started once. After it, the worker waits on
     /// the check's key again and sends `ended` when the test job ends.
     Start { slot: u32, threads: Option<u32> },
+    /// Whether the check waits for a new lane token to go on; the reply is a
+    /// bool. A worker that predates it answers with an error.
+    NeedsToken,
+    /// Hold `token` for the check, in memory only. After it, the worker
+    /// waits on the check's key again, unless its test job is still to be
+    /// started.
+    GiveToken {
+        token: crate::ports::job_runner::LaneToken,
+    },
 }
 
 /// One call on a lane host's repo caches (repos.md section 3), answered by
