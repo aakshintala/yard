@@ -61,7 +61,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
-    use crate::muse::hermetic;
+    use crate::hermetic;
 
     #[test]
     fn a_hub_answers_only_once_it_listens_and_says_hello() {
