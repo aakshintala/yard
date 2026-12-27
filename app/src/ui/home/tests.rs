@@ -756,6 +756,19 @@ fn running(fake: &Arc<Fake>) -> Runtime<State> {
     rt
 }
 
+#[test]
+fn five_sign_in_answers_do_not_show_down() {
+    let fake = Arc::new(Fake::console());
+    fake.require_session("reader-token");
+    fake.require_reader();
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    for _ in 0..5 {
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| !reading(st));
+    }
+    assert_ne!(read(&mut rt, health), Some(Health::Down));
+}
+
 /// Home's failed reads in a row.
 fn fails(st: &State) -> u32 {
     st.screens
