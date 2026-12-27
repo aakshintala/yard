@@ -390,6 +390,30 @@ fn a_parked_member_parks_after_the_others_ended_and_its_unpark_reruns_only_it() 
 }
 
 #[test]
+fn a_parked_member_is_not_run_again_while_a_later_one_waits_to_start() {
+    let world = grouped_world();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    (world.jobs).script(JobKind::Check, JobState::Failed, JobOutput::None);
+    let down = Cell::new(true);
+    let start = |kind| match kind {
+        JobKind::Review if down.get() => Err(PortError::HostDown {
+            host: "mac".to_string(),
+        }),
+        _ => Ok(()),
+    };
+
+    let report = started_and_watched(&world, ticket, &start, &|_| Ok(true)).unwrap();
+    assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+    assert_eq!(counts(&world), [1, 0, 1]);
+
+    down.set(false);
+    let report = started_and_watched(&world, ticket, &start, &|_| Ok(true)).unwrap();
+
+    assert_eq!(parked(report.outcome).reason, ParkReason::JobFailed);
+    assert_eq!(counts(&world), [1, 1, 1]);
+}
+
+#[test]
 fn two_parked_members_give_one_park_the_spec_gap_first_naming_both() {
     let world = grouped_world();
     let ticket = world.ticket(TicketKind::Task, &[]);

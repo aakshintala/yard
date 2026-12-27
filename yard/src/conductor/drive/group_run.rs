@@ -132,10 +132,12 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let shape = self.shape(ticket);
         let due = shape.pipeline.group_due(shape, facts);
-        let beside = due.len() > 1
-            || !facts.open_findings.is_empty()
-            || shape.pipeline.group_waits(shape, facts).len() > due.len();
-        if facts.head.is_none() || !beside || due.first().is_none_or(|(first, _)| *first != step) {
+        let waits = shape.pipeline.group_waits(shape, facts);
+        let beside = due.len() > 1 || !facts.open_findings.is_empty() || waits.len() > due.len();
+        // The walk stops at the first member not done, parked or not: its step
+        // stands for the group, and only the members due run.
+        let grouped = waits.first().is_some_and(|(first, _)| *first == step);
+        if facts.head.is_none() || !beside || due.is_empty() || !grouped {
             return self.step(step, ticket, run, facts, pr);
         }
         // Nor does any member start while one of them could add to a branch
