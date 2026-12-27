@@ -130,10 +130,18 @@ class FakeHost:
             return answer(self.tickets)
         if command == "post":
             text = flag("--text")
+            sender = flag("--from")
+            to = flag("--to") if "--to" in args else None
+            # yardd's two refusals of --to on a plain post.
+            if flag("--kind") == "post" and to in ("scout", "judge"):
+                if sender in ("scout", "judge"):
+                    return 2, "", f"--to {to} is refused on a role's plain post"
+                if "--reply-to" in args and sender != "owner":
+                    return 2, "", f"{sender} may not tag {to}: only a role or the owner may"
             if text.startswith("RATIFIED"):
                 return 2, "", "a role never ratifies or objects to its own decision"
             root = int(flag("--reply-to").removeprefix("P-")) if "--reply-to" in args else None
-            post = self.post(flag("--from"), text, flag("--to"), root)
+            post = self.post(sender, text, to, root)
             for row in self.sessions:
                 if row["root"] == root and row["state"] == "running":
                     self.respond(row, text)

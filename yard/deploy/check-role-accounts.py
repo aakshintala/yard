@@ -299,16 +299,17 @@ class Run:
         tickets = self.ask("ticket", "list")
         self.need("the store holds no ticket (else run with --read-only)", tickets == [])
 
-    def post(self, to, text, *more):
-        row = self.ask("post", "--from", "role-check", "--kind", "post", "--to", to,
-                       "--text", text, *more)
+    def post(self, *more):
+        row = self.ask("post", "--from", "role-check", "--kind", "post", *more)
         self.need("post a throwaway message", row is not None)
         return row["id"]
 
-    def reply(self, root, to, text):
+    def reply(self, root, text):
+        # No --to: yardd refuses a tag from a sender that is no role, and the
+        # thread's first post already subscribed the role.
         topic = self.ask("read", "--topic", str(root))
         self.need("read the throwaway thread", topic is not None)
-        return self.post(to, text, "--reply-to", str(root), "--seen", str(topic["seen"]))
+        return self.post("--text", text, "--reply-to", str(root), "--seen", str(topic["seen"]))
 
     def answer(self, role, root, after, marker):
         """The role's first reply above `after` that holds `marker`."""
@@ -326,7 +327,7 @@ class Run:
 
     def open_session(self, role, text):
         """A throwaway subject and the activation that runs on it."""
-        root = self.post(role, text)
+        root = self.post("--to", role, "--text", text)
         # yardd may have started one for the post already.
         self.yard_cli("activation", "start", "--role", role, "--subject", f"topic:{root}")
 
@@ -384,7 +385,7 @@ class Run:
 
         def reaches(label):
             marker = "check-" + secrets.token_hex(6)
-            sent = self.reply(root, role, f"Reply in this thread with exactly: {marker}")
+            sent = self.reply(root, f"Reply in this thread with exactly: {marker}")
             self.check(f"{role}: {label}", self.answer(role, root, sent, marker) is not None)
 
         def running(label):
@@ -437,9 +438,9 @@ class Run:
     def ratify_check(self, sessions):
         for role, other in (self.roles, self.roles[::-1]):
             env = {"YARD_URL": "socket", "YARD_TOKEN": sessions[role][2]}
-            post = ("post", "--from", role, "--to", other, "--json")
+            post = ("post", "--from", role, "--json")
             code, out, _ = self.yard_cli(
-                *post, "--kind", "decision", "--major", "--text",
+                *post, "--to", other, "--kind", "decision", "--major", "--text",
                 "Role-account check: a throwaway decision.\nRead at: none.",
                 role=role, env=env)
             try:
@@ -544,7 +545,7 @@ class Run:
         self.check(f"{role}: its saved conversation is deleted",
                    self.host.run(user, ["rm", "--", *sorted(saved)])[0] == 0)
         last = rows[-1]["id"]
-        sent = self.reply(root, role, ask)
+        sent = self.reply(root, ask)
         self.yard_cli("activation", "start", "--role", role, "--subject", f"topic:{root}")
 
         def fresh():
