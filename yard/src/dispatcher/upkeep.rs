@@ -338,17 +338,33 @@ impl Dispatcher {
         }
     }
 
-    /// Delete the refs closes saved unmerged work to, 30 days after each
-    /// close, and record each deletion. One that fails is tried next tick.
-    pub(super) fn delete_old_saves(&self, now: Timestamp) {
+    /// Delete saved refs after 30 days, retrying failures. A reopened ticket
+    /// closed without another completion event may wait until the next start.
+    pub(super) fn delete_old_saves(&mut self, now: Timestamp) {
         let before = Timestamp(now.0.saturating_sub(SAVED_WORK_KEPT.as_millis() as i64));
-        let tickets = match self.store.closed_saves_before(before) {
+        let read = || -> Result<BTreeSet<TicketId>, StoreError> {
+            let mut tickets: BTreeSet<_> = match self.saves_before {
+                Some(after) => self.store.closed_saves_between(after, before)?,
+                None => self.store.closed_saves_before(before)?,
+            }
+            .into_iter()
+            .collect();
+            for &id in &self.saves_failed {
+                if self.store.closed_save_due(id, before)? {
+                    tickets.insert(id);
+                }
+            }
+            Ok(tickets)
+        };
+        let tickets = match read() {
             Ok(tickets) => tickets,
             Err(error) => {
                 eprintln!("yardd: reading saved work to delete: {error}");
                 return;
             }
         };
+        self.saves_before = Some(before);
+        self.saves_failed.clear();
         for ticket in tickets {
             let deleted = self
                 .lanes
@@ -366,6 +382,7 @@ impl Dispatcher {
                 });
             if let Err(error) = deleted {
                 eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+                self.saves_failed.insert(ticket);
             }
         }
     }

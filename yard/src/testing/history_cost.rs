@@ -61,13 +61,6 @@ impl fmt::Display for Exception {
 pub(crate) const EXCEPTIONS: &[Exception] = &[
     Exception {
         operation: TICK,
-        axis: Axis::ClosedTickets,
-        measure: Measure::Steps,
-        ticket: "t-2434",
-        reads: "`list_tickets` reads every ticket, closed too, many times a tick",
-    },
-    Exception {
-        operation: TICK,
         axis: Axis::TicketEvents,
         measure: Measure::Steps,
         ticket: "t-2435",
