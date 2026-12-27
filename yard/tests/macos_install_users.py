@@ -8,12 +8,12 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'deploy/macos/install-users.sh'
-STUB = r'''#!/usr/bin/env python3
+STUB = r'''#!/usr/bin/env -S python3 -S
 import json, os, sys
-from pathlib import Path
-p = Path(os.environ['STATE'])
-s = json.loads(p.read_text())
-cmd = Path(sys.argv[0]).name
+p = os.environ['STATE']
+with open(p) as state:
+    s = json.load(state)
+cmd = os.path.basename(sys.argv[0])
 a = sys.argv[1:]
 s['calls'].append([cmd] + a)
 rc = 0
@@ -55,7 +55,8 @@ elif cmd == 'sudo':
 elif cmd == 'perl':
     user, group, mode, path = a[-4:]
     s['dirs'][path] = ['-o', user, '-g', group, '-m', mode]
-p.write_text(json.dumps(s, sort_keys=True))
+with open(p, 'w') as state:
+    json.dump(s, state, sort_keys=True)
 sys.exit(rc)
 '''
 
