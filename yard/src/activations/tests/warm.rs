@@ -54,7 +54,7 @@ fn a_quiet_role_is_warmed_with_its_sessions_fixed_part() {
     assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
     // The hook itself blocks: Claude Code runs no tool on a status of 2.
     let command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str();
-    let status = std::process::Command::new("sh")
+    let status = crate::testing::command("sh")
         .args(["-c", command.unwrap()])
         .status()
         .unwrap();

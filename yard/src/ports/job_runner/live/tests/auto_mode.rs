@@ -98,7 +98,7 @@ fn a_cache_warm_up_is_delivered_a_hook_that_blocks_every_tool() {
     let entries = settings["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!(entries[0]["matcher"], "*");
     let blocked = entries[0]["hooks"].as_array().unwrap().iter().any(|hook| {
-        let status = std::process::Command::new("sh")
+        let status = crate::testing::command("sh")
             .args(["-c", hook["command"].as_str().unwrap()])
             .status()
             .unwrap();
