@@ -555,7 +555,6 @@ fn session_age(
     was: Option<&str>,
     recorded: Option<&str>,
     name: &str,
-    owner_override: bool,
 ) -> Result<Verdict, String> {
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
     let next = serving(Some(name));
@@ -577,11 +576,7 @@ fn session_age(
                 .and_then(|session| session.last_ended_at)
                 .or(ended_at),
             size,
-            lifetime: if owner_override {
-                None
-            } else {
-                crate::session_age::recorded_lifetime(recorded)
-            },
+            lifetime: crate::session_age::recorded_lifetime(recorded),
         },
         &crate::session_age::NextTurn {
             model: Some(name),
@@ -1100,20 +1095,14 @@ fn start(
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
     let reason = wake_model::run_reason(store, row, subject)?;
-    let owner_override = choice.thread.is_some()
-        && role
-            .owner_threads
+    let owner_cache = choice.thread.and_then(|_| {
+        role.owner_threads
             .as_ref()
-            .is_some_and(|owner| owner.prompt_cache.is_some());
-    let prompt_cache = if owner_override {
-        (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude")).then(|| {
-            role.owner_threads
-                .as_ref()
-                .unwrap()
-                .prompt_cache
-                .clone()
-                .unwrap()
-        })
+            .and_then(|owner| owner.prompt_cache.as_ref())
+    });
+    let prompt_cache = if let Some(cache) = owner_cache {
+        (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
+            .then(|| cache.clone())
     } else {
         prompt_cache_of(config, &role, &name, &reason)
     };
@@ -1159,9 +1148,11 @@ fn start(
             aged.as_ref(),
             before.ended_at,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
-            owner_override,
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
             store,
@@ -1169,9 +1160,11 @@ fn start(
             Some(aged),
             None,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
-            owner_override,
         )?),
         _ => None,
     };
