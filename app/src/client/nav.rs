@@ -204,6 +204,19 @@ mod tests {
     use crate::fixtures::Fake;
 
     #[test]
+    fn nav_reads_channels_without_legacy_fields() {
+        let fake = Fake::console();
+        let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        for work in body["works"].as_array_mut().unwrap() {
+            work.as_object_mut().unwrap().remove("keeper");
+            work.as_object_mut().unwrap().remove("kind");
+        }
+        fake.serve("/api/nav", body.to_string());
+        let nav = get(&fake, "https://yard.example.ts.net").unwrap();
+        assert!(!nav.works.is_empty());
+    }
+
+    #[test]
     fn nav_reads_the_fixture() {
         let fake = Fake::console();
         let nav = get(&fake, "https://yard.example.ts.net").unwrap();
