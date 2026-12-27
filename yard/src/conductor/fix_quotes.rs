@@ -238,9 +238,9 @@ mod tests {
     #[test]
     fn an_answer_quotes_a_why_by_a_long_run_or_the_whole_of_a_short_one() {
         let short = "`review_sent` is set before `ready()`.";
-        assert!(short.chars().count() < QUOTE_RUN);
-        let run = &WHY[4..4 + QUOTE_RUN];
-        let under = &WHY[4..3 + QUOTE_RUN];
+        assert!(short.chars().count() < 40);
+        let run = &WHY[4..44];
+        let under = &WHY[4..43];
         for (line, why, quotes) in [
             (format!("Already fixed: \"{run}\" no longer holds."), WHY, true),
             (format!("Already fixed: \"{under}\""), WHY, false),
