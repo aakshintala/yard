@@ -793,13 +793,20 @@ fn a_sign_in_answer_between_failed_reads_is_not_down() {
     let mut rt = running(&fake);
     fake.fail_reads("/api/nav", Some(500));
     rt.update(|st, _| refresh(st));
+    until_never_down(&mut rt, |st| fails(st) == 1 && !reading(st));
+    rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 2 && !reading(st));
     fake.require_session("expired");
+    rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
     let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
     assert!((3.0..=4.0).contains(&wait), "the retry after sign-in waits {wait} s");
     fake.require_session("reader-token");
+    rt.update(|st, _| st.due = Some(st.clock));
+    until_never_down(&mut rt, |st| fails(st) == 1 && !reading(st));
+    rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 2 && !reading(st));
+    rt.update(|st, _| st.due = Some(st.clock));
     until(&mut rt, |st| health(st) == Some(Health::Down));
     assert_eq!(read(&mut rt, fails), TRIES);
 }
