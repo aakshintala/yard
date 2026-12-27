@@ -1250,11 +1250,13 @@ To put the database back to a backup: the `yard-before-*.db.zst` copy from an up
 ```sh
 sudo systemctl stop yardd
 sudo -u yard zstd -d -f <[service] backup_dir>/<backup> -o /var/lib/yard/yard.db
+sudo -u yard mkdir -p /var/lib/yard/files
+sudo -u yard cp -R <[service] backup_dir>/files/. /var/lib/yard/files/
 sudo rm -f /var/lib/yard/yard.db-wal /var/lib/yard/yard.db-shm
 sudo systemctl start yardd
 ```
 
-Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Remove the `-wal` and `-shm` files: they belong to the database that was replaced, and SQLite would apply them to the restored one. Whatever the service recorded after the backup is lost. To go back to an older build, install its binaries before the start.
+Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`, and restore the backup's `files/` beside that database: the database holds attachment records, not their bytes. For an off-host copy, take `files/` from the same backup destination. Copying into an existing `files/` leaves extra files in place; do not delete them as part of this restore. Remove the `-wal` and `-shm` files: they belong to the database that was replaced, and SQLite would apply them to the restored one. Whatever the service recorded after the backup is lost. To go back to an older build, install its binaries before the start.
 
 ### Reading a backup
 
