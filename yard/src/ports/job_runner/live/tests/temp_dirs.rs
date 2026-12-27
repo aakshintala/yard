@@ -268,6 +268,54 @@ fn an_activation_with_no_temp_dir_does_not_run() {
     assert_eq!(setup.runs(), 0);
 }
 
+/// A successful exit stays successful when cleanup retries cross its deadline.
+#[test]
+fn a_completed_activation_keeps_success_when_cleanup_crosses_its_deadline() {
+    let setup = Setup::new("activation-cleanup-deadline");
+    let runner = setup.runner();
+    setup.record("DONE", "Looked.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-0-activation-1000-9";
+    let job = runner
+        .start(key, &activation(&setup, 9, "role-token"))
+        .unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    let dir = setup.root.join("tmp/a9");
+    let aside = setup.root.join("aside");
+    fs::rename(&dir, &aside).unwrap();
+    fs::write(&dir, "not a directory").unwrap();
+    fs::write(setup.bin("release"), "").unwrap();
+    let job_dir = setup.job_dir(key);
+    wait_for_file(&job_dir.join("exit"));
+    assert_eq!(
+        fs::read_to_string(job_dir.join("exit")).unwrap().trim(),
+        "0"
+    );
+    assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+    assert!(!job_dir.join(TIMED_OUT).exists());
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(job_dir.join("lock"))
+        .unwrap();
+    lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    let blocked = runner.wait_for(&job, Duration::ZERO);
+    assert!(dir.is_file(), "cleanup must still be blocked: {blocked:?}");
+    assert_eq!(
+        fs::read_to_string(job_dir.join("exit")).unwrap().trim(),
+        "0"
+    );
+    let timed_out = job_dir.join(TIMED_OUT).exists();
+    fs::remove_file(&dir).unwrap();
+    fs::rename(&aside, &dir).unwrap();
+    assert_eq!(
+        runner.wait(&job).unwrap(),
+        JobState::Succeeded,
+        "poll while blocked: {blocked:?}; timeout marker: {timed_out}"
+    );
+    assert!(!job_dir.join(TIMED_OUT).exists());
+}
+
 /// A temp dir that cannot be removed holds the activation, however it ended:
 /// it reads as still running and a stop of it fails, each trying the removal
 /// again, until the dir is gone. Then it ends as it did end. A plain file in
