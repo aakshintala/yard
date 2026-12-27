@@ -315,9 +315,7 @@ impl Store {
             Some(root) => self.attached_live(root)?.is_some(),
             None => false,
         };
-        if !attached {
-            self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
-        }
+        self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
@@ -474,6 +472,11 @@ impl Store {
         post: &Post,
         started: Option<&str>,
     ) -> Result<(), StoreError> {
+        if let Some(root) = post.topic
+            && self.attached_live(root)?.is_some()
+        {
+            return Ok(());
+        }
         for (role, activating) in &self.routing.activating {
             if post.sender == *role || started == Some(role.as_str()) {
                 continue;

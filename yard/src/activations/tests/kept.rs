@@ -604,19 +604,67 @@ fn a_kept_helper_read_or_killed_while_its_start_is_queued_starts_nothing() {
 
 /// A queued start with another reason stays: another helper's unread end, or
 /// another event on the subject, before or after the helper's end.
+struct AdvancingClock(Arc<FakeClock>);
+
+impl crate::ports::clock::Clock for AdvancingClock {
+    fn now(&self) -> crate::types::Timestamp {
+        let now = self.0.now();
+        self.0.advance(Duration::from_millis(1));
+        now
+    }
+}
+
 #[test]
 fn an_unread_helper_keeps_its_wake_when_fired_before_queue_timestamp() {
-    let (h, _, subject, helpers) = busy_elsewhere(2);
+    let (mut h, _, subject, helpers) = busy_elsewhere(2);
+    crate::store::testing::set_clock(&mut h.store, Arc::new(AdvancingClock(h.clock.clone())));
     end_all_kept(&h, &helpers);
-    // Model the millisecond boundary between recording the first fire and
-    // inserting its queue, without making the test depend on wall time.
-    crate::store::testing::execute(
-        &h.store,
-        "UPDATE commitments SET fired_at = fired_at - 1 WHERE id = ?1",
-        [commitment(&h, &helpers[0]).id],
-    );
+    let waiting = h.rows().last().unwrap().clone();
+    assert!(commitment(&h, &helpers[0]).fired_at.unwrap() > waiting.queued_at);
     read(&h, &helpers[1]);
     assert_eq!(queued(&h), [subject]);
+    end_activation_any(&h);
+    assert!(
+        h.rows()
+            .iter()
+            .any(|row| row.id == waiting.id && row.state == ActivationState::Running)
+    );
+    assert!(named(&h, waiting.id, &helpers[0]));
+}
+
+#[test]
+fn an_earlier_unread_helper_does_not_keep_a_later_wake() {
+    let (h, _, subject, helpers) = busy_elsewhere(2);
+    end_all_kept(&h, &helpers[..1]);
+    let busy_ticket = h
+        .rows()
+        .into_iter()
+        .find(|row| row.state == ActivationState::Running)
+        .unwrap()
+        .ticket
+        .unwrap();
+    h.store.unpark(busy_ticket, "owner", || Ok(())).unwrap();
+    end_activation_any(&h);
+    let first = h
+        .rows()
+        .into_iter()
+        .find(|row| row.subject == subject && row.state == ActivationState::Running)
+        .unwrap()
+        .id;
+    assert_eq!(h.row(first).subject, subject);
+    assert!(named(&h, first, &helpers[0]));
+    h.clock.advance(Duration::from_secs(1));
+    end_activation_any(&h);
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+    let other = ticket(&h.store, "Busy again", &[]).id;
+    h.park(other);
+    assert_eq!(h.tick().len(), 1);
+    h.clock.advance(Duration::from_secs(1));
+    end_all_kept(&h, &helpers[1..]);
+    assert_eq!(queued(&h), [subject]);
+    read(&h, &helpers[1]);
+    assert!(queued(&h).is_empty());
+    assert_eq!(commitment(&h, &helpers[0]).state, CommitmentState::Fired);
 }
 
 #[test]

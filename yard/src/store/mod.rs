@@ -858,6 +858,11 @@ pub(crate) mod testing {
 
     pub(crate) use super::work::count_operation;
 
+    /// Replace the clock on an in-memory fixture.
+    pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
+        store.clock = clock;
+    }
+
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]
     pub(crate) struct Work {
