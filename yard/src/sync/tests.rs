@@ -1644,6 +1644,85 @@ fn a_hold_set_again_starts_the_quiet_clock_over() {
 }
 
 #[test]
+fn a_new_sighting_on_a_github_reopened_merged_issue_reopens_its_ticket() {
+    let (store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store
+        .append_event(id, "merge.done", &json!({"commit": "fixed-head"}))
+        .unwrap();
+    finish_close(&store, &github, id);
+    github.set_issue_state(IssueNumber(1), IssueState::Open);
+    github.add_comment(
+        IssueNumber(1),
+        comment(
+            1,
+            "tester",
+            "Failed again on fixed-head, which contains the fix.",
+        ),
+    );
+
+    run_poll(&store, &github);
+
+    assert_eq!(
+        github.issue_state(REPO, IssueNumber(1)).unwrap(),
+        IssueState::Open,
+        "yard must not close the issue again after a new authorized sighting"
+    );
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    assert_eq!(named(&store, id, "ticket.reopened").len(), 1);
+}
+
+#[test]
+fn merged_issue_reopen_without_new_authorized_sighting_is_undone() {
+    let (store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store
+        .append_event(id, "merge.done", &json!({"commit": "fixed-head"}))
+        .unwrap();
+    finish_close(&store, &github, id);
+    github.set_issue_state(IssueNumber(1), IssueState::Open);
+    github.add_comment(IssueNumber(1), comment(1, "member", "Please reopen."));
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert_eq!(
+        github.issue_state(REPO, IssueNumber(1)).unwrap(),
+        IssueState::Closed
+    );
+    assert!(named(&store, id, "ticket.reopened").is_empty());
+}
+
+#[test]
+fn sighting_on_head_without_fix_leaves_merged_issue_closed() {
+    let (store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store
+        .append_event(id, "merge.done", &json!({"commit": "fixed-head"}))
+        .unwrap();
+    finish_close(&store, &github, id);
+    // The sighting producer leaves the issue closed for a head without the fix.
+    github.add_comment(
+        IssueNumber(1),
+        comment(1, "tester", "Failed on an older head."),
+    );
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert_eq!(
+        github.issue_state(REPO, IssueNumber(1)).unwrap(),
+        IssueState::Closed
+    );
+    assert!(named(&store, id, "ticket.reopened").is_empty());
+}
+
+#[test]
 fn a_sighting_reopens_a_ticket_closed_quiet_and_its_issue() {
     let (store, clock) = store();
     let github = FakeCodeHost::new();

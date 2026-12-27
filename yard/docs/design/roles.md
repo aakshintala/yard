@@ -126,7 +126,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
 | `owner_threads` | absent | A table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`, which does not apply to the threads this covers (section 10, "Owner threads") |
-| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
+| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `status_prep`, `post`, `topic`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
@@ -498,7 +498,7 @@ How "applied" is recorded: when an activation moves to `running`, in the same tr
 | Part | Holds | Order | Over budget |
 |---|---|---|---|
 | 3, stable | Live `always` lessons | By kind (`command`, `quirk`, `fact`), by id within each | Cannot happen through `add`. If `lessons_always_max_bytes` is lowered below the live set, whole lessons are kept in that order to the budget, then the line "<n> always lessons left out; `yard lesson list --role <r>`" |
-| 5, variable | Live lessons, other than `always`, whose scope matches the subject | `last_applied_at` newest first; never-applied ones after, newest added first; then by id | Whole lessons are kept in that order to `lessons_matched_max_bytes`, then the line "<n> matched lessons left out; `yard lesson list --role <r> --subject <kind>:<id>`" |
+| 5, variable | Live lessons, other than `always`, whose scope matches the subject | `last_applied_at` newest first; never-applied ones after, newest added first; then by id | Each lesson is cut to 300 characters, then a line names `yard lesson list --role <r> --subject <kind>:<id>` for the full text. Cut lessons are kept in that order to `lessons_matched_max_bytes`, then the line "<n> matched lessons left out; `yard lesson list --role <r> --subject <kind>:<id>`" |
 
 A lesson cut every time is never applied, so it stays at the bottom of the order. The self-improvement run sees each lesson left out and how often (section 4), and narrows its scope or retires it.
 
@@ -785,11 +785,11 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
 1. `briefs/activation.md`: how an activation works, which commands it uses, what it posts and does not post, and when to stop. Same for every role.
 2. The charter, standing rules included.
 3. The live `always` lessons (section 2c).
-4. The open and fired commitments, and the `met` ones not yet listed (section 2a). A fired one, and one on the subject's ticket or topic, is given whole. Every other open one is one line: its id, trigger, ticket and the first 80 characters of its text. When a line cut a text short, the part ends with `yard commitment list --role <role>` for the full text (t-1472).
-5. The live lessons whose scope matches the subject (section 2c).
+4. The open and fired commitments, and the `met` ones not yet listed (section 2a). A fired one, and one on the subject's ticket or topic, is given whole. Every other open one is one line: its id, trigger, ticket and the first 80 characters of its text. When a line cut a text short, the part ends with `yard commitment list --role <role>` for the full text (t-1472). A focused brief (below) gives only the fired ones, those on its ticket or thread and the `met` lines, then "<n> commitments not about this subject left out; `yard commitment list --role <role>`".
+5. The live lessons whose scope matches the subject (section 2c), each cut to 300 characters; when one was cut, the part ends "Full text: `yard lesson list --role <role> --subject <kind>:<id>`". The same cut applies to a lesson in a resumed prompt's changes, which then name `yard lesson list --role <role> --history`, since a retired lesson is only listed there.
 6. The subject: a topic's posts in order, where an owner post sent as its own message has only its id and "Given below, in the owner's own message" (section 10, "The owner's words"); a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject". The full brief of a Direct thread also holds the conversation's recent posts (section 10, "Direct threads with the owner").
 7. Decisions (newest first by time; two entries of one time order a `decisions` row ahead of a post, then the later record first): first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
-8. The factory now, one line each. For a subject with no ticket, and for a status note's pack, the whole list: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it. For a subject with a ticket, only what bears on it (t-1472, D-1472-1):
+8. The factory now, one line each. For a subject with no ticket, for a triage note or an alert post whatever its ticket, and for a status note's pack, the whole list: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it. For any other subject with a ticket, only what bears on it (t-1472, D-1472-1):
    - the ticket's own running or parked line, and its open blockers;
    - each open wait condition about the ticket, its repo, or a host it is on or marked for;
    - its repo's main line, only while main is red or merges are held;
@@ -797,6 +797,8 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
    - of the role's last 10 activations, those on this ticket;
    - one line of counts for the rest (running, parked and waiting tickets, hosts connected of all, open conditions elsewhere), ending "yard status for the rest". With nothing else, the part is this line.
 9. The ask: what settles this subject.
+
+**What a brief is focused on** (t-2199). A `park`, `post` or `topic` subject is focused: it gets the commitments of part 4 and the journal lines (section 10) that touch it, and a count of the rest with the command that lists them. A journal line touches the subject when it was written on its ticket, thread or session, or names its ticket. A triage note, and a post or thread that is an `alert`, keeps every commitment, journal line and factory line, within the budgets. Other subjects are as before. Help-page use before and after is measured with `eval/help_use.py` (eval/README.md).
 
 **For your information** (t-1464, D-1464-1) comes just before part 7a, when there is something to list. It holds reaction inbox items (console-api.md, Reactions), as well as the posts in threads that reached the role without starting it, because the post's `--fyi` names it (console-api.md, Informing a role) or another role wrote it and it does not concern this one (the `topic` row above), and that no run of the role has been shown; section 10 says when one has been. The status note's brief and the self-improvement run's have no such list and mark nothing in it shown, so the posts wait for the role's next other run. In a park's thread, which starts its taker only and nobody once settled, another role's post is listed for every other subscriber too, named or not. Another role's post that does not concern this one is listed even when the role has no daily budget or a live session is attached to the thread. A post that does concern it, and that only one of those two kept from starting it, is not listed, nor is any post in a stand-up's topic, `--fyi` or not.
 
@@ -836,7 +838,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | End reason | When |
 |---|---|
 | `settled`, declared | On a clean exit, the activation's last `yard activation end --settled --why <line>`, whatever it wrote after it. Refused, saying what is open, while the store holds the subject open: a park still parked; an alert yardd closes whose recipient has not replied to the alert post, or another alert not ended; a commitment, repeating or not (a fire of one included), not done or dropped; and on a self-improvement run, which ends by its report. For an alert yardd closes, the refusal names `yard post --reply-to <alert>`; after that reply the declaration is accepted while yardd keeps the alert open until its cause ends. Other alert refusals name `yard resolve` when the role may resolve it and `yard alert hand` only when that command accepts it (D-1343-1). On a post or thread subject, which the store cannot judge, the declaration wins. `yard topic pass <post> --why <line>` (below) is the same declaration, with the post it was made on |
-| `waiting`, declared | On a clean exit, the activation's last `yard activation end --waiting-on <name> --why <line>`: `<name>` is a configured role (its own too) or the owner, and no post to it is needed. A later post from that name in a thread of the run, or one the run posted in, starts an activation, though it names nobody (the `topic` row) |
+| `waiting`, declared | On a clean exit, the activation's last `yard activation end --waiting-on <name> --why <line>`: `<name>` is a configured role (its own too) or the owner, and no post to it is needed. A later post from that name in a thread of the run, or one the run posted in, starts an activation, though it names nobody (the `topic` row). A run on an owner's answer belongs to the question's thread, even when it posted nothing there |
 | `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved (a second review's alert is resolved when its head is approved or replaced, t-1158) or answered (below), the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1), or the subject is a park still parked and the activation recorded a wait on another ticket with `yard activation end --waiting-on <ticket>` (below; D-1174-1), or a kept helper of the activation or of its subject still has its commitment open (An activation delegates; D-1446-1). A post to `all` counts as one to another name only when it carries the subject's ticket and a name other than the role is subscribed to its thread, such as a role it tagged (t-1156) |
 | `unsettled` | None of these. With no declaration, the undeclared rows decide as before |
@@ -918,7 +920,7 @@ The brief is `briefs/status.md` (the rules and the template), the authority file
 
 The template. One post, sections in this order, an empty section left out:
 
-1. The opening sentence: the one thing the owner most needs to know.
+1. The opening sentence: when there is an item in Needs you, state the most urgent one, what it is and the action ("Choose whether 1.0 supports Grok Build in place of Cursor"). Otherwise state what changed most ("17 tickets merged; long threads now open at once"). Never open by saying that something, or nothing, needs the owner.
 2. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
 3. `## Done since the last update`: related tickets grouped, in plain words.
 4. `## Running now`: each running ticket and its step in one short line.
@@ -1244,7 +1246,7 @@ A topic is one thing whether it takes two replies or a design session of hours. 
 | Rule | Detail |
 |---|---|
 | Attach | `yard topic attach <id> --by <role>` from the live session; `yard topic attach --new --to owner --text ...` opens one first. Stores `topics_attached` (`topic_id`, `role`, `since`, `heartbeat_at`) |
-| While attached | `yardd` starts no activation for that topic, and `yard activation start` on it is refused. The console shows it as in progress, with the role |
+| While attached | `yardd` starts no activation for that topic, including a post `wake_on` match, and `yard activation start` on it is refused. The console shows it as in progress, with the role |
 | Posts | The session posts each decision into the topic as it is made (`yard post --reply-to <id>`), and open items as new topics |
 | Detach | `yard topic detach <id> --by <role>`, or no heartbeat for `attach_stale_secs` (default 900; `yard topic attach` repeats as the heartbeat). The topic is then an ordinary topic and a later post starts an activation |
 | Limit | One attached session per topic; a second attach is refused and names the holder |
@@ -1352,10 +1354,12 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 | An alert batch | `alert` |
 | A part of the shared sweep | each member's own, `reminder`, `alert` or `park.<reason>`: see below |
 | A status note | `status` |
+| A status note's preparation run, unless it includes a refused command | `status_prep` |
 | A park | `park.<reason>` |
-| Any other `post` or `topic` wake | `post` |
+| A thread wake not caused by the owner | `topic`, or `post` when `topic` is absent |
+| Any other `post` wake | `post` |
 
-Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a status note's preparation run (`status` is the note's own run), a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
+Always on `model`: a preparation run that includes a refused command, a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
 
 A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
 
@@ -1523,7 +1527,7 @@ The journal is what a session writes down, as it goes, for the role's other sess
 | When | During the work, at the moments `briefs/activation.md` and `yard guide commands` name: the session rejects an option it was handed; it goes against another role's recommendation; it leaves something open and waits on someone; it finds a trap in a procedure. There is no automatic entry at the end of an activation or at a compaction |
 | Closing | A line that held something open is closed by a later line with `--closes`. The close is the column `closed_by`, the closing line's id, set in the transaction that inserts the closing line; it is NULL while the line is open. `--closes` is refused, and no line is written, when it names a line that does not exist, a line of another role, or a line already closed. A closing line is an ordinary line and stays open until another line closes it. A closed line leaves every brief and stays searchable. Something held that has a trigger or a time is a commitment (section 2a), not a journal line |
 | Read | `yard journal list [--role <r>] [--ticket <id>] [--session <id>] [--since <n>h|d] [--all]` prints open lines; `--all` adds closed lines, each marked `closed by J-<id>`. `yard journal show <id>` prints any line, open or closed, and names the line that closed it. `yard search` (below) finds both. A role reads only its own journal; the owner reads any |
-| In a full brief | The newest lines of the role, whole, to `journal_max_bytes` (default 4,000), each with its age; then the newest lines written on this session that are not already shown, to `journal_session_max_bytes` (default 2,000). Then "<n> lines left out; `yard journal list --role <r>`" |
+| In a full brief | The newest lines of the role, whole, to `journal_max_bytes` (default 4,000), each with its age; then the newest lines written on this session that are not already shown, to `journal_session_max_bytes` (default 2,000). Then "<n> lines left out; `yard journal list --role <r>`". A focused brief (section 3) lists only the lines that touch its subject, and counts the others as left out |
 | Lifetime | Nothing is deleted and no session tidies it. A line leaves the brief when newer lines fill the budget. It stays searchable |
 | Promotion | The self-improvement run reads the period's lines (section 4) and turns what recurs into a lesson or a commitment |
 
@@ -1559,7 +1563,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - It takes at most 8,000 bytes, or a third of `subject_max_bytes` when that is less. The topic's own posts get the rest, and any room the block does not use. The 5 pairs fit at the default. At a lower setting the oldest pairs go first, and the last line counts them; a setting too low for that line gets no block. There is no key for these sizes (D-1928-2).
 - It is context only: it marks no post shown, read or answered. Threads placed in a channel are not in it.
 
-**The move of the old conversations** (migration `202612251901_direct_threads`, `src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. The migration gives every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
+**The move of the old conversations** (`src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. A one-time migration, since squashed into the baseline (t-2454), gave every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
 
 - Post ids do not change, so links and quotes hold. The standing topic's other subscribers are subscribed to each thread. Questions stay as they were.
 - Read state is kept: nothing read becomes unread, and nothing unread or marked unread becomes read. A thread whose unread post no single read mark can keep unread is marked unread instead.
@@ -1568,9 +1572,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - An activation running on the old `dm` session during the update can still post: its reply lands in the thread of the post it answers. The `dm` session stays readable.
 - An old message replied to after the move starts a new session from a full brief.
 
-Only the migrations read the old layout: t-1975 removed the code for the standing topic.
-
-**The check before the migration merges.** `scripts/check-direct-migration.sh <store copy>` counts on its own copy, applies every pending migration, counts again and fails on any difference, naming posts by id only; its header owns the rule. Yard's role, not the lane, runs it on the newest backup once CI is green and posts the numbers. A merge hold stays until they match. A later change to the migration means a new run.
+Nothing reads the old layout now: t-1975 removed the code for the standing topic.
 
 ### Looking things up
 
