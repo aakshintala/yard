@@ -68,20 +68,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
     },
     Exception {
         operation: TICK,
-        axis: Axis::TicketEvents,
-        measure: Measure::Steps,
-        ticket: "t-2435",
-        reads: "`Store::events` loads one ticket's whole history each tick",
-    },
-    Exception {
-        operation: TICK,
-        axis: Axis::TicketEvents,
-        measure: Measure::EventRows,
-        ticket: "t-2435",
-        reads: "`Store::events` loads one ticket's whole history each tick",
-    },
-    Exception {
-        operation: TICK,
         axis: Axis::EndedJobs,
         measure: Measure::Steps,
         ticket: "t-2436",

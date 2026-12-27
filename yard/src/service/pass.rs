@@ -81,6 +81,7 @@ pub fn run_pass_reaching(
     ticket: TicketId,
     hosts: Option<HostPorts<'_>>,
 ) -> Result<Report, ConductorError> {
+    ports.store.attach_histories(shared.histories.clone());
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);

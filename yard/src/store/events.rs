@@ -6,7 +6,7 @@
 //! Edit it for: Event queries.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::params;
 use serde::Serialize;
@@ -26,31 +26,47 @@ pub struct EventRow {
     pub at: Timestamp,
 }
 
-/// The histories one dispatcher pass has loaded, each with its text's size.
+/// Decoded histories shared by the dispatcher and its passes.
 #[derive(Default)]
-pub(super) struct Histories {
+pub(crate) struct Histories {
     bytes: usize,
-    tickets: HashMap<TicketId, (Arc<Vec<EventRow>>, usize)>,
-    /// The tickets whose history did not fit.
+    tickets: HashMap<TicketId, (Arc<Vec<EventRow>>, usize, u64)>,
+    clock: u64,
+    seen: HashSet<TicketId>,
+    evicted: HashSet<TicketId>,
     too_large: HashSet<TicketId>,
 }
 
 impl Store {
-    /// Keep each history read from here on, up to
-    /// [`PASS_HISTORY_LIMIT_BYTES`], until
-    /// [`Store::drop_histories`]. A kept history is never stale: the record is
-    /// append-only, so each read asks for the events past the last one kept.
-    pub(crate) fn keep_histories(&self) {
-        *self.histories.borrow_mut() = Some(Histories::default());
+    /// Attach the process's bounded cache. SQL is never run while it is locked.
+    pub(crate) fn attach_histories(&self, histories: Arc<Mutex<Histories>>) {
+        *self.histories.borrow_mut() = Some(histories);
     }
 
-    /// Drop the kept histories. Returns how many tickets' histories did not
-    /// fit.
+    #[cfg(test)]
+    pub(crate) fn keep_histories(&self) {
+        self.attach_histories(Arc::default());
+    }
+
+    /// Start a tick's accounting, without discarding the shared histories.
+    pub(crate) fn begin_histories(&self) {
+        if let Some(cache) = self.histories.borrow().as_ref() {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.seen.clear();
+            cache.evicted.clear();
+            cache.too_large.clear();
+        }
+    }
+
+    /// Count histories too large to keep or reread after eviction this tick.
     pub(crate) fn drop_histories(&self) -> usize {
-        self.histories
-            .borrow_mut()
-            .take()
-            .map_or(0, |histories| histories.too_large.len())
+        self.histories.borrow().as_ref().map_or(0, |cache| {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .too_large
+                .len()
+        })
     }
 
     /// Append one event to a ticket's record, and fire every open commitment
@@ -271,47 +287,87 @@ impl Store {
     /// reader that only looks does not copy them.
     pub(crate) fn history(&self, ticket: TicketId) -> Result<Arc<Vec<EventRow>>, StoreError> {
         self.ticket(ticket)?;
-        let kept = self
-            .histories
-            .borrow()
-            .as_ref()
-            .and_then(|histories| histories.tickets.get(&ticket).cloned());
+        // A transaction may have an older snapshot or uncommitted events.
+        // Reading it directly neither leaks newer cached rows nor caches writes.
+        if !self.conn.is_autocommit() {
+            return self.events_after(ticket, 0).map(|(rows, _)| Arc::new(rows));
+        }
+        let cache = self.histories.borrow().clone();
+        let Some(cache) = cache else {
+            return self.events_after(ticket, 0).map(|(rows, _)| Arc::new(rows));
+        };
+        let kept = {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.evicted.contains(&ticket) {
+                cache.too_large.insert(ticket);
+            }
+            cache.seen.insert(ticket);
+            cache.clock += 1;
+            let clock = cache.clock;
+            cache.tickets.get_mut(&ticket).map(|(rows, bytes, used)| {
+                *used = clock;
+                (rows.clone(), *bytes)
+            })
+        };
         let after = kept
             .as_ref()
-            .and_then(|(events, _)| events.last())
-            .map_or(0, |event| event.seq);
+            .and_then(|(rows, _)| rows.last())
+            .map_or(0, |e| e.seq);
         let (new, bytes) = self.events_after(ticket, after)?;
-        let (mut events, kept_bytes) = match kept {
-            Some(kept) if new.is_empty() => return Ok(kept.0),
-            Some(kept) => kept,
-            None => Default::default(),
-        };
-        let mut histories = self.histories.borrow_mut();
-        let Some(histories) = histories.as_mut() else {
-            return Ok(Arc::new(new));
-        };
-        // The kept copy goes first, so extending it copies nothing unless a
-        // reader still holds it.
-        let held = histories.tickets.remove(&ticket);
-        // What a transaction reads may be rolled back, so it is not kept.
-        if !self.conn.is_autocommit() {
-            if let Some(held) = held {
-                histories.tickets.insert(ticket, held);
+        let mut result = kept
+            .as_ref()
+            .map_or_else(Vec::new, |(rows, _)| (**rows).clone());
+        result.extend(new);
+        let result = if let Some((rows, _)) = &kept {
+            if result.len() == rows.len() {
+                rows.clone()
+            } else {
+                Arc::new(result)
             }
-            Arc::make_mut(&mut events).extend(new);
-            return Ok(events);
-        }
-        drop(held);
-        histories.bytes -= kept_bytes;
-        Arc::make_mut(&mut events).extend(new);
-        let bytes = kept_bytes + bytes;
-        if histories.bytes + bytes <= PASS_HISTORY_LIMIT_BYTES {
-            histories.bytes += bytes;
-            histories.tickets.insert(ticket, (events.clone(), bytes));
         } else {
-            histories.too_large.insert(ticket);
+            Arc::new(result)
+        };
+        let size = kept.as_ref().map_or(0, |(_, bytes)| *bytes) + bytes;
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        // Another reader may have advanced the same history during SQL. Never
+        // replace newer rows with the older snapshot returned to this caller.
+        let latest = cache
+            .tickets
+            .get(&ticket)
+            .and_then(|(rows, _, _)| rows.last())
+            .map_or(0, |e| e.seq);
+        let ours = result.last().map_or(0, |e| e.seq);
+        if latest > ours {
+            return Ok(result);
         }
-        Ok(events)
+        if let Some((_, old, _)) = cache.tickets.remove(&ticket) {
+            cache.bytes -= old;
+        }
+        if size > PASS_HISTORY_LIMIT_BYTES {
+            cache.too_large.insert(ticket);
+            return Ok(result);
+        }
+        while cache.bytes + size > PASS_HISTORY_LIMIT_BYTES {
+            let Some(victim) = cache
+                .tickets
+                .iter()
+                .min_by_key(|(_, (_, _, used))| *used)
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            if let Some((_, bytes, _)) = cache.tickets.remove(&victim) {
+                cache.bytes -= bytes;
+            }
+            if cache.seen.contains(&victim) {
+                cache.evicted.insert(victim);
+            }
+        }
+        cache.clock += 1;
+        let clock = cache.clock;
+        cache.bytes += size;
+        cache.tickets.insert(ticket, (result.clone(), size, clock));
+        Ok(result)
     }
 
     /// A ticket's events past `seq`, and about the memory they hold.
@@ -586,6 +642,50 @@ mod tests {
     }
 
     #[test]
+    fn shared_histories_preserve_snapshots_and_concurrent_reads() {
+        let dir = crate::testing::TempDir::new("events", "shared-history");
+        let path = dir.path().join("events.db");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let first = Store::open(&path, clock.clone()).unwrap();
+        let second = Store::open(&path, clock.clone()).unwrap();
+        let cache = Arc::new(Mutex::new(Histories::default()));
+        first.attach_histories(cache.clone());
+        second.attach_histories(cache.clone());
+        let id = ticket(&first, "shared", &[]).id;
+        let original = first.events(id).unwrap();
+        first.conn.execute_batch("BEGIN DEFERRED").unwrap();
+        assert_eq!(first.events(id).unwrap(), original);
+        second.append_event(id, "second", &json!({})).unwrap();
+        assert_eq!(second.events(id).unwrap().len(), original.len() + 1);
+        assert_eq!(first.events(id).unwrap(), original);
+        first.conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(first.events(id).unwrap().len(), original.len() + 1);
+        let tx = first.transaction().unwrap();
+        first.append_event(id, "rolled.back", &json!({})).unwrap();
+        assert_eq!(first.events(id).unwrap().len(), original.len() + 2);
+        drop(tx);
+        assert_eq!(second.events(id).unwrap().len(), original.len() + 1);
+        let original_len = original.len() + 1;
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let barrier = barrier.clone();
+                let cache = cache.clone();
+                let clock = clock.clone();
+                let path = &path;
+                scope.spawn(move || {
+                    let store = Store::open(path, clock).unwrap();
+                    store.attach_histories(cache);
+                    barrier.wait();
+                    let rows = store.events(id).unwrap();
+                    assert_eq!(rows.len(), original_len);
+                    assert!(rows.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+                });
+            }
+        });
+    }
+
+    #[test]
     fn a_kept_history_takes_in_later_events_and_nothing_rolled_back() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
@@ -612,6 +712,28 @@ mod tests {
         assert_eq!(names.last().unwrap(), "kept");
         assert!(!names.contains(&"rolled.back".to_string()));
         store.drop_histories();
+    }
+
+    #[test]
+    fn least_recent_history_is_evicted_under_the_cap() {
+        let (store, _) = store();
+        let ids: Vec<_> = (0..3).map(|_| ticket(&store, "large", &[]).id).collect();
+        let text = "x".repeat(PASS_HISTORY_LIMIT_BYTES / 2 - 4096);
+        for id in &ids {
+            store
+                .append_event(*id, "padding", &json!({"text": text}))
+                .unwrap();
+        }
+        store.keep_histories();
+        let one = store.history(ids[0]).unwrap();
+        let two = store.history(ids[1]).unwrap();
+        assert!(Arc::ptr_eq(&one, &store.history(ids[0]).unwrap()));
+        store.history(ids[2]).unwrap();
+        assert!(Arc::ptr_eq(&one, &store.history(ids[0]).unwrap()));
+        assert!(!Arc::ptr_eq(&two, &store.history(ids[1]).unwrap()));
+        let cache = store.histories.borrow().clone().unwrap();
+        assert!(cache.lock().unwrap().bytes <= PASS_HISTORY_LIMIT_BYTES);
+        assert!(store.drop_histories() > 0);
     }
 
     #[test]

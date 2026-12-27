@@ -49,6 +49,7 @@ pub use edit_jobs::{EditJob, EditResult, GateResult};
 mod dispatch_stops;
 pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, stopped_why};
 mod events;
+pub(crate) use events::Histories;
 mod experiment;
 mod fact_triggers;
 mod factory;
@@ -388,9 +389,8 @@ pub struct Store {
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
     clock: Arc<dyn Clock>,
-    /// The histories kept while a dispatcher pass runs
-    /// ([`Store::keep_histories`]).
-    histories: std::cell::RefCell<Option<events::Histories>>,
+    /// Histories shared by the dispatcher and its passes.
+    histories: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<events::Histories>>>>,
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,

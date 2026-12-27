@@ -81,6 +81,7 @@ pub fn holder(host: &str) -> String {
 
 /// What the dispatcher, the server and the passes share in memory.
 pub struct Shared {
+    pub(crate) histories: Arc<Mutex<crate::store::Histories>>,
     state: Mutex<State>,
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
@@ -477,6 +478,7 @@ impl Shared {
 
     pub fn new(build_cap: u32) -> Shared {
         Shared {
+            histories: Arc::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
             accounts: RwLock::new(()),

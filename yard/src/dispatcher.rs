@@ -293,6 +293,7 @@ impl Dispatcher {
         let live = config.into();
         let file = live.get();
         let store = Store::open_configured(&file, clock.clone())?;
+        store.attach_histories(shared.histories.clone());
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
@@ -497,6 +498,7 @@ impl Dispatcher {
         let file = self.live.get();
         if !Arc::ptr_eq(&file, &self.file) {
             self.store = Store::open_configured(&file, self.clock.clone())?;
+            self.store.attach_histories(self.shared.histories.clone());
             self.file = file;
         }
         // A value `yard set` stored since the last tick is in force from
@@ -536,7 +538,7 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for. Its
     /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
-        self.store.keep_histories();
+        self.store.begin_histories();
         let launched = self.run_tick();
         let too_large = self.store.drop_histories();
         if too_large > 0 {
