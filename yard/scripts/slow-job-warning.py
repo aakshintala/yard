@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Warns when a CI job is near its time limit (t-1530).
 
-`check` and `check-macos` in .github/workflows/yard.yml use this two ways:
+`check`, `check-macos` and the jobs a pull request's `check` is split into, in
+.github/workflows/yard.yml, use this two ways:
 
 - `--run SCRIPT`, as the shell of their steps: runs the step's script with
   `bash -e`, passing its output through and ending with its status. When the

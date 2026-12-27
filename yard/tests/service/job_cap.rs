@@ -1111,6 +1111,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             builder: None,
             tier: Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,

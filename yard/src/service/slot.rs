@@ -3224,6 +3224,7 @@ mod tests {
             builder: None,
             tier: crate::types::Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
