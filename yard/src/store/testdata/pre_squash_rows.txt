@@ -324,8 +324,6 @@ status_notes:
 
 status_preps:
 
-stop_waits:
-
 subscriptions:
 
 summary_jobs:

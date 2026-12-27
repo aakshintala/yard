@@ -329,7 +329,9 @@ pub enum Event {
     /// before it, so the check runs next (t-1463). At a `review` node or a
     /// group, that review (the group's reviews) and each code or behaviour
     /// review after it have not read the head until they end again (t-1773).
-    /// Never written while the merge call is under way.
+    /// Never written while the merge call is under way. A placement at a step
+    /// that writes code also writes [`Event::CheckSuperseded`] for each check
+    /// that has not ended.
     ///
     /// `after_job`: the ticket's newest job when it was placed. A job up to it
     /// is never taken for the repair (t-1534) or the review (t-1773) the
@@ -1295,6 +1297,13 @@ pub enum Event {
     /// run.
     #[serde(rename = "check.started")]
     CheckStarted { job: JobId, slot: u32 },
+    /// The check job `job` had not ended when the ticket was placed at a step
+    /// that writes code (`build`, `fix`, `repair`), so its commit is about to
+    /// be replaced (t-1964). Written in the placement's transaction. The job
+    /// takes no build slot, is stopped if it runs, and its end is not read:
+    /// it parks nothing, spends no retry and is no failed check.
+    #[serde(rename = "check.superseded")]
+    CheckSuperseded { job: JobId },
     /// The entry (`model`, `provider`) the model job `job` starts on, picked
     /// from its step's list at the ticket's tier when it starts, and in
     /// `skipped` each entry passed over before it with `why`
