@@ -606,6 +606,19 @@ fn restarted_run(store: &Store, row: &Activation) -> Result<Option<Activation>, 
     }))
 }
 
+/// Add decision posts rendered without revision markers to the delivery ledger.
+fn record_decision_revisions(
+    store: &Store,
+    text: &str,
+    revisions: &mut Vec<(i64, i64)>,
+) -> Result<(), String> {
+    for id in crate::brief::shown_decision_posts(store, text).map_err(|error| error.to_string())? {
+        let post = store.post(id).map_err(|error| error.to_string())?;
+        revisions.push((id, post.revision));
+    }
+    Ok(())
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -1243,12 +1256,7 @@ fn start(
             shown.push(message.post);
         }
     }
-    for id in
-        crate::brief::shown_decision_posts(store, &given).map_err(|error| error.to_string())?
-    {
-        let post = store.post(id).map_err(|error| error.to_string())?;
-        revisions.push((id, post.revision));
-    }
+    record_decision_revisions(store, &given, &mut revisions)?;
     revisions.extend(owners.revisions());
     store
         .set_activation_handle(row.id, &handle.0)
