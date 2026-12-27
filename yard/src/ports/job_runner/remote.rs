@@ -29,6 +29,10 @@ use crate::worker::protocol::{
     Ended, FILES, Fetched, JobFile, JobTools, Message, TestCall, ToolsAt,
 };
 
+mod finished;
+
+use finished::Finished;
+
 const PORT: &str = "job_runner";
 
 /// The most of a job file `yardd` keeps: the last 64 MiB.
@@ -52,7 +56,7 @@ pub struct Connection {
     /// Calls waiting on their reply, by id.
     pending: Mutex<HashMap<u64, Sender<Message>>>,
     /// Jobs the worker said ended, by key.
-    finished: Mutex<HashMap<String, Ended>>,
+    finished: Mutex<Finished>,
     changed: Condvar,
     /// The host's own ceiling from its latest `capacity`; `None` until one
     /// arrives.
@@ -124,7 +128,7 @@ impl Connection {
             next: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             pending: Mutex::new(HashMap::new()),
-            finished: Mutex::new(HashMap::new()),
+            finished: Mutex::new(Finished::default()),
             changed: Condvar::new(),
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
@@ -287,7 +291,7 @@ impl Connection {
         self.lock_finished().contains_key(key)
     }
 
-    fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
+    fn lock_finished(&self) -> MutexGuard<'_, Finished> {
         self.finished.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -439,16 +443,27 @@ impl Connection {
     }
 
     /// Wait up to `timeout` for a `finished` about `key`.
-    fn wait_finished(&self, key: &str, timeout: Duration) -> Option<Ended> {
+    fn wait_finished(&self, key: &str, timeout: Duration) -> Result<Option<Ended>, PortError> {
         let until = Instant::now() + timeout;
         let mut finished = self.lock_finished();
         loop {
             if let Some(ended) = finished.get(key) {
-                return Some(ended.clone());
+                return Ok(Some(ended.clone()));
+            }
+            // A completion may have been evicted before this waiter got the
+            // mutex. Ask without holding it: receive must deliver the reply.
+            let generation = finished.generation;
+            drop(finished);
+            if let Some(ended) = self.asked_ended(key)? {
+                return Ok(Some(ended));
+            }
+            finished = self.lock_finished();
+            if finished.generation != generation {
+                continue;
             }
             let now = Instant::now();
             if now >= until || !self.alive() {
-                return None;
+                return Ok(None);
             }
             finished = self
                 .changed
@@ -1530,7 +1545,7 @@ impl JobRunner for RemoteJobRunner {
             Err(error) => return Err(error),
         }
         Ok(connection
-            .wait_finished(&job.0, timeout)
+            .wait_finished(&job.0, timeout)?
             .map(|ended| ended.state))
     }
 

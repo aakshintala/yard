@@ -50,7 +50,7 @@ fn failed() -> Ended {
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "text".to_string(),
-        tokens: None,
+        tokens: Some(37),
         usage: Usage::default(),
         output: JobOutput::None,
         cut: false,
@@ -78,6 +78,14 @@ fn answer(message: Message, launched: &Mutex<Vec<String>>) -> Vec<Message> {
             };
             vec![started, finished]
         }
+        Message::Send { id, .. } => vec![Message::Reply {
+            id,
+            ok: serde_json::json!("ended"),
+        }],
+        Message::Tokens { id, .. } => vec![Message::Reply {
+            id,
+            ok: serde_json::json!(37),
+        }],
         Message::Result { id, .. } => vec![Message::Reply {
             id,
             ok: serde_json::to_value(failed()).unwrap(),
@@ -189,7 +197,37 @@ fn finished_results_do_not_accumulate_without_bound() {
         });
     }
     let growth = anonymous_kb().saturating_sub(before);
+    // 64 MiB is less than half the daemon's 150 MiB own-memory limit,
+    // leaving room for the store and live requests. It is a regression
+    // ceiling, not a measurement of the live service's allocation budget.
     assert!(growth < 64 * 1024, "finished results added {growth} KiB");
+}
+
+/// Eviction must not turn a completed job into running or lose its result.
+#[test]
+fn evicted_finished_results_are_read_from_the_worker() {
+    let world = remote_lane_world("evicted-results");
+    let _lane = world.connect_remote_lane();
+    let connection = world.shared.workers.get("lane-host").unwrap();
+    for index in 0..8192 {
+        connection.receive(Message::Finished {
+            key: format!("job-{index}"),
+            ended: failed(),
+        });
+    }
+    let runners = world.lanes.remote.lock().unwrap();
+    let runner = runners.as_ref().unwrap();
+    let job = yard::ports::job_runner::JobHandle("job-0".to_string());
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(runner.send(&job, "hello").unwrap(), harness::Sent::Ended);
+    assert_eq!(runner.reported_tokens(&job).unwrap(), Some(37));
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(37));
+    assert_eq!(result.output, JobOutput::None);
+    connection.close();
 }
 
 /// The harness itself: a claimed ticket's first model job goes to the
