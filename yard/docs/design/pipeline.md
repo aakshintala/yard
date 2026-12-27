@@ -236,7 +236,7 @@ A branch whose diff against main is empty has nothing to merge: main already car
 
 When it says so, the ticket's close is requested by yardd with the reason `already_on_main: the branch's diff against main is empty; main carries the change in <commit>`, where `<commit>` is the first main commit since the branch left it that touches a path the branch's own commits touched and holds the branch's version of each of them (a later unrelated edit of the file is not it); with no such commit found the reason stops after "empty". Nothing is pushed, and the close runs as any other: an open PR closes unmerged with the comment `Closed without a merge: <the reason's words after "already_on_main: ">.`, and the issue's resolution note says the same.
 
-A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only and app.yml for a change outside `app/`. The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
+A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only, and app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml (ci-throughput.md, section 1, "The split"). The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
 
 ### How the position is derived
 
