@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod main_run_cache;
 pub mod redact;
 
 use std::sync::Arc;
@@ -497,6 +498,42 @@ pub struct Issue {
     pub author: String,
 }
 
+/// What an external hold knows of an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalState {
+    Open,
+    Closed,
+    /// A merged pull request.
+    Merged,
+}
+
+impl ExternalState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExternalState::Open => "open",
+            ExternalState::Closed => "closed",
+            ExternalState::Merged => "merged",
+        }
+    }
+
+    /// The state [`ExternalState::word`] names; the store holds no other.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "open" => ExternalState::Open,
+            "merged" => ExternalState::Merged,
+            _ => ExternalState::Closed,
+        }
+    }
+}
+
+/// [`GitHub::external_issue`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIssue {
+    pub state: ExternalState,
+    pub newest_comment: Option<IssueComment>,
+}
+
 /// A comment on an issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueComment {
@@ -658,7 +695,10 @@ pub trait GitHub {
 
     /// Merge the PR with the method, title and message `squash` names, if its
     /// head is still `head`.
-    /// Returns the merge commit.
+    /// Returns the merge commit. [`PortError::Unknown`] when the request was
+    /// sent and no clear answer came: it is never sent again by the adapter,
+    /// and may still merge. Every other error is a clear answer, or means
+    /// that nothing was sent.
     fn merge(
         &self,
         repo: &str,
@@ -666,6 +706,13 @@ pub trait GitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError>;
+
+    /// The refusal [`GitHub::merge`] would give because yard itself holds
+    /// merges into `repo`, asked before a merge is recorded as sent. The
+    /// default holds none. A merge may still be refused after an `Ok`.
+    fn merge_held(&self, _repo: &str, _pr: PrNumber) -> Result<(), PortError> {
+        Ok(())
+    }
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -817,6 +864,17 @@ pub trait GitHub {
         _repo: &str,
         _issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// `repo`'s issue or pull request `number`, for a hold by a ticket of
+    /// `as_repo`, whose token reads it: its state and newest comment.
+    fn external_issue(
+        &self,
+        _as_repo: &str,
+        _repo: &str,
+        _number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
         Err(reads_no_issues())
     }
 
@@ -1110,6 +1168,11 @@ pub trait GitHub {
         })
     }
 
+    /// Shared cache for main's run lists, when this adapter supplies one.
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        None
+    }
+
     /// Every Actions run `commit` started, by any event, each at its newest
     /// attempt (ci-throughput.md section 1).
     fn commit_runs(&self, _repo: &str, _commit: &str) -> Result<Vec<CommitRun>, PortError> {
@@ -1269,6 +1332,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.merge(repo, pr, head, squash))
     }
 
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.merge_held(repo, pr))
+    }
+
     fn merge_unless_lost(
         &self,
         repo: &str,
@@ -1373,6 +1440,15 @@ impl GitHub for ForTicket<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
         self.scoped(|github| github.issue_comments(repo, issue))
+    }
+
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        self.scoped(|github| github.external_issue(as_repo, repo, number))
     }
 
     fn repo_comments(
@@ -1490,6 +1566,10 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
     }
 
     fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {

@@ -138,7 +138,7 @@ def main():
         out / "junit.xml", encoding="UTF-8", xml_declaration=True
     )
     (out / "binaries.json").write_text(json.dumps(listing))
-    print(f"merge-parts: {results.total()} results from {part_count} parts, {len(expected)} tests listed")
+    print(f"merge-parts: {sum(results.values())} results from {part_count} parts, {len(expected)} tests listed")
     return 1 if problems else 0
 
 

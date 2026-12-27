@@ -75,7 +75,7 @@ impl HoldMerges<'_> {
         }
     }
 
-    fn merge_held(
+    fn merge_through(
         &self,
         repo: &str,
         pr: PrNumber,
@@ -115,19 +115,32 @@ impl HoldMerges<'_> {
         }
         // Before the release run is first read, nothing is known to hold:
         // only a marked ticket merges, with nothing to record.
-        if let Some((store, ticket)) = self.pass
-            && !main_red
-            && release == Some(Release::Unread)
-        {
-            let marked = store
-                .ticket(ticket)
-                .and_then(|read| Ok(read.fixes_main && !store.marked_earlier(&read)?));
-            match marked {
-                Ok(true) => return self.send_merge(repo, pr, head, squash, lost),
-                Ok(false) => {}
-                Err(error) => eprintln!("yardd: reading {ticket}'s mark: {error}"),
-            }
+        if !main_red && release == Some(Release::Unread) && self.marked() {
+            return self.send_merge(repo, pr, head, squash, lost);
         }
+        self.refuse_held(repo, pr)?;
+        self.send_merge(repo, pr, head, squash, lost)
+    }
+
+    /// Whether the pass's ticket is marked as the fix, with no ticket marked
+    /// before it open. One that cannot be read is not.
+    fn marked(&self) -> bool {
+        let Some((store, ticket)) = self.pass else {
+            return false;
+        };
+        let marked = store
+            .ticket(ticket)
+            .and_then(|read| Ok(read.fixes_main && !store.marked_earlier(&read)?));
+        marked.unwrap_or_else(|error| {
+            eprintln!("yardd: reading {ticket}'s mark: {error}");
+            false
+        })
+    }
+
+    /// The refusal of an unmarked ticket's merge into `repo` while its main
+    /// or its release run holds merges.
+    fn refuse_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let holds = (self.red_main_holds)(repo);
         let mut state = self.shared.lock();
         if holds && state.red.contains(repo) {
             state.held.entry(repo.to_string()).or_default().insert(pr);
@@ -167,12 +180,14 @@ impl HoldMerges<'_> {
                 held_by: crate::ports::HeldBy::ReleaseRed,
             });
         }
-        drop(state);
-        self.send_merge(repo, pr, head, squash, lost)
+        Ok(())
     }
 }
 
 impl GitHub for HoldMerges<'_> {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         self.code_host.open_pr(request)
     }
@@ -220,6 +235,19 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.mark_ready(repo, pr)
     }
 
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let held = {
+            let state = self.shared.lock();
+            state.red.contains(repo) || state.release_held(repo)
+        };
+        // A marked ticket's merge is judged, and its record written, as it
+        // is sent.
+        if held && !self.marked() {
+            self.refuse_held(repo, pr)?;
+        }
+        Ok(())
+    }
+
     fn merge(
         &self,
         repo: &str,
@@ -227,7 +255,7 @@ impl GitHub for HoldMerges<'_> {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
-        self.merge_held(repo, pr, head, squash, None)
+        self.merge_through(repo, pr, head, squash, None)
     }
 
     fn merge_unless_lost(
@@ -238,7 +266,7 @@ impl GitHub for HoldMerges<'_> {
         squash: &Squash,
         lost: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.merge_held(repo, pr, head, squash, Some(lost))
+        self.merge_through(repo, pr, head, squash, Some(lost))
     }
 
     fn post_resolution(
@@ -330,6 +358,15 @@ impl GitHub for HoldMerges<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
         self.code_host.issue_comments(repo, issue)
+    }
+
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<crate::ports::github::ExternalIssue, PortError> {
+        self.code_host.external_issue(as_repo, repo, number)
     }
 
     fn repo_comments(
