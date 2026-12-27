@@ -769,18 +769,25 @@ class Helper:
 
     def name_installed(self, github):
         """A build installed by hand says only 12 digits of its commit, and
-        going back to it takes all 40. This fetch can ask GitHub for them. One
-        that cannot say leaves state.json as it was, and the fetch goes on."""
-        with contextlib.suppress(*FAILURES):
+        going back to it takes all 40. This fetch can ask GitHub for them.
+        yardd's host refuses the fetch when it cannot, before anything changed:
+        its workers are sent back by that name."""
+        try:
             running = stamp(f"{self.settings['binaries']}/yard")
             known = self.state["installed"]
-            if running is None or (known is not None and known[:12] == running):
+            if known is not None and running is not None and known[:12] == running:
                 return
+            require(running is not None, "the installed yard names no commit")
             commit = github.get(f"/commits/{running}")["sha"]
             require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit.startswith(running),
                     "not the commit of the installed build")
             self.state["installed"] = commit
             self.save()
+        except FAILURES:
+            if self.yardd_host:
+                self.state["installed"] = None
+                raise Refused("could not record the full commit of the installed build, "
+                              "which a rollback needs") from None
 
     # A build's files: yard, yardd and briefs/*.md. A source is builds/<commit>
     # or saved-<n>.

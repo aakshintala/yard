@@ -85,10 +85,7 @@ pub fn rollback(
     // A rollback must work without `[service] own_repo`: a build from before
     // that key refuses a config that holds it.
     checks.units(config.own_repo(), running.as_deref(), &sha)?;
-    // A host's fallback fetches, so keep the repo the deploy before began
-    // with when the config names none.
-    let own_repo = config.own_repo().or(last.own_repo.as_deref());
-    let deploy = checks.begin(&sha, own_repo, Store::begin_rollback)?;
+    let deploy = checks.begin(&sha, Store::begin_rollback)?;
     let text = format!(
         "{} started, a rollback to {sha}\n`yard deploy status` shows its steps",
         deploy.name()

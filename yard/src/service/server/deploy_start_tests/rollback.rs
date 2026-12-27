@@ -201,29 +201,6 @@ fn rollback_names_no_migrated_copy_made_during_the_deploy() {
     world.stays(&[], &["is not in `[service] backup_dir`"]);
 }
 
-/// A host's helper may keep an older build than yardd's, so its fallback
-/// fetches, with no `[service] own_repo` to say from where.
-#[test]
-fn a_rollback_with_no_key_keeps_the_own_repo_of_the_deploy_before() {
-    let mut world = unconnected("rollback-kept-repo");
-    world.before(Some(OLDER));
-    let deploy = world
-        .store
-        .begin_deploy_without(RUNNING, &[], &[], Some("example/gears"))
-        .unwrap()
-        .unwrap();
-    let conn = rusqlite::Connection::open(world.dir.path().join("yard.db")).unwrap();
-    conn.execute("UPDATE deploys SET step = 'workers'", [])
-        .unwrap();
-    assert!(world.store.confirm_deploy(deploy.id).unwrap());
-    assert!(world.store.end_deploy(deploy.id, "done").unwrap());
-    world.connect("lane-b");
-    world.serve_two(None);
-    world.deploy(&["rollback", "--units-by-hand"]).unwrap();
-    let rollback = world.store.deploy().unwrap().unwrap();
-    assert_eq!(rollback.own_repo.as_deref(), Some("example/gears"));
-}
-
 #[test]
 fn rollback_refuses_changed_units_unless_the_hand_step_is_done() {
     let world = deployed("rollback-units");

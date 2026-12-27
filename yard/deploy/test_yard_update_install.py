@@ -297,6 +297,25 @@ class YarddHostTests(Case):
         self.assertEqual(result["outcome"], "restored")
         self.assertEqual(result["running"], OLD)
 
+    def test_a_fetch_that_cannot_name_the_hand_built_build_is_refused(self):
+        host = self.host()
+        (host.root / "state.json").unlink()
+        shutil.rmtree(host.root / "builds" / NEW)
+        github = FakeGitHub()
+        listed = github.get
+
+        def get(path):
+            if path == "/commits/" + OLD[:12]:
+                raise OSError("unreachable")
+            return listed(path)
+        github.get = get
+        self.patch(update.time, "time", lambda: host.clock.now)
+        host.request(action="fetch", commit=NEW, token="read")
+        result = host.run(github=lambda repo, token: github)
+        self.assertEqual(result["outcome"], "refused")
+        self.assertIn("rollback needs", result["reason"])
+        self.assertFalse((host.root / "builds" / NEW).exists())
+
     def test_arm_install_keep_and_undo_with_and_without_store(self):
         for yardd in (True, False):
             for end in ("keep", "undo"):

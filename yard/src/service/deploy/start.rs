@@ -87,7 +87,7 @@ pub fn start(
         return Err(refused(format!("yardd already runs {sha}")));
     }
     checks.units(Some(&repo), running.as_deref(), &sha)?;
-    let deploy = checks.begin(&sha, config.own_repo(), Store::begin_deploy_without)?;
+    let deploy = checks.begin(&sha, Store::begin_deploy_without)?;
     let mut text = format!(
         "{} started, of {sha}\n`yard deploy status` shows its steps",
         deploy.name()
