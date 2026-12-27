@@ -880,6 +880,16 @@ mod tests {
     }
 
     #[test]
+    fn a_role_can_count_decisions_without_reading_a_column() {
+        let (store, _files) = on_disk("count-decisions");
+        let store = store.with_caller("flywheel");
+        assert_eq!(
+            store.query("SELECT count(*) FROM decisions").unwrap().rows,
+            [[serde_json::json!(0)]]
+        );
+    }
+
+    #[test]
     fn query_aliases_preserve_existing_reads_and_refusals() {
         let (store, _files) = on_disk("aliases");
         let t = ticket(&store, "a", &[]);
