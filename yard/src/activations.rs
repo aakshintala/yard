@@ -1013,7 +1013,11 @@ fn start(
                     // not share, says what its conversation holds and what
                     // it did not take.
                     match before.session_id {
-                        Some(earlier) if informs => {
+                        Some(earlier)
+                            if informs
+                                || Owners::has_undelivered(store, subject, earlier)
+                                    .map_err(|error| error.to_string())? =>
+                        {
                             let held = store
                                 .role_session(earlier)
                                 .map_err(|error| error.to_string())?;
@@ -1055,6 +1059,8 @@ fn start(
                         .map(|reason| crate::brief::stopped_prompt(subject, row.ticket, reason));
                     let unseen = line.is_some()
                         && (before.again
+                            || Owners::has_undelivered(store, subject, session.id)
+                                .map_err(|error| error.to_string())?
                             || match (row.ticket, session.shown_event) {
                                 (Some(ticket), Some(shown)) => store
                                     .events(ticket)
@@ -1236,6 +1242,12 @@ fn start(
         if !shown.contains(&message.post) {
             shown.push(message.post);
         }
+    }
+    for id in
+        crate::brief::shown_decision_posts(store, &given).map_err(|error| error.to_string())?
+    {
+        let post = store.post(id).map_err(|error| error.to_string())?;
+        revisions.push((id, post.revision));
     }
     revisions.extend(owners.revisions());
     store

@@ -143,6 +143,14 @@ fn decision_post_entry(
 pub fn shown_decision_posts(store: &Store, text: &str) -> Result<Vec<i64>, StoreError> {
     let mut posts = Vec::new();
     for line in text.lines() {
+        let line = if let Some(rest) = line.strip_prefix("- awaiting ") {
+            match rest.split_once(": ") {
+                Some((_, head)) => format!("- {head}"),
+                None => continue,
+            }
+        } else {
+            line.to_string()
+        };
         let Some(id) = line
             .strip_prefix("- P-")
             .and_then(|head| head.split_once(" on "))

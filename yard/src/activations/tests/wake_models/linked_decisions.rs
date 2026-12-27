@@ -2,8 +2,7 @@
 
 use super::*;
 
-#[test]
-fn an_unseen_owner_decision_on_a_linked_ticket_moves_a_park_to_normal() {
+fn linked_owner_decision(major: bool) {
     let h = harness(&entry("park.job_failed", "model-b-park"));
     let subject = ticket(&h.store, "subject", &[]).id;
     let linked = ticket(&h.store, "dependency", &[]).id;
@@ -21,7 +20,10 @@ fn an_unseen_owner_decision_on_a_linked_ticket_moves_a_park_to_normal() {
             },
             &[],
             (None, None),
-            Some(&NewReach::default()),
+            Some(&NewReach {
+                major,
+                ..NewReach::default()
+            }),
         )
         .unwrap();
     h.park(subject);
@@ -33,6 +35,26 @@ fn an_unseen_owner_decision_on_a_linked_ticket_moves_a_park_to_normal() {
         "{}",
         spec.brief
     );
+    if major {
+        assert!(
+            spec.brief.contains("- awaiting surveyor: "),
+            "{}",
+            spec.brief
+        );
+    }
     assert_on(&h, id, NORMAL);
     assert_eq!(key_of(&h, id).as_deref(), Some("normal"));
+    let session = h.row(id).session_id.unwrap();
+    assert!(h.store.posts_given(session).unwrap().contains(&decision.id));
+    assert!(!h.store.post_new_to_role(ROLE, decision.id).unwrap());
+}
+
+#[test]
+fn an_unseen_owner_decision_on_a_linked_ticket_moves_a_park_to_normal() {
+    linked_owner_decision(false);
+}
+
+#[test]
+fn an_awaiting_owner_decision_on_a_linked_ticket_moves_a_park_to_normal() {
+    linked_owner_decision(true);
 }

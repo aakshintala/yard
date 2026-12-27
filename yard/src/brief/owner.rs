@@ -106,6 +106,19 @@ impl Owners {
         Ok(owners)
     }
 
+    /// Whether a subject has owner posts this session was never given.
+    pub fn has_undelivered(
+        store: &Store,
+        subject: Subject,
+        session: i64,
+    ) -> Result<bool, StoreError> {
+        let mut given = store.posts_given(session)?;
+        given.extend(store.posts_unread(session)?);
+        Ok(posts_of(store, subject)?
+            .iter()
+            .any(|post| !given.contains(&post.id)))
+    }
+
     /// Only those `session` was given and did not take: what a restart sent
     /// one line is given beside it.
     pub fn unread(store: &Store, name: &str, session: i64) -> Result<Self, StoreError> {

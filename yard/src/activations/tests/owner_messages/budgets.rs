@@ -78,6 +78,41 @@ fn owner_posts_cut_from_a_joining_brief_are_not_acknowledged_and_return_on_resum
     }
 }
 
+#[test]
+fn omitted_owner_replies_return_on_a_failed_restart() {
+    let h = harness("");
+    h.jobs.resumable();
+    h.jobs.use_tokens(Some(100));
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.jobs.hold(true);
+    let root = say(&h, "surveyor", None, "A long discussion");
+    let replies: Vec<_> = (0..12)
+        .map(|n| {
+            let body = format!("OWNER-REPLY-{n:02}\n\n{}", "x".repeat(3000));
+            (say(&h, "owner", Some(root), &body), body)
+        })
+        .collect();
+    h.tick();
+    let (text, messages) = started(&h);
+    let omitted: Vec<_> = replies
+        .iter()
+        .filter(|(_, body)| {
+            let marker = body.lines().next().unwrap();
+            !text.contains(marker) && !messages.iter().any(|message| message.contains(marker))
+        })
+        .collect();
+    assert!(!omitted.is_empty());
+    fail_and_restart(&h, None);
+    let (_, messages) = resumed(&h);
+    for (id, body) in omitted {
+        assert!(
+            messages.iter().any(|message| message.ends_with(body)),
+            "P-{id} was lost"
+        );
+    }
+}
+
 /// One post past the limit still comes whole, as the newest.
 #[test]
 fn the_newest_owner_post_is_whole_past_the_limit() {
