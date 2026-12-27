@@ -46,9 +46,6 @@ fn a_late_listening_hub_is_unmarked_and_spared_at_job_end() {
     };
     let marked = limit();
     assert_ne!(marked.rlim_cur, marked.rlim_max, "hub was already unmarked");
-    // The old watcher would remove the mark on its next 200 ms tick.
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(limit().rlim_cur, marked.rlim_cur, "hub scanned too soon");
     fs::remove_file(setup.bin("claude.hold")).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let unmarked = limit();

@@ -23,6 +23,11 @@ const WATCH_EVERY: Duration = Duration::from_millis(200);
 /// How often a running Linux job looks for a hub to unmark.
 const HUB_WATCH_EVERY: Duration = Duration::from_secs(2);
 
+/// A scan is due only after two seconds have passed since the previous one.
+fn hub_watch_due(last: Instant, now: Instant) -> bool {
+    now.duration_since(last) >= HUB_WATCH_EVERY
+}
+
 /// Whether this process leads its own session, as a supervisor does. Only
 /// then is everything below it and in its session the job's: a test that
 /// runs a job in its own process has others there.
@@ -147,7 +152,7 @@ impl Reaper {
                 });
                 if running
                     && cfg!(target_os = "linux")
-                    && last_hub_watch.elapsed() >= HUB_WATCH_EVERY
+                    && hub_watch_due(last_hub_watch, Instant::now())
                 {
                     last_hub_watch = Instant::now();
                     unmark_started_hubs(&dir);
@@ -535,6 +540,14 @@ fn table() -> Result<Vec<Row>, PortError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_scans_are_due_no_sooner_than_two_seconds() {
+        let last = Instant::now();
+        assert!(!hub_watch_due(last, last + Duration::from_millis(200)));
+        assert!(!hub_watch_due(last, last + Duration::from_millis(1999)));
+        assert!(hub_watch_due(last, last + Duration::from_secs(2)));
+    }
 
     const ME: i32 = 20;
 
