@@ -882,6 +882,26 @@ mod tests {
     }
 
     #[test]
+    fn vitals_name_one_or_two_machines_in_both_connection_states() {
+        for (count, connected, expected) in [
+            (1, 1, "1 machine connected"),
+            (2, 2, "2 machines connected"),
+            (1, 0, "0 of 1 machine connected"),
+            (2, 1, "1 of 2 machines connected"),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(SYSTEM).unwrap();
+            let hosts = body["hosts"].as_array_mut().unwrap();
+            hosts.truncate(count);
+            for (index, host) in hosts.iter_mut().enumerate() {
+                host["connected"] = (index < connected).into();
+            }
+            let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+            let texts = crate::ui_tests::texts(&rt);
+            assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+        }
+    }
+
+    #[test]
     fn spans_read_short() {
         assert_eq!(span(42 * 60_000), "42 min");
         assert_eq!(span(3 * 3_600_000), "3 h");
