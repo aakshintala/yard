@@ -313,6 +313,11 @@ fn a_repair_on_yardds_host_is_given_the_checks_own_log() {
 #[test]
 fn a_repair_is_not_named_a_log_that_cannot_be_opened() {
     use std::os::unix::fs::PermissionsExt;
+    // SAFETY: no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root opens every file");
+        return;
+    }
     let setup = Setup::new("repair-closed-log");
     let log = setup.root.join("state/t-3-check-1-1/stdout");
     fs::create_dir_all(log.parent().unwrap()).unwrap();
