@@ -55,6 +55,8 @@ use crate::types::{TicketId, Timestamp};
 
 /// Part 1's file, in the briefs dir.
 pub const PREAMBLE_FILE: &str = "activation.md";
+/// Part 1's heading.
+pub const PREAMBLE_HEADING: &str = "How an activation works";
 
 /// What a triage brief says to do (console-api.md ticket 16), in the briefs
 /// dir; shown in its subject part.
@@ -533,8 +535,8 @@ pub fn build_carrying(
     }
     let about = about(store, subject)?;
     let note = triage_note(store, name, subject)?;
-    let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
+    let preamble_part = whole(PREAMBLE_HEADING, preamble, PREAMBLE_MAX_BYTES);
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
     }
     let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
