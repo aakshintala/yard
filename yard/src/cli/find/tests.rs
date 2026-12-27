@@ -100,23 +100,32 @@ fn a_find_clones_main_and_not_the_work_in_progress() {
         all.extend(args);
         git(&dir.0, &all).unwrap()
     };
-    at(&["init", "-q", "-b", "main"]);
+    at(&["init", "-q", "-b", "trunk"]);
     std::fs::write(dir.0.join("a"), "main\n").unwrap();
     at(&["add", "a"]);
     at(&["commit", "-qm", "one"]);
     at(&["checkout", "-qb", "work"]);
     std::fs::write(dir.0.join("a"), "work\n").unwrap();
     at(&["commit", "-qam", "two"]);
-    let source = source(&dir.0, None, &[]).unwrap().unwrap();
+    // A repository no config names is refused, not read at a guessed branch.
+    let refused = source(&dir.0, None, &[]).map(|_| ()).unwrap_err();
+    assert!(refused.to_string().contains("no base branch"), "{refused}");
+    at(&["remote", "add", "origin", "https://example.invalid/o/r.git"]);
+    let known = Known {
+        name: "o/r".to_string(),
+        base: "trunk".to_string(),
+        clone: dir.0.clone(),
+    };
+    let source = source(&dir.0, None, &[known]).unwrap().unwrap();
     let (clone, _) = source.at_main().unwrap();
     assert_eq!(
         std::fs::read_to_string(clone.0.join("a")).unwrap(),
         "main\n"
     );
     // With no commit of the base branch here, the work is not read for it.
-    at(&["branch", "-qD", "main"]);
+    at(&["branch", "-qD", "trunk"]);
     let refused = source.at_main().map(|_| ()).unwrap_err().to_string();
-    assert!(refused.contains("no commit of main to read"), "{refused}");
+    assert!(refused.contains("no commit of trunk to read"), "{refused}");
 }
 
 #[test]

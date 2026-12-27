@@ -254,7 +254,6 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// `None`: the records alone are read.
 fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Source>, CliError> {
     let of = |name: &str| repos.iter().find(|known| known.name == name);
-    let main_of = |name: &str| of(name).map_or_else(|| "main".to_string(), |k| k.base.clone());
     if let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) {
         let top = PathBuf::from(top);
         let origin = git(&top, &["remote", "get-url", "origin"]).unwrap_or_default();
@@ -269,8 +268,15 @@ fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Sour
         });
         if matches {
             let name = named.unwrap_or_default();
+            // Its base branch is the config's: no other is assumed.
+            let Some(known) = of(&name) else {
+                return Err(CliError::Usage(format!(
+                    "no base branch for {}: the config does not name its repository",
+                    top.display()
+                )));
+            };
             return Ok(Some(Source {
-                main: main_of(&name),
+                main: known.base.clone(),
                 name,
                 path: top,
             }));
@@ -283,11 +289,11 @@ fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Sour
     let Some(name) = name else {
         return Ok(None);
     };
-    match of(&name).map(|known| known.clone.clone()) {
-        Some(path) if path.is_dir() => Ok(Some(Source {
-            main: main_of(&name),
+    match of(&name) {
+        Some(known) if known.clone.is_dir() => Ok(Some(Source {
+            main: known.base.clone(),
+            path: known.clone.clone(),
             name,
-            path,
         })),
         _ => Err(CliError::Usage(format!(
             "no clone of {name} here or in yardd's clones"
