@@ -131,7 +131,6 @@ thread_local! {
 
 /// Keeps what the views draw of the actions for this frame.
 pub(super) fn show(st: &State) {
-    super::thread::menu::show(st);
     SHOWN.with(|s| {
         *s.borrow_mut() = Shown {
             swipe: st.acts.swipe.clone(),

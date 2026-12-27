@@ -92,9 +92,12 @@ impl Sandbox {
         ];
         self.git.git(&self.root, &args).unwrap();
         // Identity and signing are set in the clone so no user config matters.
-        self.run(dir, &["config", "user.name", "yard test"]);
-        self.run(dir, &["config", "user.email", "yard-test@example.invalid"]);
-        self.run(dir, &["config", "commit.gpgsign", "false"]);
+        // Writing the same local config directly avoids three git processes
+        // for each stand-in checkout.
+        let config = dir.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str("\n[user]\n\tname = yard test\n\temail = yard-test@example.invalid\n[commit]\n\tgpgsign = false\n");
+        fs::write(config, text).unwrap();
     }
 
     /// A second clone, standing in for someone else pushing to the remote.

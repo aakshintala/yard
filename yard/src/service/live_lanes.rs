@@ -796,6 +796,7 @@ impl LiveLanes {
             builder: None,
             tier,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,

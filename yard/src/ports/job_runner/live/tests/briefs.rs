@@ -4,6 +4,27 @@
 use super::*;
 
 #[test]
+fn repair_brief_does_not_advertise_an_unavailable_full_log() {
+    let setup = Setup::new("repair-unavailable-log");
+    let runner = LiveJobRunner::new(setup.config());
+    let missing = setup.config().state.join("missing-check-log");
+    assert!(!missing.exists());
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["example::fails".to_string()],
+            running: None,
+            log: missing.to_string_lossy().into_owned(),
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        !prompt.contains(missing.to_str().unwrap()),
+        "repair brief advertises a full log that cannot be read: {prompt}"
+    );
+}
+
+#[test]
 fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for kind in [
@@ -298,7 +319,8 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 /// description check again, and under 250 for a `bug` or `sweep`. The
 /// description check (`docs/design/descriptions.md`, section 3) is about 90 of
 /// them. The `## How to end` section, the form every author brief ends with, is
-/// counted on its own: under 325 words, about 45 of them the `estimate` and
+/// counted on its own: under 400 words (t-2296 raised it from 325 for the
+/// refused-command rule, about 76 words), about 45 of them the `estimate` and
 /// `split` fields.
 #[test]
 fn the_question_brief_is_short() {
@@ -322,7 +344,7 @@ fn the_question_brief_is_short() {
             .expect("the ticket line comes last");
         assert!(ticket.trim().is_empty(), "{kind:?}: {ticket}");
         let words = end.split_whitespace().count();
-        assert!(words < 325, "{kind:?}: how to end: {words} words");
+        assert!(words < 400, "{kind:?}: how to end: {words} words");
     }
 }
 
@@ -644,5 +666,46 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
         assert!(yard.contains("`cargo test <module>`"), "{name}");
         assert!(yard.contains(rule), "{name}");
+    }
+}
+
+/// t-2296: a refused command the job does not need does not end the job. The
+/// five briefs that can meet a refusal carry the same rule under their
+/// `denied` bullet, and name where the job says what it went on without: the
+/// branch's `left_out` for a build or fix, `traps` for a diagnosis or merge.
+/// A question's form has no such field, so the questions brief names none.
+#[test]
+fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rule = "A command is needed when the ticket names it, or when without it you cannot make the change or prove it. When a refused command is not needed, such as tidying, carry on without it and end as you otherwise would. Never reword, split or wrap a refused command, or reach the same effect another way. A skipped test or check is never \"not needed\": a job that cannot prove its change still ends `denied`.";
+    for (name, says) in [
+        (
+            "build.md",
+            "also say here what it left out of the branch, and why.",
+        ),
+        (
+            "fix.md",
+            "also say here what it left out of the branch, and why.",
+        ),
+        (
+            "diagnose.md",
+            "name it in `traps`: the refusal, and what you went on without.",
+        ),
+        (
+            "merge.md",
+            "name it in `traps`: the refusal, and what you went on without.",
+        ),
+        ("questions.md", ""),
+    ] {
+        let brief = fs::read_to_string(root.join("briefs").join(name)).unwrap();
+        assert!(brief.contains(rule), "{name}");
+        if says.is_empty() {
+            assert!(
+                !brief.contains("`left_out`") && !brief.contains("`traps`"),
+                "{name}"
+            );
+        } else {
+            assert!(brief.contains(says), "{name}");
+        }
     }
 }
