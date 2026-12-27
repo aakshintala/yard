@@ -136,7 +136,7 @@ fn the_prompt_the_harness_gets_starts_with_the_section_on_every_harness() {
         // The ending's static rules follow the section, before the brief.
         let rules = match carries_env {
             true => "",
-            false => "## Ending without the job's environment\n\n",
+            false => "## Ending the job and building\n\n",
         };
         assert!(sent.starts_with(&format!("{head}{rules}")), "{sent}");
         assert!(sent.contains("# Build a ticket\n"), "{sent}");

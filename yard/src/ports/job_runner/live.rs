@@ -58,6 +58,7 @@ use serde_json::Value;
 use super::activation_tmp;
 use super::builtin;
 use super::compactions;
+use super::fiber_env;
 use super::reading::host_reading;
 use super::scans::{failed_scans, scan_output};
 use super::slot_waits;

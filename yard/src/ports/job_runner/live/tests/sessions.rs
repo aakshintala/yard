@@ -71,7 +71,7 @@ fn a_resumed_node_is_sent_its_ask_its_input_what_is_new_and_how_to_end() {
     fix.docs = "## Repo docs\n\nDOCS-4c2".to_string();
     fix.lane.news = Some(news.to_string());
     let prompt = runner.prepare(&fix).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# Fix review findings on"), "{prompt}");
+    assert!(prompt.contains("# Fix review findings on"), "{prompt}");
     assert!(
         prompt.contains("The widget drops its fourth item."),
         "{prompt}"

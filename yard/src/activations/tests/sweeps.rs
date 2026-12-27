@@ -50,7 +50,7 @@ fn three_stalls_one_minute_apart_launch_once_at_the_clock_boundary() {
             .contains("yard resolve <alert post id> --by <role>")
     );
     assert!(spec.brief.contains("A reply does not resolve the alert"));
-    let preamble = include_str!("../../../briefs/activation.md");
+    let preamble = include_str!("../../../briefs/guides.md");
     assert!(preamble.contains("Only `--reply-to <id>` marks delivery"));
     assert!(preamble.contains("resolve role-resolved alerts"));
     assert_eq!(h.rows().len(), 1);

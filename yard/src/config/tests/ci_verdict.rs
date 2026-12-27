@@ -18,6 +18,28 @@ fn load(keys: &str, tables: &str) -> Result<Config, String> {
 }
 
 #[test]
+fn test_job_parts_load_and_conflicts_are_refused_without_a_verdict() {
+    let valid = "ci_test_jobs = [{ job = \"check\", artifact = \"report\", parts = [\"tests (1)\", \"tests (2)\"] }]\n";
+    let config = load(valid, "").unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].ci_test_jobs[0].parts,
+        ["tests (1)", "tests (2)"]
+    );
+    assert!(
+        load(JOBS, "").unwrap().repos["example/widgets"].ci_test_jobs[0]
+            .parts
+            .is_empty()
+    );
+    for invalid in [
+        "ci_test_jobs = [{ job = \"check\", artifact = \"report\", parts = [\"part\", \"part\"] }]\n",
+        "ci_test_jobs = [{ job = \"check\", artifact = \"report\", parts = [\"part\"] }, { job = \"other\", artifact = \"other\", parts = [\"part\"] }]\n",
+        "ci_test_jobs = [{ job = \"check\", artifact = \"report\", parts = [\"other\"] }, { job = \"other\", artifact = \"other\" }]\n",
+    ] {
+        assert!(load(invalid, "").is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn ci_verdict_without_test_jobs_is_refused_at_load() {
     let error = load("ci_verdict = \"known_failing\"\n", SECOND).unwrap_err();
     assert!(error.contains("ci_verdict needs ci_test_jobs"), "{error}");

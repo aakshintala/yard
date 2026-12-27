@@ -78,8 +78,8 @@ pub(super) fn resumed_brief(
 }
 
 /// What a session that does not get the job's environment is told so it
-/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
-/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+/// can end its job, in the briefs dir: `{{about}}`, `{{facts}}`, `{{command}}`
+/// and `{{build}}` are filled in by the supervisor (`builtin.rs`).
 pub const ENDING_BRIEF: &str = "ending.md";
 
 /// What every model session's prompt ends with, in the briefs dir, on every
@@ -89,6 +89,10 @@ pub const EVERY_JOB_BRIEF: &str = "every-job.md";
 /// The rule against loading the host's CPU on purpose (t-979): read from
 /// `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it.
 pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
+
+/// Shared test guidance at the start of build and fix briefs, read from
+/// `[jobs] briefs` alone (t-1832).
+pub const TESTS_BRIEF: &str = "tests.md";
 
 /// The code-review method (t-1210): the one copy of the `code-review`
 /// skill's text, which leads a first review's brief (a `review` job with no

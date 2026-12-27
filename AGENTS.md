@@ -45,6 +45,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Anything the console or app reads, writes or shows: `yard/docs/design/console-api.md`, then `console-cards.md` for cards and `app.md` for the app.
 - The look of a screen: `yard/docs/design/mocks/README.md`.
 - Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
+- What to test, how thoroughly and with which kind of test, or deleting tests: `yard/docs/journeys.md`.
 - Splitting yard into a coordination layer and a factory (paper only): `yard/docs/design/workos.md`.
 
 - App Cargo commands must run from inside `app/`; see `app/AGENTS.md` for the reason and slot command.

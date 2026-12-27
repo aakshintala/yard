@@ -209,6 +209,16 @@ impl LiveJobRunner {
         };
         let briefs = &self.config.briefs;
         let mut template = briefs.read(&name).map_err(failed)?;
+        if matches!(spec.kind, JobKind::Build | JobKind::Fix)
+            && spec.conflict.is_none()
+            && spec.merge_review.is_none()
+            && spec.repair.is_none()
+        {
+            let rules = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(TESTS_BRIEF)
+                .map_err(failed)?;
+            template = format!("{}\n\n{template}", rules.trim_end());
+        }
         // A first review leads with the code-review method, from the
         // shipped briefs alone; the review brief follows and wins (t-1210).
         if spec.kind == JobKind::Review && spec.conflict.is_none() && spec.merge_review.is_none() {

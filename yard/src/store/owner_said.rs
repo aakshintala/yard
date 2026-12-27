@@ -740,6 +740,63 @@ impl Store {
         Ok(!replaced)
     }
 
+    /// A workflow approval survives only agreeing answers to other held-push
+    /// permissions questions; all other replacements retain their usual effect.
+    pub(super) fn workflow_approval_holds(
+        &self,
+        ticket: TicketId,
+        post: &Post,
+    ) -> Result<bool, StoreError> {
+        if self.live_said_after(Some(ticket.0), post.topic, post.at, true)? {
+            return Ok(false);
+        }
+        let note: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decisions WHERE kind = ?1 AND ticket_id = ?2 AND at > ?3)",
+            params![super::text(&DecisionKind::Owner)?, ticket.0, post.at.0], |row| row.get(0),
+        )?;
+        if note {
+            return Ok(false);
+        }
+        let rows = self.events(ticket)?;
+        let questions: Vec<i64> = rows
+            .iter()
+            .filter(|row| row.name == super::workflow_edits::PUSH_HELD)
+            .filter_map(|row| row.payload["question"].as_i64())
+            .collect();
+        let columns = super::posts::COLUMNS
+            .split(", ")
+            .map(|c| format!("a.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
+             WHERE a.sender = ?1 AND a.kind = 'answer'
+             AND (a.at > ?2 OR (a.at = ?2 AND a.id > ?3))
+             AND (a.topic = ?4 OR q.ticket = ?5) ORDER BY a.id"
+        ))?;
+        let later = statement
+            .query_map(
+                params![super::OWNER, post.at.0, post.id, post.topic, ticket.0],
+                super::posts::row_post,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        for other in later {
+            let other_question = other.reply_to;
+            let approval = self.owner_answer_of(other)?;
+            if other_question == post.reply_to
+                || !other_question.is_some_and(|q| questions.contains(&q))
+                || !approval.approves
+                || !approval
+                    .post
+                    .body
+                    .starts_with(&format!("{}. ", super::workflow_question::APPROVE))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The decisions of `ticket` that count: settled, and an owner answer
     /// recorded in session only while it holds. A recorder-only record is
     /// left out: it gives a job or yardd nothing (D-1452-1). With them, the console

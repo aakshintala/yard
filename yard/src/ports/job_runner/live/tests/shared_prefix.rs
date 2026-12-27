@@ -86,6 +86,10 @@ fn two_jobs_of_one_kind_for_different_tickets_share_every_static_instruction() {
     ];
     for (name, spec) in jobs {
         let mut template = briefs.read(name).unwrap();
+        if name == "build.md" || name == "fix.md" {
+            let rules = briefs.read("tests.md").unwrap();
+            template = format!("{}\n\n{template}", rules.trim_end());
+        }
         // A first review leads with the code-review method (t-1210).
         if name == "review.md" {
             let method = briefs.read(CODE_REVIEW_BRIEF).unwrap();
@@ -163,6 +167,10 @@ fn the_harness_gets_the_every_job_section_and_static_text_as_one_shared_prefix()
     // only its facts and commands, which name the job's key, come after.
     let ending = briefs.read(ENDING_BRIEF).unwrap();
     let rules = &ending[..ending.find("## Ending this job").unwrap()];
+    // This harness's session is given no environment, and the rules say so.
+    let about = "This session does not get the job's environment, so `yard job end` and \
+                 `yard slot run` cannot find the job or its token by itself. ";
+    let rules = crate::briefs::fill(rules, &[("about", about)]);
     assert!(shared.contains(rules.trim_end()), "{shared}");
     assert!(shared.contains("yard slot run"), "{shared}");
     for prompt in [&one, &two] {
