@@ -560,6 +560,23 @@ fn drive_from_stdin() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn size_ipad_uses_ios_device_and_mac_does_not() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-device-{}", std::process::id()));
+        let mut d = Driver::start(dir);
+        ok(&mut d, "size mac");
+        assert!(
+            !crate::ui_tests::read(&mut d.rt, |st| st.device.phone),
+            "size mac must use the Mac device"
+        );
+        ok(&mut d, "size ipad");
+        assert!(d.touch(), "size ipad must still answer touch");
+        assert!(
+            crate::ui_tests::read(&mut d.rt, |st| st.device.phone),
+            "size ipad must use the iOS device, as a real iPad does"
+        );
+    }
+
     fn keyed(reply: &Value, key: &str) -> bool {
         reply["elements"]
             .as_array()
