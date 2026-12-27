@@ -4,6 +4,48 @@
 use super::*;
 
 #[test]
+fn post_trigger_does_not_start_beside_an_attached_session() {
+    let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
+    let root = h.post(ROLE, "owner", PostKind::Post, None);
+    h.store.attach_topic(root, ROLE).unwrap();
+    h.post("owner", "", PostKind::Post, Some(root));
+    let started = h.tick();
+    assert!(started.is_empty(), "started {started:?}: {:?}", h.rows());
+}
+
+#[test]
+fn attaching_withdraws_queued_post_triggers_for_the_thread() {
+    let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
+    let root = h.post("owner", "all", PostKind::Post, None);
+    let reply = h.post("owner", "", PostKind::Post, Some(root));
+    assert!(
+        h.rows()
+            .iter()
+            .any(|row| row.subject == format!("due:P-{root}"))
+    );
+    assert!(
+        h.rows()
+            .iter()
+            .any(|row| row.subject == format!("due:P-{reply}"))
+    );
+    h.store.attach_topic(root, ROLE).unwrap();
+    assert!(h.rows().is_empty());
+    assert!(h.tick().is_empty());
+}
+
+#[test]
+fn a_typed_answer_note_does_not_trigger_on_an_attached_topic() {
+    let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
+    let root = h.post(ROLE, "owner", PostKind::Question, None);
+    h.store.attach_topic(root, ROLE).unwrap();
+    h.store.before_answer("surveyor", || {
+        h.post("owner", "", PostKind::Post, Some(root))
+    });
+    assert!(h.rows().is_empty());
+    assert!(h.tick().is_empty());
+}
+
+#[test]
 fn a_reply_in_an_attached_topic_starts_nothing_until_the_heartbeat_is_stale() {
     let h = harness("attach_stale_secs = 60");
     let root = h.post("owner", "surveyor", PostKind::Post, None);

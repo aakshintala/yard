@@ -1133,7 +1133,31 @@ impl Console {
                         signed: by.signed(),
                         signed_writes: self.signed_writes(),
                     };
+                    // A signed write consumes its challenge in the same write
+                    // transaction as the unpark. Read the remote head before
+                    // that transaction and validate the ticket again inside it.
+                    let snapshot = match &target {
+                        writes::Target::Unpark(id) => {
+                            let ticket = writes::ticket_id(id)?;
+                            let (rows, head) = store.workflow_snapshot(ticket)?;
+                            Some((ticket, rows, head))
+                        }
+                        _ => None,
+                    };
+                    let store = if let Some((_, _, Some(head))) = &snapshot {
+                        let head = head.clone();
+                        store.with_branch_heads(std::sync::Arc::new(move |_, _| {
+                            head.clone().map(|head| head.map(crate::types::CommitSha))
+                        }))
+                    } else {
+                        store
+                    };
                     by.run(&store, || {
+                        if let Some((ticket, rows, _)) = &snapshot {
+                            store
+                                .check_workflow_snapshot(*ticket, rows, &store.events(*ticket)?)
+                                .map_err(writes::not_parked)?;
+                        }
                         writes::run(&store, &roles, triage, target, body, owner)
                     })
                 }),

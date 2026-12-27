@@ -712,6 +712,28 @@ fn a_check_keeps_no_job_slot_from_a_lower_ticket() {
     gate.start("r2", &review).unwrap();
 }
 
+/// A blocked waiter cannot launch and must not hold a free slot.
+#[test]
+fn a_blocked_waiter_keeps_no_free_job_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(3);
+    let [first, second, blocker] = [ids[0], ids[1], ids[2]];
+    let gate = gate(&jobs, &slots, &store, FOREVER);
+    slots.reserve_job("x", None, other_job());
+    assert!(!try_job(&gate, first));
+    assert!(!try_job(&gate, second));
+    slots.end_pass(first);
+    slots.end_pass(second);
+    store.block(first, blocker).unwrap();
+    slots.free_key("x");
+    assert!(try_job(&gate, second), "blocked waiter held a free slot");
+    slots.free_key(&format!("b{}", second.0));
+    store.close_ticket(blocker).unwrap();
+    assert!(try_job(&gate, first), "unblocked ticket can ask again");
+}
+
 /// A waiter whose ticket was stopped does not keep a free slot from a
 /// ticket that may take it, for the interval it would otherwise stay.
 #[test]
