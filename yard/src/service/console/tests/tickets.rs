@@ -1370,7 +1370,19 @@ fn a_ticket_read_lists_what_it_waits_on_and_what_waits_on_it() {
 /// `job_failed` park is flywheel's, and a moved park names its new taker.
 #[test]
 fn a_parks_who_is_its_taker_and_follows_a_move() {
-    let world = world("tickets-taker", Duration::from_secs(5));
+    let dir = crate::testing::TempDir::new("console-sweep", "charter");
+    let charter = dir.join("charter.md");
+    std::fs::write(
+        &charter,
+        format!("# Flywheel\n\n{}", crate::config::testing::MAY_DECIDE),
+    )
+    .unwrap();
+    let more = crate::config::testing::authority(dir.path())
+        + &format!(
+            "standup_chair = \"surveyor\"\nsweep_minutes = 15\n\n[roles.flywheel]\ncharter = {:?}\nmodel = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\nmax_tokens_per_day = 1000000\n",
+            charter
+        );
+    let world = world_config("tickets-taker", &more);
     let id = ticket(&world, "example/yard", "Parked", "", None);
     world.store.claim(id, &holder("box"), LEASE).unwrap();
     let payload = json!({"step": "build", "reason": "job_failed", "seen": "red", "logs": []});
@@ -1379,10 +1391,15 @@ fn a_parks_who_is_its_taker_and_follows_a_move() {
     assert_eq!(taker, "flywheel");
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_eq!(one["park"]["who"], "flywheel");
+    assert_eq!(
+        one["park"]["sweep_wait"],
+        json!({"since": 1_000_000, "at": 1_800_000})
+    );
     world
         .store
         .move_park(id, "surveyor", "flywheel", Some("yours now"), || Ok(()))
         .unwrap();
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_eq!(one["park"]["who"], "surveyor");
+    assert!(one["park"]["sweep_wait"].is_null());
 }

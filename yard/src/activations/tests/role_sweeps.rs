@@ -94,8 +94,8 @@ pub(super) fn model(h: &Harness, id: i64) -> String {
 }
 
 #[test]
-fn reminders_events_and_alerts_of_one_boundary_share_a_run() {
-    let h = shared("", 10);
+fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
+    let h = shared("wake_on = [\"post:post\"]\n", 10);
     let about = ticket(&h.store, "landed", &[]).id;
     let timed = remind(&h, "water");
     let event = h
@@ -108,6 +108,10 @@ fn reminders_events_and_alerts_of_one_boundary_share_a_run() {
         .unwrap();
     h.store.close_ticket(about).unwrap();
     let (_, post) = alert(&h, "stall");
+    let stopped = ticket(&h.store, "stopped", &[]).id;
+    h.park(stopped);
+    let ask = h.post("surveyor", ROLE, PostKind::Post, None);
+    let role_alert = h.post("surveyor", ROLE, PostKind::Alert, None);
     // The old sweeps' 10-minute boundary starts nothing.
     assert!(later(&h, 11).is_empty());
     let [id] = later(&h, 4).try_into().unwrap();
@@ -119,6 +123,9 @@ fn reminders_events_and_alerts_of_one_boundary_share_a_run() {
         event.name(),
         every_new.name(),
         format!("P-{post}"),
+        format!("Stopped ticket {stopped} "),
+        format!("P-{ask}"),
+        format!("P-{role_alert}"),
     ] {
         assert!(brief.contains(&name), "{name}: {brief}");
     }
@@ -191,7 +198,9 @@ fn a_part_with_nothing_still_open_starts_no_session() {
     h.post("owner", ROLE, PostKind::Post, None);
     let [busy] = h.tick().try_into().unwrap();
     let only = remind(&h, "water");
+    let ask = h.post("surveyor", ROLE, PostKind::Post, None);
     assert!(boundary(&h).is_empty());
+    h.post(ROLE, "surveyor", PostKind::Post, Some(ask));
     done(&h, &only);
     end(&h, busy, true);
     h.tick();
@@ -256,6 +265,16 @@ fn the_owners_and_urgent_work_starts_at_once() {
     h.post("owner", ROLE, PostKind::Post, None);
     assert_eq!(started(&h), 1);
     h.tick();
+    let ask = h.post(ROLE, "owner", PostKind::Question, None);
+    h.post("owner", ROLE, PostKind::Answer, Some(ask));
+    assert_eq!(started(&h), 1);
+    h.tick();
+    h.post("owner", ROLE, PostKind::Decision, None);
+    assert_eq!(started(&h), 1);
+    h.tick();
+    h.post("surveyor", ROLE, PostKind::Decision, None);
+    assert_eq!(started(&h), 1);
+    h.tick();
 
     let deadline = h
         .store
@@ -302,6 +321,7 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
     let h = shared("", 10);
     let one = remind(&h, "water");
     let (_, post) = alert(&h, "stall");
+    let ask = h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs
         .script(JobKind::Activation, JobState::Failed, JobOutput::None);
     let mut runs = boundary(&h);
@@ -316,6 +336,7 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
         let brief = brief(&h, n);
         assert!(brief.contains(&one.name()), "{n}: {brief}");
         assert!(brief.contains(&format!("P-{post}")), "{n}: {brief}");
+        assert!(brief.contains(&format!("P-{ask}")), "{n}: {brief}");
     }
 }
 
@@ -326,9 +347,10 @@ fn turning_the_sweep_off_starts_the_matches_still_waiting() {
         .add_repeating_commitment(ROLE, "ticket:*:new", "read it", 30, Some(1_000_000))
         .unwrap();
     ticket(&h.store, "one", &[]);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     assert!(h.tick().is_empty());
     sweep(&mut h, 0, 10);
-    assert_eq!(h.tick().len(), 1);
+    assert_eq!(h.tick().len(), 2);
     h.tick();
     assert!(later(&h, 15).is_empty());
 }

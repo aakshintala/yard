@@ -1539,6 +1539,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
     };
     // Null but on a park a `yard job stop --until` holds.
     if park.is_object() {
+        park["sweep_wait"] = json!(store.stop_sweep_wait(read.ticket.id)?);
         let until = store.pending_until(read.ticket.id)?;
         park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
     }
