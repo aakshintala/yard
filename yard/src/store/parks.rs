@@ -1730,6 +1730,6 @@ pub enum LaneMove {
 }
 
 #[cfg(test)]
-mod tests;
+mod old_thread_tests;
 #[cfg(test)]
-mod threads_migration_tests;
+mod tests;

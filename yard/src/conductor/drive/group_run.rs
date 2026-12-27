@@ -138,6 +138,11 @@ impl Conductor<'_> {
         if facts.head.is_none() || !beside || due.first().is_none_or(|(first, _)| *first != step) {
             return self.step(step, ticket, run, facts, pr);
         }
+        // Nor does any member start while one of them could add to a branch
+        // whose merge may still land.
+        if let Some((adds, _)) = due.iter().find(|(due, _)| move_head::due(*due, facts)) {
+            return self.move_head(*adds, ticket, facts);
+        }
         for (step, _) in &due {
             self.needs_yardd(*step, ticket)?;
         }

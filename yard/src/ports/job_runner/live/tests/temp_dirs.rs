@@ -117,6 +117,7 @@ pub(super) fn activation(setup: &Setup, id: i64, token: &str) -> JobSpec {
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id,

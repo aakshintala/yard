@@ -68,11 +68,6 @@ pub enum JobKind {
     /// the activation, its parent, and writes nothing to the store. A row
     /// in `jobs` with no run.
     Helper,
-    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for, its prompt the thread's
-    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
-    /// cap (D-340-1): it takes no job slot and no build slot.
-    Summarise,
 }
 
 /// Collection limits resolved by yardd, in MiB as for the jobs config.
@@ -122,6 +117,9 @@ pub struct ActivationJob {
     /// The owner's posts the session is given after the brief or the resume
     /// prompt, each a message of its own, framed (roles.md section 10,
     /// "The owner's words"). Empty for a helper job.
+    /// A cache warm-up (roles.md section 1): one request on the fixed part,
+    /// with no token, no job brief added, one turn and no session kept.
+    pub warm_up: bool,
     pub owner_messages: Vec<String>,
 }
 
@@ -134,6 +132,7 @@ impl fmt::Debug for ActivationJob {
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
             .field("compact_window_tokens", &self.compact_window_tokens)
+            .field("warm_up", &self.warm_up)
             .finish()
     }
 }
@@ -271,8 +270,7 @@ pub struct JobSpec {
     /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
     pub lane: LaneJob,
     /// The most input plus output tokens the job may use: its supervisor
-    /// stops it once its turns reach this (a summary job's reserve,
-    /// `console-api.md`, Summarise). `None`: no limit.
+    /// stops it once its turns reach this. `None`: no limit.
     pub token_limit: Option<u64>,
     /// For a check the gate splits across two slots (ci-throughput.md
     /// section 5): run the repo's `check_build` alone and keep its archive,
@@ -878,9 +876,10 @@ pub enum JobOutput {
     /// passed at once.
     ///
     /// `token_lost`: the check ran with a lane token its runner lost in a
-    /// restart (tokens are never on disk), so it got no base run and
-    /// `failed_on_base` is empty. The conductor runs the check again as a new
-    /// job with a fresh token (D-497-1).
+    /// restart (tokens are never on disk), and was given no new one
+    /// ([`JobRunner::give_token`]), as on a worker that predates that call:
+    /// it got no base run and `failed_on_base` is empty. The conductor runs
+    /// the check again as a new job with a fresh token (D-497-1).
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
@@ -1014,6 +1013,23 @@ pub struct Blocked {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
+}
+
+impl JobOutput {
+    /// The output of a check that ended with nothing yard can read of how:
+    /// lost, so it runs again and is never taken as a failure of the change.
+    pub fn lost_check() -> JobOutput {
+        JobOutput::Check {
+            failed: Vec::new(),
+            failed_on_base: Vec::new(),
+            exit: supervise::LOST.to_string(),
+            flaky: Vec::new(),
+            running: Vec::new(),
+            base_timed_out: false,
+            token_lost: false,
+            test_report: None,
+        }
+    }
 }
 
 /// How a local check ended, read from its `exit`.
@@ -1198,6 +1214,14 @@ impl JobRunner for FreshJobs<'_> {
         self.held.start_test(job, slot, threads)
     }
 
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.held.needs_token(job)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        self.held.give_token(job, token)
+    }
+
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held.ends_through_tool(kind)
     }
@@ -1373,6 +1397,15 @@ pub trait JobRunner {
         None
     }
 
+    /// Whether a build slot of `host` is kept for `ticket`, which waits for
+    /// one and whose job `spec` starts next (worker.md section 6): one is
+    /// when a slot is free and the slot order gives it to the ticket. `None`
+    /// when the runner has no slot order for `host`.
+    fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+        let _ = (host, spec);
+        None
+    }
+
     /// Whether this runner runs a split check's two halves as two jobs when
     /// the gate asks ([`JobSpec::build_only`]): only a runner on the host the
     /// check runs on, with the repo's `check_build` and `check_test` set
@@ -1413,6 +1446,23 @@ pub trait JobRunner {
             port: "job runner",
             message: format!("{} cannot run a check's tests on their own", job.0),
         })
+    }
+
+    /// Whether the check `job` stands still for want of a lane token: the
+    /// runner that held its own restarted, tokens are never on disk, and its
+    /// test half, its rerun or its base run has yet to start. A wait on it
+    /// answers failed until [`JobRunner::give_token`], which is no end of
+    /// the check: its slot stays held.
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Give the check `job` a new lane token, kept in memory only. The next
+    /// wait on it goes on from the run it had yet to start.
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        let _ = (job, token);
+        Ok(())
     }
 
     /// Whether this runner's model jobs of `kind` can run `yard job end`, as

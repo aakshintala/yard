@@ -45,9 +45,9 @@ use crate::store::LaneSession;
 use crate::store::MergeStop;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
-    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, TicketState,
-    Verdict, WIP_FAILED, WIP_SAVED, command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings, NewPost,
+    NewTicket, OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind,
+    TicketState, Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -82,6 +82,7 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
 
 mod merge_readback;
 mod model_pin;
+mod move_head;
 mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
@@ -566,8 +567,8 @@ pub fn checks_queued(rows: &[EventRow]) -> bool {
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
-/// head, the PR opening or being marked ready, a rerun, a merge of main, a finished review, fix
-/// or verify, a settle, a repaired check or an unpark. The checks of the
+/// head, a head moved past an unanswered merge, the PR opening or being
+/// marked ready, a rerun, a merge of main, a finished review, fix or verify, a settle, a repaired check or an unpark. The checks of the
 /// head start or start again at each; a note, a tier, a mark, a queue
 /// sighting or a spend stop starts nothing.
 fn begins_checks_wait(name: &str) -> bool {
@@ -575,6 +576,7 @@ fn begins_checks_wait(name: &str) -> bool {
         name,
         "push.done"
             | "head.adopted"
+            | "merge.head_moved"
             | "open_pr.done"
             | "pr.ready"
             | "wait_ci.rerun"
@@ -864,6 +866,12 @@ impl Conductor<'_> {
                 },
                 _ => position,
             };
+            // A head move begun is finished before anything is waited on: the
+            // PR may read open at the empty commit, which the record lacks.
+            let position = match position {
+                Position::Wait { step, .. } if facts.head_moving => Position::Run(step),
+                position => position,
+            };
             // A PR waiting on CI is looked at again: another PR may have
             // landed its change since the push (t-1125).
             if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
@@ -944,6 +952,10 @@ impl Conductor<'_> {
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
+                        // Nothing adds to a branch whose merge may still land.
+                        false if move_head::due(step, &facts) => {
+                            self.move_head(step, ticket, &facts)
+                        }
                         false => self.step_or_group(step, ticket, run, &facts, pr.as_ref()),
                     }) {
                     Ok(()) => continue,
@@ -1119,6 +1131,10 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 /// (move.md section 4), in the briefs dir; `{{pr}}` is ` (PR #<n>)` for an
 /// open PR, else empty.
 pub const EXISTING_WORK_BRIEF: &str = "existing-work.md";
+
+/// The section a model job's brief gets when a build slot is kept for it
+/// (worker.md section 6), in the briefs dir.
+pub const SLOT_KEPT_BRIEF: &str = "slot-kept.md";
 
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";

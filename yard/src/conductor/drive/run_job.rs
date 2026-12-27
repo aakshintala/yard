@@ -181,7 +181,7 @@ impl Conductor<'_> {
         member: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
         let now = member.is_some();
-        self.continue_slot_wait(step, spec, now)?;
+        let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
         // A job whose result this runner cannot give is not started: the
@@ -244,6 +244,10 @@ impl Conductor<'_> {
             ));
         }
         self.limit_reads(&mut filled)?;
+        let kept_note = self.slot_kept_note(spec, turn)?;
+        if let Some(note) = &kept_note {
+            filled.brief.push_str(note);
+        }
         let spec = filled.as_ref();
         // Write before reserving the first job: an unfinished job without an
         // event belongs to a legacy build and must keep its old recovery rule.
@@ -398,6 +402,7 @@ impl Conductor<'_> {
         if let Err(error) = self.store.wait_end(spec.ticket) {
             eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
         }
+        self.end_slot_wait(spec.ticket, turn)?;
         Ok(Some(Box::new(Running {
             key: job.key,
             job: job.id,

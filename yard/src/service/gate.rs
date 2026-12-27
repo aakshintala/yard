@@ -37,10 +37,7 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 /// is outside the cap too (D-340-1): the owner waits for it, it is short,
 /// and its own daily cap bounds what it spends.
 pub fn takes_a_job(kind: JobKind) -> bool {
-    !matches!(
-        kind,
-        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise
-    )
+    !matches!(kind, JobKind::Check | JobKind::Activation | JobKind::Helper)
 }
 
 /// Where `ticket` stands for a job slot of `host` and what it asks, given
@@ -201,6 +198,9 @@ pub struct Need {
     /// How long after a check's wait ran out its pass asks again, in
     /// seconds: `[service] wait_secs`.
     pub retry_secs: u64,
+    /// The waiting job takes a job slot of the pool these build slots count:
+    /// while that has no room, no freed slot is held for it.
+    pub takes_job: bool,
 }
 
 impl Need {
@@ -222,6 +222,7 @@ impl Need {
             marked: false,
             level: crate::types::Priority::Normal,
             retry_secs: config.service.wait_secs,
+            takes_job: false,
         }
     }
 

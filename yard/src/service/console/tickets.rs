@@ -16,8 +16,8 @@ use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
+    Cause, DecisionKind, Effective, EventRow, ExternalHold, FindingState, Hold, OWNER, PostFilter,
+    PostKind, Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -238,6 +238,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
         } else {
             Vec::new()
         };
+        let held = !holds.is_empty() || !external(store, ticket)?.is_empty();
         let hold_until = holds.iter().find_map(|hold| match hold {
             Hold::Date { until } => Some(until.0),
             _ => None,
@@ -255,7 +256,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             .get(&ticket.id)
             .filter(|_| read.group == Some(Group::Parked));
         let fields = json!({
-            "state": state(&read, !holds.is_empty()),
+            "state": state(&read, held),
             "created_at": ticket.created_at.0,
             "host": host,
             "park": park.map(|park| json!({
@@ -268,6 +269,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             "kind": if ticket.kind == TicketKind::Bug { "bug" } else { "task" },
             "pr": read.facts.pr.filter(|_| open).map(|pr| pr.0),
             "hold_until": hold_until,
+            "external": external(store, ticket)?,
             "blocked_by": read.blockers.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "updated_at": read.rows.last().map_or(ticket.created_at.0, |row| row.at.0),
             "milestone_rank": rank,
@@ -299,6 +301,14 @@ fn state(read: &Read, held: bool) -> &'static str {
     }
 }
 
+/// The external holds a ticket waits on: a closed one waits on nothing.
+fn external(store: &Store, ticket: &Ticket) -> Result<Vec<ExternalHold>, StoreError> {
+    match ticket.state {
+        TicketState::Closed => Ok(Vec::new()),
+        _ => store.external_holds(ticket.id),
+    }
+}
+
 /// A request-local, lazily read ready list shared by ticket cards.
 #[derive(Default)]
 pub(super) struct ReadyList(Option<Vec<TicketId>>);
@@ -325,7 +335,8 @@ pub(super) fn state_with_ready(
     ready: &mut ReadyList,
 ) -> Result<&'static str, StoreError> {
     let ready = ready.get(store)?;
-    let held = ticket.state != TicketState::Closed && !store.holds(ticket.id)?.is_empty();
+    let held = ticket.state != TicketState::Closed
+        && (!store.holds(ticket.id)?.is_empty() || !external(store, &ticket)?.is_empty());
     Ok(state(&read(store, ticket, ready)?, held))
 }
 
@@ -667,6 +678,7 @@ fn detail(
             .iter()
             .filter(|job| job.kind == JobKind::Check)
             .count(),
+        "external": external(store, ticket)?,
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -774,6 +786,11 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
                 }
             }
             Event::Fixed { findings, .. } => sent_by_round.push(findings.clone()),
+            Event::VerifyFindingsKept { findings, .. } => {
+                for id in findings {
+                    raised.entry(*id).or_insert(round);
+                }
+            }
             Event::Verified { open, .. } => {
                 // A verify is sent every finding open when it starts: those
                 // raised and not closed yet, and not the ones it adds.
@@ -1342,6 +1359,10 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::PipelineSmell { finding, .. } => {
             format!("Fix answered finding {finding} without quoting the verify's reason")
         }
+        Event::VerifyFindingsKept { findings, .. } => format!(
+            "Verify waits for a build slot: {} kept",
+            plural(findings.len(), "finding")
+        ),
         Event::Verified { open, warning, .. } => {
             let said = match open.len() {
                 0 => "Verified".to_string(),
@@ -1362,6 +1383,12 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             format!("Findings' cause set to {cause} by {by}")
         }
         Event::Merged { .. } => "Merged".to_string(),
+        Event::MergeSent { .. } => "Merge sent".to_string(),
+        Event::MergeAnswered { .. } => "The merge sent did not merge".to_string(),
+        Event::MergeHeadMoving { .. } => {
+            "Moving the branch past a merge with no answer".to_string()
+        }
+        Event::MergeHeadMoved { .. } => "Branch moved past a merge with no answer".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::MigrationRenumbered { from, to, .. } => {
@@ -1466,6 +1493,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
         | Event::CheckMergeRepairGranted { .. }
+        | Event::WorkflowCheckCarried { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
@@ -1497,6 +1525,21 @@ fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
             ("now", Some(waits))
         }
         _ => ("now", Some(capitalised(&position))),
+    };
+    let names: Vec<String> = external(store, &read.ticket)?
+        .into_iter()
+        .map(|hold| hold.name)
+        .collect();
+    let outcome = match (names.is_empty(), outcome) {
+        (true, outcome) => outcome,
+        (false, outcome) => {
+            let waits = format!("waiting on {}", names.join(", "));
+            // "Held" alone says no more than what it waits on.
+            Some(match outcome.filter(|said| said != "Held") {
+                Some(said) => format!("{said}; {waits}"),
+                None => capitalised(&waits),
+            })
+        }
     };
     let running =
         (read.group == Some(Group::Flight)).then(|| (current(read), capitalised(&doing(read))));
