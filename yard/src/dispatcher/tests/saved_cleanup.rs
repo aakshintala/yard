@@ -89,3 +89,59 @@ fn a_due_save_is_retried_and_a_reclosed_save_keeps_its_full_time() {
     dispatcher.delete_old_saves(clock.now());
     assert_eq!(*deletes.0.lock().unwrap(), vec![due, due, reclosed]);
 }
+
+#[test]
+fn a_failed_delete_does_not_remove_a_newer_save() {
+    let (config, _dir) = config("saved-cleanup-reclosed-retry");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let deletes = Arc::new(Deletes::default());
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock.clone(),
+        deletes.clone(),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let id = ticket(&dispatcher.store, "saved work", &[]).id;
+    dispatcher
+        .store
+        .append_event(id, "close.saved", &json!({}))
+        .unwrap();
+    dispatcher.store.close_ticket(id).unwrap();
+    dispatcher
+        .store
+        .append_event(
+            id,
+            "after_merge.done",
+            &json!({"unblocked": [], "note_owed": false}),
+        )
+        .unwrap();
+    clock.advance(Duration::from_secs(31 * 86400));
+    dispatcher.delete_old_saves(clock.now());
+    assert_eq!(*deletes.0.lock().unwrap(), vec![id]);
+
+    assert!(dispatcher.store.reopen_sighted(id, "test", id).unwrap());
+    dispatcher
+        .store
+        .append_event(id, "close.saved", &json!({}))
+        .unwrap();
+    dispatcher.store.close_ticket(id).unwrap();
+    dispatcher
+        .store
+        .append_event(
+            id,
+            "after_merge.done",
+            &json!({"unblocked": [], "note_owed": false}),
+        )
+        .unwrap();
+    dispatcher.delete_old_saves(clock.now());
+    assert_eq!(
+        *deletes.0.lock().unwrap(),
+        vec![id],
+        "the newer save must not be deleted on retry"
+    );
+
+    clock.advance(Duration::from_secs(31 * 86400));
+    dispatcher.delete_old_saves(clock.now());
+    assert_eq!(*deletes.0.lock().unwrap(), vec![id, id]);
+}
