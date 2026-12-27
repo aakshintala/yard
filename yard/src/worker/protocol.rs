@@ -469,6 +469,8 @@ pub enum Message {
     /// environment a check gets, so a repo's `rust-toolchain.toml` picks
     /// the toolchain. The reply carries a [`CargoReport`] (D-1067-1).
     Cargo { id: u64, repos: Vec<String> },
+    /// Doctor asks the runner which build is running, not which is on disk.
+    Build { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -609,6 +611,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
@@ -644,6 +647,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }

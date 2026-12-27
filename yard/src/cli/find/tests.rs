@@ -1,0 +1,187 @@
+use std::os::unix::fs::PermissionsExt as _;
+
+use super::*;
+use crate::store::Store;
+
+fn source_of(reference: &str, quote: &str) -> FindSource {
+    FindSource {
+        reference: reference.to_string(),
+        quote: quote.to_string(),
+    }
+}
+
+fn found(sources: Vec<FindSource>) -> Found {
+    Found {
+        found: true,
+        answer: "It is 3.".to_string(),
+        sources,
+    }
+}
+
+#[test]
+fn a_quote_is_checked_against_the_clone_and_its_line_put_right() {
+    let dir = Scratch::new().unwrap();
+    std::fs::write(dir.0.join("a.rs"), "one\nconst   N: u8 = 3;\n").unwrap();
+    let clone = Some((dir.0.as_path(), "0123456789abcdef"));
+    let (text, shown) = answer(&found(vec![source_of("a.rs:9", "const N: u8 = 3;")]), clone);
+    assert_eq!(shown, [source_of("a.rs:2", "const N: u8 = 3;")]);
+    assert_eq!(
+        text,
+        format!("It is 3.\na.rs:2: \"const N: u8 = 3;\"\nRead at main 0123456789ab. {RULING}")
+    );
+    for wrong in [
+        source_of("a.rs:2", "const N: u8 = 4;"),
+        source_of("../a.rs:2", "one"),
+        source_of("b.rs:1", "one"),
+    ] {
+        let (text, shown) = answer(&found(vec![wrong]), clone);
+        assert!(text.starts_with("not found (the finder's quotes"), "{text}");
+        assert!(shown.is_empty());
+    }
+}
+
+#[test]
+fn an_answer_is_cut_to_its_limit_and_without_a_find_says_not_found() {
+    let long = "x ".repeat(2000);
+    let many = found(vec![source_of("t-7", &long); 20]);
+    let many = Found {
+        answer: long.clone(),
+        ..many
+    };
+    let (text, shown) = answer(&many, None);
+    assert!(text.chars().count() <= ANSWER_CHARS);
+    assert!(!shown.is_empty() && shown.len() < 20);
+    assert!(text.ends_with(RULING));
+    let none = Found {
+        found: false,
+        ..found(vec![source_of("t-7", "a line")])
+    };
+    assert_eq!(answer(&none, None).0, "not found");
+}
+
+#[test]
+fn the_finder_runs_on_haiku_with_reads_only_and_reports_its_cost() {
+    let dir = Scratch::new().unwrap();
+    let program = dir.0.join("claude");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s ' \"$@\" >args\necho \"$YARD_CONFIG $YARD_DELEGATED\" >>args\n\
+         echo '{\"total_cost_usd\":0.0123,\"structured_output\":\
+         {\"found\":true,\"answer\":\"yes\",\"sources\":[]}}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = Some(Path::new("yard.toml"));
+    let reply = run(&program, config, &dir.0, "q").unwrap();
+    assert_eq!(reply.cost_micro_usd, Some(12_300));
+    assert!(reply.found.found);
+    let args = std::fs::read_to_string(dir.0.join("args")).unwrap();
+    for part in [
+        "--model claude-haiku-5-5",
+        "--restricted",
+        "--tools Read,Grep,Glob,Bash",
+        "--permission-mode dontAsk",
+        "Bash(yard ticket show:*)",
+    ] {
+        assert!(args.contains(part), "{part}: {args}");
+    }
+    let config = std::env::current_dir().unwrap().join("yard.toml");
+    assert!(
+        args.ends_with(&format!("{} 1\n", config.display())),
+        "{args}"
+    );
+}
+
+#[test]
+fn a_find_clones_main_and_not_the_work_in_progress() {
+    let dir = Scratch::new().unwrap();
+    let at = |args: &[&str]| {
+        let mut all = vec!["-c", "user.name=t", "-c", "user.email=t"];
+        all.extend(args);
+        git(&dir.0, &all).unwrap()
+    };
+    at(&["init", "-q", "-b", "trunk"]);
+    std::fs::write(dir.0.join("a"), "main\n").unwrap();
+    at(&["add", "a"]);
+    at(&["commit", "-qm", "one"]);
+    at(&["checkout", "-qb", "work"]);
+    std::fs::write(dir.0.join("a"), "work\n").unwrap();
+    at(&["commit", "-qam", "two"]);
+    // A repository no config names is refused, not read at a guessed branch.
+    let refused = source(&dir.0, None, &[]).map(|_| ()).unwrap_err();
+    assert!(refused.to_string().contains("no base branch"), "{refused}");
+    at(&["remote", "add", "origin", "https://example.invalid/o/r.git"]);
+    let known = Known {
+        name: "o/r".to_string(),
+        base: "trunk".to_string(),
+        clone: dir.0.clone(),
+    };
+    let source = source(&dir.0, None, &[known]).unwrap().unwrap();
+    let (clone, _) = source.at_main().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(clone.0.join("a")).unwrap(),
+        "main\n"
+    );
+    // With no commit of the base branch here, the work is not read for it.
+    at(&["branch", "-qD", "trunk"]);
+    let refused = source.at_main().map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("no commit of trunk to read"), "{refused}");
+}
+
+#[test]
+fn a_use_is_recorded_listed_to_its_asker_and_marked_when_its_source_is_read() {
+    let store = Store::in_memory(std::sync::Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1000)),
+    ))
+    .unwrap();
+    let args = FindArgs {
+        question: None,
+        ticket: None,
+        repo: None,
+        uses: false,
+        may: false,
+        record: Some(Box::new(NewFind {
+            session: Some("s-1".to_string()),
+            activation: None,
+            ticket: None,
+            repo: None,
+            question: "what is N?".to_string(),
+            answer: "3".to_string(),
+            cost_micro_usd: Some(12_300),
+            ms: 40,
+            sources: vec![source_of("a.rs:2", "N = 3")],
+        })),
+    };
+    let may = FindArgs {
+        may: true,
+        record: None,
+        ..args.clone()
+    };
+    assert!(may.only_reads() && !may.asks() && !args.only_reads());
+    // yardd says where its repositories are, for a caller with no config.
+    let clones = Scratch::new().unwrap();
+    let yardds = Known {
+        name: "o/only".to_string(),
+        base: "trunk".to_string(),
+        clone: clones.0.clone(),
+    };
+    let said = stored(&store, std::slice::from_ref(&yardds), &may).unwrap();
+    let repos: Vec<Known> = serde_json::from_value(said.value).unwrap();
+    let outside = Scratch::new().unwrap();
+    for repo in [None, Some("o/only")] {
+        let source = source(&outside.0, repo, &repos).unwrap().unwrap();
+        assert_eq!((source.main.as_str(), &source.path), ("trunk", &clones.0));
+    }
+    stored(&store, &[], &args).unwrap();
+    let list = FindArgs {
+        uses: true,
+        record: None,
+        ..args
+    };
+    assert!(list.only_reads());
+    let text = stored(&store, &[], &list).unwrap().text;
+    assert!(
+        text.ends_with("$0.0123 40ms 1 chars, no session log: what is N?"),
+        "{text}"
+    );
+}
