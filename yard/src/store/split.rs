@@ -427,6 +427,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn split_keeps_repo_decision_pending_on_last_slice() {
+        use crate::store::reach::tests::{decision, repo_reach};
+        use crate::store::reach::{NewReach, RepoDecisionState};
+        use crate::store::testing::{store, ticket};
+
+        let (store, _) = store();
+        let parent = ticket(&store, "parent", &[]).id;
+        let post = store
+            .new_post_reaching(
+                &decision(Some(parent), "Keep the rule."),
+                Some(&NewReach {
+                    doc_ticket: Some(parent),
+                    ..repo_reach("docs/rules.md")
+                }),
+            )
+            .unwrap();
+        crate::dispatcher::park_here(
+            &store,
+            parent,
+            crate::conductor::ParkReason::TooBig,
+            "split needed".into(),
+        )
+        .unwrap();
+        let slices = store
+            .split_by_hand(parent, "admin", &json!([slice("first"), slice("last")]))
+            .unwrap();
+        store.close_ticket(parent).unwrap();
+        let decisions = store.repo_decisions(None, None).unwrap();
+        let after = decisions.iter().find(|d| d.post.id == post.id).unwrap();
+        let stored: i64 = store
+            .conn
+            .query_row(
+                "SELECT doc_ticket FROM posts WHERE id = ?1",
+                [post.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            Some(TicketId(stored)),
+            after.post.decision.as_ref().unwrap().doc_ticket
+        );
+        store
+            .append_event(*slices.last().unwrap(), "merge.done", &json!({}))
+            .unwrap();
+        let merged = store.repo_decisions(None, None).unwrap();
+        let merged = merged.iter().find(|d| d.post.id == post.id).unwrap();
+        let live = store
+            .live_repo_decisions("example/widgets")
+            .unwrap()
+            .iter()
+            .any(|d| d.post.id == post.id);
+        eprintln!(
+            "stored doc_ticket={stored}; parent={parent}; slices={slices:?}; after split={:?}; after slice merge={:?}; still live={live}",
+            after.state, merged.state
+        );
+        assert_eq!(after.state, RepoDecisionState::Pending);
+        assert_eq!(Some(TicketId(stored)), slices.last().copied());
+        assert_eq!(merged.state, RepoDecisionState::Recorded);
+        assert!(!live);
+    }
+
     fn slice(title: &str) -> Value {
         let body = "## Problem\n\nIt breaks.\n\n## After this\n\nIt works.";
         json!({"title": title, "body": body, "leaves": "main green"})
