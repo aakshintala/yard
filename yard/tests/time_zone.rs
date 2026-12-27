@@ -1,9 +1,9 @@
 //! Printed and typed times in the owner's time zone (contracts.md, Printed
-//! times). The zone is the process's, so this file holds one test: it is its
-//! own process. The `yard` it runs has `TZ=UTC`, as a role's shell does.
+//! times). The zone is the process's, so the test runs in a process of its
+//! own. The `yard` it runs has `TZ=UTC`, as a role's shell does.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::own_process;
 
 use std::path::Path;
 use std::process::Output;
@@ -74,6 +74,13 @@ fn yard(config: &Path, args: &[&str]) -> String {
 
 #[test]
 fn times_are_shown_and_typed_in_the_configured_zone() {
+    if !own_process::is_child(
+        module_path!(),
+        "times_are_shown_and_typed_in_the_configured_zone",
+        &[],
+    ) {
+        return;
+    }
     let dir = hermetic::temp_path("zone");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

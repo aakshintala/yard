@@ -18,8 +18,8 @@ use yard::ports::job_runner::{
 };
 use yard::types::Tier;
 
+use super::world::*;
 use crate::hermetic;
-use crate::world::*;
 
 #[test]
 fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
