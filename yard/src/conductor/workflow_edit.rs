@@ -81,7 +81,10 @@ pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     let mut rest = message;
     while let Some(at) = rest.find("`.github/workflows/") {
         let from = &rest[at + 1..];
-        let end = from.find('`')?;
+        // An unterminated path ends the list: the message is still a refusal.
+        let Some(end) = from.find('`') else {
+            break;
+        };
         paths.push(from[..end].to_string());
         rest = &from[end + 1..];
     }
@@ -260,6 +263,16 @@ mod tests {
         assert_eq!(
             refused_for_workflows("git push failed: non-fast-forward"),
             None
+        );
+    }
+
+    #[test]
+    fn a_refusal_whose_path_is_unterminated_is_still_known() {
+        let message = "git push failed: remote: refusing to allow a GitHub App to create or \
+             update workflow `.github/workflows/ci.yml` and `.github/workflows/old.yml";
+        assert_eq!(
+            refused_for_workflows(message),
+            Some(vec![".github/workflows/ci.yml".to_string()])
         );
     }
 
