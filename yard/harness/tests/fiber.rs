@@ -17,8 +17,7 @@
 //! once. A `close` with `now` ends the turn `cancelled` and exits 0, as
 //! Fiber's docs/invocation.md says.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use harness::{Clock, Driver, Ended, Event, Handle, Spec, Usage};
 use serde_json::{Value, json};
@@ -242,6 +241,29 @@ fn commands(hub: &Hub) -> Vec<Value> {
 
 fn named<'a>(cmds: &'a [Value], name: &str) -> Vec<&'a Value> {
     cmds.iter().filter(|c| c["command"] == name).collect()
+}
+
+#[test]
+fn pinned_tools_reach_fiber_session() {
+    let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&hub);
+    s.env.extend([
+        ("YARD_TOOLS".into(), "/state/job/tools".into()),
+        ("PATH".into(), "/state/job/tools/bin:/usr/bin:/bin".into()),
+        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
+    ]);
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    let cmds = commands(&hub);
+    let start = named(&cmds, "start")[0];
+    let env = start["args"]["env"].as_array().cloned().unwrap_or_default();
+    assert!(
+        env.contains(&json!("YARD_TOOLS=/state/job/tools"))
+            && env.contains(&json!("PATH=/state/job/tools/bin:/usr/bin:/bin"))
+            && env.contains(&json!("PYTHONDONTWRITEBYTECODE=1")),
+        "pinned tools missing from Fiber start.env: {}",
+        start["args"]
+    );
 }
 
 #[test]
@@ -807,7 +829,7 @@ fn the_reviewers_tokens_are_counted_once_in_the_usage_events() {
 /// hub, through this crate's driver. A message sent while a tool call runs
 /// is answered `sent` once the hub applies the steer, and the model acts on
 /// it in the same turn. Starts a model, so it runs only when asked:
-/// `cargo test -p harness --test fiber -- --ignored`. `HARNESS_FIBER_MODEL`
+/// `cargo test -p harness --test suite fiber:: -- --ignored`. `HARNESS_FIBER_MODEL`
 /// names the model (default the first review list's); the hub is the one
 /// `FIBER_HOME` names, else `~/.fiber`'s.
 #[test]

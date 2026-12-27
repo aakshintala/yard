@@ -983,58 +983,24 @@ fn a_post_delivered_to_the_session_counts_as_seen() {
 /// A ticketless activation send answered `ended` was never delivered: the
 /// post stays unread (D-364-1, 2).
 #[test]
-fn a_ticketless_send_answered_ended_is_not_seen() {
+fn a_ticketless_delivery_counts_as_seen_only_when_sent_or_held() {
     use harness::Sent;
-    let mut world = World::new("seen-sent");
-    let (id, root, later) = unshown_thread(&mut world, None);
-    assert!(world.store.activation(id).unwrap().ticket.is_none());
-    let job = world.store.activation(id).unwrap().job_key();
-    let item = format!("P-{later}");
-    let send = world
-        .store
-        .queue_send(&job, None, Some(id), &item, "post", "also")
-        .unwrap()
-        .unwrap();
-    let reply = || {
-        world.yard_in(
-            id,
-            "flywheel",
-            &[
-                "post",
-                "--from",
-                "flywheel",
-                "--kind",
-                "post",
-                "--reply-to",
-                &root,
-                "--text",
-                "done",
-            ],
-        )
-    };
-    // Queued, not yet answered: unread.
-    assert_eq!(reply().unwrap().code, 3);
-    world.store.answer_send(send, Sent::Ended).unwrap();
-    assert_eq!(reply().unwrap().code, 3);
-}
-
-#[test]
-fn a_ticketless_sent_or_held_delivery_counts_as_seen() {
-    use harness::Sent;
-    for answer in [Sent::Sent, Sent::Held] {
-        let mut world = World::new("seen-sent-ok");
+    for (name, answer, code) in [
+        ("seen-sent-ended", Sent::Ended, 3),
+        ("seen-sent", Sent::Sent, 0),
+        ("seen-held", Sent::Held, 0),
+    ] {
+        let mut world = World::new(name);
         let (id, root, later) = unshown_thread(&mut world, None);
+        assert!(world.store.activation(id).unwrap().ticket.is_none());
         let job = world.store.activation(id).unwrap().job_key();
         let send = world
             .store
             .queue_send(&job, None, Some(id), &format!("P-{later}"), "post", "also")
             .unwrap()
             .unwrap();
-        world.store.answer_send(send, answer).unwrap();
-        let reply = world.yard_in(
-            id,
-            "flywheel",
-            &[
+        let reply = || {
+            let args = [
                 "post",
                 "--from",
                 "flywheel",
@@ -1044,9 +1010,13 @@ fn a_ticketless_sent_or_held_delivery_counts_as_seen() {
                 &root,
                 "--text",
                 "done",
-            ],
-        );
-        assert_eq!(reply.unwrap().code, 0);
+            ];
+            world.yard_in(id, "flywheel", &args).unwrap().code
+        };
+        // Queued, not yet answered: unread.
+        assert_eq!(reply(), 3, "{name}");
+        world.store.answer_send(send, answer).unwrap();
+        assert_eq!(reply(), code, "{name}");
     }
 }
 
@@ -1882,34 +1852,6 @@ fn a_wait_for_a_role_records_its_pick_up_by_the_role_or_admin_and_not_by_another
 }
 
 #[test]
-fn a_roles_post_and_edit_with_a_bare_number_naming_no_post_are_refused() {
-    let world = World::new("bare-number");
-    let post = |text: &str| {
-        world.yard(&[
-            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", text,
-        ])
-    };
-    let root = post("hi").unwrap().text;
-    let posted = post("see #11780").map(|out| out.text);
-    let edited = world
-        .yard(&[
-            "edit",
-            &root,
-            "--at",
-            "1",
-            "--by",
-            "surveyor",
-            "--text",
-            "see #11780",
-        ])
-        .map(|out| out.text);
-    assert!(
-        posted.is_err() && edited.is_err(),
-        "no post #11780: post gave {posted:?}, edit gave {edited:?}"
-    );
-}
-
-#[test]
 fn a_refused_bare_number_names_each_number_it_refuses_and_writes_nothing() {
     let world = World::new("bare-number-refused");
     let root = world
@@ -1948,75 +1890,6 @@ fn a_refused_bare_number_names_each_number_it_refuses_and_writes_nothing() {
         "{message}"
     );
     assert_eq!(world.store.post(root.parse().unwrap()).unwrap().revision, 1);
-}
-
-#[test]
-fn a_roles_bare_number_that_is_not_a_post_link_is_not_refused() {
-    let world = World::new("bare-number-kept");
-    let root = world
-        .yard(&[
-            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
-        ])
-        .unwrap()
-        .text;
-    // Each text is one post and one edit of the root: none names a post
-    // with a bare number, so all are kept.
-    let texts = [
-        "PR #11780",
-        "pull request #11780",
-        "issue #11780",
-        "owner/repo#11780",
-        "a code span `#11780` here",
-        "```\n#11780\n```",
-        "~~~\n#11780\n~~~",
-        "    #11780",
-        "[see #11780](https://example.com/x)",
-        "[the one](#11780)",
-        "https://example.com/?x=1#11780",
-        "see #1",
-    ];
-    for text in texts {
-        let posted = world.yard(&[
-            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", text,
-        ]);
-        assert!(posted.is_ok(), "{text:?} was refused: {posted:?}");
-        let edited = world.yard(&[
-            "edit",
-            &root,
-            "--at",
-            &world
-                .store
-                .post(root.parse().unwrap())
-                .unwrap()
-                .revision
-                .to_string(),
-            "--by",
-            "surveyor",
-            "--text",
-            text,
-        ]);
-        assert!(
-            edited.is_ok(),
-            "{text:?} was refused as an edit: {edited:?}"
-        );
-    }
-}
-
-#[test]
-fn the_owners_bare_number_naming_no_post_is_not_refused() {
-    let world = World::new("bare-number-owner");
-    let posted = world.yard(&[
-        "post",
-        "--from",
-        "owner",
-        "--to",
-        "all",
-        "--kind",
-        "post",
-        "--text",
-        "see #11780",
-    ]);
-    assert!(posted.is_ok(), "the owner's post was refused: {posted:?}");
 }
 
 /// A refused role post discards the uploads yardd staged for it, as a stale
@@ -2112,23 +1985,57 @@ fn a_roles_bare_number_is_refused_or_kept_by_the_apps_link_rules() {
         "> ```\n> #11780\n> ```",
         "a list:\n- ```\n  #11780\n  ```",
         "a code span `#11780` and `code`",
+        "PR #11780",
+        "```\n#11780\n```",
+        "~~~\n#11780\n~~~",
+        "    #11780",
+        "[see #11780](https://example.com/x)",
+        "[the one](#11780)",
+        "see #1",
     ];
+    let mut root = None;
     for text in kept {
         let posted = post(text);
         assert!(posted.is_ok(), "{text:?} was refused: {posted:?}");
+        // An edit keeps what a post keeps.
+        let root = root.get_or_insert_with(|| posted.unwrap().text);
+        let id = root.parse().unwrap();
+        let revision = world.store.post(id).unwrap().revision.to_string();
+        let edited = world.yard(&[
+            "edit",
+            root,
+            "--at",
+            &revision,
+            "--by",
+            "surveyor",
+            "--text",
+            &format!("edited\n\n{text}"),
+        ]);
+        assert!(
+            edited.is_ok(),
+            "{text:?} was refused as an edit: {edited:?}"
+        );
     }
 }
 
-/// The owner's edit of its own post and yardd's post are not refused, though
+/// The owner's post and edit and yardd's post are not refused, though
 /// they name no post with a bare number.
 #[test]
-fn the_owners_edit_and_a_yardd_post_with_a_bare_number_are_not_refused() {
+fn the_owner_and_yardd_may_write_a_bare_number_naming_no_post() {
     let world = World::new("bare-number-exempt");
     let root = world
         .yard(&[
-            "post", "--from", "owner", "--to", "all", "--kind", "post", "--text", "n",
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "all",
+            "--kind",
+            "post",
+            "--text",
+            "about #11780",
         ])
-        .unwrap()
+        .expect("the owner's post was refused")
         .text;
     let revision = world.store.post(root.parse().unwrap()).unwrap().revision;
     let edited = world.yard(&[

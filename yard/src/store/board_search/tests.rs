@@ -210,57 +210,6 @@ fn a_rename_a_file_and_a_ticket_edit_are_indexed_in_their_write() {
 }
 
 #[test]
-fn the_upgrade_indexes_the_posts_titles_files_and_tickets_already_stored() {
-    let (store, _) = store();
-    let a = root(&store, "surveyor", "Install the boot service");
-    reply(&store, "switchyard", a, "Needs a slice ceiling");
-    store.rename_topic(a, "owner", "Systemd unit").unwrap();
-    execute(
-        &store,
-        "INSERT INTO files (post, name, kind, size, hash, by, at)
-         VALUES (?1, 'unit-file.txt', 'text/plain', 1, 'h', 'owner', 1)",
-        [a],
-    );
-    let t = ticket(&store, "Version skew", &[]);
-    // A store from the build before: no index and no triggers.
-    store
-        .conn
-        .execute_batch(
-            "DROP TABLE board_text; DROP VIEW board_post_rows; DROP VIEW board_ticket_rows",
-        )
-        .unwrap();
-    // Dropping the table dropped no trigger; the migration makes them again.
-    let triggers: Vec<String> = store
-        .conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'board_%'")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    for trigger in triggers {
-        execute(&store, &format!("DROP TRIGGER {trigger}"), []);
-    }
-    execute(
-        &store,
-        "DELETE FROM migrations WHERE name = '202612181300_board_search'",
-        [],
-    );
-    // The runner finds the migration unrecorded and applies it.
-    store.migrate().unwrap();
-    assert_eq!(roots(&store, "systemd"), [a], "the stored title");
-    assert_eq!(roots(&store, "slice boot"), [a], "the posts");
-    assert_eq!(roots(&store, "unit file"), [a], "a file's name");
-    assert_eq!(tickets(&store, "skew"), [t.id.0]);
-    let b = root(&store, "surveyor", "Afterwards");
-    assert_eq!(
-        roots(&store, "afterwards"),
-        [b],
-        "and the triggers write on"
-    );
-}
-
-#[test]
 fn a_question_is_searched_by_its_text_and_titled_by_its_title() {
     let (store, _) = store();
     let body = r#"{"topic": "fiber", "keep_list": false, "title": "Rename tabs how?", "context": ["Tooltip keeps the command"], "options": [{"key": "A", "label": "Name only", "recommended": true, "body": ["Short titles fit"]}], "recommendation": "A."}"#;

@@ -128,6 +128,7 @@ impl Conductor<'_> {
             family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, Step::Check, kind)?,
+            check_log: None,
             repair: Some(CheckFailure {
                 tests: failure.tests.clone(),
                 running: failure.running.clone(),
@@ -360,6 +361,7 @@ impl Conductor<'_> {
                     builder: None,
                     tier: self.tier(ticket.id, Step::MergeMain, JobKind::Fix)?,
                     repair: None,
+                    check_log: None,
                     conflict: Some(MergeConflict {
                         main: main.clone(),
                         files: text.clone(),

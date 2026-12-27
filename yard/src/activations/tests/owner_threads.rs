@@ -98,6 +98,112 @@ fn a_new_thread_starts_on_the_entry_and_keeps_it_for_follow_ups_and_other_wakes(
 }
 
 #[test]
+fn owner_thread_cache_and_resume_window() {
+    for (covered, setting, minutes, resumes) in [
+        (true, Some("5m"), 30, true),
+        (true, Some("5m"), 61, false),
+        (false, Some("5m"), 30, false),
+        (true, None, 30, false),
+    ] {
+        let mut h = threads();
+        role(&mut h).prompt_cache = Some(
+            if covered && setting.is_some() {
+                "1h"
+            } else {
+                "5m"
+            }
+            .into(),
+        );
+        role(&mut h).owner_threads.as_mut().unwrap().prompt_cache = setting.map(str::to_string);
+        h.jobs.resumable();
+        h.jobs.use_usage(Usage {
+            last_context: Some(200_000),
+            ..Usage::default()
+        });
+        let root = h.post(
+            if covered { OWNER } else { "surveyor" },
+            ROLE,
+            PostKind::Post,
+            None,
+        );
+        let first = started(&h, if covered { SONNET } else { NORMAL });
+        assert_eq!(h.row(first).prompt_cache.as_deref(), Some("5m"));
+        assert_eq!(
+            h.jobs
+                .started()
+                .last()
+                .unwrap()
+                .activation
+                .as_ref()
+                .unwrap()
+                .prompt_cache
+                .as_deref(),
+            Some("5m")
+        );
+        h.store
+            .declare_activation_end(first, &Declare::Settled, "Done")
+            .unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        h.clock.advance(Duration::from_secs(minutes * 60));
+        h.jobs.hold(true);
+        h.post(OWNER, ROLE, PostKind::Post, Some(root));
+        let next = started(&h, if covered { SONNET } else { NORMAL });
+        assert_eq!(
+            h.row(next).resumed,
+            resumes,
+            "covered={covered} setting={setting:?} minutes={minutes}"
+        );
+        assert_eq!(h.row(next).prompt_cache.as_deref(), Some("5m"));
+        assert_eq!(
+            h.jobs
+                .started()
+                .last()
+                .unwrap()
+                .activation
+                .as_ref()
+                .unwrap()
+                .prompt_cache
+                .as_deref(),
+            Some("5m")
+        );
+    }
+}
+
+#[test]
+fn owner_thread_cache_survives_a_move_and_leaves_other_wakes_alone() {
+    let mut h = threads();
+    role(&mut h).prompt_cache = Some("1h".into());
+    role(&mut h).owner_threads.as_mut().unwrap().prompt_cache = Some("5m".into());
+    let (root, first) = opened(&h);
+    assert_eq!(h.row(first).prompt_cache.as_deref(), Some("5m"));
+    h.store.hand_up_activation(first, "A ruling.").unwrap();
+    end(&h, first);
+    let moved = started(&h, NORMAL);
+    assert_eq!(h.row(moved).prompt_cache.as_deref(), Some("5m"));
+    assert_eq!(
+        h.jobs
+            .started()
+            .last()
+            .unwrap()
+            .activation
+            .as_ref()
+            .unwrap()
+            .prompt_cache
+            .as_deref(),
+        Some("5m")
+    );
+    settle(&h, moved);
+    h.post(OWNER, ROLE, PostKind::Post, Some(root));
+    let after = started(&h, NORMAL);
+    assert_eq!(h.row(after).prompt_cache.as_deref(), Some("5m"));
+    settle(&h, after);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let other = started(&h, NORMAL);
+    assert_eq!(h.row(other).prompt_cache.as_deref(), Some("1h"));
+}
+
+#[test]
 fn a_thread_the_role_already_had_a_session_in_stays_on_the_normal_model() {
     let mut h = harness("");
     h.jobs.hold(true);

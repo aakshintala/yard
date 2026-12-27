@@ -16,8 +16,7 @@
 //! everything after its first line replaced by an `error` record with a usage
 //! limit's text. The other `grok-*` streams are described in `grok.rs`.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use harness::claude::{NO_RESULT, Parser};
 use harness::{Driver, Event, Outcome, Usage, status};
@@ -187,7 +186,7 @@ fn replay_as(
             let events = stdout.lines().flat_map(|l| parser.line(l)).collect();
             (parser.finish(clean_exit, stderr, launched), events)
         }
-        Driver::Fiber | Driver::Muse => unreachable!("not in the shared suite"),
+        Driver::Fiber => unreachable!("not in the shared suite"),
     }
 }
 

@@ -572,6 +572,7 @@ fn to_round_four(store: &Store, id: TicketId) {
             causes: Default::default(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         });
     }
     for event in &events {
