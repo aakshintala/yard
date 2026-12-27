@@ -146,7 +146,18 @@ fn headlines_keep_what_other_sessions_did_on_the_subject_and_nothing_else() {
 fn an_alert_session_reply_without_a_ticket_is_a_park_headline() {
     let (store, _) = store();
     let t1 = ticket(&store, "subject", &[]).id;
-    let root = write(&store, PostKind::Post, Some(t1), "Look.").id;
+    let root = store
+        .new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Alert,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "Look at the ticket.".to_string(),
+        })
+        .unwrap()
+        .id;
+    store.subscribe_topic(root, "surveyor").unwrap();
     let parked = park(&store, t1);
     let activation = running(&store, ROLE, "alerts", None);
     let store = store.with_activation(activation, ROLE);
