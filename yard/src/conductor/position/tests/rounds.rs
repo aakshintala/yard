@@ -3,6 +3,169 @@
 use super::*;
 
 #[test]
+fn an_older_verify_preserves_a_new_reviews_unsent_finding() {
+    let mut events = up_to_review(&[1]);
+    let mut fixing = round_open(1, &[], &[]);
+    let mut original_verify = fixing.pop().expect("the round ends with verify");
+    events.extend(fixing);
+    // The resumed verify was sent F1 before a new review on the same head
+    // raised F2. Its empty verdict answers F1, not the unsent F2.
+    let mut new_review = reviewed(&[2]);
+    if let Event::Reviewed { commit, .. } = &mut new_review {
+        *commit = sha("f1");
+    }
+    events.push(new_review);
+    assert_eq!(
+        Facts::fold(&events).open_findings,
+        [FindingId(1), FindingId(2)]
+    );
+    // Construct the event through the store, as the conductor does: the
+    // verdict is scoped to F1, but the event must report every open finding.
+    let (store, _) = crate::store::testing::store();
+    let ticket = crate::store::testing::ticket(&store, "work", &[]).id;
+    let lease = std::time::Duration::from_secs(60);
+    store.claim(ticket, "lane-a", lease).unwrap();
+    let held = crate::store::Held {
+        ticket,
+        holder: "lane-a",
+        lease,
+    };
+    let run = store.start_run(ticket, "test-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap().id;
+    for (id, body) in [(FindingId(1), "first"), (FindingId(2), "second")] {
+        let (_, ids) = store
+            .record_review(
+                held,
+                ReviewKind::Code,
+                &sha("f1"),
+                job,
+                &[(body.to_string(), Cause::Implementation)],
+                |_, _| Ok(("review.test".to_string(), serde_json::json!({}))),
+            )
+            .unwrap();
+        assert_eq!(ids, [id]);
+    }
+    let commit = sha("f1");
+    let verdict = crate::store::Verdict {
+        commit: &commit,
+        job,
+        sent: &[FindingId(1)],
+        open: &[],
+        surveyor: &[],
+        blocks_main: &[],
+        new: &[],
+        preexisting: &[],
+        causes: &[],
+        elsewhere: &[],
+        branch: &[],
+    };
+    store
+        .record_verify(held, verdict, |open, _, _, unsent| {
+            assert_eq!(unsent, [FindingId(2)]);
+            if let Event::Verified {
+                open: recorded,
+                unsent: omitted,
+                ..
+            } = &mut original_verify
+            {
+                *recorded = open.to_vec();
+                *omitted = unsent.to_vec();
+            }
+            original_verify.to_record()
+        })
+        .unwrap();
+    let row = store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    events.push(Event::from_row(&row).unwrap());
+    assert_eq!(Facts::fold(&events).open_findings, [FindingId(2)]);
+    assert_eq!(Facts::fold(&events).left_open, [(FindingId(2), 0)]);
+    let green = pr_read("f1", PrState::Open, &[CheckState::Passed]);
+    assert_ne!(at(&events, Some(&green)), Position::Run(Step::Merge));
+}
+
+#[test]
+fn an_unsent_review_finding_is_not_counted_by_an_older_verify() {
+    let mut events = up_to_review(&[1]);
+    let mut fixing = round_open(1, &[], &[]);
+    fixing.pop();
+    events.extend(fixing);
+    let mut later_review = reviewed(&[2]);
+    if let Event::Reviewed { job, commit, .. } = &mut later_review {
+        *job = JobId(6);
+        *commit = sha("f1");
+    }
+    events.push(later_review);
+    events.push(with_unsent(verified_unquoted(1, &[2], &[]), &[2]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.open_findings, [FindingId(2)]);
+    assert_eq!(facts.left_open, [(FindingId(2), 0)]);
+    assert!(!facts.verify_counted.contains(&FindingId(2)));
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+
+    let mut next = round_open(2, &[2], &[]);
+    if let Some(Event::Verified { job, .. }) = next.last_mut() {
+        *job = JobId(8);
+    }
+    let verify = next.pop().unwrap();
+    events.extend(next);
+    events.push(verify);
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(2), 1)]);
+    assert!(facts.stuck().is_empty());
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+}
+
+#[test]
+fn an_unsent_finding_is_not_counted_during_an_unquoted_verify_retry() {
+    let mut events = up_to_review(&[1]);
+    let mut fixing = round_open(1, &[], &[]);
+    fixing.pop();
+    events.extend(fixing);
+    let mut later_review = reviewed(&[2]);
+    if let Event::Reviewed { commit, .. } = &mut later_review {
+        *commit = sha("f1");
+    }
+    events.push(later_review);
+    events.push(with_unsent(verified_unquoted(1, &[1, 2], &[1]), &[2]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(1), 0), (FindingId(2), 0)]);
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    events.push(with_unsent(verified_unquoted(1, &[2], &[]), &[2]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(2), 0)]);
+    assert!(facts.stuck().is_empty());
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+    events.extend(round_open(2, &[2], &[]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, [(FindingId(2), 1)]);
+    assert!(facts.stuck().is_empty());
+}
+
+fn with_unsent(mut event: Event, ids: &[i64]) -> Event {
+    if let Event::Verified { unsent, .. } = &mut event {
+        *unsent = ids.iter().copied().map(FindingId).collect();
+    }
+    event
+}
+
+#[test]
+fn a_scoped_verify_counts_its_own_new_finding() {
+    let mut events = up_to_review(&[1]);
+    let mut round = round_open(1, &[2], &[]);
+    let mut verify = round.pop().unwrap();
+    if let Event::Verified { causes, .. } = &mut verify {
+        causes.insert(FindingId(2), Cause::Regression);
+    }
+    events.extend(round);
+    events.push(verify);
+    assert_eq!(Facts::fold(&events).left_open, [(FindingId(2), 1)]);
+}
+
+#[test]
 fn a_finding_is_fixed_shipped_again_and_verified_before_merge() {
     let mut events = up_to_review(&[1]);
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
@@ -34,6 +197,7 @@ fn a_finding_is_fixed_shipped_again_and_verified_before_merge() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -272,6 +436,7 @@ fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         causes: causes.iter().map(|(id, c)| (FindingId(*id), *c)).collect(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     }
 }
 
@@ -565,6 +730,7 @@ fn verified_unquoted(round: u32, open: &[i64], unquoted: &[i64]) -> Event {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     }
 }
 
@@ -979,6 +1145,7 @@ fn verified_at_c1(job: i64, open: &[i64]) -> Event {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     }
 }
 

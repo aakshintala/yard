@@ -5,11 +5,19 @@ edition = "2024"
 description = "Starts a model's harness, reads its stream and holds the run, for yard"
 license = "MIT"
 publish = false
+# The integration tests are one program, `suite`, declared below.
+autotests = false
 
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Each file of tests/ is a module of this one program. Yard's test
+# `every_test_file_is_in_a_program` fails on a file it does not name.
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
 
 # The daily harness canary's runner (`eval/canary.py`); its tests run with
 # the crate's.

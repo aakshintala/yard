@@ -4,19 +4,13 @@
 //! with `--replay-user-messages`, and a stand-in `grok`, which
 //! takes no message mid-run. No model is started.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
+use crate::serial;
 
 use harness::{Driver, Handle, Sent, Spec};
 use std::path::{Path, PathBuf};
 
 use std::time::Duration;
-
-/// One test at a time: see `run.rs`.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// A scratch dir with a stand-in harness. Attempt N writes its argv to
 /// `N.argv` and its prompt line to `N.stdin`, then runs `N.sh`, which has
@@ -746,7 +740,7 @@ fn live_claude_holds_each_owner_message_as_its_own_user_message() {
 /// Claude Code, on the model the build list names first, is sent a message
 /// while a tool call runs; the message is `sent`, and the model acts on it.
 /// Starts a model, so it runs only when asked:
-/// `cargo test -p harness --test send -- --ignored`. `HARNESS_CLAUDE` names
+/// `cargo test -p harness --test suite send:: -- --ignored`. `HARNESS_CLAUDE` names
 /// the program (default `claude`) and `HARNESS_MODEL` the model.
 #[test]
 #[ignore = "starts a real model"]

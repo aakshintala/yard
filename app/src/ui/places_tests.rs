@@ -60,6 +60,23 @@ fn open(rt: &mut Runtime<State>) -> Option<u64> {
     })
 }
 
+#[test]
+fn recent_keeps_its_open_thread_across_a_place_switch_and_back() {
+    let mut rt = home(WIDE);
+    rt.update(|st, _| super::recent::open(st));
+    until(&mut rt, |st| {
+        st.open()
+            .any(|s| matches!(s, Screen::Recent(r) if !super::recent::rows(r).is_empty()))
+    });
+    rt.update(|st, _| thread::open(st, KEPT.into(), 90, "Opened".into()));
+    until(&mut rt, thread_ready(90));
+    go(&mut rt, "channel-general");
+    assert_eq!(open(&mut rt), None);
+    rt.update(|st, _| super::back(st));
+    until(&mut rt, thread_ready(90));
+    assert!(rt.state.open().any(|s| matches!(s, Screen::Recent(_))));
+}
+
 fn first_row(rt: &mut Runtime<State>) -> u64 {
     read(rt, |st| {
         st.open()

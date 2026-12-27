@@ -16,8 +16,7 @@
 //! everything after its first line replaced by an `error` record with a usage
 //! limit's text. The other `grok-*` streams are described in `grok.rs`.
 
-#[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use harness::claude::{NO_RESULT, Parser};
 use harness::{Driver, Event, Outcome, Usage, status};
