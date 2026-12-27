@@ -989,6 +989,9 @@ impl Conductor<'_> {
             }
             Located::Rerooted { .. } | Located::Missing => return Ok(false),
         }
+        if self.recover_placed_merge(ticket.id, facts, worktree, recorded)? {
+            return Ok(true);
+        }
         let ticket = ticket.id;
         let commit = self.git.current_head(worktree)?;
         if &commit == recorded || self.git.changed(worktree)? {
