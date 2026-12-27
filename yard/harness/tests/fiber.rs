@@ -38,6 +38,8 @@ enum Turn {
     /// Play the stream's lines through its first tool call, then hold until
     /// a `close` with `now`.
     Hold(Vec<String>),
+    /// Send every supplied line, then remain silent.
+    HoldAll(Vec<String>),
     /// Play the stream's first lines, then close the connection and the
     /// socket: the hub is gone.
     Cut(Vec<String>),
@@ -114,7 +116,9 @@ fn serve(conn: UnixStream, turn: Turn, log: &Mutex<Vec<Value>>) {
     let hello = json!({"kind":"hub_hello","schema_version":1,"payload":{"fiber_version":"0.0.0"}});
     let _ = writeln!(out, "{hello}");
     let lines = match &turn {
-        Turn::Play(l) | Turn::Hold(l) | Turn::Cut(l) | Turn::Steer(l) => l.clone(),
+        Turn::Play(l) | Turn::Hold(l) | Turn::HoldAll(l) | Turn::Cut(l) | Turn::Steer(l) => {
+            l.clone()
+        }
     };
     let mut started = false;
     let mut exit: Option<Value> = None;
@@ -520,6 +524,41 @@ fn the_windows_and_the_deadline_close_the_session() {
     s.deadline = Some(clock.now().into());
     let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
+}
+
+#[test]
+fn silent_fiber_records_the_observed_work_in_flight() {
+    use harness::InFlight;
+    let lines = stream("fiber-clean-end");
+    let run = |turn| {
+        let hub_ = hub(vec![turn]);
+        let mut s = spec(&hub_);
+        s.idle = Duration::from_secs(1);
+        s.tool_idle = Duration::from_secs(1);
+        harness::run(&s, &Handle::default(), &mut |_| {}).last
+    };
+    let tool = run(Turn::Hold(lines.clone()));
+    assert_eq!(tool.ended, Ended::ToolIdle);
+    assert_eq!(
+        tool.in_flight,
+        Some(InFlight::ToolCall {
+            name: "shell".into()
+        })
+    );
+
+    let through_result = lines.iter().take(6).cloned().collect();
+    let model = run(Turn::HoldAll(through_result));
+    assert_eq!(model.ended, Ended::Idle);
+    assert_eq!(
+        model.in_flight,
+        Some(InFlight::ModelRequest {
+            after_tool: Some("shell".into())
+        })
+    );
+
+    let before = run(Turn::HoldAll(Vec::new()));
+    assert_eq!(before.ended, Ended::Idle);
+    assert_eq!(before.in_flight, Some(InFlight::Neither));
 }
 
 /// A provider's 5xx is resumed on the same session, and usage adds up.

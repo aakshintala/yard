@@ -561,21 +561,6 @@ impl Config {
         self.repos.get(repo)?.role.as_deref()
     }
 
-    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
-    /// or their defaults with no console.
-    pub fn summary_limits(&self) -> crate::store::SummaryLimits {
-        match &self.console {
-            Some(console) => crate::store::SummaryLimits {
-                reserve: console.summary_reserve_tokens,
-                per_day: console.max_summary_tokens_per_day,
-            },
-            None => crate::store::SummaryLimits {
-                reserve: summary_reserve_tokens(),
-                per_day: max_summary_tokens_per_day(),
-            },
-        }
-    }
-
     /// `[console] silent_minutes`, or its default with no console.
     pub fn silent_minutes(&self) -> u32 {
         self.console

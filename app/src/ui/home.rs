@@ -49,8 +49,12 @@ pub struct Home {
     /// found that read still out, to give it up after [`OUT_LIMIT`](reads::OUT_LIMIT) of
     /// them.
     skipped: u32,
-    /// Failed or given-up reads since the last one that landed.
+    /// Failed or given-up reads since the last one that landed: Down shows at [`TRIES`].
     fails: u32,
+    /// Reads since the last one that landed that failed, were given up or were answered 401
+    /// `sign_in`: the retry waits as [`backoff`] of this. A sign-in answer clears `fails` but
+    /// not this, so Home never reads more often for being signed out.
+    misses: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pub(super) pull: Rc<Cell<f32>>,
     /// The Mac Home Inbox pane's independent scroll offset.
@@ -123,6 +127,7 @@ impl Home {
             since: 0.0,
             skipped: 0,
             fails: 0,
+            misses: 0,
             pull: Rc::default(),
             inbox_pull: Rc::default(),
             pill: false,
