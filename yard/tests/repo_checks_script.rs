@@ -4,8 +4,7 @@
 //! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only. The
 //! features check runs `cargo tree`; here, on this tree, `true` stands in.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 

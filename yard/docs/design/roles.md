@@ -64,6 +64,8 @@ Measured from the transcripts of four long role sessions, one week or less each.
 
 ## 1. What a role is
 
+`[roles.<name>.owner_threads]` may set `prompt_cache = "5m"` or `"1h"`; any other value is refused at config load. When present it overrides wake and role cache settings for the owner's covered threads, including runs after a move to the normal model; when absent the existing wake and role settings apply. It changes no other wake. No role enables it by default.
+
 | Part | What it is | Who writes it | Where it lives |
 |---|---|---|---|
 | Charter | Stable text: what the role is responsible for and what it may decide | The owner | A file named by `[roles.<name>] charter` |
@@ -559,7 +561,7 @@ runs on depends on what woke it, when the role sets `wake_models` (section 10,
 |---|---|---|---|
 | `topic` | Another name posts in a thread the role is subscribed to (a thread opened to the role, a post in one it is in, or a tag: console-api.md, Who gets a post), unless the post's `--fyi` names the role. A post by a configured role starts the role only when it concerns it: it names it (the root's addressee, an `--ask` or `--to`, or a root to `all`), it is a `--reply-to` of the role's question or decision, or of a post of the role's that names the writer, or the role's newest ended run that had the thread as its subject or posted in it ended with a declared wait on the writer (console-api.md, Who gets a post; t-1465) | Root post id | The topic's ticket |
 | `post` | A `post` from `owner`, or an `alert` (except batched yardd alerts, below) or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
-| `park` | A ticket parks with a reason in the role's `parks`; a role's own stop starts no run of it (parks.md section 2, A role's own stop). A stop's `--until` trigger unparks with no run, and one that can no longer fire starts the taker (parks.md section 2, A stop can say when to unpark) | The `parked` event's seq | The ticket |
+| `park` | A ticket parks with a reason in the role's `parks`, and the stop does not wait for the shared sweep (below), whose run is a `due` one; a role's own stop starts no run of it (parks.md section 2, A role's own stop). A stop's `--until` trigger unparks with no run, and one that can no longer fire starts the taker (parks.md section 2, A stop can say when to unpark) | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id (an event reminder, or `--on-time`), a reminder batch written `due:R-<batch id>` (the other timed ones), a part of the shared sweep written `due:S-<part id>` (The shared sweep, below), or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and goes to a sweep) | The trigger's ticket; none for a batch |
 | `alerts` | With the shared sweep off, the fixed 10-minute sweep finds pending yardd alerts for the role (below) | Batch id | None; each member names its ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
@@ -673,25 +675,34 @@ trigger's ticket.
 
 Commitments open before this followed the new rules without being added again.
 
-### The shared sweep (t-2202, slice 1 of t-2194; P-14338)
+### The shared sweep (t-2202 and t-2203, slices 1 and 2 of t-2194; P-14338)
 
-One session handles the reminders and alerts that wait for a role, so ten small
-matters do not cost ten starts. Two keys of `[roles]` set it:
+One session handles the stopped tickets, reminders and alerts that wait for a
+role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), and an event reminder starts when it fires |
+| `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), an event reminder starts when it fires, and a stopped ticket when it stops |
 | `sweep_max_members` | `10` | Members of one session at most |
 
+The app and `yard status` do not yet show that a stop waits for the sweep, or
+its time (point 5 of P-14338): slice 3, t-2204, builds that (not built).
+
 **What waits.** Timed reminders, event reminders (each match of a repeating one
-is a member of its own) and the alerts that Alert sweeps batches.
+is a member of its own), the alerts that Alert sweeps batches, and stopped
+tickets (parks) whose taker is the role, from the stop or from the move that gave
+it to the role. A ticket waits once: a newer stop takes the older one's place and
+keeps the time it began waiting.
 
 **What starts at once.** The owner's posts, answers and decisions, and a reminder
 one of them fires; a decision to ratify; a reminder added with `--on-time`; the
 alert of a red main (`main:`), of a red release run (`release:<repo>`) and of a
 failed listed workflow (`workflow:`); and an alert for a merge waiting on the
-role's second review, with its reminder. Parks, posts from roles, `wake_on`
-matches, status notes and `improve` start as they did.
+role's second review, with its reminder. Of stops: one of an urgent ticket, one
+with the reason `denied`, one that an owner's post brings, and one whose `--until`
+can no longer fire. A ticket made urgent while its stop waits, for a boundary or
+in a part not yet started, starts that stop's own run then, and the stop leaves
+the sweep. Posts from roles, `wake_on` matches, status notes and `improve` start as they did.
 
 **A boundary.** `yardd` freezes what began waiting at or before it, the longest
 waiting first, in parts of at most `sweep_max_members`, and queues one `due`
@@ -700,8 +711,9 @@ comes later, or while a part is queued or running, waits for the next.
 
 **Just before a part starts:**
 
-1. Members closed, answered or cleared since leave it. With none left, no
-   session starts.
+1. Members closed, answered or cleared since leave it: for a stop, one whose
+   ticket was unparked or closed, moved to another taker, or stopped again for
+   another reason. With none left, no session starts.
 2. Members that do not fit `subject_max_bytes` whole leave for a further part of
    the same boundary, queued at once. At least one member always stays.
 3. The model is chosen from the members that stay (section 10, "The model of a
@@ -712,7 +724,8 @@ Reminder sweeps leaves what does not fit to the next boundary; here that would
 be 15 minutes more for each full brief.
 
 **The run** treats each member on its own: a reminder is closed with `done` or
-`drop`, an alert is answered with `--reply-to`, and what it decides about a
+`drop`, an alert is answered with `--reply-to`, a stopped ticket is unparked,
+answered, moved or closed, or left with the reason written on it, and what it decides about a
 ticket is written on that ticket. A session is never resumed or restarted. After
 a compaction the part is put back whole.
 
@@ -720,10 +733,12 @@ a compaction the part is put back whole.
 to the next boundary. After a clean run, a member still open returns once; a
 second clean run that leaves it starts nothing more. An alert then stays open and
 follows its own time to the owner; a reminder stays `fired`, for the 24-hour
-missed rule. A repeating reminder's fire is delivered by the first clean run.
+missed rule; a stopped ticket stays parked and follows the stale and 24-hour rules
+(parks.md section 4). The two runs are counted for each stop event and role, so a
+new stop, or a move to another role, waits for a sweep again. A repeating reminder's fire is delivered by the first clean run.
 
 **One member that needs `model`.** `yard activation hand-up --only <item> --why
-<line>` (`C-<n>` or `P-<n>`, repeatable) moves the named members of a cheaper run
+<line>` (`C-<n>`, `P-<n>` or `t-<n>`, repeatable) moves the named members of a cheaper run
 to a further part on `model`, at once, with the line; the run keeps the others.
 `C-<n>` of a repeating reminder names all its matches in the run; one match is
 named by the `P-<n>` of its "What matched".
@@ -732,15 +747,16 @@ is a plain hand-up.
 
 **The record.** `role_batches` keeps each part's role, boundary, number, whether
 it is for `model`, its member count at launch and how it ended;
-`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches waiting. The cost of a
+`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches
+waiting and `stop_waits` the stopped tickets waiting. The cost of a
 part is the sum of its runs' `activations.cost_usd`, and `yard activation show`
 prints it with the member count. A run's tokens count in equal shares to the
 budgets of the members it was launched with; one that left before the launch
-takes none. The run's `wake_reason` is `reminder` or `alert` when all its
-members are one kind and `sweep` when they are mixed; `sweep` has no `wake_cache`
+takes none. The run's `wake_reason` is `reminder`, `alert` or `park.<reason>` when
+all its members have that one key and `sweep` when they are mixed; `sweep` has no `wake_cache`
 key and uses `prompt_cache`.
 
-Turning the sweep off starts each waiting match at once and gives the waiting
+Turning the sweep off starts each waiting match and stop at once and gives the waiting
 reminders and alerts to their own sweeps. Parts already queued still run.
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
@@ -842,7 +858,7 @@ Runs of alert batches, of timed reminders and of the shared sweep are outside th
 - The daily cap. `max_tokens_per_day` counts a calendar day in the zone of `[console] time_zone` (absent: the host's zone), midnight to midnight, so a day the clocks change is 23 or 25 hours; the same day names a cost, a role's usage, a miss and the cap's alert. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 in the cap, and the activation's end record, the `activations` row that `yard activation show` prints, carries `usage: "unknown"` with `tokens` null, never 0; the end writes no ticket event, since an activation may have no ticket. A job the chief runs with `yard job run` outside any activation counts against the chief's cap too; with no cap set it is uncapped and still counted. The owner token's jobs are uncapped and counted under `owner` (harness.md, t-1211).
 - A start the cap blocks stays `queued` and starts when the day turns, in the order queued. One alert per role per day is posted at the first blocked start, with the tokens used and the cap, to the role `[alerts] token_cap` names; console-api.md (Alerts a role acts on) says when the owner gets it. A start from a post the owner wrote is never blocked by the cap. This includes a reply in an ordinary thread, a note closing a question, and a hand-over or follow-up caused by an owner post that arrived while the preceding run was active. A later post by a role does not inherit the exemption from an earlier owner post.
 - `yard activation stop` ends an activation with reason `stopped`, and stops its kept helpers too. It starts no restart and posts no alert; the next event on the subject starts an activation as usual. `timeout` means only that `activation_max_minutes` passed.
-- A park starts one activation, kind `park`, from its notice to the taker. A park opens no thread (console-api.md, A stop's notice).
+- A park starts one activation, kind `park`, from its notice to the taker, or waits for the taker's shared sweep (above). A park opens no thread (console-api.md, A stop's notice).
 - A `wake_on` match with no commitment behind it ends `settled` on a clean exit, as a repeating commitment's fire does.
 
 ### The status note
@@ -1108,6 +1124,8 @@ What the guard does not prevent: a decision posted with reach `ticket` that shou
 
 ## 6. Cost
 
+A covered owner thread with `owner_threads.prompt_cache` set resumes within the harness's own lifetime regardless of transcript size, even after a `5m` run; a reply after the cache expires rewrites its context. After the harness lifetime the usual size limit applies. Other sessions retain the recorded-cache rule (pipeline.md section 4).
+
 A long session that idles past the cache lifetime writes its whole context to the cache on the next wake. A fresh activation re-reads a brief. The brief is built so its first part is the same bytes every time, and so is read from the cache when another activation of the role ran within the cache lifetime.
 
 Each run chooses its cache key from its own wake, even on the normal model: a single post is `post`, a thread `topic` (an answer in it, or a decision replying to one of its posts, included), a park `park.<reason>`, a fired commitment or reminder batch `reminder`, a match without a commitment `wake_on`, and an alert or status its own key. A second review, improve run, stand-up or a status note's preparation run (`status_prep`) uses `prompt_cache`; `status` is the note's own run only (D-1797-2). Restarted and resumed runs follow the same rule; the earlier run's recorded lifetime still judges whether it can resume. Non-Claude harnesses record NULL.
@@ -1332,7 +1350,7 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 | A fired commitment, timed or on an event, not marked `--normal-model`; a reminder batch with none marked | `reminder` |
 | A `wake_on` match with no commitment | `wake_on` |
 | An alert batch | `alert` |
-| A part of the shared sweep | each member's own, `reminder` or `alert`: see below |
+| A part of the shared sweep | each member's own, `reminder`, `alert` or `park.<reason>`: see below |
 | A status note | `status` |
 | A park | `park.<reason>` |
 | Any other `post` or `topic` wake | `post` |

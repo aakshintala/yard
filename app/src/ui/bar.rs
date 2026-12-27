@@ -1,5 +1,5 @@
 //! The bottom bar under 900 points (console-api.md, Screens, "The phone, under 900px", "The bar"):
-//! Home, Inbox, Tickets and Search, each an icon over its label and at least 44 points tall, in a
+//! Home, Inbox, Recent, Tickets and Search, each an icon over its label and at least 44 points tall, in a
 //! panel with fully rounded ends set 12 points in from the sides, with a soft shadow. It is drawn
 //! under every screen the stack shows but the address field. The current tab has a tinted pill
 //! behind it, and Home carries the health dot while yard is paused or down. Settings is the gear
@@ -10,7 +10,7 @@ use std::cell::Cell;
 
 use rune::{El, Icon, col, el, icon, row, text};
 
-use super::icons::{HOME, INBOX, SEARCH, TICKETS};
+use super::icons::{CLOCK, HOME, INBOX, SEARCH, TICKETS};
 use rune_kit::Kit;
 
 use super::{Screen, State, home};
@@ -22,10 +22,20 @@ const TAB: f32 = 44.0;
 /// above and below it. The screen's content keeps this much clear.
 pub const CLEAR: f32 = TAB + 8.0 + 4.0 + 10.0;
 
+/// Reserve room for labels that wrap at large text sizes in a five-tab bar.
+pub(super) fn clear(k: &Kit, width: f32) -> f32 {
+    let available = ((width - 32.0) / 5.0).max(1.0);
+    let label_width = 7.0 * k.ty.small.size * 0.65;
+    let lines = (label_width / available).ceil().max(1.0);
+    let tab_height = (ICON + lines * k.ty.small.size * 1.4).max(TAB);
+    (tab_height + 8.0 + 4.0 + 10.0).max(CLEAR)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Home,
     Inbox,
+    Recent,
     Tickets,
     Search,
 }
@@ -54,11 +64,12 @@ pub(super) fn panel(e: El, k: &Kit) -> El {
     }
 }
 
-/// The tab the screen drawn belongs to: Search, Inbox, Tickets, else Home.
+/// The tab the screen drawn belongs to: Search, Inbox, Recent, Tickets, else Home.
 fn current(st: &State) -> Tab {
     match st.top() {
         Screen::Search(_) => Tab::Search,
         Screen::Needs(_) => Tab::Inbox,
+        Screen::Recent(_) => Tab::Recent,
         Screen::Tickets(_) => Tab::Tickets,
         _ => Tab::Home,
     }
@@ -76,6 +87,14 @@ static HOME_ON: Icon = Icon::svg(
 static INBOX_ON: Icon = Icon::svg(
     "tab-inbox-on",
     r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></svg>"#,
+);
+static RECENT_ON: Icon = Icon::svg(
+    "tab-recent-on",
+    r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="9"/></svg>"#,
+);
+static RECENT_CUT: Icon = Icon::svg(
+    "tab-recent-cut",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 7v5l3 2"/></svg>"#,
 );
 static TICKETS_ON: Icon = Icon::svg(
     "tab-tickets-on",
@@ -116,6 +135,11 @@ const INBOX_FORMS: Forms = Forms {
     filled: &INBOX_ON,
     cut: Some(&INBOX_CUT),
 };
+const RECENT_FORMS: Forms = Forms {
+    outline: &CLOCK,
+    filled: &RECENT_ON,
+    cut: Some(&RECENT_CUT),
+};
 const TICKETS_FORMS: Forms = Forms {
     outline: &TICKETS,
     filled: &TICKETS_ON,
@@ -154,6 +178,8 @@ fn tab(
     let mut tab = col()
         .key(key.to_owned())
         .grow(1.0)
+        .flex_basis(0.0)
+        .min_w(0.0)
         .min_h(TAB)
         .items_center()
         .justify_center()
@@ -162,7 +188,13 @@ fn tab(
         .label(label)
         .on_press(open)
         .child(icon)
-        .child(text(shown.to_owned()).font(k.ty.small).color(ink(now, k)));
+        .child(
+            text(shown.to_owned())
+                .font(k.ty.small)
+                .color(ink(now, k))
+                .max_w_full()
+                .wrap_anywhere(),
+        );
     if now {
         tab = tab.fill(k.c.bg_accent.alpha(PILL));
     }
@@ -263,6 +295,10 @@ fn open_inbox(st: &mut State) {
     leave(st, home::open_needs);
 }
 
+fn open_recent(st: &mut State) {
+    leave(st, super::recent::open);
+}
+
 fn open_tickets(st: &mut State) {
     leave(st, super::tickets::open);
 }
@@ -316,6 +352,15 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     inbox_label,
                     now == Tab::Inbox,
                     open_inbox,
+                    k,
+                ))
+                .child(tab(
+                    "bar-recent",
+                    glyph("bar-recent", &RECENT_FORMS, now == Tab::Recent, k),
+                    "Recent",
+                    "Recent".into(),
+                    now == Tab::Recent,
+                    open_recent,
                     k,
                 ))
                 .child(tab(
@@ -376,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_holds_home_inbox_tickets_and_search_and_nothing_else() {
+    fn the_bar_holds_home_inbox_recent_tickets_and_search() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake);
         let check = |rt: &Runtime<State>, screen: &str| {
@@ -385,7 +430,7 @@ mod tests {
             // Inbox's name carries its count (`inbox_carries_the_needs_you_count`).
             assert_eq!(
                 names,
-                ["Home", "Inbox, 4 need you", "Tickets", "Search"],
+                ["Home", "Inbox, 4 need you", "Recent", "Tickets", "Search"],
                 "{screen}"
             );
             for (name, r) in &tabs {
@@ -471,7 +516,7 @@ mod tests {
             .filter_map(|e| e.text)
             .collect();
         // The 4 is Inbox's count, drawn as a number beside its icon.
-        assert_eq!(shown, ["Home", "4", "Inbox", "Tickets", "Search"]);
+        assert_eq!(shown, ["Home", "4", "Inbox", "Recent", "Tickets", "Search"]);
         for g in ["⌂", "✉", "◇", "⌕"] {
             assert!(!shown.contains(&g.to_owned()), "{g} is drawn as text");
         }
@@ -481,7 +526,13 @@ mod tests {
     fn each_tab_icon_is_22_points_square_above_its_label() {
         let fake = Arc::new(Fake::console());
         let rt = home(&fake);
-        for tab in ["bar-home", "bar-inbox", "bar-tickets", "bar-search"] {
+        for tab in [
+            "bar-home",
+            "bar-inbox",
+            "bar-recent",
+            "bar-tickets",
+            "bar-search",
+        ] {
             let icon = rect(&rt, &format!("{tab}-icon"));
             assert_eq!((icon[2], icon[3]), (22.0, 22.0), "{tab}: {icon:?}");
             let button = rect(&rt, tab);
@@ -547,6 +598,7 @@ mod tests {
         let keys = [
             "bar-home-icon",
             "bar-inbox-icon",
+            "bar-recent-icon",
             "bar-tickets-icon",
             "bar-search-icon",
         ];
@@ -559,8 +611,8 @@ mod tests {
             }
             assert!(cells.iter().filter(|c| **c).count() >= 12, "{k}: a shape");
         }
-        for i in 0..4 {
-            for j in i + 1..4 {
+        for i in 0..keys.len() {
+            for j in i + 1..keys.len() {
                 assert_ne!(
                     all[i].1, all[j].1,
                     "{} and {} draw one shape",
@@ -578,6 +630,7 @@ mod tests {
         );
         assert_eq!(inks[1], inks[2]);
         assert_eq!(inks[1], inks[3]);
+        assert_eq!(inks[1], inks[4]);
         let title = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some("home-title"))
@@ -664,6 +717,7 @@ mod tests {
         let tabs = [
             ("bar-home", [7.0, 13.0]),
             ("bar-inbox", [12.0, 9.0]),
+            ("bar-recent", [8.0, 12.0]),
             ("bar-tickets", [12.0, 10.0]),
             ("bar-search", [11.0, 11.0]),
         ];
