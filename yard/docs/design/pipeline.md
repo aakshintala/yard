@@ -502,6 +502,8 @@ A receipt is never written for a failure, and never read across repos. `yard che
 
 `check` `fail` leads to a `job` node with `session = "continue"`: the session that wrote the code is resumed with the failed tests and the log. This replaces the fresh check-repair job and `briefs/check-repair.md`, whose rules on what a repair may not do move into the prompt of section 4. The limits on repairs per head are today's.
 
+The full log a repair, or a group's fix, is named is a file the job can read on its own host (t-2292). On `yardd`'s host it is the check's own log. For a job on another host `yardd` sends the whole log in the order, never a part of it, and that host writes it as `check.log` in the job dir and names it in the brief. One log goes per job, the repair's before the group's. Where a log cannot be read or sent (one over 16 MiB is not sent), or the host's worker predates this, the brief says the full log is not available and gives no path.
+
 ### File size never gates
 
 File size never gates a ticket (t-1051): yard has no step, event or job of its own for it. It raises no ceiling and clamps nothing after a merge of main; `file-size-raise.sh`, `file-size-clamp.sh`, `Git::clamp_ceilings` and the code that wrote `check.file_size_only` and `check.ceilings_raised` are gone (t-1052). Those two events stay readable in old records and are never written. No check looks at file size either: `file-size.sh`, its ceilings file and its CI step are gone (t-1053), so a branch that grows a file past 800 lines passes every check. A daily report that lists oversized files to split replaces the ratchet (t-1051).

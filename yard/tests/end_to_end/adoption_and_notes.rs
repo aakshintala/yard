@@ -711,6 +711,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

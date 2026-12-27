@@ -442,6 +442,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, step, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -1069,6 +1070,7 @@ impl Conductor<'_> {
                     builder: None,
                     tier: self.tier(ticket.id, step, JobKind::Review)?,
                     repair: None,
+                    check_log: None,
                     conflict: None,
                     merge_review: Some(sections.join("\n\n")),
                     activation: None,
@@ -1480,6 +1482,7 @@ impl Conductor<'_> {
         let findings = fix_quotes::with_quotes(findings, &quotes, &survived);
         let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, findings)?;
         spec.lane.fix_again = !survived.is_empty();
+        spec.check_log = failed_check.map(|failure| failure.log.clone());
         let (job, result) = self.job(at.step, at.run, &spec, None)?;
         // The head is where the worktree is, not what the record says:
         // a crash after the commit leaves nothing to commit on the
