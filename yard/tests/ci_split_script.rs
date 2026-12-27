@@ -400,6 +400,9 @@ fn the_merge_runs_where_counter_has_no_total() {
     let said = String::from_utf8(output.stdout.clone()).unwrap();
     assert!(output.stderr.is_empty(), "{output:?}");
     assert!(output.status.success(), "{said}");
-    assert_eq!(said, "merge-parts: 3 results from 1 parts, 3 tests listed\n");
+    assert_eq!(
+        said,
+        "merge-parts: 3 results from 1 parts, 3 tests listed\n"
+    );
     assert!(root.join("out/junit.xml").exists());
 }
