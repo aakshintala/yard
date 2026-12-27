@@ -604,5 +604,9 @@ mod tab_tests;
 mod activity_tests;
 
 #[cfg(test)]
+#[path = "ticket/status_tests.rs"]
+mod status_tests;
+
+#[cfg(test)]
 #[path = "ticket/ruling_tests.rs"]
 mod ruling_tests;

@@ -276,7 +276,7 @@ class SetupTests(unittest.TestCase):
         self.fakes = self.temp / "fakes"
         self.fakes.mkdir()
         for name in FAKES:
-            (self.fakes / name).write_text(f"#!{sys.executable} -I\n{FAKE}")
+            (self.fakes / name).write_text(f"#!{sys.executable} -IS\n{FAKE}")
             (self.fakes / name).chmod(0o755)
         self.root = self.temp / "root"
         for path in ("etc/systemd/system", "var/lib", "usr/local/bin", "usr/local/share",
@@ -639,6 +639,34 @@ class SetupTests(unittest.TestCase):
         self.path("/usr/local/share/yard/briefs/build.md").write_text("damaged\n")
         self.base()
         self.assert_installed()
+
+
+def load_tests(loader, tests, pattern):
+    """Partition discovery into stable, exhaustive parts for nextest."""
+    part = os.environ.get("YARD_SETUP_TEST_PART")
+    if part is None:
+        return tests
+    cases = []
+
+    def collect(suite):
+        for test in suite:
+            if isinstance(test, unittest.TestSuite):
+                collect(test)
+            else:
+                cases.append(test)
+
+    collect(tests)
+    cases.sort(key=lambda case: case.id())
+    declared = os.environ["YARD_SETUP_TEST_PARTS"].split(",")
+    assert declared == [str(index) for index in range(24)], "missing setup part"
+    parts = [cases[index::len(declared)] for index in range(len(declared))]
+    assert all(parts), "each setup part must contain a case"
+    assert sorted(case.id() for group in parts for case in group) == [
+        case.id() for case in cases
+    ], "every discovered case must belong to exactly one part"
+    index = int(part)
+    assert 0 <= index < len(parts), "unknown setup part"
+    return unittest.TestSuite(parts[index])
 
 
 if __name__ == "__main__":

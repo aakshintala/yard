@@ -14,6 +14,7 @@ use crate::ui_tests::{
 
 mod late;
 mod served;
+mod sidebar;
 
 /// System on its Reports tab at `size`, read.
 pub(crate) fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
