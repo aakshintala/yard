@@ -378,3 +378,32 @@ fn no_list_writes_no_report() {
     assert!(said.contains("0 test lists"), "{said}");
     assert!(!root.join("out").exists());
 }
+
+/// The two steps that run the lib tests under sudo, in `check` and again in
+/// `root`, say `yard` is built already, so the test binary does not compile it
+/// again as root (t-2522). A step is found by its `"$LIB_TEST"` run, and the
+/// flag must be in the `sudo` command that runs it.
+#[test]
+fn every_step_that_runs_the_lib_tests_says_yard_is_built() {
+    let workflow = workflow();
+    let mut runs = 0;
+    for (name, job) in workflow["jobs"].as_hash().unwrap() {
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            let Some(run) = step["run"].as_str() else {
+                continue;
+            };
+            let Some(at) = run.find("\"$LIB_TEST\"") else {
+                continue;
+            };
+            runs += 1;
+            let before = &run[..at];
+            let command = &before[before.rfind("sudo").unwrap()..];
+            assert!(
+                command.contains("YARD_TEST_BINARY_BUILT=1"),
+                "{name:?}: {command}"
+            );
+        }
+    }
+    // `as_root` and `two_users`, in `check` and in `root`.
+    assert_eq!(runs, 4);
+}

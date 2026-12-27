@@ -43,10 +43,20 @@ next start.
 It can be run again. It replaces the program and the units, but never an existing
 config. It adds one thing to it: on Linux, each of
 `yard-review-runner.service` and `yard-review-worker.service` whose unit is
-installed on this host and which `services` does not name. It keeps every other
+installed on this host, and each enabled `yard-role-runner@<name>.service`
+instance, when `services` does not name it. It keeps every other
 key and the order of the services there, writes the file by a rename, prints what
 it added and removes nothing; a second run changes nothing. It then says that it
 kept the config and prints how it differs from the one it would write.
+
+After enabling a role runner, run the installer again too: it adds the runner
+and installs its gate. Deploys and rollbacks restart it with the other services;
+its running role sessions continue. An unfinished install keeps it down at the
+gate. `yard doctor` fails and names an account's missing or down runner, a
+runner on a different build from `yardd`, or one absent from `services`. It says
+when it cannot check a build or read the root-only helper config; run it with
+access to that config to check the services list. Before going back to a build
+that does not know the role `account` setting, remove that setting first.
 
 So after adding the review services (INSTALL.md, section 12), run it again on
 their host. The helper then stops and starts them with that host's other
