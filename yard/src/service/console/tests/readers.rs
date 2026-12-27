@@ -154,15 +154,17 @@ fn refused(answer: &str, code: &str, error: &str) {
     assert_eq!(value["error"], error, "{value}");
 }
 
-#[test]
-fn every_read_route_with_no_credential_is_401_sign_in() {
+fn every_read_route_with_no_credential_is_401_sign_in(part: usize) {
     let world = world_with("readers-none", Duration::from_secs(5), Some(ORIGIN));
     let loopback = world.addr.to_string();
     let tailnet = "box.example.ts.net".to_string();
     let all = read_routes()
         .into_iter()
         .chain(SESSION_READS.iter().map(|p| p.to_string()));
-    for path in all {
+    for (index, path) in all.enumerate() {
+        if index % 4 != part {
+            continue;
+        }
         for host in [&loopback, &tailnet] {
             for method in ["GET", "HEAD"] {
                 let answer = send(
@@ -263,8 +265,7 @@ fn every_api_path_shape_with_no_credential_is_401_sign_in() {
     }
 }
 
-#[test]
-fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
+fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log(part: usize) {
     let world = world_with("readers-scope", Duration::from_secs(5), Some(ORIGIN));
     let ticket = super::tickets::ticket_n(&world, 1, "example/widgets", "Work", "", None);
     let holder = "run@lane-host";
@@ -309,7 +310,10 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
     let all = read_routes()
         .into_iter()
         .chain(SESSION_READS.iter().map(|p| p.to_string()));
-    for path in all {
+    for (index, path) in all.enumerate() {
+        if index % 4 != part {
+            continue;
+        }
         // The owner's session, as a cookie or a bearer, and a running
         // activation's token pass the reader; what the route answers then
         // is its own (a 404 for a path no route has).
@@ -340,3 +344,34 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
     let head = format!("Authorization: Bearer {LANE}\r\n");
     assert_eq!(status(&get_as(&world, &host, &sessions, &head)), "200");
 }
+
+// Four named parts are required for each sweep; modulo assigns every route to
+// exactly one part. Each part has its own server and credentials.
+macro_rules! reader_parts {
+    ($run:ident, $a:ident, $b:ident, $c:ident, $d:ident) => {
+        reader_parts!(@part $run, $a, 0);
+        reader_parts!(@part $run, $b, 1);
+        reader_parts!(@part $run, $c, 2);
+        reader_parts!(@part $run, $d, 3);
+    };
+    (@part $run:ident, $name:ident, $part:literal) => {
+        #[test]
+        fn $name() {
+            $run($part);
+        }
+    };
+}
+reader_parts!(
+    every_read_route_with_no_credential_is_401_sign_in,
+    no_credential_part_0,
+    no_credential_part_1,
+    no_credential_part_2,
+    no_credential_part_3
+);
+reader_parts!(
+    the_owner_and_a_role_read_everything_and_a_job_only_its_session_log,
+    reader_scope_part_0,
+    reader_scope_part_1,
+    reader_scope_part_2,
+    reader_scope_part_3
+);

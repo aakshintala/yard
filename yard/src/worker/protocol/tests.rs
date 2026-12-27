@@ -470,6 +470,10 @@ fn test_calls_round_trip() {
             slot: 2,
             threads: Some(4),
         },
+        TestCall::NeedsToken,
+        TestCall::GiveToken {
+            token: LaneToken("a-token".to_string()),
+        },
     ] {
         let key = key.clone();
         round_trip(Message::Test { id: 5, key, call }, "test");
