@@ -95,36 +95,60 @@ fn split() -> Arc<Fake> {
     fake
 }
 
-#[test]
-fn breakdown_draws_for_both_choices_on_each_device_and_mode() {
+fn breakdown_draws(device: &str, size: (f32, f32), mode: &str, dark: bool, choice: &str, one: bool) {
     let fake = split();
-    for (device, size) in [("phone", PHONE), ("mac", MAC)] {
-        for (mode, dark) in [("light", false), ("dark", true)] {
-            for (choice, one) in [("all", false), ("one", true)] {
-                let mut rt = list(&fake, size);
-                rt.set_system_dark(dark);
-                for _ in 0..30 {
-                    rt.frame(1.0 / 60.0);
-                }
-                if one {
-                    crate::ui_tests::tap(&mut rt, "reports-repo-example/fiber");
-                    until(&mut rt, report_read);
-                    for _ in 0..30 {
-                        rt.frame(1.0 / 60.0);
-                    }
-                }
-                let chosen = if one { "example/fiber" } else { "All repos" };
-                assert!(crate::ui_tests::selected(&rt, chosen), "{chosen}");
-                compare(&mut rt, &format!("reports-repos-{device}-{mode}-{choice}"));
-                // The findings at the foot of the window leave the chart and its lines above.
-                show(&mut rt, "week-findings");
-                assert!(said(&rt, "chart-spend-box").contains("Build $140"));
-                assert_eq!(shows(&rt, "Not tied to a repo"), !one);
-                compare(&mut rt, &format!("reports-breakdown-{device}-{mode}-{choice}"));
-            }
+    let mut rt = list(&fake, size);
+    rt.set_system_dark(dark);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    if one {
+        crate::ui_tests::tap(&mut rt, "reports-repo-example/fiber");
+        until(&mut rt, report_read);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
         }
     }
+    let chosen = if one { "example/fiber" } else { "All repos" };
+    assert!(crate::ui_tests::selected(&rt, chosen), "{chosen}");
+    compare(&mut rt, &format!("reports-repos-{device}-{mode}-{choice}"));
+    // The findings at the foot of the window leave the chart and its lines above.
+    show(&mut rt, "week-findings");
+    assert!(said(&rt, "chart-spend-box").contains("Build $140"));
+    assert_eq!(shows(&rt, "Not tied to a repo"), !one);
+    compare(&mut rt, &format!("reports-breakdown-{device}-{mode}-{choice}"));
 }
+
+// The macro requires one name for every combination; omitting a case does not compile.
+macro_rules! breakdown_cases {
+    ($pla:ident, $plo:ident, $pda:ident, $pdo:ident,
+     $mla:ident, $mlo:ident, $mda:ident, $mdo:ident) => {
+        breakdown_cases!(@case $pla, "phone", PHONE, "light", false, "all", false);
+        breakdown_cases!(@case $plo, "phone", PHONE, "light", false, "one", true);
+        breakdown_cases!(@case $pda, "phone", PHONE, "dark", true, "all", false);
+        breakdown_cases!(@case $pdo, "phone", PHONE, "dark", true, "one", true);
+        breakdown_cases!(@case $mla, "mac", MAC, "light", false, "all", false);
+        breakdown_cases!(@case $mlo, "mac", MAC, "light", false, "one", true);
+        breakdown_cases!(@case $mda, "mac", MAC, "dark", true, "all", false);
+        breakdown_cases!(@case $mdo, "mac", MAC, "dark", true, "one", true);
+    };
+    (@case $name:ident, $device:literal, $size:expr, $mode:literal, $dark:literal, $choice:literal, $one:literal) => {
+        #[test]
+        fn $name() {
+            breakdown_draws($device, $size, $mode, $dark, $choice, $one);
+        }
+    };
+}
+breakdown_cases!(
+    breakdown_phone_light_all,
+    breakdown_phone_light_one,
+    breakdown_phone_dark_all,
+    breakdown_phone_dark_one,
+    breakdown_mac_light_all,
+    breakdown_mac_light_one,
+    breakdown_mac_dark_all,
+    breakdown_mac_dark_one
+);
 
 #[test]
 fn a_day_of_stacked_spend_names_its_kinds_above_zero() {

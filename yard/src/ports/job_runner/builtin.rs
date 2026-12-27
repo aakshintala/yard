@@ -349,6 +349,7 @@ pub fn run(
             None => None,
         };
         spec.startup = Some(harness::Startup {
+            one_shot: order.warm_up,
             tools: order.role_tools.clone(),
             system_file,
             settings_file,
@@ -583,6 +584,19 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
+    if let Some(in_flight) = &finished.last.in_flight {
+        let detail = match in_flight {
+            harness::InFlight::ToolCall { name } => format!("a tool call `{name}`"),
+            harness::InFlight::ModelRequest {
+                after_tool: Some(name),
+            } => {
+                format!("a model request, after the tool call `{name}` completed")
+            }
+            harness::InFlight::ModelRequest { after_tool: None } => "a model request".into(),
+            harness::InFlight::Neither => "neither a model request nor a tool call".into(),
+        };
+        errors.push_str(&format!("In flight: {detail}.\n"));
+    }
     // A session that ran to its end, or was stopped idle after it (an idle
     // end writes exit 0 and its handoff decides the job, so yard commits its
     // change as an exited one's), has its change formatted before yard
@@ -595,6 +609,7 @@ pub fn run(
             &order.worktree,
             started.as_deref(),
             super::format::FORMAT_TIMEOUT,
+            ends_all.then_some(dir),
         ) {
             errors.push_str(&format!("\n{line}\n"));
             if let Err(error) = super::format::keep_note(dir, &line) {
@@ -1008,6 +1023,7 @@ fn record(
             "ownerUnread": (harness == "claude").then_some(finished.last.owner_unread),
             "cut": cut(finished),
             "ended": ended_name(finished.last.ended),
+            "inFlight": finished.last.in_flight,
             "cleanExit": finished.last.clean_exit,
             "exitCode": finished.last.exit_code,
             "limit": finished.last.limit,
@@ -1530,9 +1546,7 @@ mod tests {
             assert!(!reports_status(kind, &token), "{kind:?}");
             assert!(reports_status(kind, &none), "{kind:?}");
         }
-        for kind in [JobKind::Helper, JobKind::Summarise] {
-            assert!(reports_status(kind, &token), "{kind:?}");
-        }
+        assert!(reports_status(JobKind::Helper, &token));
         // A role activation never does, with a token or without one.
         assert!(!reports_status(JobKind::Activation, &token));
         assert!(!reports_status(JobKind::Activation, &none));

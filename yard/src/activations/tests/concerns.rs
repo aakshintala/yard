@@ -74,6 +74,20 @@ fn starts(h: &Harness, write: impl FnOnce() -> i64) -> bool {
 }
 
 #[test]
+fn a_wait_declared_on_an_owner_answer_wakes_for_the_writer() {
+    let h = three("");
+    let question = write(&h, ROLE, PostKind::Question, None, &["owner"]);
+    h.jobs.hold(true);
+    let answer = h.post("owner", ROLE, PostKind::Answer, Some(question));
+    let [id] = h.tick().try_into().unwrap();
+    h.store
+        .declare_activation_end(id, &Declare::WaitingOn(SENDER.to_string()), "asked")
+        .unwrap();
+    drain(&h);
+    assert!(starts(&h, || reply(&h, SENDER, answer, &[])));
+}
+
+#[test]
 fn a_roles_post_that_names_the_role_starts_it() {
     let h = three("");
     assert!(starts(&h, || write(

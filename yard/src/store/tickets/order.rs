@@ -8,6 +8,7 @@
 //! Edit it for: the order tickets start in, which tickets are ready, and
 //! adding, removing or reading dependency edges.
 
+use crate::ports::job_runner::JobKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::params;
@@ -303,7 +304,7 @@ impl Store {
     }
 
     /// The ready list: open tickets with no live claim and no hold. A blocker
-    /// excludes a ticket unless it has a pushed head. Ordered by
+    /// excludes a ticket unless it has a pushed head or a job not yet read. Ordered by
     /// [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         #[cfg(test)]
@@ -392,7 +393,10 @@ impl Store {
                    OR EXISTS (SELECT 1 FROM events WHERE ticket_id = tickets.id
                               AND name IN ('push.done', 'head.adopted')
                               AND seq > COALESCE((SELECT MAX(seq) FROM events r
-                                  WHERE r.ticket_id = tickets.id AND r.name = 'ticket.reopened'), 0)))
+                                  WHERE r.ticket_id = tickets.id AND r.name = 'ticket.reopened'), 0))
+                   OR EXISTS (SELECT 1 FROM jobs JOIN runs ON runs.id = jobs.run_id
+                              WHERE runs.ticket_id = tickets.id AND jobs.state IS NULL
+                              AND jobs.handle IS NOT NULL AND jobs.kind != :helper))
                AND NOT EXISTS (
                    SELECT 1 FROM claims
                    WHERE claims.ticket_id = tickets.id AND claims.expires_at > :now)
@@ -405,6 +409,7 @@ impl Store {
                 rusqlite::named_params! {
                     ":open": text(&TicketState::Open)?,
                     ":now": self.now().0,
+                    ":helper": text(&JobKind::Helper)?,
                 },
                 ticket_from,
             )?

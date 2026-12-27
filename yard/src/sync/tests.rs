@@ -146,6 +146,56 @@ fn under_only_label_an_unlabelled_issue_makes_a_ticket_once_labelled() {
 }
 
 #[test]
+fn changes_during_a_listing_are_revisited_on_the_next_poll() {
+    use crate::types::Timestamp;
+    use std::cell::Cell;
+
+    // Both a formerly ineligible issue and an already listed stale issue
+    // must be read again when another listed issue has a later timestamp.
+    for was_eligible in [false, true] {
+        let (store, clock) = store();
+        let github = FakeCodeHost::new();
+        let start = Timestamp(1_800_000_000_000);
+        clock.step(start);
+        github.set_time(Timestamp(start.0 - 20_000));
+        github.add_issue(issue(1, "member", &["yard"]));
+        if !was_eligible {
+            store
+                .set_poll_since(
+                    REPO,
+                    &github_time(Timestamp(start.0 - 10_000)),
+                    Some("yard"),
+                )
+                .unwrap();
+        }
+        github.set_time(Timestamp(start.0 + 25_000));
+        github.add_issue(issue(2, "member", &["yard"]));
+        let calls = Cell::new(0);
+        super::poll(&store, &config(), &github, REPO, &same, &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                github.set_time(Timestamp(start.0 + 20_000));
+                github.edit_issue(IssueNumber(1), |issue| {
+                    issue.title = "Changed during listing".into()
+                });
+            }
+            true
+        })
+        .unwrap();
+        run_poll(&store, &github);
+        let id = store
+            .ticket_for_issue(REPO, IssueNumber(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.ticket(id).unwrap().title,
+            "Changed during listing",
+            "was_eligible={was_eligible}"
+        );
+    }
+}
+
+#[test]
 fn an_outside_issue_becomes_one_ticket_across_two_polls() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();

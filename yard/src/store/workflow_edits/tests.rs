@@ -86,6 +86,7 @@ fn approving_an_old_permissions_card_does_not_cancel_the_current_head() {
 fn new_held_head_withdraws_the_old_question() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
+    let store = store.with_branch_heads(Arc::new(|_, _| Ok(Some(CommitSha("head-3".into())))));
     let lease = std::time::Duration::from_secs(600);
     store.claim(id, "lane", lease).unwrap();
     let held = Held {
@@ -112,6 +113,32 @@ fn new_held_head_withdraws_the_old_question() {
         Err(StoreError::Settled(_))
     ));
     assert!(store.refuse_settled(second).is_ok());
+
+    let safe = WorkflowEdits {
+        permissions: vec![],
+        ..edits
+    };
+    assert!(
+        store
+            .hold_push(held, &CommitSha("head-3".into()), "branch", None, &safe)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.refuse_settled(second),
+        Err(StoreError::Settled(_))
+    ));
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step": "push", "reason": "workflow_edit", "seen": "held", "logs": []}),
+        )
+        .unwrap();
+    let unpark = store
+        .unpark_why(id, "switchyard", false, None, || Ok(()))
+        .unwrap();
+    assert_eq!(unpark.name, "unparked");
 }
 
 #[test]
@@ -189,6 +216,155 @@ fn later_session_answer_replaces_workflow_approval() {
         })
         .unwrap();
     assert!(!store.owner_approved(id, question).unwrap());
+}
+
+/// A remote-head read must not prevent an unrelated connection from writing.
+#[test]
+fn hand_push_restart_allows_writes_during_branch_read() {
+    let dir = crate::testing::TempDir::new("workflow_edits", "restart_write");
+    let path = dir.join("store.db");
+    let (_, clock) = store();
+    let store = Store::prepare(Store::connect(&path).unwrap(), clock)
+        .unwrap()
+        .with_routing(crate::store::testing::routing());
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .conn
+        .execute_batch("CREATE TABLE restart_probe (value INTEGER)")
+        .unwrap();
+    store
+        .append_event(
+            id,
+            PUSH_HELD,
+            &json!({
+                "commit": "c1", "branch": "yard/t-1", "paths": [],
+                "permissions": [], "question": null, "remote": null
+            }),
+        )
+        .unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({
+                "step": "push", "reason": "workflow_edit", "seen": "held", "logs": []
+            }),
+        )
+        .unwrap();
+    let store = store.with_branch_heads(Arc::new(move |_, _| {
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let result = other.execute("INSERT INTO restart_probe VALUES (1)", []);
+        assert!(
+            result.is_ok(),
+            "unrelated write blocked during branch read: {result:?}"
+        );
+        Ok(Some(CommitSha("c1".into())))
+    }));
+    store
+        .unpark_why(id, "switchyard", false, Some("pushed by hand"), || Ok(()))
+        .unwrap();
+}
+
+#[test]
+fn ruling_allows_writes_during_branch_read() {
+    let dir = crate::testing::TempDir::new("workflow_edits", "ruling_write");
+    let path = dir.join("store.db");
+    let (_, clock) = store();
+    let store = Store::prepare(Store::connect(&path).unwrap(), clock)
+        .unwrap()
+        .with_routing(crate::store::testing::routing());
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .conn
+        .execute_batch("CREATE TABLE ruling_probe (value INTEGER)")
+        .unwrap();
+    store
+        .append_event(
+            id,
+            PUSH_HELD,
+            &json!({"commit": "c1", "branch": "b", "remote": null}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step": "push", "reason": "workflow_edit", "seen": "held", "logs": []}),
+        )
+        .unwrap();
+    let store = store.with_branch_heads(Arc::new(move |_, _| {
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        other
+            .execute("INSERT INTO ruling_probe VALUES (1)", [])
+            .unwrap();
+        Ok(Some(CommitSha("c1".into())))
+    }));
+    store
+        .unpark_with_ruling(
+            id,
+            crate::store::DecisionKind::Role,
+            "switchyard",
+            "pushed",
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+}
+
+#[test]
+fn restart_refuses_if_park_changes_during_branch_read() {
+    let dir = crate::testing::TempDir::new("workflow_edits", "restart_changed");
+    let path = dir.join("store.db");
+    let (_, clock) = store();
+    let store = Store::prepare(Store::connect(&path).unwrap(), clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::routing());
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .append_event(
+            id,
+            PUSH_HELD,
+            &json!({"commit": "c1", "branch": "b", "remote": null}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step": "push", "reason": "workflow_edit", "seen": "held", "logs": []}),
+        )
+        .unwrap();
+    let store = store.with_branch_heads(Arc::new(move |_, _| {
+        let other = Store::prepare(Store::connect(&path).unwrap(), clock.clone()).unwrap();
+        other
+            .append_event(
+                id,
+                "parked",
+                &json!({"step": "push", "reason": "workflow_edit", "seen": "new", "logs": []}),
+            )
+            .unwrap();
+        Ok(Some(CommitSha("c1".into())))
+    }));
+    let error = store
+        .unpark_why(id, "switchyard", false, Some("pushed"), || Ok(()))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("changed while its branch was read")
+    );
+    assert!(
+        !store
+            .events(id)
+            .unwrap()
+            .iter()
+            .any(|row| row.name == "unparked")
+    );
 }
 
 fn held_close(remote: Option<&str>) -> (Store, TicketId, Arc<Mutex<Vec<String>>>) {
