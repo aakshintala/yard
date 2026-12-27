@@ -310,7 +310,9 @@ pub(super) fn entry_with(
             } else {
                 r.root_text.clone()
             };
-            super::direct::markdown_text(&excerpt, None, tick.as_ref(), image, at, nav, k)
+            // A cut excerpt's tick follows its "…", above any image.
+            let below = image && !r.root_more;
+            super::direct::markdown_text(&excerpt, None, tick.as_ref(), below, at, nav, k)
         }
     });
     // A tick with no word to follow is the entry's lowest part, under its files.
@@ -591,12 +593,18 @@ mod tests {
 
     #[test]
     fn a_cut_entrys_tick_follows_the_cut_text_and_then_the_whole_text() {
+        let image: Value = serde_json::from_str::<Value>(include_str!(
+            "../../../../yard/console/fixtures/direct/coordinator.json"
+        ))
+        .unwrap()["topics"][0]["root_files"]
+            .clone();
         let fake = Arc::new(Fake::console());
         serve_rows(
             &fake,
             &[(801, &|row| {
                 row["root_text"] = "The start".into();
                 row["root_more"] = true.into();
+                row["root_files"] = image.clone();
             })],
         );
         let mut thread: Value =
@@ -608,9 +616,6 @@ mod tests {
         let mut rt = opened(&fake, PHONE, "channel-eval");
         assert!(texts(&rt).iter().any(|w| w.starts_with("The…")), "{:?}", texts(&rt));
         assert!(inside(&rt, "tick-801", "body-801"));
-        // The list is held to its end, so the body grows upward: measure from its top.
-        let below = |rt: &Runtime<State>| element(rt, "tick-801").unwrap().rect[1] - element(rt, "body-801").unwrap().rect[1];
-        let cut = below(&rt);
         rt.click("more-801");
         until(&mut rt, |st| {
             st.screens.iter().any(|(_, s)| {
@@ -618,9 +623,11 @@ mod tests {
             })
         });
         rt.frame(1.0 / 60.0);
-        assert!(inside(&rt, "tick-801", "body-801"));
-        let whole = below(&rt);
-        assert!(whole > cut, "{cut} {whole}");
+        // The whole text ends above the image, and the tick follows the image.
+        assert!(!inside(&rt, "tick-801", "body-801"));
+        let file = format!("file-{}", image[0]["id"]);
+        let file = element(&rt, &file).unwrap().rect;
+        assert!(element(&rt, "tick-801").unwrap().rect[1] >= file[1] + file[3]);
     }
 
     #[test]
