@@ -711,6 +711,16 @@ impl GitHub for LiveGitHub {
         self.job_logs(repo, commit, true)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        _commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.read_run_logs(repo, run, attempt)
+    }
+
     fn ended_failed_logs(
         &self,
         repo: &str,

@@ -1581,6 +1581,14 @@ fn unfinished_main_after_a_failed_run() -> World {
     world
 }
 
+/// `job` of run `run` on `m-red` failed `test`.
+fn fail_on_main(world: &World, run: i64, job: &str, test: &str) {
+    let log = format!("test {test} ... FAILED");
+    world
+        .code_host
+        .add_failed_log_in(&sha("m-red"), "app", run, job, &log);
+}
+
 /// [`drive`] in a repo with `red_main_holds_merges = false`.
 fn drive_unholding(world: &World, ticket: TicketId) -> Outcome {
     let mut conductor = world.conductor("lane-a");
@@ -1594,6 +1602,7 @@ fn an_unholding_repo_waits_on_the_last_finished_run_until_a_later_one_passes() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let output = local_failure(&["widgets::on_main"], &["widgets::on_main"]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
+    fail_on_main(&world, 9, "ci", "widgets::on_main");
 
     for _ in 0..2 {
         let outcome = drive_unholding(&world, ticket);
@@ -1601,8 +1610,15 @@ fn an_unholding_repo_waits_on_the_last_finished_run_until_a_later_one_passes() {
     }
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
 
-    // A later run passes, the head still unfinished: merged in and checked.
-    world.code_host.set_finished_main("m-fixed", &[]);
+    // A later run passes that test but fails another, and another check
+    // fails too, the head still unfinished: merged in and checked.
+    world
+        .code_host
+        .set_finished_main("m-fixed", &["ci", "lint"]);
+    let log = "test widgets::other ... FAILED";
+    world
+        .code_host
+        .add_failed_log_in(&sha("m-fixed"), "app", 9, "ci", log);
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert_eq!(drive_unholding(&world, ticket), Outcome::Done);
     let record = world.record(ticket);
@@ -1613,13 +1629,9 @@ fn an_unholding_repo_waits_on_the_last_finished_run_until_a_later_one_passes() {
 #[test]
 fn an_unholding_repo_sends_a_failure_main_passes_to_a_fix_job_that_is_told_what_fails_on_main() {
     let world = unfinished_main_after_a_failed_run();
-    world.code_host.add_failed_log_in(
-        &sha("m-red"),
-        "app",
-        9,
-        "ci",
-        "test widgets::on_main ... FAILED",
-    );
+    fail_on_main(&world, 9, "ci", "widgets::on_main");
+    // Another run's log on that commit is not the finished run's.
+    fail_on_main(&world, 8, "ci", "widgets::old_run");
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
@@ -1645,9 +1657,18 @@ fn an_unholding_repo_sends_a_failure_main_passes_to_a_fix_job_that_is_told_what_
     assert!(!world.record(ticket).contains(&"check.main_red".to_string()));
     let fixes = jobs_of(&world, JobKind::Fix);
     assert_eq!(fixes.len(), 2);
-    assert!(
-        fixes[1].brief.contains("m-red: ci fail"),
-        "{}",
-        fixes[1].brief
-    );
+    let brief = &fixes[1].brief;
+    assert!(brief.contains("m-red: ci fail"), "{brief}");
+    let listed = "- `widgets::on_main`: no fix ticket yet\n";
+    assert!(brief.contains(listed), "{brief}");
+    assert!(!brief.contains("widgets::old_run"), "{brief}");
+
+    // Once the newest finished run passes, no brief names the test.
+    world.code_host.set_finished_main("m-fixed", &[]);
+    let next = world.ticket(TicketKind::Task, &[]);
+    drive_unholding(&world, next);
+    let mut jobs = world.jobs.started();
+    jobs.retain(|job| job.ticket == next);
+    assert!(!jobs.is_empty());
+    assert!(jobs.iter().all(|job| !job.brief.contains(listed)));
 }

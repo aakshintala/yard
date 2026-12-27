@@ -935,6 +935,18 @@ pub trait GitHub {
         Ok(None)
     }
 
+    /// The failed jobs' logs of one finished attempt of `run`, on `commit`.
+    /// They do not change, so an adapter reads them once and keeps them.
+    fn finished_run_logs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        Ok(Vec::new())
+    }
+
     /// The failed checks on the head of the base branch, each with its run,
     /// for the alert a red main sends. An adapter that cannot say lists
     /// none.
@@ -1429,6 +1441,16 @@ impl GitHub for ForTicket<'_> {
 
     fn last_finished_run(&self, repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
         self.scoped(|github| github.last_finished_run(repo))
+    }
+
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.finished_run_logs(repo, commit, run, attempt))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

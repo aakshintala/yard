@@ -45,6 +45,13 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
         if line.contains("/status?") {
             return reply("", 200, r#"{"statuses":[]}"#);
         }
+        if line.contains("/attempts/1/jobs") {
+            let job = json!({"id":51,"name":"test","status":"completed","conclusion":"failure"});
+            return reply("", 200, &json!({"jobs":[job]}).to_string());
+        }
+        if line.contains("/actions/jobs/51/logs") {
+            return reply("", 200, "test widgets::on_main ... FAILED");
+        }
         if line.contains("/actions/jobs/") {
             return reply(
                 "",
@@ -67,6 +74,14 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
     let kept = h.code_host.last_finished_run(REPO).unwrap().unwrap();
     assert_eq!(kept[0].failed[0].name, "test");
     assert_eq!(stub.lines().len(), asked, "the kept read asks for nothing");
+
+    // A finished attempt's failed logs are read once.
+    let logs = || h.code_host.finished_run_logs(REPO, &kept[0].commit, 200, 1);
+    let read = logs().unwrap();
+    assert_eq!(read[0].log, "test widgets::on_main ... FAILED");
+    let asked = stub.lines().len();
+    assert_eq!(logs().unwrap(), read);
+    assert_eq!(stub.lines().len(), asked);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use super::{
     App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PAGE,
     PortError, query,
 };
-use crate::ports::github::{CommitCi, FinishedMainRun, MainReading};
+use crate::ports::github::{CommitCi, FailedLog, FinishedMainRun, MainReading};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -138,6 +138,27 @@ impl LiveGitHub {
     pub(super) fn read_last_finished_run(&self, repo: &str) -> Option<Vec<FinishedMainRun>> {
         let key = (repo.to_string(), self.config.base_branch.clone());
         self.caches().main_runs.get(&key)?.last.clone()
+    }
+
+    /// A finished attempt's failed logs, asked for once.
+    pub(super) fn read_run_logs(
+        &self,
+        repo: &str,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let key = (repo.to_string(), run, attempt);
+        if let Some(logs) = self.caches().run_logs.get(&key) {
+            return Ok(logs.clone());
+        }
+        let logs = self.run_logs(repo, run, attempt, "", true)?;
+        let mut caches = self.caches();
+        // Few runs of main are failing at once: old ones are dropped whole.
+        if caches.run_logs.len() >= 32 {
+            caches.run_logs.clear();
+        }
+        caches.run_logs.insert(key, logs.clone());
+        Ok(logs)
     }
 
     /// Page one every read; older pages only on startup and hourly. Retain

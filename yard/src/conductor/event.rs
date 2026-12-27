@@ -397,6 +397,14 @@ pub enum Event {
         job: JobId,
         commit: CommitSha,
         what: String,
+        /// The tests the failed check named: what the ticket waits for main
+        /// to pass where a red main holds no merge.
+        #[serde(default)]
+        tests: Vec<String>,
+        /// The checks main's finished runs failed those tests in, or all
+        /// they failed when no log named one. Empty where the head decides.
+        #[serde(default)]
+        checks: Vec<String>,
     },
     /// A build's preflight records the clean merge, or its starting head
     /// before a conflicted merge repair. This is not a build result.

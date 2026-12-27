@@ -1587,6 +1587,18 @@ impl GitHub for FakeCodeHost {
         Ok(logs)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = self.ended_failed_logs(repo, commit)?;
+        logs.retain(|log| log.run == run);
+        Ok(logs)
+    }
+
     fn workflow_runs(
         &self,
         _repo: &str,

@@ -113,11 +113,13 @@ impl Conductor<'_> {
                     .0
                     .filter(|red| !red.failed.is_empty())
             {
-                let event = Event::CheckMainRed {
-                    job: failure.job,
-                    commit: failure.commit.clone(),
-                    what: red.what(),
-                };
+                let event = self.check_main_red(
+                    ticket,
+                    failure.job,
+                    failure.commit.clone(),
+                    red.what(),
+                    suspects(&output),
+                )?;
                 self.append(ticket.id, &event)?;
                 return Ok(true);
             }

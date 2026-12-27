@@ -182,6 +182,8 @@ struct Caches {
     jobs: HashMap<(String, i64), (RunAttempt, Option<String>)>,
     /// Latest completed workflow results and hourly history scan, per base.
     main_runs: HashMap<(String, String), main_read::FinishedCache>,
+    /// A finished main run's failed logs, by repo, run and attempt.
+    run_logs: HashMap<(String, i64, u32), Vec<crate::ports::github::FailedLog>>,
     /// Tokens never used for a request again: those `yard gh-token` handed
     /// out, and those renewed or dropped from `tokens`. Text yard sends may
     /// still hold one, so each is held until it has expired, for
