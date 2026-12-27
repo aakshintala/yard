@@ -32,13 +32,22 @@ def verdict(runs):
     return True if "success" in ended else None
 
 
+def check_runs(repo, commit):
+    """Every `check-macos` check run of `commit`, from every page."""
+    runs, page, last = [], 1, False
+    while not last:
+        url = (f"https://api.github.com/repos/{repo}/commits/{commit}/check-runs"
+               f"?check_name=check-macos&filter=all&per_page=100&page={page}")
+        answer = json.loads(subprocess.check_output(["curl", "-fsSL", url], timeout=60))
+        runs += answer["check_runs"]
+        page, last = page + 1, len(answer["check_runs"]) < 100
+    return runs
+
+
 def main(repo, *commits):
     mac = platform.system() == "Darwin"
     for commit in commits:
-        url = (f"https://api.github.com/repos/{repo}/commits/{commit}/check-runs"
-               "?check_name=check-macos&filter=all&per_page=100")
-        answer = json.loads(subprocess.check_output(["curl", "-fsSL", url], timeout=60))
-        passed = verdict(answer["check_runs"])
+        passed = verdict(check_runs(repo, commit))
         if passed or (passed is None and not mac):
             print(commit)
             return

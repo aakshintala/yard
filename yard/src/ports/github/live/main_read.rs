@@ -345,26 +345,35 @@ impl LiveGitHub {
         name: &str,
     ) -> Result<Option<bool>, PortError> {
         let what = format!("read every {name} run on {commit}");
-        let read: CheckRuns = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/commits/{ref}/check-runs",
-                &format!(
-                    "/repos/{repo}/commits/{commit}/check-runs?{}",
-                    query(&[
-                        ("check_name", name),
-                        ("filter", "all"),
-                        ("per_page", &PAGE.to_string()),
-                    ])
-                ),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        let mut runs = Vec::new();
+        for page in 1.. {
+            let read: CheckRuns = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+                    &format!(
+                        "/repos/{repo}/commits/{commit}/check-runs?{}",
+                        query(&[
+                            ("check_name", name),
+                            ("filter", "all"),
+                            ("per_page", &PAGE.to_string()),
+                            ("page", &page.to_string()),
+                        ])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.check_runs.len() < PAGE;
+            runs.extend(read.check_runs);
+            if last {
+                break;
+            }
+        }
         let mut newest = HashMap::new();
-        for run in &read.check_runs {
+        for run in &runs {
             if run.name == name && run.conclusion.as_deref() != Some("skipped") {
                 let suite = run.check_suite.as_ref().map(|suite| suite.id);
                 let kept = newest.entry(suite).or_insert(run);

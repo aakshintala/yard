@@ -425,6 +425,10 @@ fn the_failed_checks_of_one_commit_are_read_from_its_own_checks() {
 /// no commit back, a failed one does, and only a success counts as passed.
 /// Every `check-macos` run of the head, each `(id, suite, conclusion)`.
 fn mac_runs(runs: &[(i64, i64, &str)]) -> Reply {
+    mac_runs_page(1, runs)
+}
+
+fn mac_runs_page(page: u32, runs: &[(i64, i64, &str)]) -> Reply {
     let runs: Vec<String> = runs
         .iter()
         .map(|(id, suite, conclusion)| {
@@ -437,7 +441,7 @@ fn mac_runs(runs: &[(i64, i64, &str)]) -> Reply {
     reply(
         &format!(
             "GET /repos/example/widgets/commits/{HEAD}/check-runs\
-             ?check_name=check-macos&filter=all&per_page=100"
+             ?check_name=check-macos&filter=all&per_page=100&page={page}"
         ),
         200,
         &format!(r#"{{"check_runs": [{}]}}"#, runs.join(",")),
@@ -466,6 +470,10 @@ fn an_unfinished_mac_check_holds_no_commit_and_a_failed_one_does() {
     }
     script.push(mac_runs(&[(1, 1, ok), (2, 2, skipped)]));
     script.push(mac_runs(&[(1, 1, skipped)]));
+    // A full page: the success is on the next.
+    let full: Vec<_> = (100..200).map(|id| (id, id, skipped)).collect();
+    script.push(mac_runs(&full));
+    script.push(mac_runs_page(2, &[(1, 1, ok)]));
     let stub = Stub::start(script);
     let h = harness(&stub, "commit-mac-check");
     let commit = || h.code_host.commit_ci(REPO, HEAD).unwrap();
@@ -478,4 +486,5 @@ fn an_unfinished_mac_check_holds_no_commit_and_a_failed_one_does() {
     };
     assert!(passed());
     assert!(!passed());
+    assert!(passed());
 }

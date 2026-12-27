@@ -61,7 +61,10 @@ On a host that already runs `yardd` (the Upgrade section), build the commit `yar
 pick=$(sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard deploy pick --repo <owner/name>)
 printf '%s\n' "$pick"
 commit=$(printf '%s\n' "$pick" | head -n 1)
-python3 scripts/mac_check.py <owner/name> "$commit"
+# From main: the checkout may be from before the script.
+git fetch origin main
+mac_check=$(git show origin/main:yard/scripts/mac_check.py)
+python3 -c "$mac_check" <owner/name> "$commit"
 git checkout --detach "$commit"
 cargo build --release
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
@@ -1136,7 +1139,7 @@ Before `rollback` to a build from before the key, take the key out and reload. W
 
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
-Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build) after `python3 scripts/mac_check.py <owner/name> <commit>` prints it back, then:
+Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build) after section 1's Upgrade block has checked (its `mac_check.py` lines), checked out and built it, then:
 
 ```sh
 sudo systemctl stop yardd
