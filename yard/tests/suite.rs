@@ -42,6 +42,7 @@ mod job_end;
 mod job_lease;
 mod job_stop;
 mod macos_install_users;
+mod masked_post;
 mod merge_check_script;
 mod position_fold;
 mod process_clock;

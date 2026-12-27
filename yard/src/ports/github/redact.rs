@@ -1053,6 +1053,30 @@ mod tests {
     }
 
     #[test]
+    fn each_kind_replaced_is_counted_and_nothing_else() {
+        let redactor = redactor();
+        let token = format!("ghs_{}", "a1B2".repeat(9));
+        let text = format!(
+            "{TOKEN} {token} ghs_loadedsecretvalue. \
+             /Users/someone/yard-run/worktrees/acme/app/t-3/src/a.rs, \
+             /srv/w/o/r/t-12/x/y.rs, /home/stranger/notes.txt, \
+             LANE-HOST and node.tail1234.ts.net. [host] ~ [redacted]"
+        );
+        let issued = |word: &str| word == TOKEN;
+        let (out, masks) = redactor
+            .known
+            .redact_hosts_counted(&text, &[], &issued, true);
+        assert_eq!(
+            out,
+            "[redacted] [redacted] [redacted]. src/a.rs, x/y.rs, ~/notes.txt, [host] and [host]. [host] ~ [redacted]"
+        );
+        assert_eq!(
+            masks.summary(),
+            ["[host] x2", "~ x1", "[redacted] x3", "worktree path x2"]
+        );
+    }
+
+    #[test]
     fn ordinary_words_and_short_or_partial_names_pass() {
         let text = "yard merged acme/yard on the box; lane-hosting, /root/x, \
                     yard_role_unknown and /srv/home/x stay.";
