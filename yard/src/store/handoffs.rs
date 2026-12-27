@@ -894,10 +894,13 @@ impl Store {
     /// `form`, checked against its node's form. `token_job` is the job the
     /// caller's token names. Refused, with one line per fault, for a token
     /// that names no job or another one, a job that is not `lane`'s, one
-    /// that has ended, one that already recorded a handoff, one whose verdict
-    /// [`Store::close_verdict`] closed, and a form that does not pass. On
-    /// success the form, every string leak-scanned, is stored in `handoffs`
-    /// and `job.ended` is appended, in one transaction.
+    /// that has ended without a recorded handoff, one whose verdict
+    /// [`Store::close_verdict`] closed, and a form that does not pass. On the
+    /// first success the form, every string leak-scanned, is stored in
+    /// `handoffs` and `job.ended` is appended, in one transaction. An identical
+    /// repeat for the same job, outcome and leak-scanned JSON form returns the
+    /// recorded handoff without appending an event; a different outcome or form
+    /// is refused.
     pub fn end_job_with_form(
         &self,
         lane: TicketId,
@@ -1260,7 +1263,8 @@ impl Store {
 }
 
 #[cfg(test)]
-mod sent_migration_tests;
+mod sent_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

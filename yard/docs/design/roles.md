@@ -126,7 +126,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
 | `owner_threads` | absent | A table `[roles.<name>.owner_threads]` with required `start` (`haiku`, `sonnet`, or `opus`) and optional `haiku` and `sonnet` entries in the form of `model`. `opus` means the role's own `model`, not an entry. Config load refuses unknown keys, a start without its entry, non-Claude model names (which must start `claude-`), and entries that `model` would reject. It is independent of `wake_models`, which does not apply to the threads this covers (section 10, "Owner threads") |
-| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
+| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `status_prep`, `post`, `topic`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
@@ -838,7 +838,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | End reason | When |
 |---|---|
 | `settled`, declared | On a clean exit, the activation's last `yard activation end --settled --why <line>`, whatever it wrote after it. Refused, saying what is open, while the store holds the subject open: a park still parked; an alert yardd closes whose recipient has not replied to the alert post, or another alert not ended; a commitment, repeating or not (a fire of one included), not done or dropped; and on a self-improvement run, which ends by its report. For an alert yardd closes, the refusal names `yard post --reply-to <alert>`; after that reply the declaration is accepted while yardd keeps the alert open until its cause ends. Other alert refusals name `yard resolve` when the role may resolve it and `yard alert hand` only when that command accepts it (D-1343-1). On a post or thread subject, which the store cannot judge, the declaration wins. `yard topic pass <post> --why <line>` (below) is the same declaration, with the post it was made on |
-| `waiting`, declared | On a clean exit, the activation's last `yard activation end --waiting-on <name> --why <line>`: `<name>` is a configured role (its own too) or the owner, and no post to it is needed. A later post from that name in a thread of the run, or one the run posted in, starts an activation, though it names nobody (the `topic` row) |
+| `waiting`, declared | On a clean exit, the activation's last `yard activation end --waiting-on <name> --why <line>`: `<name>` is a configured role (its own too) or the owner, and no post to it is needed. A later post from that name in a thread of the run, or one the run posted in, starts an activation, though it names nobody (the `topic` row). A run on an owner's answer belongs to the question's thread, even when it posted nothing there |
 | `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved (a second review's alert is resolved when its head is approved or replaced, t-1158) or answered (below), the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1), or the subject is a park still parked and the activation recorded a wait on another ticket with `yard activation end --waiting-on <ticket>` (below; D-1174-1), or a kept helper of the activation or of its subject still has its commitment open (An activation delegates; D-1446-1). A post to `all` counts as one to another name only when it carries the subject's ticket and a name other than the role is subscribed to its thread, such as a role it tagged (t-1156) |
 | `unsettled` | None of these. With no declaration, the undeclared rows decide as before |
@@ -1246,7 +1246,7 @@ A topic is one thing whether it takes two replies or a design session of hours. 
 | Rule | Detail |
 |---|---|
 | Attach | `yard topic attach <id> --by <role>` from the live session; `yard topic attach --new --to owner --text ...` opens one first. Stores `topics_attached` (`topic_id`, `role`, `since`, `heartbeat_at`) |
-| While attached | `yardd` starts no activation for that topic, and `yard activation start` on it is refused. The console shows it as in progress, with the role |
+| While attached | `yardd` starts no activation for that topic, including a post `wake_on` match, and `yard activation start` on it is refused. The console shows it as in progress, with the role |
 | Posts | The session posts each decision into the topic as it is made (`yard post --reply-to <id>`), and open items as new topics |
 | Detach | `yard topic detach <id> --by <role>`, or no heartbeat for `attach_stale_secs` (default 900; `yard topic attach` repeats as the heartbeat). The topic is then an ordinary topic and a later post starts an activation |
 | Limit | One attached session per topic; a second attach is refused and names the holder |
@@ -1354,10 +1354,12 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 | An alert batch | `alert` |
 | A part of the shared sweep | each member's own, `reminder`, `alert` or `park.<reason>`: see below |
 | A status note | `status` |
+| A status note's preparation run, unless it includes a refused command | `status_prep` |
 | A park | `park.<reason>` |
-| Any other `post` or `topic` wake | `post` |
+| A thread wake not caused by the owner | `topic`, or `post` when `topic` is absent |
+| Any other `post` wake | `post` |
 
-Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a status note's preparation run (`status` is the note's own run), a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
+Always on `model`: a preparation run that includes a refused command, a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
 
 A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
 
@@ -1561,7 +1563,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - It takes at most 8,000 bytes, or a third of `subject_max_bytes` when that is less. The topic's own posts get the rest, and any room the block does not use. The 5 pairs fit at the default. At a lower setting the oldest pairs go first, and the last line counts them; a setting too low for that line gets no block. There is no key for these sizes (D-1928-2).
 - It is context only: it marks no post shown, read or answered. Threads placed in a channel are not in it.
 
-**The move of the old conversations** (migration `202612251901_direct_threads`, `src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. The migration gives every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
+**The move of the old conversations** (`src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. A one-time migration, since squashed into the baseline (t-2454), gave every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
 
 - Post ids do not change, so links and quotes hold. The standing topic's other subscribers are subscribed to each thread. Questions stay as they were.
 - Read state is kept: nothing read becomes unread, and nothing unread or marked unread becomes read. A thread whose unread post no single read mark can keep unread is marked unread instead.
@@ -1570,9 +1572,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - An activation running on the old `dm` session during the update can still post: its reply lands in the thread of the post it answers. The `dm` session stays readable.
 - An old message replied to after the move starts a new session from a full brief.
 
-Only the migrations read the old layout: t-1975 removed the code for the standing topic.
-
-**The check before the migration merges.** `scripts/check-direct-migration.sh <store copy>` counts on its own copy, applies every pending migration, counts again and fails on any difference, naming posts by id only; its header owns the rule. Yard's role, not the lane, runs it on the newest backup once CI is green and posts the numbers. A merge hold stays until they match. A later change to the migration means a new run.
+Nothing reads the old layout now: t-1975 removed the code for the standing topic.
 
 ### Looking things up
 
