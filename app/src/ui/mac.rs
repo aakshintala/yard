@@ -157,6 +157,7 @@ fn list(st: &State) -> Option<Vec<(u64, String)>> {
     match base(st) {
         Screen::Channel(c) => Some(c.rows.iter().map(|r| (r.id, r.title.clone())).collect()),
         Screen::Needs(n) => Some(n.owed.iter().map(|o| (o.id, o.title.clone())).collect()),
+        Screen::Recent(r) => Some(super::recent::rows(r)),
         _ => None,
     }
 }
@@ -620,6 +621,32 @@ mod tests {
         rt.update(next_needing);
         rt.update(next_needing);
         assert_eq!(read(&mut rt, open_id), Some(2), "wraps at the end");
+    }
+
+    #[test]
+    fn recent_walks_in_activity_order_and_new_thread_opens_general() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        rt.update(|st, _| super::super::recent::open(st));
+        until(&mut rt, |st| list(st).is_some_and(|rows| rows.len() == 4));
+        assert!(read(&mut rt, |st| enabled(st).walk));
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(14));
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(13));
+        rt.update(|st, _| walk(st, -1));
+        assert_eq!(read(&mut rt, open_id), Some(14));
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            placeholder(&rt, "compose-text").as_deref(),
+            Some("New thread")
+        );
+        assert!(
+            matches!(rt.state.top(), Screen::Channel(c) if matches!(c.place, Place::Channel(Channel::General, _)))
+        );
     }
 
     #[test]

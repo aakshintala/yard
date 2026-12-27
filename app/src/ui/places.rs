@@ -24,6 +24,7 @@ use crate::client::topics;
 pub(super) enum Spot {
     Channel(Place),
     Needs,
+    Recent,
     System,
     Tickets,
     Stub(String),
@@ -35,6 +36,7 @@ impl Spot {
         Some(match screen {
             Screen::Channel(c) => Spot::Channel(c.place.clone()),
             Screen::Needs(_) => Spot::Needs,
+            Screen::Recent(_) => Spot::Recent,
             Screen::System(_) => Spot::System,
             Screen::Tickets(_) => Spot::Tickets,
             Screen::Stub(s) => Spot::Stub(s.name.clone()),
@@ -49,6 +51,7 @@ impl Spot {
             Spot::Channel(Place::Channel(topics::Channel::Work(slug), _)) => format!("work:{slug}"),
             Spot::Channel(Place::Role(role)) => format!("role:{role}"),
             Spot::Needs => "needs".into(),
+            Spot::Recent => "recent".into(),
             Spot::System => "system".into(),
             Spot::Tickets => "tickets".into(),
             Spot::Stub(name) => format!("stub:{name}"),
@@ -59,6 +62,7 @@ impl Spot {
         match self {
             Spot::Channel(place) => channel::open(st, place),
             Spot::Needs => home::open_needs(st),
+            Spot::Recent => super::recent::open(st),
             Spot::System => super::system::open(st),
             Spot::Tickets => super::tickets::open(st),
             Spot::Stub(name) => home::open_stub(name)(st),

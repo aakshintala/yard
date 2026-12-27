@@ -137,20 +137,26 @@ fn between_cost_ignores_closed_history() {
 
 #[test]
 fn list_cost_ignores_closed_history() {
-    fn work(closed: usize, query: &str) -> (usize, usize) {
+    fn work(closed: usize) -> Vec<(&'static str, (usize, usize))> {
         let mut store = store(closed);
         let counted = count_work(&mut store);
-        super::list(&store, &ROLES, &super::Query::parse(query).unwrap()).unwrap();
-        counted.taken()
+        let mut previous = (0, 0);
+        let mut costs = Vec::new();
+        for query in [
+            "state=open",
+            "state=closed",
+            "state=any",
+            "state=closed&needs=1",
+            "state=any&needs=1",
+        ] {
+            super::list(&store, &ROLES, &super::Query::parse(query).unwrap()).unwrap();
+            let now = counted.taken();
+            costs.push((query, (now.0 - previous.0, now.1 - previous.1)));
+            previous = now;
+        }
+        costs
     }
-    for query in [
-        "state=open",
-        "state=closed",
-        "state=any",
-        "state=closed&needs=1",
-        "state=any&needs=1",
-    ] {
-        let (small, big) = (work(40, query), work(400, query));
+    for ((query, small), (_, big)) in work(40).into_iter().zip(work(400)) {
         assert!(
             big.0 * 5 <= small.0 * 6,
             "{query}: {small:?} versus {big:?}"
