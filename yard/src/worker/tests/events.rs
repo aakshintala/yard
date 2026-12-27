@@ -202,6 +202,50 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
     assert_eq!(run.ticket, Some(ticket.id));
 }
 
+/// A foreign job's refused log must not be requested again.
+#[test]
+fn foreign_check_log_is_not_retried() {
+    let dir = temp_dir("foreign-check-log");
+    let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = store.new_ticket(&ticket_ask("t")).unwrap();
+    let job = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Check,
+        )
+        .unwrap();
+    let hop = Hop::new(&addr);
+    let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let path = dir.join("worker-jobs").join(&job.key);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("kind"), "check").unwrap();
+    fs::write(path.join("exit"), "0").unwrap();
+    let serving = worker.clone();
+    let thread = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
+    wait::wait_until("the foreign log refusal to be processed", || {
+        worker
+            .lock_logs()
+            .get(&job.key)
+            .is_some_and(|cursor| cursor.refused)
+    });
+    worker.lock_logs().get_mut(&job.key).unwrap().asked =
+        Some(std::time::Instant::now() - super::super::LOG_ANSWER);
+    let looks = worker.log_looks.load(Ordering::SeqCst);
+    wait::wait_until("another completed log look", || {
+        worker.log_looks.load(Ordering::SeqCst) >= looks + 2
+    });
+    let asks = hop.asks();
+    hop.cut();
+    thread.join().unwrap();
+    assert_eq!(asks, 1, "the foreign check log was requested again");
+}
+
 /// Both refused kinds stay on disk and are not sent after a worker restart.
 #[test]
 fn refused_logs_survive_worker_restart() {

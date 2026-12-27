@@ -335,20 +335,24 @@ impl World {
     }
 }
 
-/// The config changes before the fetch, and yardd restarts in each step.
+/// With the config kept, and with it changed before the fetch and yardd
+/// restarting in each step.
 #[test]
 fn a_deploy_fetches_from_the_own_repo_it_began_with_after_a_reload_and_a_restart() {
-    for (name, now) in [
-        ("deploy-repo-changed", Some("example/gears")),
-        ("deploy-repo-unset", None),
+    for (name, change) in [
+        ("deploy-two-repos", None),
+        ("deploy-repo-changed", Some(Some("example/gears"))),
+        ("deploy-repo-unset", Some(None)),
     ] {
         let mut world = world(name, None);
         let own = world.serve_two();
         world.restart();
         let lanes = world.lanes();
         world.begin(&[]);
-        world.config.service.own_repo = now.map(str::to_string);
-        world.restart();
+        if let Some(now) = change {
+            world.config.service.own_repo = now.map(str::to_string);
+            world.restart();
+        }
         world.drive_to_end();
         assert_eq!(world.outcome().as_deref(), Some("done"), "{name}");
         assert_eq!(world.yardd.shared.helpers.asked_for(), Some(own), "{name}");
