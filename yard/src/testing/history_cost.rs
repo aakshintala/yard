@@ -59,33 +59,32 @@ impl fmt::Display for Exception {
 
 /// Every known failure, for the dispatcher and the console alike.
 pub(crate) const EXCEPTIONS: &[Exception] = &[
-    // t-2135 carries the dispatcher part of t-2005, which was split.
     Exception {
         operation: TICK,
         axis: Axis::ClosedTickets,
         measure: Measure::Steps,
-        ticket: "t-2135",
+        ticket: "t-2434",
         reads: "`list_tickets` reads every ticket, closed too, many times a tick",
     },
     Exception {
         operation: TICK,
         axis: Axis::TicketEvents,
         measure: Measure::Steps,
-        ticket: "t-2135",
-        reads: "`Store::events` loads one ticket's whole history many times a tick",
+        ticket: "t-2435",
+        reads: "`Store::events` loads one ticket's whole history each tick",
     },
     Exception {
         operation: TICK,
         axis: Axis::TicketEvents,
         measure: Measure::EventRows,
-        ticket: "t-2135",
-        reads: "`Store::events` loads one ticket's whole history many times a tick",
+        ticket: "t-2435",
+        reads: "`Store::events` loads one ticket's whole history each tick",
     },
     Exception {
         operation: TICK,
         axis: Axis::EndedJobs,
         measure: Measure::Steps,
-        ticket: "t-2164",
+        ticket: "t-2436",
         reads: "five statements each scan every job",
     },
 ];
