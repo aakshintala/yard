@@ -250,3 +250,18 @@ fn a_hold_set_live_replaces_the_configs_and_zero_drops_it() {
     rig.store.set_reserve(&host, HELD, 0).unwrap();
     assert_eq!(held(&rig), BTreeMap::from([(OTHER.to_string(), 1)]));
 }
+
+#[test]
+fn cross_repo_milestone_fairness_repro() {
+    let mut rig = rig("cross-repo-milestone", 0, |_| {});
+    let a = rig.ticket_of("ranked one", HELD);
+    let b = rig.ticket_of("ranked two", HELD);
+    let c = rig.ticket_of("unranked other", OTHER);
+    rig.store.set_milestone(a, Some("first")).unwrap();
+    rig.store.set_milestone(b, Some("first")).unwrap();
+    let started = rig.dispatcher.tick().unwrap();
+    rig.gate.open(a);
+    rig.gate.open(b);
+    rig.gate.open(c);
+    assert!(started.contains(&c), "unranked repo must get a lane; started {started:?}");
+}
