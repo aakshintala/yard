@@ -383,10 +383,8 @@ fn running_build_store_opens_after_squash() {
     let before = baseline_rows(&Connection::open(&path).unwrap());
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
     assert_eq!(baseline_rows(&opened.conn), before);
-    assert_eq!(
-        names(&opened),
-        vec![BASELINE.to_string(), STOP_SWEEPS.to_string()]
-    );
+    assert_eq!(names(&opened), known());
+    assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
     assert!(schema(&opened.conn).contains("CREATE TABLE stop_waits"));
     drop(opened);
     let _ = std::fs::remove_dir_all(&dir);
@@ -408,14 +406,26 @@ fn already_applied_stop_sweeps_is_not_reapplied() {
         [STOP_SWEEPS],
     )
     .unwrap();
-    let before = dump_conn(&conn);
+    conn.execute(
+        "INSERT INTO stop_waits (ticket, stop, role, waiting_since) VALUES (1, 9, 'role', 7)",
+        [],
+    )
+    .unwrap();
+    let before = baseline_rows(&conn);
     drop(conn);
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
-    assert_eq!(dump(&opened), before);
-    assert_eq!(
-        names(&opened),
-        vec![BASELINE.to_string(), STOP_SWEEPS.to_string()]
-    );
+    assert_eq!(baseline_rows(&opened.conn), before);
+    let waiting: (i64, String, i64) = opened
+        .conn
+        .query_row(
+            "SELECT stop, role, waiting_since FROM stop_waits WHERE ticket = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(waiting, (9, "role".to_string(), 7));
+    assert_eq!(names(&opened), known());
+    assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
     let at: i64 = opened
         .conn
         .query_row(
