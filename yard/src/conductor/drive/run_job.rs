@@ -1,5 +1,6 @@
 //! Running one job, its retries and handoffs.
 
+use super::conditions::blockers_wait;
 use super::*;
 
 impl Conductor<'_> {
@@ -31,7 +32,27 @@ impl Conductor<'_> {
             && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
         {
             let worktree = self.worktree_of(spec.ticket)?;
-            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            let events = self.store.events(spec.ticket)?;
+            let question_start = build_start_head(&events, "questions.start_head");
+            let question_job = events
+                .iter()
+                .rev()
+                .find(|row| row.name == "questions.done")
+                .and_then(|row| row.payload["job"].as_i64());
+            let saved_work = question_start.as_ref().is_some_and(|head| {
+                question_job.is_some()
+                    && events.iter().any(|row| {
+                        row.name == WIP_SAVED
+                            && row.payload["after_job"].as_i64() == question_job
+                            && row.payload["commit"]
+                                .as_str()
+                                .is_some_and(|saved| saved != head.0)
+                    })
+            });
+            let head = match (saved_work, question_start) {
+                (true, Some(head)) => head,
+                _ => self.git.current_head(need(&worktree, "a worktree")?)?,
+            };
             self.append(
                 spec.ticket,
                 &Event::Other {
@@ -150,8 +171,13 @@ impl Conductor<'_> {
         member: Option<&Member>,
     ) -> Result<Option<(JobId, JobState, JobResult, bool)>, Halt> {
         if let Some((running, ended)) = member.and_then(Member::take_ended) {
-            let state = ended
-                .map_err(|error| self.wait_failed(step, spec, running.job, &running.key, error))?;
+            let state = match ended {
+                Ok(state) => state,
+                Err(error) => {
+                    self.check_superseded(spec.ticket, running.job, &running.key, false)?;
+                    return Err(self.wait_failed(step, spec, running.job, &running.key, error));
+                }
+            };
             return self.ended_job(step, &running, on, retry, state).map(Some);
         }
         let node = member.map(|member| member.node.as_str());
@@ -254,14 +280,30 @@ impl Conductor<'_> {
         self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
+                // A blocker added since the pass began: a job under way is
+                // read, and no other starts, a retry included.
+                let blockable = step != Step::AfterMerge;
                 let held = self.held(spec.ticket);
                 let reserved = match read {
-                    Some(read) => self.store.reserve_review_job(held, run, kind, node, read)?,
-                    None => Some(self.store.reserve_job(held, run, kind)?),
+                    Some(read) => self
+                        .store
+                        .reserve_review_job(held, run, kind, node, read, blockable),
+                    None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                };
+                let reserved = match reserved {
+                    Err(StoreError::Blocked { by, .. }) => {
+                        return Err(Halt::Wait(step, blockers_wait(&by)));
+                    }
+                    reserved => reserved?,
                 };
                 let Some((job, left_behind)) = reserved else {
                     return Ok(None);
                 };
+                if left_behind && self.superseded(spec.ticket, job.id)? {
+                    self.jobs.stop(&job.key)?;
+                    self.discard_superseded(spec.ticket, job.id, &job.key)?;
+                    continue;
+                }
                 // A job left behind from before trust ran where a lane could
                 // shape its result, which would not count: it is stopped where
                 // it runs and another is sent to the review worker.
@@ -459,7 +501,10 @@ impl Conductor<'_> {
                 // it as lost: the host's doing, not the ticket's, so no
                 // failure counts and the next pass starts a new job
                 // (D-857-1).
-                Err(error) => return Err(self.wait_failed(step, spec, *job, key, error)),
+                Err(error) => {
+                    self.check_superseded(spec.ticket, *job, key, false)?;
+                    return Err(self.wait_failed(step, spec, *job, key, error));
+                }
             };
             match waited {
                 Some(state) => return Ok(state),
@@ -507,6 +552,8 @@ impl Conductor<'_> {
         } = running;
         let (job, spec) = (*job, spec.as_ref());
         let kind = spec.kind;
+        // Before the result is read: the stop that ended it may have left none.
+        self.check_superseded(spec.ticket, job, key, true)?;
         let result =
             (self.jobs.result(handle)).map_err(|e| self.lost_or(step, spec, job, key, e))?;
         // An author's job that recorded its result with `yard job end` ends
@@ -1303,8 +1350,58 @@ impl Conductor<'_> {
     ) -> Result<(JobHandle, bool), Halt> {
         match self.start_or_resume(step, spec, job, now) {
             Ok(started) => Ok(started),
-            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+            Err(halt) => {
+                self.check_superseded(spec.ticket, job.id, &job.key, false)?;
+                Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt))
+            }
         }
+    }
+
+    /// Whether a placement ended the check `job` (`check.superseded`).
+    fn superseded(&self, ticket: TicketId, job: JobId) -> Result<bool, StoreError> {
+        Ok(self.store.superseded_checks(ticket)?.contains(&job))
+    }
+
+    /// End a superseded check the placement's command did not end.
+    fn discard_superseded(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        key: &str,
+    ) -> Result<(), StoreError> {
+        let unfinished = self.store.unfinished_jobs(ticket)?;
+        if unfinished.iter().any(|row| row.id == job) {
+            self.finish_stopped(job, key, "discarded: the ticket was placed elsewhere")?;
+        }
+        Ok(())
+    }
+
+    /// Halt [`Halt::Superseded`] when a placement ended the check `job`:
+    /// nothing of its end is read. Unless it is known to have `ended`, it is
+    /// stopped first; one that will not stop stays unfinished, keeping its
+    /// slot. Its own frame, for the caller's stack.
+    #[inline(never)]
+    fn check_superseded(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        key: &str,
+        ended: bool,
+    ) -> Result<(), Halt> {
+        if !self.superseded(ticket, job)? {
+            return Ok(());
+        }
+        match ended {
+            true => self.discard_superseded(ticket, job, key)?,
+            false => match self.jobs.stop(key) {
+                Ok(()) => self.discard_superseded(ticket, job, key)?,
+                Err(error) => eprintln!("yardd: stopping {ticket}'s check {key}: {error}"),
+            },
+        }
+        if let Err(error) = self.store.wait_end(ticket) {
+            eprintln!("yardd: ending {ticket}'s wait: {error}");
+        }
+        Err(Halt::Superseded)
     }
 
     /// The park of a `job` whose start failed because `yard job stop` stopped

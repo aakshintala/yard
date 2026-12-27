@@ -19,7 +19,8 @@ const PRE_SQUASH_SCHEMA: &str = include_str!("../testdata/pre_squash_schema.sql"
 const PRE_SQUASH_ROWS: &str = include_str!("../testdata/pre_squash_rows.txt");
 
 /// The last migration the baseline replaced.
-const LAST: &str = "202612261400_stop_sweeps";
+const LAST: &str = "202612261301_role_sweeps";
+const STOP_SWEEPS: &str = "202612271201_stop_sweeps";
 
 /// Every table, index, view and trigger, by kind and name, as its SQL.
 fn schema(conn: &Connection) -> String {
@@ -318,7 +319,7 @@ fn a_column_a_later_migration_drops_changes_neither_row_comparison() {
 fn the_list_holds_two_squashes_of_names_no_file_has_and_the_baseline_sorts_first() {
     let squashes = squashes();
     let lens: Vec<usize> = squashes.iter().map(Vec::len).collect();
-    assert_eq!(lens, [119, 134]);
+    assert_eq!(lens, [119, 133]);
     assert_eq!(squashes[1].last(), Some(&LAST));
     for name in squashes.iter().flatten() {
         assert!(!MIGRATIONS.iter().any(|(known, _)| known == name), "{name}");
@@ -334,7 +335,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         let conn = Connection::open(&path).unwrap();
         // The fixture is what the replaced migrations built.
         assert_eq!(schema(&conn), PRE_SQUASH_SCHEMA);
-        assert_eq!(recorded(&conn).len(), 135);
+        assert_eq!(recorded(&conn).len(), 134);
         baseline_rows(&conn)
     };
     let backup_dir = dir.join("backups");
@@ -365,13 +366,76 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         "{found:?}"
     );
     let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
-    assert_eq!(recorded(&copy).len(), 135);
+    assert_eq!(recorded(&copy).len(), 134);
     drop((store, copy));
     // Folded once: the next open changes nothing and copies nothing.
     let store = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap();
     assert_eq!(names(&store), known());
     assert_eq!(backups(&backup_dir).len(), 1);
     drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn running_build_store_opens_after_squash() {
+    let dir = crate::testing::temp_path("running-build-fold");
+    let path = store_from_before(&dir);
+    let before = baseline_rows(&Connection::open(&path).unwrap());
+    let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
+    assert_eq!(baseline_rows(&opened.conn), before);
+    assert_eq!(names(&opened), known());
+    assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
+    assert!(schema(&opened.conn).contains("CREATE TABLE stop_waits"));
+    drop(opened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn already_applied_stop_sweeps_is_not_reapplied() {
+    let dir = crate::testing::temp_path("running-build-stop-applied");
+    let path = store_from_before(&dir);
+    let conn = Connection::open(&path).unwrap();
+    let sql = MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == STOP_SWEEPS)
+        .unwrap()
+        .1;
+    conn.execute_batch(sql).unwrap();
+    conn.execute(
+        "INSERT INTO migrations (name, applied_at) VALUES (?1, 42)",
+        [STOP_SWEEPS],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stop_waits (ticket, stop, role, waiting_since) VALUES (1, 9, 'role', 7)",
+        [],
+    )
+    .unwrap();
+    let before = baseline_rows(&conn);
+    drop(conn);
+    let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
+    assert_eq!(baseline_rows(&opened.conn), before);
+    let waiting: (i64, String, i64) = opened
+        .conn
+        .query_row(
+            "SELECT stop, role, waiting_since FROM stop_waits WHERE ticket = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(waiting, (9, "role".to_string(), 7));
+    assert_eq!(names(&opened), known());
+    assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
+    let at: i64 = opened
+        .conn
+        .query_row(
+            "SELECT applied_at FROM migrations WHERE name = ?1",
+            [STOP_SWEEPS],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(at, 42);
+    drop(opened);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -393,7 +457,7 @@ fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
         message.contains("a build from before the squash"),
         "{message}"
     );
-    assert_eq!(recorded(&Connection::open(&path).unwrap()).len(), 134);
+    assert_eq!(recorded(&Connection::open(&path).unwrap()).len(), 133);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -544,7 +608,7 @@ fn a_pre_squash_store_that_records_a_newer_migration_is_left_unfolded() {
         .unwrap();
     assert!(matches!(error, StoreError::UnknownMigration(_)), "{error}");
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(recorded(&conn).len(), 136);
+    assert_eq!(recorded(&conn).len(), 135);
     assert!(recorded(&conn).contains(&LAST.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }

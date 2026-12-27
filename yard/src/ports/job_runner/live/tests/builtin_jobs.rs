@@ -198,6 +198,31 @@ fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note
     );
 }
 
+/// The persisted stop and stderr agree on the last observed in-flight work.
+#[test]
+fn an_idle_stop_records_what_was_in_flight() {
+    let setup = Setup::new("idle-in-flight");
+    let stream = serde_json::json!({"type": "assistant", "session_id": "s-1",
+        "message": {"id": "m1", "content": [{"type": "text", "text": "Working."}]}});
+    fs::write(setup.bin("claude.stdout"), format!("{stream}\n")).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.harness.idle_secs = 1;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let dir = setup.job_dir(key);
+    let stderr = fs::read_to_string(dir.join("stderr")).unwrap();
+    assert!(stderr.contains("In flight: a model request."), "{stderr}");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("record.json")).unwrap()).unwrap();
+    assert_eq!(record["yard"]["inFlight"]["kind"], "model_request");
+}
+
 /// parks.md section 1: a harness process killed with no result line, while
 /// its supervisor survives, is a cut job. One that exits clean with no
 /// result line, and one that reported an error, are not.

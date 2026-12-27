@@ -339,6 +339,9 @@ impl Conductor<'_> {
             Err(halt) => halt,
         };
         let wait = match &halt {
+            // The check's commit is to be replaced: nothing of it is read, and
+            // the record says what runs next.
+            Halt::Superseded => return Ok(()),
             Halt::Running => {
                 group.running.push(member);
                 return Ok(());

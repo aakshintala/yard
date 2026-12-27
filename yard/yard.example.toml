@@ -391,9 +391,6 @@ carries_env = false
 # review_family = "different"
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
-# Optional: the model a console thread summary runs on, as a small job.
-# Absent, the fix step's small list.
-# summarise = [{ model = "model-a-small", family = "family-a" }]
 
 [models.build]
 small = [{ model = "model-a-small", family = "family-a" }]
@@ -572,11 +569,6 @@ worker_token_days = 30
 # by yardd. A configured role. Unset, yardd refuses the report and the app
 # keeps it. A role with no max_tokens_per_day is not started by it.
 # app_reports = "surveyor"
-# Tokens one thread summary may use: taken from the day's cap when the owner
-# presses Summarise, and the job's limit.
-# summary_reserve_tokens = 20000
-# Tokens thread summaries may use in a UTC day.
-# max_summary_tokens_per_day = 200000
 # Minutes a post a role owes on may wait before System calls the role
 # silent. 10 to 1440.
 # silent_minutes = 120

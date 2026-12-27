@@ -1314,6 +1314,21 @@ impl Pipeline {
         false
     }
 
+    /// Whether a placement at `node` sends the ticket to a step that writes
+    /// code: a `build`, `fix` or `repair` job, or a group that starts at one.
+    pub fn writes_code(&self, node: &str) -> bool {
+        let first = self.node(node).and_then(|node| match node.kind {
+            NodeType::Group => self.members(node).next(),
+            _ => Some(node),
+        });
+        first.is_some_and(|node| {
+            matches!(
+                node.kind,
+                NodeType::Job(Brief::Build | Brief::Fix | Brief::Repair)
+            )
+        })
+    }
+
     /// Why a placement cannot run on the record's head, including a second
     /// review that is not due and a node that requires a missing commit.
     pub fn placement_refused(&self, ticket: TicketId, node: &str, facts: &Facts) -> Option<String> {

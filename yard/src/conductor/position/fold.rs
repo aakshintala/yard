@@ -276,7 +276,8 @@ impl Facts {
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
-                | Event::MemberParked { .. } => {
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -317,7 +318,8 @@ impl Facts {
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
-                | Event::MemberParked { .. } => {}
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
@@ -703,7 +705,14 @@ impl Facts {
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
-                Event::CheckMainRed { commit, .. } => {
+                Event::CheckMainRed {
+                    commit,
+                    tests,
+                    checks,
+                    ..
+                } => {
+                    facts.main_red_tests = tests.clone();
+                    facts.main_red_checks = checks.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
@@ -1445,6 +1454,7 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. }
                 // The raise that follows, or the failed-check path, moves
                 // the position (t-702).
                 | Event::CheckFileSizeOnly { .. }

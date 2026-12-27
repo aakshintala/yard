@@ -123,6 +123,9 @@ pub struct Facts {
     /// (`check.main_red`): once main is green it is merged in and the check
     /// runs again.
     pub check_main_red: Option<CommitSha>,
+    /// The tests and main's checks that wait is for (`check.main_red`).
+    pub main_red_tests: Vec<String>,
+    pub main_red_checks: Vec<String>,
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,

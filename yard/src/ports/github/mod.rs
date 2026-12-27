@@ -92,6 +92,12 @@ pub enum BaseCi {
     Pending,
 }
 
+/// Yard's Mac tests, a job of `.github/workflows/yard-macos.yml`: they run
+/// on a timer, not with each main run.
+pub const MAC_CHECK: &str = "check-macos";
+/// The job of that workflow that decides whether [`MAC_CHECK`] runs.
+pub const MAC_CHECK_DUE: &str = "check-macos-due";
+
 /// CI on one commit of the base branch, as `yard deploy pick` reads it
 /// (worker.md, section 9a): from the same push runs and checks the read of
 /// main's head uses.
@@ -557,8 +563,8 @@ pub struct PolledIssue {
     pub state: IssueState,
     /// The login that closed it, when GitHub names one.
     pub closed_by: Option<String>,
-    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
-    /// cursor and compares it with nothing else.
+    /// GitHub's `updated_at`. Yard uses it to advance the repo's cursor,
+    /// capped at the start of the listing, after processing the issue.
     pub updated_at: String,
 }
 
@@ -987,6 +993,24 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
+    /// What [`Self::main_reading`] last read as `finished`, with no request
+    /// made: `None` when none has been read, or the adapter keeps none.
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(None)
+    }
+
+    /// The failed jobs' logs of one finished attempt of `run`, on `commit`.
+    /// They do not change, so an adapter reads them once and keeps them.
+    fn finished_run_logs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        Ok(Vec::new())
+    }
+
     /// The failed checks on the head of the base branch, each with its run,
     /// for the alert a red main sends. An adapter that cannot say lists
     /// none.
@@ -1118,6 +1142,21 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "commit_main_state",
+        })
+    }
+
+    /// Whether a check run named `name` on `commit` ended `success`;
+    /// `skipped`, `neutral` and a commit status do not count. An adapter
+    /// that cannot read it fails.
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _name: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_check_passed",
         })
     }
 
@@ -1497,6 +1536,20 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_finished_run(repo))
     }
 
+    fn last_finished_run(&self, repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.scoped(|github| github.last_finished_run(repo))
+    }
+
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.finished_run_logs(repo, commit, run, attempt))
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.base_failed(repo))
     }
@@ -1601,6 +1654,10 @@ impl GitHub for ForTicket<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_check_passed(repo, commit, name))
     }
 
     fn commit_passed(

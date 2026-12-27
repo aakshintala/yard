@@ -181,6 +181,25 @@ fn an_unknown_key_is_an_error_at_any_depth() {
         let error = Config::parse(&text, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
+    for (section, key) in [
+        ("models", ["summ", "arise"].concat()),
+        ("console", ["summary", "reserve", "tokens"].join("_")),
+        (
+            "console",
+            ["max", "summary", "tokens", "per", "day"].join("_"),
+        ),
+    ] {
+        let text = if section == "models" {
+            full.replacen("[models]", &format!("[models]\n{key} = 1"), 1)
+        } else {
+            format!("{full}\n[{section}]\n{key} = 1\n")
+        };
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(
+            error.contains("unknown field") && error.contains(&key),
+            "{error}"
+        );
+    }
 }
 
 /// The shipped example serves every model it lists, each by one
@@ -236,36 +255,6 @@ fn a_model_two_harnesses_serve_fails_naming_both() {
     assert!(error.contains("model \"model-a\""), "{error}");
     assert!(error.contains("[harness.claude]"), "{error}");
     assert!(error.contains("[harness.fiber]"), "{error}");
-}
-
-/// The `summarise` list is checked like every other: a model no harness
-/// serves, or two serve, fails the load.
-#[test]
-fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
-    let with = |model: &str| {
-        testing::full("yard.db")
-            + &format!(
-                "\n[models.summarise]\nsmall = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
-                     normal = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
-                     deep = [{{ model = \"{model}\", family = \"family-a\" }}]\n"
-            )
-    };
-    let error = Config::parse(&with("nobody-serves-this"), Path::new(""))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("[models] summarise: model \"nobody-serves-this\" is served by no harness"),
-        "{error}"
-    );
-    let both = with("model-a").replacen(
-        "models = [\"fiber/\"]",
-        "models = [\"fiber/\", \"model-\"]",
-        1,
-    );
-    let error = Config::parse(&both, Path::new("")).unwrap_err().to_string();
-    assert!(error.contains("model \"model-a\""), "{error}");
-    assert!(error.contains("[harness.fiber]"), "{error}");
-    Config::parse(&with("model-a"), Path::new("")).unwrap();
 }
 
 /// `equal` is of an entry's place on a list: it loads on any entry but a

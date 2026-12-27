@@ -8,9 +8,9 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, ExternalIssue,
-    FailedLog, FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite,
-    Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
+    FailedLog, FailedRuns, FinishedMainRun, GitHub, Issue, IssueClose, IssueComment, IssueState,
+    IssueWrite, Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -87,6 +87,8 @@ pub struct FakeCodeHost {
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
     base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
+    /// What [`GitHub::last_finished_run`] answers.
+    last_finished: RefCell<Option<Vec<FinishedMainRun>>>,
     /// Heads [`GitHub::base_head`] answers first, one per call, before the
     /// one `set_main_red` gave.
     base_heads: RefCell<std::collections::VecDeque<Option<CommitSha>>>,
@@ -130,6 +132,8 @@ pub struct FakeCodeHost {
     on_history_read: RefCell<Option<(u32, HistoryChange)>>,
     /// The checks [`GitHub::commit_failed`] answers, by commit.
     commit_failed: RefCell<Vec<(CommitSha, Vec<Check>)>>,
+    /// The commits and check names [`GitHub::commit_check_passed`] denies.
+    check_unpassed: RefCell<Vec<(String, String)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
     workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
     /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
@@ -224,6 +228,7 @@ impl FakeCodeHost {
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
+            last_finished: RefCell::new(None),
             base_heads: RefCell::new(Default::default()),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
@@ -249,6 +254,7 @@ impl FakeCodeHost {
             history_next: RefCell::new(None),
             on_history_read: RefCell::new(None),
             commit_failed: RefCell::new(Vec::new()),
+            check_unpassed: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
@@ -980,6 +986,24 @@ impl FakeCodeHost {
         *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
     }
 
+    /// Make main's last finished push run, run 9 at `commit`, one that
+    /// failed the checks named: none for a run that passed.
+    pub fn set_finished_main(&self, commit: &str, failed: &[&str]) {
+        let failed = failed.iter().map(|name| Check {
+            name: name.to_string(),
+            state: CheckState::Failed,
+            run: Some(RunAttempt { run: 9, attempt: 1 }),
+            queued: false,
+            platform: None,
+            conclusion: CheckState::Failed.conclusion(),
+        });
+        *self.last_finished.borrow_mut() = Some(vec![FinishedMainRun {
+            commit: CommitSha(commit.to_string()),
+            run: Some(9),
+            failed: failed.collect(),
+        }]);
+    }
+
     /// Make `name` a required check, as the ruleset's list does: `merge`
     /// refuses a PR where it is absent or not passing. None are required at
     /// first.
@@ -1029,6 +1053,13 @@ impl FakeCodeHost {
         change: impl FnOnce(&FakeCodeHost) + Send + 'static,
     ) {
         *self.on_history_read.borrow_mut() = Some((nth, Box::new(change)));
+    }
+
+    /// Make [`GitHub::commit_check_passed`] deny `name` on `commit`; every
+    /// other check has passed.
+    pub fn set_check_unpassed(&self, commit: &str, name: &str) {
+        let unpassed = (commit.to_string(), name.to_string());
+        self.check_unpassed.borrow_mut().push(unpassed);
     }
 
     /// The checks [`GitHub::commit_failed`] answers for `commit`, each
@@ -1606,6 +1637,18 @@ impl GitHub for FakeCodeHost {
         Ok(logs)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = self.ended_failed_logs(repo, commit)?;
+        logs.retain(|log| log.run == run);
+        Ok(logs)
+    }
+
     fn workflow_runs(
         &self,
         _repo: &str,
@@ -1797,6 +1840,18 @@ impl GitHub for FakeCodeHost {
         })
     }
 
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        commit: &str,
+        name: &str,
+    ) -> Result<bool, PortError> {
+        let unpassed = self.check_unpassed.borrow();
+        Ok(!unpassed
+            .iter()
+            .any(|(sha, check)| sha == commit && check == name))
+    }
+
     /// The history's CI at `commit` is green: every counted check is there.
     fn commit_passed(
         &self,
@@ -1815,6 +1870,10 @@ impl GitHub for FakeCodeHost {
             .find(|(sha, _)| sha.0 == commit)
             .map(|(_, failed)| failed.clone())
             .unwrap_or_default())
+    }
+
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(self.last_finished.borrow().clone())
     }
 
     /// The failed checks [`FakeCodeHost::set_main_red`] gave.

@@ -350,13 +350,21 @@ impl Store {
     /// one transaction that the caller's live claim fences. `true` means the
     /// job was left behind by an earlier pass. Two conductors can never both
     /// be told to start a job for the same ticket.
+    ///
+    /// With `blockable`, a ticket an open blocker keeps from starting
+    /// anything gets [`StoreError::Blocked`] and nothing reserved, unless its
+    /// job of this kind is under way. The blockers are read in the same
+    /// transaction, so none can be added between the check and the job.
     pub fn reserve_job(
         &self,
         held: Held<'_>,
         run: RunId,
         kind: JobKind,
+        blockable: bool,
     ) -> Result<(Job, bool), StoreError> {
-        self.while_held(held, || self.unfinished_or_new(held.ticket, run, kind))
+        self.while_held(held, || {
+            self.unfinished_or_new(held.ticket, run, kind, None, blockable)
+        })
     }
 
     fn unfinished_or_new(
@@ -364,8 +372,23 @@ impl Store {
         ticket: TicketId,
         run: RunId,
         kind: JobKind,
+        node: Option<&str>,
+        blockable: bool,
     ) -> Result<(Job, bool), StoreError> {
-        match self.unfinished_job(ticket, kind)? {
+        let job = self.unfinished_job_of(ticket, kind, node)?;
+        // With `node`, only that node's own job counts as under way.
+        let under_way = || match (node, &job) {
+            (None, _) => self.job_under_way(ticket, Some(kind)),
+            (Some(_), Some(job)) => Ok(job.handle.is_some() || self.handoff(job.id)?.is_some()),
+            (Some(_), None) => Ok(false),
+        };
+        if blockable && !self.blocker_allows_pass(ticket)? && !under_way()? {
+            let by = self.open_blockers(ticket)?;
+            if !by.is_empty() {
+                return Err(StoreError::Blocked { ticket, by });
+            }
+        }
+        match job {
             Some(job) => Ok((job, true)),
             None => Ok((self.new_job(run, ticket, kind)?, false)),
         }
@@ -383,15 +406,13 @@ impl Store {
         kind: JobKind,
         node: Option<&str>,
         placements: u32,
+        blockable: bool,
     ) -> Result<Option<(Job, bool)>, StoreError> {
         self.while_held(held, || {
             if self.placed_since(held.ticket, placements)? {
                 return Ok(None);
             }
-            let reserved = match self.unfinished_job_of(held.ticket, kind, node)? {
-                Some(job) => (job, true),
-                None => (self.new_job(run, held.ticket, kind)?, false),
-            };
+            let reserved = self.unfinished_or_new(held.ticket, run, kind, node, blockable)?;
             if let Some(node) = node {
                 self.set_job_producer(reserved.0.id, node)?;
             }
@@ -989,6 +1010,16 @@ impl Store {
             .collect())
     }
 
+    /// The checks a placement ended (`check.superseded`).
+    pub fn superseded_checks(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .filter(|row| row.name == "check.superseded")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect())
+    }
+
     /// Every job of every run of a ticket, oldest first.
     pub fn jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
@@ -1119,11 +1150,11 @@ mod tests {
 
         store.claim(id, "lane-a", lease).unwrap();
         let (first, left_behind) = store
-            .reserve_job(held("lane-a"), run, JobKind::Build)
+            .reserve_job(held("lane-a"), run, JobKind::Build, true)
             .unwrap();
         assert!(!left_behind);
         let again = store
-            .reserve_job(held("lane-a"), run, JobKind::Build)
+            .reserve_job(held("lane-a"), run, JobKind::Build, true)
             .unwrap();
         assert_eq!(again, (first.clone(), true));
 
@@ -1131,10 +1162,10 @@ mod tests {
         // is refused, and the second is handed the job already there.
         clock.advance(lease * 2);
         store.claim(id, "lane-b", lease).unwrap();
-        let lost = store.reserve_job(held("lane-a"), run, JobKind::Build);
+        let lost = store.reserve_job(held("lane-a"), run, JobKind::Build, true);
         assert!(matches!(lost, Err(StoreError::ClaimLost { .. })));
         let taken = store
-            .reserve_job(held("lane-b"), run, JobKind::Build)
+            .reserve_job(held("lane-b"), run, JobKind::Build, true)
             .unwrap();
         assert_eq!(taken, (first, true));
         assert_eq!(store.jobs(id).unwrap().len(), 1);

@@ -18,12 +18,16 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
             return reply("", 200, r#"{"sha":"head","statuses":[]}"#);
         }
         if line.contains("/actions/runs?") {
-            let run = if line.contains("head_sha=") {
-                json!({"head_sha":"head","status":"in_progress","conclusion":null})
+            let runs = if line.contains("head_sha=") {
+                vec![json!({"head_sha":"head","status":"in_progress","conclusion":null})]
             } else {
-                json!({"id":200,"workflow_id":2,"head_sha":"head","status":"completed","conclusion":"failure","run_attempt":1})
+                // A newer cancelled run gives no result.
+                vec![
+                    json!({"id":201,"workflow_id":2,"head_sha":"later","status":"completed","conclusion":"cancelled","run_attempt":1}),
+                    json!({"id":200,"workflow_id":2,"head_sha":"head","status":"completed","conclusion":"failure","run_attempt":1}),
+                ]
             };
-            return reply("", 200, &json!({"workflow_runs":[run]}).to_string());
+            return reply("", 200, &json!({"workflow_runs":runs}).to_string());
         }
         if line.contains("/check-runs?") {
             let mut n = seen.lock().unwrap();
@@ -40,6 +44,13 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
         }
         if line.contains("/status?") {
             return reply("", 200, r#"{"statuses":[]}"#);
+        }
+        if line.contains("/attempts/1/jobs") {
+            let job = json!({"id":51,"name":"test","status":"completed","conclusion":"failure"});
+            return reply("", 200, &json!({"jobs":[job]}).to_string());
+        }
+        if line.contains("/actions/jobs/51/logs") {
+            return reply("", 200, "test widgets::on_main ... FAILED");
         }
         if line.contains("/actions/jobs/") {
             return reply(
@@ -59,6 +70,18 @@ fn finished_run_rereads_checks_when_head_was_unfinished() {
         1,
         "the cached attempt retains its failure"
     );
+    let asked = stub.lines().len();
+    let kept = h.code_host.last_finished_run(REPO).unwrap().unwrap();
+    assert_eq!(kept[0].failed[0].name, "test");
+    assert_eq!(stub.lines().len(), asked, "the kept read asks for nothing");
+
+    // A finished attempt's failed logs are read once.
+    let logs = || h.code_host.finished_run_logs(REPO, &kept[0].commit, 200, 1);
+    let read = logs().unwrap();
+    assert_eq!(read[0].log, "test widgets::on_main ... FAILED");
+    let asked = stub.lines().len();
+    assert_eq!(logs().unwrap(), read);
+    assert_eq!(stub.lines().len(), asked);
 }
 
 #[test]

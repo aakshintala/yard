@@ -1498,6 +1498,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
         | Event::MemberParked { .. }
+        | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
