@@ -48,15 +48,7 @@ impl Lanes for Red {
         Ok(BaseCi::Red)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 struct Rig {

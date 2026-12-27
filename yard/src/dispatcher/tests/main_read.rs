@@ -103,15 +103,7 @@ impl Lanes for LiveMain {
         Ok(self.github().base_failed(repo)?)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// Where main's CI is, in the order 12-13 saw it on 4d057ec2.

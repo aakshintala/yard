@@ -90,15 +90,7 @@ impl Lanes for Moves {
         Ok(())
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 const WAIT: u64 = 1800;
@@ -287,29 +279,62 @@ fn an_active_build_slot_wait_is_not_relocated_by_a_lane_wait() {
     assert_eq!(rig.ran_on(id), [rig.to.clone()]);
 }
 
-/// Before the wait is long enough, the ticket stays.
+/// A ticket stays: before the wait is long enough; when marked, a role's
+/// choice; with the move turned off; and, waiting for a job slot (t-1009),
+/// under the wait, when marked, or with every job slot of the target taken.
 #[test]
-fn no_move_before_the_wait() {
-    let mut rig = rig("move-before-wait", |_| {});
-    let id = rig.waiting();
-    rig.advance(WAIT - 1);
-    rig.tick();
-    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
-    assert_eq!(rig.ran_on(id), Vec::<String>::new());
-}
-
-/// A host mark is a role's choice: a marked ticket is never moved.
-#[test]
-fn a_marked_ticket_is_not_moved() {
-    let mut rig = rig("move-marked", |_| {});
-    let id = rig.waiting();
-    let from = rig.from.clone();
-    rig.store
-        .set_host_mark(id, Some(&from), "surveyor")
-        .unwrap();
-    rig.advance(WAIT);
-    rig.tick();
-    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+fn a_waiting_ticket_stays() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Early,
+        Marked,
+        TargetJobsFull,
+        Off,
+    }
+    use Case::*;
+    let cases = [
+        (false, Early),
+        (false, Marked),
+        (false, Off),
+        (true, Early),
+        (true, Marked),
+        (true, TargetJobsFull),
+    ];
+    for (n, (job_cap, case)) in cases.into_iter().enumerate() {
+        let mut rig = rig(&format!("move-stays-{n}"), |config| {
+            if case == Off {
+                config.service.lane_wait_move_secs = 0;
+            }
+        });
+        let id = if job_cap {
+            rig.job_cap_waiting()
+        } else {
+            rig.waiting()
+        };
+        if case == Marked {
+            let from = rig.from.clone();
+            rig.store
+                .set_host_mark(id, Some(&from), "surveyor")
+                .unwrap();
+        }
+        if case == TargetJobsFull {
+            rig.fill_job_slots(&rig.to.clone());
+        }
+        rig.advance(match case {
+            Early => WAIT - 1,
+            Off => WAIT * 10,
+            _ => WAIT,
+        });
+        rig.tick();
+        let what = format!("job cap {job_cap}, {case:?}");
+        assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new(), "{what}");
+        if !job_cap && case != Off {
+            assert_eq!(rig.ran_on(id), Vec::<String>::new(), "{what}");
+        }
+        if case == TargetJobsFull {
+            assert_eq!(rig.shared.slots(&rig.to).jobs_in_use(), 1, "{what}");
+        }
+    }
 }
 
 /// A job ended with no save after it: the move would give work up, so the
@@ -376,16 +401,6 @@ fn a_hosts_own_waiting_ticket_has_its_lane_first() {
     assert_eq!(rig.ran_on(own), [to]);
 }
 
-/// `service.lane_wait_move_secs = 0` turns the move off.
-#[test]
-fn zero_turns_the_move_off() {
-    let mut rig = rig("move-off", |config| config.service.lane_wait_move_secs = 0);
-    let id = rig.waiting();
-    rig.advance(WAIT * 10);
-    rig.tick();
-    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
-}
-
 /// A moved ticket that waits on its new host moves back only after a
 /// second full wait there.
 #[test]
@@ -444,56 +459,22 @@ fn an_only_marked_host_is_never_a_target() {
         host.worker_token = Some(PathBuf::from("token"));
     });
     let to = rig.to.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let _peer = listener.accept().unwrap();
-    let connection = Arc::new(Connection::new(&to, stream));
+    let (connection, _peer) = connection(&to);
     let id = rig.waiting();
     let repo = rig.store.ticket(id).unwrap().repo;
-    let capacity = |only_marked| Message::Capacity {
-        lanes: Some(1),
-        builds: Some(1),
-        jobs: None,
-        repos: vec![repo.clone()],
-        only_marked,
-        refuse_harness: Vec::new(),
-        check_env: Vec::new(),
-        test_threads: None,
-        os: None,
-        split: false,
-    };
-    connection.receive(capacity(true));
-    assert!(rig.shared.workers.insert(connection.clone()));
-    rig.shared
-        .slots(&to)
-        .set_gauges(Some(crate::gauges::Gauges::default()));
+    capacity(&connection, vec![repo.clone()], true);
+    rig.register(&connection, &to);
     rig.advance(WAIT);
     rig.tick();
     assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
 
-    connection.receive(capacity(false));
+    capacity(&connection, vec![repo], false);
     rig.tick();
     assert_eq!(rig.moves(id).len(), 1, "the same host takes it once open");
 }
 
-/// Each move takes its target lane once: two waiting tickets and two free
-/// lanes on the other host, both move in the one tick.
-#[test]
-fn every_eligible_ticket_moves_in_one_tick_to_the_lanes_that_are_free() {
-    let mut rig = rig("move-two", |config| {
-        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
-    });
-    let first = rig.waiting();
-    let second = rig.waiting();
-    rig.advance(WAIT);
-    rig.tick();
-    assert_eq!(rig.moves(first).len(), 1);
-    assert_eq!(rig.moves(second).len(), 1);
-    assert_eq!(rig.ran_on(first), [rig.to.clone()]);
-    assert_eq!(rig.ran_on(second), [rig.to.clone()]);
-}
-
-/// A third waiting ticket finds no lane once two moved there.
+/// Each move takes its target lane once: two of three waiting tickets move
+/// to the two free lanes in the one tick, and the third finds none.
 #[test]
 fn moves_stop_when_the_target_lanes_are_taken() {
     let mut rig = rig("move-three", |config| {
@@ -502,8 +483,14 @@ fn moves_stop_when_the_target_lanes_are_taken() {
     let ids = [rig.waiting(), rig.waiting(), rig.waiting()];
     rig.advance(WAIT);
     rig.tick();
-    let moved = ids.iter().filter(|id| !rig.moves(**id).is_empty()).count();
-    assert_eq!(moved, 2);
+    let moved: Vec<_> = ids
+        .iter()
+        .filter(|id| !rig.moves(**id).is_empty())
+        .collect();
+    assert_eq!(moved.len(), 2);
+    for id in moved {
+        assert_eq!(rig.ran_on(*id), [rig.to.clone()]);
+    }
 }
 
 /// The other host's own placed tickets reserve only the lanes admission
@@ -651,26 +638,9 @@ fn a_ticket_is_not_moved_from_a_host_that_is_down() {
         config.hosts.get_mut(&service).unwrap().worker_token = Some(PathBuf::from("token"));
     });
     let from = rig.from.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let _peer = listener.accept().unwrap();
-    let connection = Arc::new(Connection::new(&from, stream));
-    connection.receive(Message::Capacity {
-        lanes: Some(1),
-        builds: Some(1),
-        jobs: None,
-        repos: vec!["example/widgets".to_string()],
-        only_marked: false,
-        refuse_harness: Vec::new(),
-        check_env: Vec::new(),
-        test_threads: None,
-        os: None,
-        split: false,
-    });
-    assert!(rig.shared.workers.insert(connection.clone()));
-    rig.shared
-        .slots(&from)
-        .set_gauges(Some(crate::gauges::Gauges::default()));
+    let (connection, _peer) = connection(&from);
+    capacity(&connection, vec!["example/widgets".to_string()], false);
+    rig.register(&connection, &from);
     let id = rig.waiting();
 
     rig.advance(WAIT);
@@ -695,26 +665,9 @@ fn a_connected_host_serving_no_ready_repo_opens_serves_none() {
     });
     rig.filler(&rig.from.clone());
     let to = rig.to.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let _peer = listener.accept().unwrap();
-    let connection = Arc::new(Connection::new(&to, stream));
-    connection.receive(Message::Capacity {
-        lanes: Some(1),
-        builds: Some(1),
-        jobs: None,
-        repos: Vec::new(),
-        only_marked: false,
-        refuse_harness: Vec::new(),
-        check_env: Vec::new(),
-        test_threads: None,
-        os: None,
-        split: false,
-    });
-    assert!(rig.shared.workers.insert(connection));
-    rig.shared
-        .slots(&to)
-        .set_gauges(Some(crate::gauges::Gauges::default()));
+    let (connection, _peer) = connection(&to);
+    capacity(&connection, Vec::new(), false);
+    rig.register(&connection, &to);
     ticket(&rig.store, "ready", &[]);
     rig.tick();
     rig.advance(601);
@@ -739,49 +692,53 @@ fn serving(name: &str, only_marked: bool) -> Serving {
         host.worker_token = Some(PathBuf::from("token"));
     });
     rig.filler(&rig.from.clone());
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let peer = listener.accept().unwrap();
-    let connection = Arc::new(Connection::new(&rig.to, stream));
+    let (connection, _peer) = connection(&rig.to);
     let repo = ticket(&rig.store, "ready", &[]).repo;
-    let serving = Serving {
+    capacity(&connection, Vec::new(), only_marked);
+    rig.register(&connection, &rig.to);
+    Serving {
         rig,
         connection,
         repo,
-        _peer: peer,
-    };
-    serving.capacity(Vec::new(), only_marked);
-    assert!(
-        serving
-            .rig
-            .shared
-            .workers
-            .insert(serving.connection.clone())
-    );
-    serving
-        .rig
-        .shared
-        .slots(&serving.rig.to)
-        .set_gauges(Some(crate::gauges::Gauges::default()));
-    serving
+        _peer,
+    }
+}
+
+/// A worker's connection for `host`, and the other end that keeps it open.
+fn connection(host: &str) -> (Arc<Connection>, (TcpStream, std::net::SocketAddr)) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let peer = listener.accept().unwrap();
+    (Arc::new(Connection::new(host, stream)), peer)
+}
+
+/// The worker says it has one lane and build slot and a clone of `repos`.
+fn capacity(connection: &Connection, repos: Vec<String>, only_marked: bool) {
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(1),
+        jobs: None,
+        repos,
+        only_marked,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+        os: None,
+        split: false,
+    });
+}
+
+impl Rig {
+    /// The worker of `host` joins, with a disk and memory reading.
+    fn register(&self, connection: &Arc<Connection>, host: &str) {
+        assert!(self.shared.workers.insert(connection.clone()));
+        self.shared
+            .slots(host)
+            .set_gauges(Some(crate::gauges::Gauges::default()));
+    }
 }
 
 impl Serving {
-    fn capacity(&self, repos: Vec<String>, only_marked: bool) {
-        self.connection.receive(Message::Capacity {
-            lanes: Some(1),
-            builds: Some(1),
-            jobs: None,
-            repos,
-            only_marked,
-            refuse_harness: Vec::new(),
-            check_env: Vec::new(),
-            test_threads: None,
-            os: None,
-            split: false,
-        });
-    }
-
     fn condition(&self) -> Option<crate::store::OpenCondition> {
         let name = format!("host:{}:serves_none", self.rig.to);
         let open = self.rig.store.open_conditions().unwrap();
@@ -858,7 +815,7 @@ fn a_clone_closes_serves_none_with_nothing_posted() {
     assert!(s.condition().is_some());
     let posts = s.rig.store.posts_since(Timestamp(0)).unwrap().len();
 
-    s.capacity(vec![s.repo.clone()], false);
+    capacity(&s.connection, vec![s.repo.clone()], false);
     s.rig.tick();
     assert!(s.condition().is_none(), "closed once it serves the repo");
     let ran = s.rig.lanes.ran_on.lock().unwrap().clone();
@@ -873,7 +830,7 @@ fn a_clone_closes_serves_none_with_nothing_posted() {
 #[test]
 fn serves_none_names_only_marked_and_reopens_with_one_more_alert() {
     let mut s = serving("serves-none-marked", true);
-    s.capacity(vec![s.repo.clone()], true);
+    capacity(&s.connection, vec![s.repo.clone()], true);
     s.rig.tick();
     s.rig.advance(600);
     s.rig.tick();
@@ -921,7 +878,7 @@ fn serves_none_counts_a_repo_whose_only_ticket_is_marked_for_another_host() {
     assert_eq!(open.detail.as_deref(), Some(detail.as_str()));
     assert_eq!(s.alerts().len(), 1);
     // A clone of it closes the condition, whoever the ticket is marked for.
-    s.capacity(vec![s.repo.clone()], false);
+    capacity(&s.connection, vec![s.repo.clone()], false);
     s.rig.tick();
     assert!(s.condition().is_none());
 }
@@ -940,54 +897,6 @@ impl Rig {
         assert_eq!(open.cause.as_deref(), Some("placed"), "{open:?}");
         id
     }
-}
-
-/// t-1009: under `lane_wait_move_secs`, a ticket waiting for a job slot
-/// stays on its host.
-#[test]
-fn a_job_cap_wait_under_the_threshold_stays() {
-    let mut rig = rig("move-job-cap-early", |_| {});
-    let id = rig.job_cap_waiting();
-    rig.advance(WAIT - 1);
-    rig.tick();
-    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
-}
-
-/// t-1009: a marked ticket waiting for a job slot is never moved.
-#[test]
-fn a_marked_ticket_waiting_on_a_job_cap_stays() {
-    let mut rig = rig("move-job-cap-marked", |_| {});
-    let id = rig.job_cap_waiting();
-    let from = rig.from.clone();
-    rig.store
-        .set_host_mark(id, Some(&from), "surveyor")
-        .unwrap();
-    rig.advance(WAIT);
-    rig.tick();
-    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
-}
-
-/// t-1009: a host with a free lane but every job slot taken is no target.
-#[test]
-fn a_host_with_no_free_job_slot_is_not_chosen() {
-    let mut rig = rig("move-job-cap-full-target", |_| {});
-    let id = rig.job_cap_waiting();
-    let to = rig.to.clone();
-    rig.store.set_job_cap(&to, 1).unwrap();
-    let ask = crate::service::gate::JobAsk {
-        ticket: None,
-        repo: "other".to_string(),
-        fix: false,
-    };
-    rig.shared.slots(&to).reserve_job("held", None, ask);
-    rig.advance(WAIT);
-    rig.tick();
-    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
-    assert_eq!(
-        rig.shared.slots(&to).jobs_in_use(),
-        1,
-        "the slot stayed taken"
-    );
 }
 
 impl Rig {

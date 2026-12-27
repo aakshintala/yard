@@ -45,15 +45,7 @@ impl Lanes for HeldJob {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 struct Setup {
@@ -281,15 +273,7 @@ impl Lanes for EndingJob {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// With `tick_secs = 30` and two lanes, a job that ends in process inside a
@@ -457,15 +441,7 @@ impl Lanes for Chained {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// D-1101-2: with `tick_secs = 30`, a real job of a ticket ends through the

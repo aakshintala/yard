@@ -27,15 +27,7 @@ impl Lanes for Scripted {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// An error, a claim lost to a close request, a restart, then an error
@@ -113,15 +105,7 @@ impl Lanes for Erring {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// One erring pass over the ticket on `shared`.

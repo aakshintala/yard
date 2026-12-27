@@ -57,15 +57,7 @@ impl Lanes for Gap {
         *self.0.lock().unwrap()
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// Lanes on which host `refusing` refuses the harness of every review
@@ -118,15 +110,7 @@ impl Lanes for RefusesReview {
         })
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// The `fit:` alerts and clearing notes `yardd` has posted.
@@ -318,15 +302,7 @@ impl Lanes for RefusesSteps {
         })
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// models.md M6, D-502-1: a close request needs no model, so a ready
@@ -560,15 +536,7 @@ impl Lanes for ReplacesPark {
         Some(false)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// models.md M6: the dispatcher ends only the `host_fit` park it read:
@@ -668,15 +636,7 @@ impl Lanes for RefusesDeepDiagnosis {
         Some(kind == JobKind::Diagnose && tier == crate::types::Tier::Deep)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// A bug, which diagnoses first, whose diagnosis a role ran again when

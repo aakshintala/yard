@@ -85,15 +85,7 @@ impl Lanes for RedRun {
         Ok(read_main_run(&self.github(), repo, counted, filed)?)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// A dispatcher over `lanes` and its store.

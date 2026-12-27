@@ -1,5 +1,20 @@
 use std::sync::Mutex;
 
+/// The `Lanes::adopt` of a fake whose test adopts nothing.
+macro_rules! no_adoption {
+    () => {
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    };
+}
+
 mod activations;
 mod backup_files;
 mod backup_runs;
@@ -130,15 +145,7 @@ impl Lanes for Failing {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// A clock that notes, each time it is read, whether the ticket counts
@@ -704,15 +711,7 @@ impl Lanes for Losing {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 #[test]
@@ -802,15 +801,7 @@ impl Lanes for WaitingOnPass {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 #[test]
@@ -911,15 +902,7 @@ impl Lanes for Limited {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 #[test]

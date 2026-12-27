@@ -20,15 +20,7 @@ impl Lanes for RecordingLanes {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 
     fn hand_verdicts(
         &self,

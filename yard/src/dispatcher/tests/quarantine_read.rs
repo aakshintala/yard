@@ -19,15 +19,7 @@ impl Lanes for Main {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 
     fn base_dir(&self, _: &str, dir: &str) -> Result<Vec<(String, String)>, ConductorError> {
         match dir.ends_with("/app") {

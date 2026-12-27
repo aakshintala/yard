@@ -13,15 +13,7 @@ fn raised_build_uses_normal_quota_and_host_fit() {
         fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
             Ok(BaseCi::Green)
         }
-        fn adopt(
-            &self,
-            _: TicketId,
-            _: &str,
-            _: &str,
-            _: bool,
-        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-            unreachable!()
-        }
+        no_adoption!();
         fn harness_gap(&self, _: TicketId, _: &str, kind: JobKind, tier: Tier) -> Option<bool> {
             Some(kind == JobKind::Build && tier != Tier::Normal)
         }
@@ -213,15 +205,7 @@ impl Lanes for HostRefuses {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 
     fn pick(
         &self,
@@ -551,15 +535,7 @@ impl Lanes for Noting {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// A store error on a later candidate ends the scan, not the start of the
@@ -616,15 +592,7 @@ impl Lanes for NoEntry {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// The dispatcher's own pass keeps a successful `NoModel` report: it

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
+use crate::store::TicketState;
 use crate::store::testing::ticket;
 use crate::types::JobId;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,15 +45,7 @@ impl Lanes for Stopping {
         Ok(BaseCi::Green)
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 
     fn stop_jobs(
         &self,
@@ -77,6 +70,19 @@ impl Lanes for Stopping {
         }
         Ok(())
     }
+}
+
+/// A clock and the store it stamps.
+fn open(config: &Config) -> (Arc<dyn Clock>, Store) {
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    (clock, store)
+}
+
+fn dispatch(config: Config, clock: Arc<dyn Clock>, lanes: Arc<dyn Lanes>) -> Dispatcher {
+    Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap()
 }
 
 /// A ticket of the config's repo, placed and with a close requested, its
@@ -104,6 +110,10 @@ fn gone_repo_close(
     (id, job)
 }
 
+fn state(store: &Store, id: TicketId) -> TicketState {
+    store.ticket(id).unwrap().state
+}
+
 /// The names of the events on `id`, in the order they were written.
 fn names(store: &Store, id: TicketId) -> Vec<String> {
     store
@@ -125,10 +135,7 @@ fn ticks(dispatcher: &mut Dispatcher, times: usize) {
 #[test]
 fn a_parked_ticket_whose_repo_left_the_config_closes_with_no_stop_or_pass() {
     let (mut config, _dir) = config("gone-repo-parked");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     let (id, _) = gone_repo_close(&mut config, &store, None);
     store.start_yardd_run().unwrap();
     store.yardd_ticked().unwrap();
@@ -136,15 +143,11 @@ fn a_parked_ticket_whose_repo_left_the_config_closes_with_no_stop_or_pass() {
     store.wait_set(id, &waiting).unwrap();
     assert!(store.open_wait(id).unwrap().is_some());
     let lanes = Stopping::new(&config, &clock, false);
-    let mut dispatcher =
-        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes.clone());
 
     ticks(&mut dispatcher, 3);
 
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Closed
-    );
+    assert_eq!(state(&store, id), TicketState::Closed);
     assert!(lanes.stops.lock().unwrap().is_empty());
     assert_eq!(lanes.passes.load(Ordering::SeqCst), 0);
     assert!(store.open_wait(id).unwrap().is_none());
@@ -154,21 +157,14 @@ fn a_parked_ticket_whose_repo_left_the_config_closes_with_no_stop_or_pass() {
 fn a_job_on_a_configured_host_is_stopped_recorded_once_and_ended_before_the_close() {
     let (mut config, _dir) = config("gone-repo-job");
     let host = config.service.host.clone();
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     let (id, job) = gone_repo_close(&mut config, &store, Some(&host));
     let lanes = Stopping::new(&config, &clock, false);
-    let mut dispatcher =
-        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes.clone());
 
     ticks(&mut dispatcher, 3);
 
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Closed
-    );
+    assert_eq!(state(&store, id), TicketState::Closed);
     assert_eq!(lanes.stops.lock().unwrap().len(), 1);
     assert_eq!(lanes.passes.load(Ordering::SeqCst), 0);
     assert!(store.unfinished_jobs(id).unwrap().is_empty());
@@ -204,21 +200,14 @@ fn a_job_on_a_configured_host_is_stopped_recorded_once_and_ended_before_the_clos
 fn a_stop_that_fails_leaves_the_ticket_open_until_a_later_tick_closes_it() {
     let (mut config, _dir) = config("gone-repo-stop-fails");
     let host = config.service.host.clone();
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     let (id, _) = gone_repo_close(&mut config, &store, Some(&host));
     let lanes = Stopping::new(&config, &clock, true);
-    let mut dispatcher =
-        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes.clone());
 
     ticks(&mut dispatcher, 1);
 
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Open
-    );
+    assert_eq!(state(&store, id), TicketState::Open);
     assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
     assert_eq!(
         names(&store, id)
@@ -231,10 +220,7 @@ fn a_stop_that_fails_leaves_the_ticket_open_until_a_later_tick_closes_it() {
     lanes.fail.store(false, Ordering::SeqCst);
     ticks(&mut dispatcher, 1);
 
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Closed
-    );
+    assert_eq!(state(&store, id), TicketState::Closed);
     assert!(store.unfinished_jobs(id).unwrap().is_empty());
     assert_eq!(
         names(&store, id)
@@ -249,21 +235,14 @@ fn a_stop_that_fails_leaves_the_ticket_open_until_a_later_tick_closes_it() {
 #[test]
 fn a_job_on_a_host_that_left_the_config_ends_lost_and_the_ticket_closes() {
     let (mut config, _dir) = config("gone-repo-host-gone");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     let (id, _) = gone_repo_close(&mut config, &store, Some("gone-host"));
     let lanes = Stopping::new(&config, &clock, false);
-    let mut dispatcher =
-        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes.clone());
 
     ticks(&mut dispatcher, 3);
 
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Closed
-    );
+    assert_eq!(state(&store, id), TicketState::Closed);
     assert!(lanes.stops.lock().unwrap().is_empty());
     assert!(store.unfinished_jobs(id).unwrap().is_empty());
     let jobs = store.jobs(id).unwrap();
@@ -290,24 +269,18 @@ fn live_lanes(config: &Config) -> Arc<crate::service::LiveLanes> {
 fn a_job_is_stopped_on_its_own_host_when_the_tickets_host_left_the_config() {
     let (mut config, _dir) = config("gone-repo-ticket-host-gone");
     let host = config.service.host.clone();
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     let (id, _) = gone_repo_close(&mut config, &store, Some(&host));
     store
         .append_event(id, PLACED, &json!({ "host": "gone-host" }))
         .unwrap();
     let lanes = live_lanes(&config);
-    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes);
 
     ticks(&mut dispatcher, 2);
 
     assert!(store.unfinished_jobs(id).unwrap().is_empty());
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Closed
-    );
+    assert_eq!(state(&store, id), TicketState::Closed);
 }
 
 #[test]
@@ -320,10 +293,7 @@ fn a_job_on_a_host_other_than_the_tickets_is_stopped_through_that_host() {
     ) + "\n[hosts.other-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/other.token\"\n";
     let mut config = Config::parse(&text, dir.path()).unwrap();
     let host = config.service.host.clone();
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     // The job's run is on the ticket's host, as a host check's is.
     let (id, job) = gone_repo_close(&mut config, &store, Some(&host));
     store.set_job_host(job.unwrap(), "other-host").unwrap();
@@ -335,10 +305,7 @@ fn a_job_on_a_host_other_than_the_tickets_is_stopped_through_that_host() {
 
     // No worker of that host is connected, so its stop does not get through.
     assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Open
-    );
+    assert_eq!(state(&store, id), TicketState::Open);
     let failed: Vec<String> = shared
         .lock()
         .stuck_stops
@@ -351,10 +318,7 @@ fn a_job_on_a_host_other_than_the_tickets_is_stopped_through_that_host() {
 #[test]
 fn a_review_worker_job_is_stopped_before_closing_a_removed_lane() {
     let (mut config, _dir) = config("gone-repo-review-worker");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     store.trust_reviews("owner").unwrap();
     let (id, _) = gone_repo_close(&mut config, &store, None);
     let run = store.start_run(id, "gone-host").unwrap();
@@ -363,8 +327,7 @@ fn a_review_worker_job_is_stopped_before_closing_a_removed_lane() {
         .order_review(&job.key, &crate::types::CommitSha("head".to_string()))
         .unwrap();
     let lanes = Stopping::new(&config, &clock, false);
-    let mut dispatcher =
-        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes.clone());
 
     ticks(&mut dispatcher, 1);
 
@@ -373,19 +336,13 @@ fn a_review_worker_job_is_stopped_before_closing_a_removed_lane() {
         1,
         "the review worker must receive a stop before its ticket closes"
     );
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Closed
-    );
+    assert_eq!(state(&store, id), TicketState::Closed);
 }
 
 #[test]
 fn a_removed_lane_review_is_routed_to_the_review_worker_by_live_lanes() {
     let (mut config, _dir) = config("gone-repo-live-review-worker");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     store.trust_reviews("owner").unwrap();
     let (id, _) = gone_repo_close(&mut config, &store, None);
     let run = store.start_run(id, "gone-host").unwrap();
@@ -398,10 +355,7 @@ fn a_removed_lane_review_is_routed_to_the_review_worker_by_live_lanes() {
     let mut dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
     ticks(&mut dispatcher, 1);
     assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Open
-    );
+    assert_eq!(state(&store, id), TicketState::Open);
     assert_eq!(
         shared.lock().stuck_stops.get(&job.key).unwrap().host,
         crate::store::REVIEW_WORKER
@@ -412,10 +366,7 @@ fn a_removed_lane_review_is_routed_to_the_review_worker_by_live_lanes() {
 fn a_ticket_whose_repo_is_configured_is_not_closed_here() {
     let (config, _dir) = config("gone-repo-configured");
     let host = config.service.host.clone();
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let (clock, store) = open(&config);
     let id = ticket(&store, "a", &[]).id;
     store
         .append_event(id, PLACED, &json!({ "host": host }))
@@ -427,14 +378,10 @@ fn a_ticket_whose_repo_is_configured_is_not_closed_here() {
         .close_or_request(id, None, "close.requested", &close, || Ok(()))
         .unwrap();
     let lanes = Stopping::new(&config, &clock, false);
-    let mut dispatcher =
-        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    let mut dispatcher = dispatch(config, clock, lanes.clone());
 
     ticks(&mut dispatcher, 1);
 
     assert!(lanes.stops.lock().unwrap().is_empty());
-    assert_eq!(
-        store.ticket(id).unwrap().state,
-        crate::store::TicketState::Open
-    );
+    assert_eq!(state(&store, id), TicketState::Open);
 }

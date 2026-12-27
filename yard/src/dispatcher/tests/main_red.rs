@@ -36,15 +36,7 @@ impl Lanes for Main {
         }])
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// Records each repo's `sync_issues` call and whether it polled.
@@ -77,15 +69,7 @@ impl Lanes for Syncing {
         Ok(())
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// The switch pauses launching and restarts `yardd` with the fence off
@@ -441,15 +425,7 @@ impl Lanes for MainFailing {
             .collect())
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// Tick a dispatcher over `config` with main's `failed` checks twice, a
@@ -568,26 +544,125 @@ fn the_main_check_alert_first_line_is_bounded_for_a_long_name() {
     assert!(alerts[0].contains(long), "{alerts:?}");
 }
 
-/// repos.md section 4: a failed check named in `main_checks` makes main
-/// red, and one outside the list beside it still alerts.
+/// repos.md section 4: whether main is red after each of three reads, and
+/// how many alerts name a failed check outside the list. `main_checks`
+/// falls back to `required_checks`; with neither set any failed check is
+/// red and a pending main keeps what it had. While other checks run, a
+/// counted failure is red already (#164), and a red main whose only
+/// failure is now outside the list is released.
 #[test]
-fn a_failed_check_inside_main_checks_is_red() {
-    let (config, _dir) = config("main-inside");
-    let config = with_main_checks(config, &["test"]);
-    let (red, alerts) = main_failing(&config, vec!["test", "nightly"]);
-    assert_eq!(red, [true, true, true]);
-    assert_eq!(alerts.len(), 2, "{alerts:?}");
-    assert!(
-        alerts.iter().all(|alert| alert.contains("`nightly`")),
-        "{alerts:?}"
+fn main_is_red_by_its_counted_checks() {
+    use BaseCi::{Pending, Red};
+    const NONE: &[&str] = &[];
+    const TEST: &[&str] = &["test"];
+    type Reads = Vec<(BaseCi, Vec<&'static str>)>;
+    type Case<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        Reads,
+        [bool; 3],
+        usize,
     );
-    // Main is held here, so the alert does not say it is not.
-    assert!(
-        alerts
-            .iter()
-            .all(|alert| !alert.contains("no merge is held")),
-        "{alerts:?}"
-    );
+    // name, main_checks, required_checks, reads, red, alerts
+    let cases: Vec<Case> = vec![
+        (
+            "inside",
+            TEST,
+            NONE,
+            vec![(Red, vec!["test", "nightly"])],
+            [true; 3],
+            2,
+        ),
+        (
+            "pending-outside",
+            TEST,
+            NONE,
+            vec![(Pending, vec!["nightly"])],
+            [false; 3],
+            2,
+        ),
+        (
+            "pending-inside",
+            TEST,
+            NONE,
+            vec![(Pending, vec!["test", "nightly"])],
+            [true; 3],
+            2,
+        ),
+        (
+            "pending-release",
+            TEST,
+            NONE,
+            vec![
+                (Red, vec!["test"]),
+                (Pending, vec![]),
+                (Pending, vec!["nightly"]),
+            ],
+            [true, true, false],
+            1,
+        ),
+        (
+            "pending-unset",
+            NONE,
+            NONE,
+            vec![
+                (Red, vec!["nightly"]),
+                (Pending, vec!["nightly"]),
+                (Pending, vec![]),
+            ],
+            [true; 3],
+            0,
+        ),
+        (
+            "required-outside",
+            NONE,
+            TEST,
+            vec![(Red, vec!["nightly"])],
+            [false; 3],
+            2,
+        ),
+        (
+            "required-inside",
+            NONE,
+            TEST,
+            vec![(Red, vec!["test"])],
+            [true; 3],
+            0,
+        ),
+        (
+            "unset",
+            NONE,
+            NONE,
+            vec![(Red, vec!["nightly"])],
+            [true; 3],
+            0,
+        ),
+    ];
+    for (name, main, required, reads, want, count) in cases {
+        let (config, _dir) = config(&format!("main-{name}"));
+        let mut config = with_main_checks(config, main);
+        for repo in config.repos.values_mut() {
+            repo.required_checks = required.iter().map(|name| name.to_string()).collect();
+        }
+        let (red, alerts) = main_over(&config, reads);
+        assert_eq!(red, want, "{name}");
+        // One a day for each check outside the list.
+        assert_eq!(alerts.len(), count, "{name}: {alerts:?}");
+        assert!(
+            alerts.iter().all(|alert| alert.contains("`nightly`")),
+            "{name}: {alerts:?}"
+        );
+        // Where main is held, the alert does not say it is not.
+        if want[2] {
+            assert!(
+                alerts
+                    .iter()
+                    .all(|alert| !alert.contains("no merge is held")),
+                "{name}: {alerts:?}"
+            );
+        }
+    }
 }
 
 /// Tick over `config` while main reads as each of `reads` says, in
@@ -604,86 +679,6 @@ fn main_over(config: &Config, reads: Vec<(BaseCi, Vec<&'static str>)>) -> (Vec<b
         *lanes.ci.lock().unwrap() = ci;
         *lanes.failed.lock().unwrap() = failed;
     })
-}
-
-/// repos.md section 4: while other checks still run, a failed check
-/// outside `main_checks` alerts and main is not red, and one inside it
-/// is red already (a check that is running is not, #164).
-#[test]
-fn an_outside_failure_on_a_main_whose_checks_still_run_alerts() {
-    let (config, _dir) = config("main-pending-outside");
-    let config = with_main_checks(config, &["test"]);
-    let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["nightly"])]);
-    assert_eq!(red, [false, false, false]);
-    assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
-    assert!(alerts[0].contains("`nightly`"), "{alerts:?}");
-}
-
-#[test]
-fn a_counted_failure_on_a_main_whose_checks_still_run_is_red() {
-    let (config, _dir) = config("main-pending-inside");
-    let config = with_main_checks(config, &["test"]);
-    let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["test", "nightly"])]);
-    assert_eq!(red, [true, true, true]);
-    assert_eq!(alerts.len(), 2, "{alerts:?}");
-}
-
-/// A main that is red by a counted check and turns to a head whose
-/// counted failure is gone, with an outside check failed and others
-/// still running, is no longer red. With no failed check read it keeps
-/// what it had.
-#[test]
-fn a_red_main_whose_only_failure_is_now_outside_is_released_while_checks_run() {
-    let (config, _dir) = config("main-pending-release");
-    let config = with_main_checks(config, &["test"]);
-    let (red, _) = main_over(
-        &config,
-        vec![
-            (BaseCi::Red, vec!["test"]),
-            (BaseCi::Pending, Vec::new()),
-            (BaseCi::Pending, vec!["nightly"]),
-        ],
-    );
-    assert_eq!(red, [true, true, false]);
-}
-
-/// With neither list set a pending main keeps what it had, as before.
-#[test]
-fn with_no_repo_settings_a_pending_main_keeps_what_it_had() {
-    let (config, _dir) = config("main-pending-unset");
-    let (red, alerts) = main_over(
-        &config,
-        vec![
-            (BaseCi::Red, vec!["nightly"]),
-            (BaseCi::Pending, vec!["nightly"]),
-            (BaseCi::Pending, Vec::new()),
-        ],
-    );
-    assert_eq!(red, [true, true, true]);
-    assert_eq!(alerts, Vec::<String>::new());
-}
-
-/// `main_checks` falls back to `required_checks`.
-#[test]
-fn main_checks_default_to_the_required_checks() {
-    let (mut config, _dir) = config("main-required");
-    for repo in config.repos.values_mut() {
-        repo.required_checks = vec!["test".to_string()];
-    }
-    let (red, _) = main_failing(&config, vec!["nightly"]);
-    assert_eq!(red, [false, false, false]);
-    let (red, _) = main_failing(&config, vec!["test"]);
-    assert_eq!(red, [true, true, true]);
-}
-
-/// With neither list set, any failed check on main is red, as before,
-/// and none alerts as outside the list.
-#[test]
-fn with_no_repo_settings_a_failed_check_on_main_is_red() {
-    let (config, _dir) = config("main-unset");
-    let (red, alerts) = main_failing(&config, vec!["nightly"]);
-    assert_eq!(red, [true, true, true]);
-    assert_eq!(alerts, Vec::<String>::new());
 }
 
 /// parks.md P2: only a ticket the red main holds counts as waiting on it.
@@ -1124,15 +1119,7 @@ impl Lanes for Releases {
         }
     }
 
-    fn adopt(
-        &self,
-        _: TicketId,
-        _: &str,
-        _: &str,
-        _: bool,
-    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
-        unreachable!("no adoption in this test")
-    }
+    no_adoption!();
 }
 
 /// t-904: one unanswered GitHub read opens `github` and `github:<repo>`; a
