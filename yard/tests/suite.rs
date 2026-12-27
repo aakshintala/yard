@@ -44,6 +44,7 @@ mod job_stop;
 mod macos_install_users;
 mod merge_check_script;
 mod position_fold;
+mod process_clock;
 mod quarantine_check_script;
 mod quarantine_skips_script;
 mod repo_checks_script;
