@@ -45,8 +45,9 @@ impl Finished {
         if key.len() > KEY_BYTES {
             return;
         }
-        if self.results.len() >= ITEMS {
-            let oldest = self.order.pop_front().expect("nonempty completion cache");
+        if self.results.len() >= ITEMS
+            && let Some(oldest) = self.order.pop_front()
+        {
             self.results.remove(&oldest);
         }
         self.order.push_back(key.to_string());
