@@ -183,11 +183,23 @@ impl Listener {
                         ),
                     },
                     Err(refusal) => {
-                        let named = match &message {
-                            Message::Register { host, .. } => format!("{peer} ({host})"),
-                            _ => peer.clone(),
+                        let (named, configured) = match &message {
+                            Message::Register { host, .. } => (
+                                format!("{peer} ({host})"),
+                                self.config.get().hosts.contains_key(host),
+                            ),
+                            _ => (peer.clone(), true),
                         };
-                        dropped(&named, &refusal.detail);
+                        if refusal.unknown_host || !configured {
+                            self.shared.drops.note_key(
+                                &named,
+                                &refusal.detail,
+                                &peer,
+                                "unconfigured host",
+                            );
+                        } else {
+                            dropped(&named, &refusal.detail);
+                        }
                         let reason = match refusal.proven {
                             true => refusal.detail,
                             false => REFUSED.to_string(),

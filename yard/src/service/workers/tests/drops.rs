@@ -164,6 +164,38 @@ fn a_refused_register_names_its_host() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn unconfigured_names_share_one_refusal_window() {
+    let at = Arc::new(AtomicI64::new(START));
+    let read = at.clone();
+    let drops = Drops::with_clock(move || Timestamp(read.load(Ordering::SeqCst)));
+    let (dir, addr, shared, _) = watched("unknown-names", drops);
+    for i in 0..2048 {
+        assert!(register(&addr, &format!("unconfigured-{i}"), TOKEN).contains("refused"));
+    }
+    let mut review: serde_json::Value = serde_json::from_str(&register_line(
+        "another-unconfigured",
+        TOKEN,
+        VERSION,
+        BUILD,
+    ))
+    .unwrap();
+    review["scope"] = serde_json::json!({"review": true});
+    assert!(send_register(&addr, &format!("{review}\n")).contains("refused"));
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("unconfigured-0"));
+    at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
+    connect_and_close(&addr);
+    let lines = shared.drops.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("unconfigured-0") && line.contains("2048 more since"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A partial register line followed by end of stream closes unanswered, and
 /// is logged as a close before a register.
 #[test]
