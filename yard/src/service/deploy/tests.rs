@@ -377,7 +377,7 @@ fn a_refused_keep_or_undo_waits_for_the_updaters_own_undo() {
 }
 
 #[test]
-fn drain_keeps_a_cross_host_check_when_its_lane_is_excluded() {
+fn drain_keeps_a_cross_host_job_when_its_lane_is_excluded() {
     let (store, _) = store();
     let dir = TempDir::new("deploy", "cross-host-drain");
     let config = crate::config::Config::parse(
@@ -389,14 +389,14 @@ fn drain_keeps_a_cross_host_check_when_its_lane_is_excluded() {
     assert!(config.hosts.contains_key("mac"));
     assert!(config.hosts.contains_key("box"));
     let ticket = store
-        .new_ticket(&crate::store::testing::new_ticket("check", &[]))
+        .new_ticket(&crate::store::testing::new_ticket("job", &[]))
         .unwrap();
     let lane = store.start_run(ticket.id, "box").unwrap();
-    let check = store
-        .new_job(lane, ticket.id, crate::ports::job_runner::JobKind::Check)
+    let job = store
+        .new_job(lane, ticket.id, crate::ports::job_runner::JobKind::Build)
         .unwrap();
-    store.set_job_host(check.id, "mac").unwrap();
-    store.set_job_handle(check.id, &check.key).unwrap();
+    store.set_job_host(job.id, "mac").unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
     let hosts = vec!["mac".to_string(), "box".to_string()];
     let mut deploy = store.begin_deploy(OTHER, &hosts).unwrap().unwrap();
     let shared = crate::service::Shared::new(1);
@@ -407,7 +407,7 @@ fn drain_keeps_a_cross_host_check_when_its_lane_is_excluded() {
     assert_eq!(
         after.len(),
         1,
-        "excluding the disconnected lane must not discard the live check on mac"
+        "excluding the disconnected lane must not discard the live job on mac"
     );
     assert_eq!(after[0].0, "mac");
 }
