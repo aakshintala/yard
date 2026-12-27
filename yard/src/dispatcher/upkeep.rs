@@ -1,5 +1,5 @@
 //! Chores the tick does besides launching: triage, grouping CI failures,
-//! activations, summaries, session logs, deleting old spans and saves, and
+//! activations, session logs, deleting old spans and saves, and
 //! syncing issues.
 
 use super::*;
@@ -143,37 +143,6 @@ impl Dispatcher {
             if let Err(error) = spawned {
                 eprintln!("yardd: finishing edit job {}: {error}", id.0);
             }
-        }
-    }
-
-    /// Start, stop and end the console's summary jobs (`docs/design/
-    /// console-api.md`, Summarise) on `[service] host`'s job runner, while
-    /// that host is connected and a job is queued or running.
-    pub(super) fn summarise(&self) {
-        let host = &self.config.service.host;
-        match self.store.live_summary_jobs() {
-            Ok(live) if live.is_empty() => return,
-            Ok(_) => {}
-            Err(error) => {
-                eprintln!("yardd: summaries: {error}");
-                return;
-            }
-        }
-        if !connected(&self.config, &self.shared, host) {
-            let now = self.clock.now().0;
-            crate::summaries::host_down(&self.store, &self.config, &self.shared, now);
-            return;
-        }
-        let result = self
-            .lanes
-            .activation_jobs()
-            .map_err(|error| error.to_string())
-            .and_then(|jobs| {
-                crate::summaries::tick(&self.store, &self.config, &*jobs)
-                    .map_err(|error| error.to_string())
-            });
-        if let Err(error) = result {
-            eprintln!("yardd: summaries: {error}");
         }
     }
 

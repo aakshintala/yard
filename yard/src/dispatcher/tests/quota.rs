@@ -55,7 +55,14 @@ fn raised_build_uses_normal_quota_and_host_fit() {
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!()
         }
-        fn harness_gap(&self, _: TicketId, _: &str, kind: JobKind, tier: Tier) -> Option<bool> {
+        fn harness_gap(
+            &self,
+            _: &Store,
+            _: TicketId,
+            _: &str,
+            kind: JobKind,
+            tier: Tier,
+        ) -> Option<bool> {
             Some(kind == JobKind::Build && tier != Tier::Normal)
         }
     }
@@ -258,6 +265,7 @@ impl Lanes for HostRefuses {
 
     fn pick(
         &self,
+        _: &Store,
         _: TicketId,
         _: &str,
         _: crate::ports::job_runner::JobKind,

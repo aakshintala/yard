@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
-    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, QuestionBody, QuestionCard,
+    ShelfPlace, Store, StoreError, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -59,8 +59,6 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
-    /// `POST /api/topics/{id}/summary`: Summarise.
-    Summary(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
     /// record; `id` is the decision's name. Signed, as an answer to a
     /// keep-list question is.
@@ -147,7 +145,6 @@ impl Target {
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "unread") => Some(Target::Unread(id)),
             ("topics", "title") => Some(Target::Title(id)),
-            ("topics", "summary") => Some(Target::Summary(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -510,11 +507,6 @@ fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option
     ))
 }
 
-/// `POST /api/topics/{id}/summary` takes an empty object.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Summarise {}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reaction {
@@ -718,13 +710,13 @@ fn current_park(store: &Store, ticket: TicketId, topic: Option<i64>) -> Result<(
     }
 }
 
-fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
+pub(super) fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("ticket {id} does not exist")))
 }
 
 /// A refusal of the store's park checks: the ticket is not parked.
-fn not_parked(error: StoreError) -> Refusal {
+pub(super) fn not_parked(error: StoreError) -> Refusal {
     match error {
         StoreError::Refused { reason, .. } => Refusal::new(409, reason),
         error => error.into(),
@@ -757,7 +749,6 @@ pub fn run(
     target: &Target,
     body: &[u8],
     by: By<'_>,
-    limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
         Target::Picture => Err(Refusal::new(
@@ -771,40 +762,6 @@ pub fn run(
         Target::AppReport => app_report_write(store, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
-        Target::Summary(id) => {
-            let Summarise {} = parse(body)?;
-            let id = post_id(id)?;
-            let pressed = store
-                .press_summary(id, limits)
-                .map_err(|error| match error {
-                    StoreError::NoPost(_) | StoreError::NotInTopic(_) => {
-                        Refusal::new(404, format!("topic {id} does not exist"))
-                    }
-                    error => error.into(),
-                })?;
-            let (view, text) = match pressed {
-                Pressed::Current(view) => (view, "The summary is current"),
-                Pressed::Started(view) => (view, "Summarising"),
-                Pressed::Joined(view) => (view, "Already summarising"),
-                Pressed::Capped { used, per_day, .. } => {
-                    return Err(Refusal::coded(
-                        429,
-                        "summary_cap",
-                        &format!(
-                            "summaries may use {per_day} tokens a day and {used} are taken; \
-                             the day ends at midnight"
-                        ),
-                    ));
-                }
-            };
-            let reply = json!({
-                "ok": true,
-                "text": text,
-                "job": view.pending,
-                "summary": super::topics::summary_json(&view),
-            });
-            Ok((reply, None))
-        }
         Target::Title(id) => {
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;

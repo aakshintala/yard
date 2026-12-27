@@ -16,6 +16,17 @@ use serde::Serialize;
 use super::{Store, StoreError, TicketState};
 use crate::types::{LockWatch, TicketId, Timestamp};
 
+/// Whether the current opening has a pushed or adopted head.
+pub(crate) fn blocker_allows_pass(events: &[super::EventRow]) -> bool {
+    let start = events
+        .iter()
+        .rposition(|event| event.name == "ticket.reopened")
+        .map_or(0, |at| at + 1);
+    events[start..]
+        .iter()
+        .any(|event| event.name == "push.done" || event.name == "head.adopted")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
     pub ticket: TicketId,
@@ -204,14 +215,7 @@ impl Store {
 
     /// A recorded pushed head lets passes continue past an open blocker.
     pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        let start = events
-            .iter()
-            .rposition(|event| event.name == "ticket.reopened")
-            .map_or(0, |at| at + 1);
-        Ok(events[start..]
-            .iter()
-            .any(|event| event.name == "push.done" || event.name == "head.adopted"))
+        Ok(blocker_allows_pass(&self.events(ticket)?))
     }
 
     /// Whether a job of the ticket, of `kind` or of any, was started and its
