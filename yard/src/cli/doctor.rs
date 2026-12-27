@@ -301,6 +301,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(roles::checks(config, Path::new("/etc/yard-update.json")));
     checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
@@ -1500,6 +1501,7 @@ fn report(
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod roles;
 mod sleep;
 #[cfg(test)]
 mod tests;
