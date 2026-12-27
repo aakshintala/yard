@@ -312,7 +312,7 @@ pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Re
         SlotCommand::Claim { key, .. } | SlotCommand::Free { key, .. } => {
             key.split_once(MARK).map(|(job, _)| job)
         }
-        SlotCommand::Run { job, .. } => Some(job.as_str()),
+        SlotCommand::Run { job, .. } => job.as_deref(),
     };
     match (token_job, job) {
         (Some(own), Some(job)) if own == job => Ok(()),

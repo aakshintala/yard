@@ -781,6 +781,12 @@ fn ending(
         };
         set.push((slot_waits::ENV, waits));
     }
+    if let Some(session) = session.filter(|_| fiber_env::has_slot_file(dir)) {
+        set.push((
+            fiber_env::SLOT_ENV,
+            session.join(fiber_env::SLOT_FILE).display().to_string(),
+        ));
+    }
     let program = quote(&yard.display().to_string());
     let (yard_with, env) = match session {
         Some(_) => {
@@ -817,7 +823,11 @@ fn ending(
         "{yard_with} job end <outcome> --job {} --form - <<'EOF'",
         quote(&key)
     );
-    let build = format!("{yard_with} slot run --job {} -- <command>", quote(&key));
+    let build = if session.is_some() && fiber_env::has_slot_file(dir) {
+        format!("{yard_with} slot run -- <command>")
+    } else {
+        format!("{yard_with} slot run --job {} -- <command>", quote(&key))
+    };
     // The template's text before `## Ending this job` is the same for every
     // job; a template with no such heading, such as a repo's own, is all
     // job text.
@@ -1673,13 +1683,15 @@ mod tests {
         // A session that has the pairs: plain commands, and the pairs name
         // the job's files through the conversation path.
         let conversation = Path::new("/state/.sessions/first");
+        // A new session records that its environment has the slot job file.
+        fiber_env::lead_to(&dir, None).unwrap();
         let brief = include_str!("../../../briefs/ending.md");
         let Ending { rules, job, env } = ending(&dir, &env, yard, Some(brief), Some(conversation))
             .unwrap()
             .unwrap();
         for command in [
             "\n'/bin/yard' job end <outcome> --job 't-1-build-1' --form - <<'EOF'",
-            "\n'/bin/yard' slot run --job 't-1-build-1' -- <command>",
+            "\n'/bin/yard' slot run -- <command>",
         ] {
             assert!(job.contains(command), "{job}");
         }
@@ -1701,6 +1713,21 @@ mod tests {
             rules.contains("asks you to end this job yourself"),
             "{rules}"
         );
+        let second = dir.with_file_name("t-1-build-2");
+        std::fs::create_dir_all(&second).unwrap();
+        fiber_env::lead_to(&second, Some(&dir)).unwrap();
+        let second_env = |name: &str| match name {
+            "YARD_JOB" => Some("t-1-build-2".to_string()),
+            "YARD_URL" => Some("http://yardd".to_string()),
+            "YARD_TOKEN" => Some("yard_lane_secret".to_string()),
+            "YARD_WORKTREE" => Some("/lane/tree".to_string()),
+            _ => None,
+        };
+        let next = ending(&second, &second_env, yard, Some(brief), Some(conversation))
+            .unwrap()
+            .unwrap();
+        assert!(next.job.contains("\n'/bin/yard' slot run -- <command>"));
+        assert!(next.job.contains("--job 't-1-build-2'"));
         let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
         assert_eq!(
             env,
@@ -1708,6 +1735,7 @@ mod tests {
                 pair("YARD_URL", "http://yardd"),
                 pair("YARD_TOKEN_FILE", "/state/.sessions/first/token"),
                 pair("YARD_WORKTREE", "/lane/tree"),
+                pair("YARD_SLOT_JOB_FILE", "/state/.sessions/first/slot-job"),
                 pair("YARD_TOKEN", ""),
             ]
         );
