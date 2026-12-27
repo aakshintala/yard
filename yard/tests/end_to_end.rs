@@ -116,6 +116,8 @@ mod slot_waits;
 mod split_receipts;
 #[path = "support/team.rs"]
 mod team;
+#[path = "end_to_end/unanswered_merge.rs"]
+mod unanswered_merge;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]

@@ -774,6 +774,10 @@ fn every_port_error_kind_survives_the_trip() {
             port,
             message: message.clone(),
         },
+        PortError::Unknown {
+            port,
+            message: message.clone(),
+        },
     ];
     for error in errors {
         let call = CallError::from_port(&error);

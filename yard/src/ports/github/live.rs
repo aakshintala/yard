@@ -358,6 +358,14 @@ fn failed(message: String) -> PortError {
     }
 }
 
+/// A merge was sent and got no clear answer.
+fn unknown(message: String) -> PortError {
+    PortError::Unknown {
+        port: "github",
+        message,
+    }
+}
+
 /// GitHub or the network is down: a wait, not a failure, so an outage does
 /// not count toward a ticket's errors in a row (#172).
 fn unavailable(message: String) -> PortError {

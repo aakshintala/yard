@@ -1215,7 +1215,11 @@ impl GitHub for FakeCodeHost {
         let index = self.index(pr)?;
         let mut prs = self.prs.borrow_mut();
         let snapshot = &mut prs[index];
-        let timed_out = || failed(format!("merging #{pr} timed out after 30s"));
+        let unanswered = |message: String| PortError::Unknown {
+            port: "github",
+            message,
+        };
+        let timed_out = || unanswered(format!("merging #{pr} timed out after 30s"));
         match self.merge_times_out.get() {
             Some((PrState::Open, reads)) => {
                 self.merge_times_out.set(None);
@@ -1269,7 +1273,7 @@ impl GitHub for FakeCodeHost {
         snapshot.merge_commit = Some(commit.clone());
         self.squashes.borrow_mut().push((pr, squash.clone()));
         if self.die_after_merge.replace(false) {
-            return Err(failed(format!("the pass died after merging #{pr}")));
+            return Err(unanswered(format!("the pass died after merging #{pr}")));
         }
         if let Some((_, reads)) = self.merge_times_out.take() {
             self.read_failures.set(reads);

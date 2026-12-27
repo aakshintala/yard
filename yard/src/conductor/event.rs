@@ -1013,6 +1013,36 @@ pub enum Event {
     /// The PR `pr` merged; `commit` is the merge commit.
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// Yard is about to ask GitHub to merge `pr` at `head`: recorded before
+    /// every send, so whoever holds the ticket next knows a request is out.
+    /// It is unresolved until its own answer is recorded (`merge.done`, or
+    /// `merge.answered`), the PR reads merged or closed, or a new head is
+    /// recorded (`merge.head_moved`, `head.adopted`). An open PR at `head`
+    /// and a later request's answer leave it unresolved (code-hosts.md
+    /// section 1, "An answer that never comes"; t-1847).
+    #[serde(rename = "merge.sent")]
+    MergeSent { pr: PrNumber, head: CommitSha },
+    /// The newest `merge.sent` for `pr` at `head` did not merge, and cannot:
+    /// GitHub refused it, or it was never sent. Settles that one request and
+    /// no earlier one. A refusal's own event (`merge.refused`, a park)
+    /// follows it.
+    #[serde(rename = "merge.answered")]
+    MergeAnswered { pr: PrNumber, head: CommitSha },
+    /// Work that can add commits is due while a merge at `head` is
+    /// unresolved: yard pushes an empty commit onto `head` before anything
+    /// else. Recorded before the push, so a pass that dies or gets no answer
+    /// is finished by the next.
+    #[serde(rename = "merge.head_moving")]
+    MergeHeadMoving { pr: PrNumber, head: CommitSha },
+    /// `pr` read open at `commit`, the empty commit pushed onto `from`: no
+    /// merge sent at `from` can land. `commit` is the pushed head now, not
+    /// checked and not reviewed.
+    #[serde(rename = "merge.head_moved")]
+    MergeHeadMoved {
+        pr: PrNumber,
+        from: CommitSha,
+        commit: CommitSha,
+    },
     /// GitHub refused to merge the PR at `commit` as it stands (405), saying
     /// `message`. The pass ends as a wait at the merge step and the next reads
     /// the PR again. When that read says the branch is behind its base

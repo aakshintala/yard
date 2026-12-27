@@ -377,7 +377,8 @@ fn a_merge_whose_event_was_lost_is_recorded_and_counts_in_the_spend_median() {
     let world = World::new();
     let ticket = world.published(false);
     world.code_host.die_after_next_merge();
-    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
     assert!(world.store.merged_spends(REPO).unwrap().is_empty());
 

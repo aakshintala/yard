@@ -429,16 +429,10 @@ impl Conductor<'_> {
                 // nor with no more than a request's timeout left on the lease:
                 // the lock is dropped while it is still this ticket's, and
                 // the pass takes its turn again (D-473-3).
-                let merged = match &lock {
-                    Some(lock) => {
-                        github.merge_unless_lost(&ticket.repo, pr, head, &squash, &lock.watch())
-                    }
-                    None => github.merge(&ticket.repo, pr, head, &squash),
-                };
                 // Recorded before the lock goes (t-565), and before the merge
                 // record ends: a placement between the two would be passed by.
                 let recorded = self
-                    .merge_result(ticket, pr, head, facts, lock.as_ref(), merged)
+                    .send_merge(ticket, pr, head, &squash, facts, lock.as_ref())
                     .and_then(|commit| Ok(self.append(ticket.id, &Event::Merged { pr, commit })?));
                 if let Err(error) = self.store.end_merge(ticket.id) {
                     // The record is cleared by the ticket's next claim.

@@ -1083,3 +1083,70 @@ fn an_amended_sibling_head_is_pushed_as_a_merge_of_the_remote_tip_and_the_head()
     let tree = |c: &str| sandbox.run(&worktree.path, &["rev-parse", &format!("{c}^{{tree}}")]);
     assert_eq!(tree(&sent.0), tree(&amended));
 }
+
+/// t-1847: the empty commit has the head's tree and the head as its only
+/// parent; asking again finds it, and the worktree does not move.
+#[test]
+fn an_empty_commit_is_pushed_once_on_the_named_head() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "new", "work\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    let head = sandbox.git.push(&worktree, None).unwrap();
+
+    let EmptyPush::Pushed(empty) = sandbox.git.push_empty(&worktree, &head).unwrap() else {
+        panic!("not pushed");
+    };
+
+    assert_ne!(empty, head);
+    assert_eq!(sandbox.remote_head(&worktree.branch), empty.0);
+    let rev = |rev: String| sandbox.run(&worktree.path, &["rev-parse", &rev]);
+    assert_eq!(
+        rev(format!("{empty}^{{tree}}")),
+        rev(format!("{head}^{{tree}}"))
+    );
+    assert_eq!(rev(format!("{empty}^@")), head.0);
+    assert_eq!(rev("HEAD".to_string()), head.0);
+    assert_eq!(
+        sandbox.git.push_empty(&worktree, &head).unwrap(),
+        EmptyPush::Pushed(empty.clone())
+    );
+    assert_eq!(sandbox.remote_head(&worktree.branch), empty.0);
+}
+
+/// A branch someone else pushed to is left alone, and one that is gone from
+/// the remote is not made again.
+#[test]
+fn no_empty_commit_is_pushed_over_another_head_or_a_deleted_branch() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "new", "work\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    let head = sandbox.git.push(&worktree, None).unwrap();
+    let branch = worktree.branch.as_str();
+    let other = sandbox.checkout("other");
+    sandbox.run(&other, &["fetch", "--quiet", "origin", branch]);
+    sandbox.run(
+        &other,
+        &["checkout", "--quiet", "-b", "theirs", "FETCH_HEAD"],
+    );
+    sandbox.write(&other, "theirs", "theirs\n");
+    sandbox.run(&other, &["add", "theirs"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "theirs"]);
+    let to = format!("theirs:refs/heads/{branch}");
+    sandbox.run(&other, &["push", "--quiet", "origin", &to]);
+    let theirs = sandbox.remote_head(branch);
+
+    assert_eq!(
+        sandbox.git.push_empty(&worktree, &head).unwrap(),
+        EmptyPush::Other(CommitSha(theirs.clone()))
+    );
+    assert_eq!(sandbox.remote_head(branch), theirs);
+
+    sandbox.run(&other, &["push", "--quiet", "origin", "--delete", branch]);
+    let error = sandbox.git.push_empty(&worktree, &head).unwrap_err();
+    assert!(
+        matches!(error, PortError::BranchMissing { .. }),
+        "{error:?}"
+    );
+}

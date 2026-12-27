@@ -509,6 +509,10 @@ impl GitHub for Redacting<'_> {
         self.code_host.mark_ready(repo, pr)
     }
 
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.code_host.merge_held(repo, pr)
+    }
+
     fn merge_unless_lost(
         &self,
         repo: &str,

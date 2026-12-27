@@ -202,7 +202,9 @@ impl Conductor<'_> {
     /// build or fix job is sent back with the command's output, once for
     /// this merge; with that repair spent, or no job's head, it parks
     /// `job_failed`. A merge that conflicts goes to the merge repair. `false`
-    /// when an event was appended and the pass ends.
+    /// when an event was appended and the pass ends. While a merge sent at
+    /// `pushed` is unresolved none of these keeps a commit: the head moves
+    /// first (`move_head.rs`), and the check runs again on the new one.
     pub(super) fn merge_check(
         &self,
         ticket: &Ticket,
@@ -236,6 +238,9 @@ impl Conductor<'_> {
                 // merged in its turn.
                 let (head, renumbered) = self.renumber(worktree, &commit, &commit)?;
                 if head != commit {
+                    if self.move_head_first(ticket.id, facts, worktree, pushed)? {
+                        return Ok(false);
+                    }
                     let resolved = self
                         .merge_resolved(worktree, &commit)?
                         .map(|resolved| resolved_at(resolved, &head));
@@ -248,6 +253,12 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
+                if !facts.merges_sent.is_empty() {
+                    self.git.abort_merge(worktree)?;
+                }
+                if self.move_head_first(ticket.id, facts, worktree, pushed)? {
+                    return Ok(false);
+                }
                 self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
                 return Ok(false);
             }
@@ -354,6 +365,10 @@ impl Conductor<'_> {
                 ),
                 logs: vec![result.log],
             }));
+        }
+        // The failure is not recorded: the check runs again on the new head.
+        if self.move_head_first(ticket.id, facts, worktree, pushed)? {
+            return Ok(false);
         }
         let output = last_lines(&read_report(&result.log), MERGE_CHECK_LINES);
         let mut rows = Vec::new();
@@ -565,7 +580,10 @@ impl Conductor<'_> {
     /// Whether `read`, a `StaleHead` wait, needs the worktree to be judged:
     /// the head GitHub shows is one the record never pushed.
     pub(super) fn stale_needs_worktree(facts: &Facts, read: &PrRead) -> bool {
-        matches!(read, PrRead::Wait(PrWait::StaleHead { seen, .. }) if !facts.pushed_all.contains(seen))
+        // While the head moves, the empty commit is on the PR before it is in
+        // the record: `move_head` judges the branch.
+        !facts.head_moving
+            && matches!(read, PrRead::Wait(PrWait::StaleHead { seen, .. }) if !facts.pushed_all.contains(seen))
     }
 
     /// A `StaleHead` wait whose head the record never pushed is `Moved` when
