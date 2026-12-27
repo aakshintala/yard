@@ -103,6 +103,7 @@ pub fn brief_files() -> Vec<String> {
             FIX_AGAIN_BRIEF,
             TESTS_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
+            crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,

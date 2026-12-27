@@ -1383,6 +1383,15 @@ pub trait JobRunner {
         None
     }
 
+    /// Whether a build slot of `host` is kept for `ticket`, which waits for
+    /// one and whose job `spec` starts next (worker.md section 6): one is
+    /// when a slot is free and the slot order gives it to the ticket. `None`
+    /// when the runner has no slot order for `host`.
+    fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+        let _ = (host, spec);
+        None
+    }
+
     /// Whether this runner runs a split check's two halves as two jobs when
     /// the gate asks ([`JobSpec::build_only`]): only a runner on the host the
     /// check runs on, with the repo's `check_build` and `check_test` set
