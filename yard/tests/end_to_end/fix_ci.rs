@@ -30,7 +30,17 @@ pub(super) fn failed_after_rerun(world: &World) -> TicketId {
         step: Step::WaitCi,
         on: Wait::Rerun,
     };
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     assert_eq!(world.run(ticket).outcome, rerun);
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     world
         .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"], 2))
@@ -419,8 +429,18 @@ fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
 
     let outcome = world.run(ticket).outcome;
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     assert_eq!(
         outcome,
         Outcome::Wait {

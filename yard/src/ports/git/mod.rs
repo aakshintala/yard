@@ -57,6 +57,17 @@ pub enum PatchCommit {
     DoesNotApply(String),
 }
 
+/// What [`Git::push_empty`] found or left at the remote branch's head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmptyPush {
+    /// The empty commit on top of the head named, pushed now or by an
+    /// earlier call.
+    Pushed(CommitSha),
+    /// The remote branch is at another commit: nothing was pushed.
+    Other(CommitSha),
+}
+
 /// What merging main into the branch did. Branches are never rebased.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -500,6 +511,15 @@ pub trait Git {
         from: &CommitSha,
         to: &CommitSha,
     ) -> Result<(), PortError>;
+
+    /// Push one empty commit, with the tree of `on` and `on` as its only
+    /// parent, over a remote branch that is at `on`, so a merge asked for at
+    /// `on` can no longer land. A remote branch already at such a commit is
+    /// left there and that commit returned, so a call whose answer was lost
+    /// is made again safely. The worktree's own branch does not move:
+    /// [`Git::move_branch`] does that. [`PortError::BranchMissing`] when the
+    /// branch is not on the remote; it is never made again.
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError>;
 
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,
