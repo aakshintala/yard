@@ -40,7 +40,8 @@ impl Lanes for NoPasses {
 
 /// An `every:1h` commitment fires on the tick of each hour, three times in
 /// three hours; `yardd` down across a fire time fires it once on its first
-/// tick after the restart, and not again.
+/// tick after the restart, and not again. A one-shot `in:2h` commitment fires
+/// on a tick too.
 #[test]
 fn an_every_commitment_fires_each_hour_and_once_after_a_restart_across_a_tick() {
     let dir = hermetic::temp_path("cevery");
@@ -66,10 +67,13 @@ fn an_every_commitment_fires_each_hour_and_once_after_a_restart_across_a_tick() 
     let added = store
         .add_repeating_commitment("surveyor", "every:1h", "look at the queue", 30, Some(1))
         .unwrap();
-    let fires = |store: &Store| {
+    let once = store
+        .add_commitment("planner", "in:2h", "check the build", 30)
+        .unwrap();
+    let due = |store: &Store, addressee: &str| {
         store
             .read_posts(&PostFilter {
-                addressee: "surveyor",
+                addressee,
                 after: 0,
                 kind: Some(PostKind::Due),
                 open_questions: false,
@@ -77,12 +81,18 @@ fn an_every_commitment_fires_each_hour_and_once_after_a_restart_across_a_tick() 
             .unwrap()
             .len()
     };
+    let fires = |store: &Store| due(store, "surveyor");
     // A tick each 10 minutes for three hours.
     for _ in 0..18 {
         clock.advance(Duration::from_secs(600));
         dispatcher.tick().unwrap();
     }
     assert_eq!(fires(&store), 3);
+    assert_eq!(due(&store, "planner"), 1);
+    assert_eq!(
+        store.commitment(once.id).unwrap().state,
+        CommitmentState::Fired
+    );
 
     // yardd stops 10 minutes before the fourth hour and starts 30 minutes
     // after it.

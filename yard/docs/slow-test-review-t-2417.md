@@ -16,8 +16,8 @@ related ones, not on a mutation.
 | 56 | `store::decision_life::tests::asking_for_old_records_reads_no_record_that_has_a_life` | 8.4 | Deleted | The old-record check scans records that have a life. Covered by rank 54. | 8.4 |
 | 57 | `settings::repo::tests::approval::every_draft_approval_refusal_writes_nothing_and_a_valid_post_applies` | 8.3 | Kept | A draft setting changes without a valid approval (permission). No exact duplicate. | 0 |
 | 61 | `end_to_end ci_fix::a_park_that_cannot_be_written_rolls_back_fix_done_and_the_retry_parks_with_the_report` | 8.1 | Kept | A failed park leaves `fix.done` behind and the report is lost. No other injected failure of this write found. | 0 |
-| 63 | `commitment_time an_every_commitment_fires_each_hour_and_once_after_a_restart_across_a_tick` | 8.0 | Kept | The tick fires no timed commitment, or a restart fires one again. Now the only end-to-end proof of the tick's firing. | 0 |
-| 68 | `commitment_time a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time` | 7.5 | Deleted | A time trigger fires early, late or twice: covered by `store::commitments::tests::a_time_trigger_fires_once_when_its_time_has_come`. The tick not firing: covered by rank 63. | 7.5 |
+| 63 | `commitment_time an_every_commitment_fires_each_hour_and_once_after_a_restart_across_a_tick` | 8.0 | Kept | The tick fires no timed commitment, one-shot or repeating, or a restart fires one again. Now the only proof of the tick's firing; it also holds a one-shot `in:2h`. | 0 |
+| 68 | `commitment_time a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time` | 7.5 | Deleted | A time trigger fires early, late or twice: covered by `store::commitments::tests::a_time_trigger_fires_once_when_its_time_has_come`. The tick not firing a one-shot: covered by the `in:2h` commitment added to rank 63. | 7.5 |
 | 71 | `settings::repo::tests::approval::new_alone_keys_set_and_clear_at_next_use_without_touching_the_file` | 7.1 | Kept | Who may set keys that need no decision (permission). No exact duplicate. | 0 |
 | 74 | `service job_cap::the_job_cap_falls_back_for_each_unset_source` | 6.7 | Kept | The wrong job cap when a source is unset; no other test of the fallback table. | 0 |
 | 76 | `worker::tests::deploys::a_deploy_fetches_from_the_own_repo_it_began_with_after_a_reload_and_a_restart` | 6.4 | Kept | A deploy changes repo after a reload and restart; no other test of it. | 0 |
@@ -52,3 +52,5 @@ Each was run on a copy of the tree with the product code broken.
 - `fire_due` comparing `fire_at < now` for `<=`: the store's time-trigger test
   fails, `left: 0, right: 1`.
 - The tick not calling `fire_due`: rank 63 fails, `left: 0, right: 3`.
+- The tick firing repeating commitments but no one-shot: rank 63 fails on the
+  one-shot's count, `left: 0, right: 1`.
