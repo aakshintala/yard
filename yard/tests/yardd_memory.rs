@@ -1,6 +1,7 @@
 //! The real `yardd` binary's own memory after concurrent console reads
 //! (t-1495): under 150 MB of its own once they end, with a peak under 300 MB,
-//! its first backup's compression included (t-1568).
+//! its first backup's compression included (t-1568). Serial console GET medians
+//! on the same fixture and twice its ticket history are diagnostic (t-2136).
 #![cfg(target_os = "linux")]
 
 #[path = "../src/testing/hermetic.rs"]
@@ -147,11 +148,46 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    // Serial HTTP measurements include admission, store opens, JSON and socket IO.
+    // Keep time diagnostic, not a host-load-sensitive assertion.
+    let role = config.role_names().into_iter().next().unwrap();
+    let routes = [
+        "/api/system".to_owned(),
+        "/api/settings".to_owned(),
+        "/api/status".to_owned(),
+        "/api/activity".to_owned(),
+        "/api/tickets".to_owned(),
+        "/api/roles".to_owned(),
+        "/api/rounds".to_owned(),
+        "/api/reports".to_owned(),
+        "/api/reports/standing".to_owned(),
+        "/api/needs-you".to_owned(),
+        "/api/inbox".to_owned(),
+        "/api/recent".to_owned(),
+        "/api/topics".to_owned(),
+        "/api/nav".to_owned(),
+        "/api/search?q=thread".to_owned(),
+        "/api/general/shelf".to_owned(),
+        "/api/tickets/t-1".to_owned(),
+        "/api/tickets/t-1/sessions".to_owned(),
+        "/api/sessions/1/events?after=0".to_owned(),
+        "/api/sessions/search?q=thread".to_owned(),
+        format!("/api/roles/{role}"),
+        format!("/api/roles/{role}/activations"),
+        "/api/works/missing/shelf".to_owned(),
+        format!("/api/direct/{role}"),
+        format!("/api/direct/{role}/shelf"),
+        "/api/topics/1".to_owned(),
+        "/api/posts/1/history".to_owned(),
+        "/api/picture".to_owned(),
+        "/api/pictures/owner".to_owned(),
+        "/api/files".to_owned(),
+        "/api/files/missing".to_owned(),
+        "/api/files/missing/text".to_owned(),
+        "/files/missing".to_owned(),
+        "/api/push".to_owned(),
+    ];
     let paths = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
-    for path in paths {
-        let answer = get(&listen, path);
-        assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
-    }
     std::thread::scope(|scope| {
         for client in 0..16 {
             let listen = &listen;
@@ -195,4 +231,40 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         "yardd holds {own} MB of its own with no request open (limit 150), \
          and peaked at {peak} MB (limit 300)"
     );
+
+    // Run after the memory assertion so the doubled history does not change
+    // the concurrent fixture. Events are append-only, even in this test.
+    for history in [200_000, 400_000] {
+        if history == 400_000 {
+            let db = rusqlite::Connection::open(&config.database).unwrap();
+            db.execute_batch(
+                "INSERT INTO events (ticket_id, name, payload, at)
+                 SELECT ticket_id, name, payload, at FROM events;",
+            )
+            .unwrap();
+        }
+        for path in &routes {
+            let warm = get(&listen, path);
+            let status = warm.lines().next().unwrap();
+            assert!(
+                status.contains(" 200 ")
+                    || status.contains(" 400 ")
+                    || status.contains(" 404 ")
+                    || status.contains(" 405 "),
+                "{path}: {warm:.300}"
+            );
+            let mut samples = Vec::new();
+            for _ in 0..5 {
+                let started = Instant::now();
+                let answer = get(&listen, path);
+                samples.push(started.elapsed());
+                assert_eq!(answer.lines().next().unwrap(), status, "{path}");
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "console cost | {history} | {path} | {:.3} ms | {status}",
+                samples[2].as_secs_f64() * 1000.0
+            );
+        }
+    }
 }
