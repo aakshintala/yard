@@ -105,6 +105,32 @@ What each test job uploads, and how yardd finds it (D-858-1):
 - A test's identity is (workflow, job, nextest binary-id, test name). The JUnit testsuite's name is the binary-id.
 - Which artifact is which job's is declared per repo next to `main_checks`: `ci_test_jobs`, a list of `{ job, artifact, parts }`, with `parts` an optional list of job names defaulting to empty. A part name cannot occur twice or also name a test job. yardd does not guess from names. A failed part adds no separate failure only when its test job failed in the same run; that job's artifact holds the part's results and identities keep the test job's name. A failed part beside a missing, skipped or successful test job, or a part ending otherwise than success, skipped or failure, is an unforgiven job failure. Parts upload nothing yardd reads. With no parts in a run the verdict is unchanged; rerunning failed jobs still reruns failed parts and their dependants. A test job on that list that ran with no such artifact fails the verdict (rule 3); a job not on the list or named as a part is held to rule 2.
 
+### The split
+
+One Linux machine took about 26 minutes over a pull request, 22 of them in the tests. So on a pull request yard.yml runs these jobs at once (t-2306), each on a standard `ubuntu-latest` runner:
+
+| Job | What it runs | Waits for |
+|---|---|---|
+| `build` | `cargo nextest archive`, once, and the full test list | |
+| `tests (1)` to `tests (4)` | one part of the suite each, `--partition hash:<n>/4`, from the archive | `build` |
+| `root` | the two reruns as root and with a lane user, from the archive | `build` |
+| `lint` | clippy, fmt, repo-checks, the quarantine check, the console's checks and contract, eval | |
+| `check` | no check of its own: joins the parts' reports, holds the quarantine entries against the full list, and passes only if every job above ended `success` | all of them |
+
+- `check` stays the one required job. It runs whatever the others ended as (`always()`), since GitHub takes a skipped required check as passed; a job that failed, was cancelled or was skipped fails it.
+- A docs-only change runs every job with its Rust steps skipped, and `check` uploads the empty report. No job is skipped, so `check` needs no exception for one.
+- On main nothing is split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
+- The tests read files by the path they were built at, so a part unpacks the archive over its own checkout, at the same path.
+
+How the verdict reads it:
+
+- yardd reads one report, `yard-junit-linux` from `check`, so a test keeps the identity it has on main (`yard`/`check`/binary/test) and a failure main has is still forgiven. `scripts/merge-parts.py` joins the parts' `junit.xml` files and holds them against the list. Each part uploads beside its report an `outcome` file: its `job.status` after its last step that can fail it, and the run attempt. `check` uploads nothing, fails and names the part when any of the four parts left no readable report and outcome, or ended other than `success` without a failed test in its own report: else another part's known failure would forgive the broken part. With every report there, a test with no result or two and a result not on the list each fail `check`, and each is written into `binaries.json` as a binary with no result, so rule 3 fails the head by name even where every failed test is forgiven. With no list (`build` failed) nothing is uploaded, which fails too.
+- A part whose test fails is itself red, so a rerun of the failed jobs runs its tests again and then `check`. A part that ended green with only `check` red would run no test again.
+- A red part is therefore a failed job the verdict has to judge by the report of `check`, not as a job outside `ci_test_jobs`. The entry for `check` names them: `parts = ["tests (1)", "tests (2)", "tests (3)", "tests (4)"]` (t-2333). A pull request that changes the number of parts needs that list changed first; a name on it that no run has does no harm.
+- A rerun's uploads replace the same-named artifacts of the earlier attempt (`overwrite: true`); a part that passed keeps its report. A failed part's report from an earlier attempt is stale, since a rerun of the failed jobs runs that part again, and counts as none. Known gap: in a rerun of all jobs, a part that dies before its upload leaves its earlier successful report in the join. The part is red, so `check` is too.
+
+The parts are cut by a hash of each test's name, so a test stays in its part when others are added. The longest test sets the floor: more parts help only until one test is as long as a part.
+
 The verdict's code is built and tested against fixture artifacts of that shape. Its run against real artifacts waits on the workflows uploading `binaries.json`.
 
 How yardd holds it (as built):
@@ -350,4 +376,4 @@ For section 1:
 ## Open
 
 - Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start: settled by running nextest (verdict/tests.rs). A binary that aborts at start is a testsuite with one failed case (`type="test abort"`, message "process aborted with signal 6"), so it is a failure no main list forgives. A listed binary that did not run (nextest cancels the rest after a failure) or has no tests has no testsuite at all. yardd therefore requires every binary in `binaries.json` with a test the filter matches to have at least one case in the report, and fails the verdict naming one that has none, except in a job that passed: with no fail-fast, nextest exits 0 only when every test it was asked to run passed, so a passed job vouches for the binaries it did not report (t-950).
-- The size of a nextest archive for yard with 26 integration binaries, and how long copying it takes; t-856's merge into one binary shrinks it.
+- How long a runner takes to upload and download yard's nextest archive. Its size is settled: 988 MB, made in 5 s once compiled and unpacked in 9 to 13 s on the lane's host (t-2306). Merging the integration binaries into one (t-856) shrinks it.

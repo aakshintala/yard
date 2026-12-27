@@ -3,6 +3,8 @@
 //! `binaries.json` from `cargo nextest list`, in its full shape and the
 //! older binaries-only one.
 
+use std::path::Path;
+
 use super::*;
 
 const WORKFLOW: &str = "yard";
@@ -795,4 +797,46 @@ fn identity_is_the_test_of_a_new_entry_whatever_its_spelling() {
     ] {
         assert_eq!(identity(same), same);
     }
+}
+
+/// A split run's joined report (t-2306): a part that never reported fails the
+/// head even where the only test that did fail is forgiven.
+#[test]
+fn a_part_missing_from_a_joined_report_is_not_forgiven() {
+    let root = crate::testing::temp_path("verdict-merge-parts");
+    let _ = std::fs::remove_dir_all(&root);
+    let parts = root.join("parts");
+    let (listed, part) = (parts.join("yard-part-list"), parts.join("yard-part-1"));
+    std::fs::create_dir_all(&listed).unwrap();
+    std::fs::create_dir_all(&part).unwrap();
+    let list = full_list(&[("yard", &[("a", true), ("b", true)])]);
+    std::fs::write(listed.join(BINARIES_FILE), list).unwrap();
+    std::fs::write(part.join("outcome"), "failure 1\n").unwrap();
+    let judged = |cases: &[(&str, Outcome)]| {
+        std::fs::write(part.join(JUNIT_FILE), junit(&[("yard", cases)])).unwrap();
+        crate::testing::command("python3")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-parts.py"))
+            .args([&parts, &root])
+            .args(["1", "1"])
+            .output()
+            .unwrap();
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        let files = (read(JUNIT_FILE), read(BINARIES_FILE));
+        verdict(
+            &[run("failure", "failure", Some(files))],
+            &[id("yard", "a")],
+            &[],
+        )
+    };
+    let whole = judged(&[("a", Outcome::Failed), ("b", Outcome::Passed)]);
+    assert!(matches!(whole, Verdict::Success { .. }), "{whole:?}");
+    let short = judged(&[("a", Outcome::Failed)]);
+    let Verdict::Failure { new, .. } = short else {
+        panic!("{short:?}");
+    };
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(
+        new[0].contains("1 test(s) of yard in no part's report"),
+        "{new:?}"
+    );
 }
