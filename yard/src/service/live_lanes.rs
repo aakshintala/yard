@@ -692,6 +692,27 @@ pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
     })
 }
 
+/// Read the current reopen count for every worker Git request.
+pub(crate) fn reopen_count_from(
+    config: &Config,
+) -> Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync> {
+    let config = config.clone();
+    Arc::new(move |ticket| {
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
+            PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            }
+        })?;
+        store
+            .reopen_count(ticket)
+            .map_err(|error| PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            })
+    })
+}
+
 /// [`direct_ports`] for `yardd`, whose jobs get a lane token and so end
 /// through `yard job end`.
 pub(super) fn live_ports(
@@ -727,6 +748,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.git.main.clone(),
                 lane_token: crate::ports::job_runner::remote::no_lane_token(),
+                reopens: reopen_count_from(&config),
                 home: live.git.clone(),
             }),
             false => Box::new(live.git),
@@ -752,6 +774,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                reopens: reopen_count_from(&self.config.get()),
                 home: live,
             }),
             false => Box::new(live),
@@ -1018,6 +1041,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                reopens: reopen_count_from(&self.config.get()),
                 home: live,
             }),
             false => Box::new(live),

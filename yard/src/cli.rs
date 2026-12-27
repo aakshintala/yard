@@ -1726,6 +1726,9 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         | Command::Ticket {
             command: TicketCommand::Return(_),
         } => move_out(command, env.store, env.config, env.git, env.code_host),
+        Command::Ticket {
+            command: TicketCommand::Hold(args),
+        } if args.reads_github() => hold_external(env.store, env.code_host, args),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -1739,6 +1742,21 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
                 Command::Ticket {
                     command: TicketCommand::New(new),
                 } => with_issue(env.store, new, made, || file_issues(env, &new.repo)),
+                // With no yardd, no queue holds a slot: the runner stops it.
+                Command::Ticket {
+                    command: TicketCommand::Place(place),
+                } => {
+                    end_superseded_checks(
+                        env.store,
+                        place.ticket,
+                        &|_| false,
+                        &|key| Ok(env.jobs.stop(key)?),
+                        &|key, error| {
+                            eprintln!("yard: stopping {}'s check {key}: {error}", place.ticket)
+                        },
+                    )?;
+                    Ok(made)
+                }
                 _ => Ok(made),
             }
         }
