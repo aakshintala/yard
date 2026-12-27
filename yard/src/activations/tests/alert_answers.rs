@@ -51,15 +51,19 @@ fn card() -> Card {
 }
 
 #[test]
-fn a_post_on_the_alerts_ticket_does_not_answer_a_batch_member() {
-    let h = harness("");
-    let t = ticket(&h.store, "one", &[]).id;
-    let (alert, id) = h.alerted(t);
-    h.post_on(ROLE, "surveyor", t);
-    assert_eq!(h.exit(id), EndReason::Unsettled);
-    assert!(!h.store.alert_delivery_answered(alert).unwrap());
-    assert!(h.tick().is_empty());
-    assert_eq!(h.rows().len(), 1);
+fn posts_on_the_alerts_ticket_do_not_answer_a_batch_member() {
+    for (sender, recipient) in [(ROLE, "surveyor"), ("surveyor", "all")] {
+        let h = harness("");
+        let t = ticket(&h.store, "one", &[]).id;
+        let (alert, id) = h.alerted(t);
+        h.post_on(sender, recipient, t);
+        assert_eq!(h.exit(id), EndReason::Unsettled, "{sender}");
+        assert!(!h.store.alert_delivery_answered(alert).unwrap(), "{sender}");
+        if sender == ROLE {
+            assert!(h.tick().is_empty(), "{sender}");
+            assert_eq!(h.rows().len(), 1, "{sender}");
+        }
+    }
 }
 
 #[test]
@@ -73,16 +77,6 @@ fn a_post_on_the_ticket_before_the_alert_does_not_answer_it() {
     let (_, id) = h.alerted(t);
     assert_eq!(h.exit(id), EndReason::Unsettled);
     assert_eq!(h.rows().len(), before + 1, "no in-batch retry");
-}
-
-#[test]
-fn another_roles_post_on_the_ticket_does_not_answer_it() {
-    let h = harness("");
-    let t = ticket(&h.store, "one", &[]).id;
-    let (alert, id) = h.alerted(t);
-    h.post_on("surveyor", "all", t);
-    assert_eq!(h.exit(id), EndReason::Unsettled);
-    assert!(!h.store.alert_delivery_answered(alert).unwrap());
 }
 
 #[test]
