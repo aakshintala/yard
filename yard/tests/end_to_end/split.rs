@@ -310,7 +310,7 @@ fn the_questions_job_is_told_the_repos_split_lines() {
     conductor
         .config_mut()
         .repos
-        .get_mut(crate::REPO)
+        .get_mut(crate::end_to_end::REPO)
         .unwrap()
         .generated = toml::from_str::<GeneratedList>(
         "generated = [{ paths = \"gen/**\", regenerate = \"make gen\" }]",

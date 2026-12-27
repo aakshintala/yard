@@ -889,7 +889,9 @@ fn a_wake_models_entry_is_refused_where_a_model_would_be() {
         "reminder",
         "alert",
         "status",
+        "status_prep",
         "post",
+        "topic",
         "wake_on",
         "park.job_failed",
     ] {
