@@ -23,8 +23,10 @@ impl Drop for Daemon {
     }
 }
 
-/// 1,500 tickets, 200,000 events, 29,000 jobs, 20,000 posts and one console
-/// session whose cookie is `sess`.
+/// A live-sized store (D-1989-1): 13,300 posts, 2,800 decisions,
+/// 31,700 jobs (22 running), 153,000 ticket events, 592,000 session events,
+/// and 16,400 session runs. One console session has cookie `sess`.
+/// Bodies vary in size; no private live-store material is used.
 const ROWS: &str = "
 BEGIN;
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
@@ -34,11 +36,13 @@ SELECT i, 'example/widgets', 'ticket ' || i, replace(hex(zeroblob(1500)), '0', '
        unixepoch() * 1000, 1 FROM n;
 INSERT INTO runs (id, ticket_id, host, started_at, ended_at, outcome)
 SELECT id, id, 'lane-host', created_at, created_at, 'succeeded' FROM tickets;
-WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 29000)
+WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 31700)
 INSERT INTO jobs (id, run_id, kind, key, state, started_at, ended_at, model, family)
 SELECT i, 1 + i % 1500, 'build', 'k' || i, 'succeeded',
        unixepoch() * 1000, unixepoch() * 1000, 'm', 'f' FROM n;
-WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+UPDATE jobs SET state = 'running', ended_at = NULL, handle = key, host = 'lane-host'
+WHERE id > 31678;
+WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 153000)
 INSERT INTO events (ticket_id, name, payload, at)
 SELECT 1 + i % 1500, 'fix.evidence',
        json_object('job', 1, 'text', replace(hex(zeroblob(50 + i % 550)), '0', 'a')),
@@ -47,13 +51,28 @@ WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
 INSERT INTO posts (id, at, sender, addressee, kind, body, title)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
        replace(hex(zeroblob(500)), '0', 'a'), 'thread ' || i FROM n;
-WITH RECURSIVE n(i) AS (VALUES (4001) UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+WITH RECURSIVE n(i) AS (VALUES (4001) UNION ALL SELECT i + 1 FROM n WHERE i < 13300)
 INSERT INTO posts (id, at, sender, addressee, kind, body, topic, reply_to)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
        replace(hex(zeroblob(400)), '0', 'a'), 1 + i % 4000, 1 + i % 4000 FROM n;
 -- Populate the roots after the replies: their triggers then compute each
 -- thread's final page once, rather than recomputing it on every reply.
 INSERT INTO topic_roots (root) SELECT id FROM posts WHERE topic IS NULL;
+WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 2800)
+INSERT INTO decisions (id, ticket_id, n, kind, text, at)
+SELECT i, 1 + i % 1500, i, 'team',
+       'Keep the existing behaviour. ' || replace(hex(zeroblob(200 + i % 800)), '0', 'a'),
+       unixepoch() * 1000 FROM n;
+WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 16400)
+INSERT INTO session_runs (id, job, ticket, kind, harness, model, started_at, ended_at, events)
+SELECT i, 'k' || i, 1 + i % 1500, 'build', 'fiber', 'm',
+       unixepoch() * 1000, unixepoch() * 1000, 36 FROM n;
+WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 592000)
+INSERT INTO session_events (run, n, at, kind, text, meta)
+SELECT 1 + (i - 1) % 16400, 1 + (i - 1) / 16400, unixepoch() * 1000,
+       CASE WHEN i % 3 = 0 THEN 'tool' ELSE 'assistant' END,
+       'Working on the ticket. ' || replace(hex(zeroblob(100 + i % 900)), '0', 'a'), '{}'
+FROM n;
 INSERT INTO owner_credentials (id, credential_id, passkey, label, created_at)
 VALUES (1, 'x', '{}', 'm', unixepoch() * 1000);
 COMMIT;
@@ -203,6 +222,10 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         std::thread::sleep(Duration::from_millis(100));
     };
     let peak = status_kb(pid, "VmHWM:") / 1024;
+    eprintln!(
+        "memory console: now={own} MiB peak={peak} MiB threads={}",
+        status_kb(pid, "Threads:")
+    );
     assert!(
         own < 150 && peak < 300,
         "yardd holds {own} MB of its own with no request open (limit 150), \
