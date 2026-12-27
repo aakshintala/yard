@@ -46,6 +46,13 @@ pub use sweep::Sweep;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SharedCharter {
+    pub members: Vec<String>,
+    pub charter: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     /// The store's database file.
     pub database: PathBuf,
@@ -156,6 +163,9 @@ pub struct Config {
     /// other name is one.
     #[serde(default)]
     pub roles: Option<BTreeMap<String, Role>>,
+    /// Groups of roles whose activation system prompt shares a charter.
+    #[serde(default)]
+    pub shared_charters: BTreeMap<String, SharedCharter>,
     /// The names of `[roles]` in the order the file gives them: the order
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]

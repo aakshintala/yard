@@ -37,7 +37,7 @@ mod warm;
 pub(crate) use warm::deny_every_tool;
 
 #[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
-pub(crate) use brief::brief_of;
+pub(crate) use brief::{brief_of, shared_layout};
 pub use brief::{compaction_of, restore, restored};
 use brief::{run_before, session_age, start_brief, start_text};
 pub use edit::{

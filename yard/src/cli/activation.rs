@@ -559,17 +559,23 @@ pub(super) fn activation_command(
         crate::brief::BriefError::Store(error) => CliError::from(error),
         other => CliError::Usage(other.to_string()),
     })?;
+    let mut standup_brief = false;
     // A stand-up's topic ends on the stand-up's text and ask (roles.md
     // section 4), as its activation's brief does.
     if subject.kind == crate::store::SubjectKind::Topic
         && let Some(id) = subject.id
         && let Some(standup) = store.standup_of_topic(id)?
     {
+        standup_brief = true;
         let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
         let chair = role == store.standup_chair();
         let ask = read(&config.jobs.briefs.join(crate::standup::ask_file(chair)))?;
         let part = crate::standup::part(&text, &ask, standup, id).map_err(CliError::Usage)?;
         crate::standup::into_brief(&mut brief, part);
+    }
+    if !standup_brief {
+        crate::activations::shared_layout(config, role, &charter, &mut brief)
+            .map_err(CliError::Usage)?;
     }
     // The owner's posts as a session is given them, after yard's text.
     let mut text = brief.owners.close(brief.text());

@@ -1040,7 +1040,48 @@ impl Config {
                 resolve(path);
             }
             role.authority_max_bytes = config.authority.max_bytes;
-            role.check(name).map_err(serde::de::Error::custom)?;
+            let role_part = config
+                .shared_charters
+                .values()
+                .any(|group| group.members.contains(name));
+            role.check(name, role_part)
+                .map_err(serde::de::Error::custom)?;
+        }
+        let mut shared_members = BTreeSet::new();
+        for (group_name, group) in &mut config.shared_charters {
+            resolve(&mut group.charter);
+            let text = std::fs::read_to_string(&group.charter).map_err(|error| {
+                serde::de::Error::custom(format!("[shared_charters.{group_name}] charter: {error}"))
+            })?;
+            if text.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "[shared_charters.{group_name}] charter is empty"
+                )));
+            }
+            let mut cache = None;
+            for name in &group.members {
+                let role = config
+                    .roles
+                    .as_ref()
+                    .and_then(|roles| roles.get(name))
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(format!(
+                            "[shared_charters.{group_name}] unknown role {name}"
+                        ))
+                    })?;
+                if !shared_members.insert(name.clone()) {
+                    return Err(serde::de::Error::custom(format!(
+                        "role {name} occurs in more than one shared charter"
+                    )));
+                }
+                let value = role.prompt_cache_setting();
+                if cache.is_some_and(|previous| previous != value) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[shared_charters.{group_name}] members have different prompt_cache values"
+                    )));
+                }
+                cache = Some(value);
+            }
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
         let activating = config

@@ -62,13 +62,57 @@ pub(crate) fn brief_of(
         _ => {
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
-            crate::brief::build_carrying(
+            let mut brief = crate::brief::build_carrying(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
                 owners, read_at, turn,
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+            if !turn {
+                shared_layout(config, name, &charter, &mut brief)?;
+            }
+            Ok(brief)
         }
     }
+}
+
+/// Apply the shared layout to an ordinary activation or its preview.
+pub(crate) fn shared_layout(
+    config: &Config,
+    name: &str,
+    charter: &str,
+    brief: &mut crate::brief::Brief,
+) -> Result<(), String> {
+    let Some(group) = config
+        .shared_charters
+        .values()
+        .find(|group| group.members.iter().any(|member| member == name))
+    else {
+        return Ok(());
+    };
+    let shared = std::fs::read_to_string(&group.charter)
+        .map_err(|error| format!("{}: {error}", group.charter.display()))?;
+    let budget = config.role(name).charter_max_bytes;
+    let shared_part = crate::brief::whole("Shared charter", &shared, budget);
+    let repo = config
+        .repos
+        .iter()
+        .filter(|(_, repo)| repo.role.as_deref() == Some(name))
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let role_part = crate::brief::Part {
+        name: "Role",
+        text: format!("Role: {name}; repo: {repo}\n\n{}\n\n", charter.trim_end()),
+        budget,
+    };
+    if shared_part.text.len() + role_part.text.len() > budget {
+        return Err("shared charter and role part exceed charter_max_bytes".to_string());
+    }
+    brief.parts[2] = shared_part;
+    brief.parts.insert(3, role_part);
+    brief.cache_bytes = Some(brief.parts[..3].iter().map(|part| part.text.len()).sum());
+    brief.stable_bytes = brief.parts[..5].iter().map(|part| part.text.len()).sum();
+    Ok(())
 }
 
 /// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
