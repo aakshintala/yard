@@ -430,8 +430,14 @@ const SEEDS: &[(&str, &str)] = &[
     (
         // Only a stream has a `keeper`.
         "works",
-        "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
-             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
+        "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
+             VALUES ('x', 'x', 'x', 'x', 1, 1);",
+    ),
+    (
+        // A shelf item names a `work` or a `direct`, never both.
+        "shelf_items",
+        "INSERT INTO shelf_items (work, kind, ref, title, by, at)
+             VALUES ('x', 'file', 'x', 'x', 'x', 1);",
     ),
     (
         // An ended activation has an `end_reason`, and a queued one has none.
