@@ -356,6 +356,27 @@ mod tests {
     }
 
     #[test]
+    fn owners_channel_root_shows_sent_tick() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["from"] = "owner".into();
+        row["root_text"] = "A short owner post".into();
+        row["root_more"] = false.into();
+        row["root_files"] = json!([]);
+        row["root_picked_up"] = json!([]);
+        row["root_picked_up_by_all"] = false.into();
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        assert!(element(&rt, "entry-500").is_some(), "the owner post is displayed");
+        assert!(crate::ui_tests::on_screen(&rt).iter().any(|e|
+            e.accessible_name.as_deref() == Some("Sent")),
+            "the displayed owner root must carry a tick labelled Sent");
+    }
+
+    #[test]
     fn reply_bubble_has_a_phone_target_and_an_accessible_name() {
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
