@@ -2,7 +2,7 @@
 //! verdict, whichever attempt GitHub cancelled (t-913).
 
 use super::*;
-use crate::conductor::CI_CANCELLED_FOR_FIX;
+use crate::conductor::{CI_CANCELLED_FOR_FIX, CI_REQUEUED};
 use serde_json::json;
 
 fn cancelled_for_fix(payload: serde_json::Value) -> Vec<Event> {
@@ -47,15 +47,42 @@ fn an_attempt_before_the_one_cancelled_still_waits() {
 }
 
 #[test]
-fn a_failure_at_or_after_the_attempt_cancelled_is_judged() {
+fn a_dependency_failure_in_the_attempt_cancelled_for_a_fix_has_no_verdict() {
     let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
-    for attempt in [1, 2] {
-        assert_eq!(
-            at_published(&events, Some(&failed(attempt, "failure"))),
-            Position::Run(Step::RerunCi),
-            "attempt {attempt}"
-        );
-    }
+    assert_eq!(at_published(&events, Some(&failed(1, "failure"))), WAITS);
+}
+
+#[test]
+fn a_refused_cancel_does_not_hide_a_genuine_failure() {
+    let mut events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
+    events.push(Event::Other {
+        name: CI_REQUEUED.to_string(),
+        payload: json!({"run": 0, "attempt": 1, "for": "t-2", "reason": "cancel refused"}),
+    });
+    assert_eq!(
+        at_published(&events, Some(&failed(1, "failure"))),
+        Position::Run(Step::RerunCi)
+    );
+}
+
+#[test]
+fn a_refusal_of_an_older_attempt_keeps_the_later_cancel() {
+    let mut events = cancelled_for_fix(json!({"run": 0, "attempt": 2, "for": "t-2"}));
+    events.push(Event::Other {
+        name: CI_REQUEUED.to_string(),
+        payload: json!({"run": 0, "attempt": 1, "for": "t-2", "reason": "cancel refused"}),
+    });
+    assert_eq!(at_published(&events, Some(&failed(2, "failure"))), WAITS);
+}
+
+#[test]
+fn a_failure_after_the_attempt_cancelled_is_judged() {
+    let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
+    assert_eq!(
+        at_published(&events, Some(&failed(2, "failure"))),
+        Position::Run(Step::RerunCi),
+        "attempt 2"
+    );
 }
 
 #[test]

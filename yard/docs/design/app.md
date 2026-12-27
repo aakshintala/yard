@@ -241,7 +241,7 @@ This changes tables only. A code block that scrolls sideways, with its lines who
 
 - Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
-- The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
+- The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request and is a required check; it ends early only when nothing under `app/`, `yard/`, or its workflow changed, since its tests build the server from `yard/`.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
 
 ## Platforms
@@ -266,7 +266,7 @@ Untested on a real Linux desktop: opening a file or picture, saving a picture, d
 
 ### The web
 
-**Today (t-1782).** The app builds for the web and opens straight on Home, on sample data: the console's made-up fixtures (`yard/console/fixtures/`), with no address or sign-in screen. Reads are answered from those fixtures. A read with none, and every write, upload and sign-in call, is refused as "not available yet". Nothing reaches a Yard. The app keeps no setting across a reload. `app/build-web.sh` makes the release bundle with Rune's `jspi` off, and CI opens it in headless Chrome and waits for Home (`app/web-test.mjs`). Safari, Firefox and a real GPU have not run this bundle.
+**Today (t-1782).** The app builds for the web and opens straight on Home, on sample data: the console's made-up fixtures (`yard/console/fixtures/`), with no address or sign-in screen. Reads are answered from those fixtures. A read with none, and every write, upload and sign-in call, is refused as "not available yet". Nothing reaches a Yard. The app keeps no setting across a reload. By default, `app/build-web.sh` makes the release bundle with Rune's `jspi` off. CI builds a quick bundle on pull requests; PRs changing the build script, app Cargo manifest or lockfile, or app workflow build the release bundle instead, as do pushes to main. Main also builds a quick bundle to warm its dependency cache. CI opens whichever bundle it selected in headless Chrome and waits for Home (`app/web-test.mjs`). Release-only faults in other changes can therefore reach main. Safari, Firefox and a real GPU have not run this bundle.
 
 The rest of this section is the trial. The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
 

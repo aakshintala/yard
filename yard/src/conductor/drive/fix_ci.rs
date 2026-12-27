@@ -42,7 +42,7 @@ impl Conductor<'_> {
             return self.request_rerun(ticket, facts, &commit, failure.checks.clone());
         }
         let round = facts.fix_ci_rounds + 1;
-        let section = self.fix_ci_brief(ticket, failure, round)?;
+        let section = self.fix_ci_brief(ticket, at.pr, failure, round)?;
         let brief = format!("{brief}\n\n{section}");
         let spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
         let (job, result) = loop {
@@ -354,11 +354,30 @@ impl Conductor<'_> {
     fn fix_ci_brief(
         &self,
         ticket: &Ticket,
+        pr: Option<&PrRead>,
         failure: &CiFailure,
         round: u32,
     ) -> Result<String, Halt> {
         let github = self.code_host.for_ticket(ticket.id);
-        let logs = github.ended_failed_logs(&ticket.repo, &failure.commit)?;
+        let checks: Vec<&Check> = match pr {
+            Some(PrRead::Ready(snapshot)) if snapshot.head == failure.commit => snapshot
+                .checks
+                .iter()
+                .filter(|check| {
+                    check.state == CheckState::Failed && failure.checks.contains(&check.name)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let runs: Vec<_> = checks.iter().filter_map(|check| check.run).collect();
+        // Read run completion first, so a run that just ended has its jobs
+        // included in the subsequent log read.
+        let ended = if runs.is_empty() {
+            Vec::new()
+        } else {
+            github.ended_runs(&ticket.repo, &failure.commit, &runs)?
+        };
+        let all_logs = github.failed_logs(&ticket.repo, &failure.commit)?;
         let logs = if self.settings().ci_verdict().is_some()
             && failure
                 .checks
@@ -368,10 +387,28 @@ impl Conductor<'_> {
             // A synthetic yard/ci failure has no job of its own. The verdict
             // names the new failures by workflow/job even while PR checks
             // still show those jobs as pending; send only those jobs' logs.
-            verdict_failure_logs(logs, &failure.new)
+            verdict_failure_logs(all_logs, &failure.new)
         } else {
-            fix_ci_logs(logs, &failure.checks)
+            fix_ci_logs(all_logs, &failure.checks)
         };
+        let unread = checks.iter().any(|check| {
+            check.run.is_some_and(|run| {
+                !ended.contains(&run)
+                    && !logs.iter().any(|log| {
+                        (log.run == 0 || log.run == run.run)
+                            && (check.name == log.job
+                                || check.name.ends_with(&format!(" / {}", log.job)))
+                            && !log.log.trim().is_empty()
+                    })
+            })
+        });
+        if unread
+            || logs
+                .iter()
+                .any(|log| log.run_unfinished && log.log.trim().is_empty())
+        {
+            return Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone));
+        }
         let rerun = match failure.rerun_failed {
             true => {
                 "\nAn earlier round suspected a flake and CI was rerun on this commit: the \
@@ -443,7 +480,7 @@ impl Conductor<'_> {
             log_text.push_str("\nGitHub gave no log for these checks.\n");
         }
         for FailedLog { job, log, .. } in &logs {
-            let tail = match log.is_empty() {
+            let tail = match log.trim().is_empty() {
                 true => "(GitHub no longer has this log)".to_string(),
                 false => last_lines(log, CI_LOG_LINES),
             };
