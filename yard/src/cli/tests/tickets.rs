@@ -1660,7 +1660,13 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         .collect();
     assert_eq!(
         events,
-        ["placed", "claim.done", "job.started", "close.requested"]
+        [
+            "placed",
+            "claim.done",
+            "questions.start_head",
+            "job.started",
+            "close.requested"
+        ]
     );
     assert!(world.git.pushed().is_empty());
     assert!(world.code_host.opened().is_empty());

@@ -276,6 +276,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let expected = [
         "placed",
         "claim.done",
+        "questions.start_head",
         "job.model_picked",
         "wip.saved",
         "questions.done",
