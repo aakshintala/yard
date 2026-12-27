@@ -1,6 +1,7 @@
 //! The zone the times on cards are written in (`[console] time_zone`). The
-//! zone is the process's, so this file holds one test: it is its own process.
+//! zone is the process's, so the test runs in a process of its own.
 
+use crate::own_process;
 use yard::store::cards::{clock_words, host_card, set_process_zone, token_cap_card};
 use yard::types::Timestamp;
 
@@ -19,6 +20,13 @@ fn utc(y: i64, m: i64, d: i64, h: i64, min: i64) -> Timestamp {
 
 #[test]
 fn cards_write_their_times_in_the_configured_zone_across_a_daylight_saving_change() {
+    if !own_process::is_child(
+        module_path!(),
+        "cards_write_their_times_in_the_configured_zone_across_a_daylight_saving_change",
+        &[],
+    ) {
+        return;
+    }
     // The system's zone database lacks this one: refused, and nothing is set.
     for bad in ["Nowhere/Land", "", "/etc/passwd", "../x", "America//Denver"] {
         let error = set_process_zone(Some(bad)).unwrap_err();

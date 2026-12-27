@@ -58,6 +58,7 @@ fn an_undecided_finding_held_for_surveyor_parks_until_settled() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     let Position::Park(report) = at(&events, None) else {
         panic!("expected a park");
@@ -103,6 +104,7 @@ fn scratch_ruling_on_a_surveyor_park_buys_a_fix() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     events.push(parked(Step::Fix, ParkReason::Surveyor));
     let mut bare = events.clone();
@@ -195,6 +197,7 @@ fn a_settlement_is_final_whatever_a_verify_says_after_it() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert_eq!(facts.open_findings, Vec::new());

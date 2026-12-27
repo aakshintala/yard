@@ -268,6 +268,7 @@ fn refused_round_trips() {
 fn launch_round_trips() {
     let order = Order {
         outputs: None,
+        check_log: None,
         edit: false,
         kind: JobKind::Check,
         ticket: Some(TicketId(1)),

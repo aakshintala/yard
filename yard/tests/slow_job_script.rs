@@ -2,8 +2,7 @@
 //! job warns with its time and ten slowest tests, in the step then running and
 //! again at its end, and never fails for it.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 
@@ -131,8 +130,8 @@ fn a_step_still_running_at_the_mark_warns_then_and_once() {
         &dir,
         100,
         &format!(
-            r#"echo "        PASS [   7.012s] (  1/120) yard::restarts quick"
-echo "        SLOW [> 60.000s] (───────) yard::restarts stuck" >&2
+            r#"echo "        PASS [   7.012s] (  1/120) yard::suite restarts::quick"
+echo "        SLOW [> 60.000s] (───────) yard::suite restarts::stuck" >&2
 echo {} > "$CLOCK.new"
 mv "$CLOCK.new" "$CLOCK"
 until [ -e "$RUNNER_TEMP/slow-job-warned" ]; do sleep 0.1; done
@@ -147,7 +146,7 @@ echo ended
     assert_eq!(
         lines[2],
         "::warning title=Slow job::the job took 8m01s, over 80%25 of its 10-minute limit.\
-         %0ASlowest tests:%0A>60s yard::restarts stuck%0A7s yard::restarts quick"
+         %0ASlowest tests:%0A>60s yard::suite restarts::stuck%0A7s yard::suite restarts::quick"
     );
     assert_eq!(lines[3], "ended");
 
@@ -172,30 +171,37 @@ fn a_step_that_starts_past_the_mark_warns() {
 fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
     let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
     let workflow = std::fs::read_to_string(path).unwrap();
-    let (_, jobs) = workflow.split_once("\n  check:\n").unwrap();
-    let (linux, macos) = jobs.split_once("\n  check-macos:\n").unwrap();
-    let minutes = |line: &str| -> Option<u64> {
-        let rest = line.trim().strip_prefix("timeout-minutes:")?;
-        rest.split_whitespace().next()?.parse().ok()
+    // Parsed, as a step may be an alias of another job's.
+    let workflow = &yaml_rust2::YamlLoader::load_from_str(&workflow).unwrap()[0];
+    let is_action = |step: &yaml_rust2::Yaml| step["uses"].as_str().is_some();
+    let warns = |step: &yaml_rust2::Yaml| {
+        let script = "slow-job-warning.py";
+        step["run"].as_str().is_some_and(|run| run.contains(script))
+            || step["shell"].as_str().is_none_or(|sh| sh.contains(script))
     };
-    for (job, actions) in [(linux, 4), (macos, 4)] {
-        let limit = job.lines().find_map(minutes).unwrap();
-        let steps: Vec<&str> = job.split("\n      - ").skip(1).collect();
-        // `- uses:` or, after another key, `uses:` on a line of its own.
-        let is_action = |step: &str| step.lines().any(|l| l.trim().starts_with("uses:"));
-        let warns = |step: &str| {
-            step.contains("slow-job-warning.py")
-                || !step.lines().any(|l| l.trim().starts_with("shell:"))
-        };
+    for (name, actions) in [
+        ("check", 5),
+        ("check-macos", 4),
+        ("build", 5),
+        ("tests", 4),
+        ("lint", 2),
+        ("root", 3),
+    ] {
+        let job = &workflow["jobs"][name];
+        let limit = job["timeout-minutes"].as_i64().unwrap();
+        let steps = job["steps"].as_vec().unwrap();
         let mut seen = 0;
         for (at, step) in steps.iter().enumerate().filter(|(_, s)| is_action(s)) {
-            let own = step.lines().find_map(minutes);
-            assert!(own.is_some_and(|own| own * 5 < limit), "{step}");
+            let own = step["timeout-minutes"].as_i64();
+            assert!(own.is_some_and(|own| own * 5 < limit), "{name}: {step:?}");
             let next = steps.get(at + 1).expect("a step after each action");
-            assert!(!is_action(next) && warns(next), "{step}\n{next}");
+            assert!(
+                !is_action(next) && warns(next),
+                "{name}: {step:?}\n{next:?}"
+            );
             seen += 1;
         }
-        assert_eq!(seen, actions);
+        assert_eq!(seen, actions, "{name}");
     }
 }
 
@@ -245,5 +251,15 @@ fn each_job_that_warns_passes_its_own_time_limit() {
             warned.push(job.lines().next().unwrap().trim().to_string());
         }
     }
-    assert_eq!(warned, ["check:", "check-macos:"]);
+    assert_eq!(
+        warned,
+        [
+            "check:",
+            "check-macos:",
+            "build:",
+            "tests:",
+            "lint:",
+            "root:"
+        ]
+    );
 }
