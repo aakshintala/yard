@@ -80,13 +80,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         ticket: "t-2435",
         reads: "`Store::events` loads one ticket's whole history each tick",
     },
-    Exception {
-        operation: TICK,
-        axis: Axis::EndedJobs,
-        measure: Measure::Steps,
-        ticket: "t-2436",
-        reads: "five statements each scan every job",
-    },
 ];
 
 /// Hold `operation` to the bound on `axis`: `small` is its work at 1x that
