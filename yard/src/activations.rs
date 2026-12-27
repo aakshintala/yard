@@ -1063,6 +1063,17 @@ fn start(
                                     .any(|event| event.seq > shown),
                                 _ => false,
                             }
+                            || (row.ticket.is_some()
+                                && !store
+                                    .role_actions(
+                                        &row.role,
+                                        Some(session.id),
+                                        row.ticket,
+                                        Some(last.shown_action),
+                                        None,
+                                    )
+                                    .map_err(|error| error.to_string())?
+                                    .is_empty())
                             || !store
                                 .edited_session_posts(session.id)
                                 .map_err(|error| error.to_string())?
