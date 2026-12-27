@@ -14,6 +14,8 @@ use crate::ui_tests::{
     runtime_on, texts, until,
 };
 
+mod projections;
+
 /// Whether System has both its reads and nothing in flight.
 pub(crate) fn settled(st: &State) -> bool {
     find_ref(st).is_some_and(|s| {
@@ -136,9 +138,14 @@ fn each_read_is_drawn(dark: bool) {
     let runway = edited(QUOTA, |v| {
         v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+        v["quota"][0]["at_reset"] = 48.into();
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
-        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][1]["at_reset"] = (-48).into();
+        v["quota"][1]["runs_out_at"] = (NOW + 3 * DAY / 5).into();
+        v["quota"][2]["rate_per_day"] = Value::Null;
+        v["quota"][2]["at_reset"] = Value::Null;
+        v["quota"][2]["runs_out_at"] = Value::Null;
         v["quota"][2]["resets_at"] = serde_json::Value::Null;
     });
     let mut drawn = Vec::new();
@@ -1214,6 +1221,8 @@ fn a_fuel_shortage_row_and_a_full_host_row_open_their_tabs() {
     let body = edited(SYSTEM, |v| {
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][1]["at_reset"] = (-29).into();
+        v["quota"][1]["runs_out_at"] = (NOW + 31 * DAY / 20).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
     for (says, section) in [
@@ -1273,6 +1282,8 @@ fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][1]["at_reset"] = (-29).into();
+        v["quota"][1]["runs_out_at"] = (NOW + 31 * DAY / 20).into();
     });
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", &body);
@@ -1709,6 +1720,7 @@ fn monthly_runs_out(v: &mut Value) {
     v["quota"][5]["rate_per_day"] = 8.0.into();
     v["quota"][5]["resets_at"] = (NOW + 3 * DAY).into();
     v["quota"][5]["at_reset"] = (-14).into();
+    v["quota"][5]["runs_out_at"] = (NOW + 5 * DAY / 4).into();
 }
 
 #[test]
@@ -1718,7 +1730,7 @@ fn attention_orders_limits_by_the_servers_projection_then_left_then_name() {
         serde_json::json!({
             "name": name, "service": service, "limit": "Weekly", "left": left,
             "reset": "resets tomorrow", "resets_at": NOW + DAY, "rate_per_day": rate,
-            "at_reset": -1,
+            "at_reset": -1, "runs_out_at": NOW + (f64::from(left) / rate * DAY as f64) as i64,
         })
     };
     let body = edited(QUOTA, |v| {

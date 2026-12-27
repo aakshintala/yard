@@ -117,7 +117,7 @@ pub use hosts::{
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};
-pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
+pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
@@ -184,6 +184,9 @@ pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// A full host's slot numbers, holder keys and recorded start times.
+type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
+
 pub struct Dispatcher {
     /// The config file in force, which a reload replaces.
     live: crate::config::Live,
@@ -221,12 +224,19 @@ pub struct Dispatcher {
     last_output_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// For each job log stored from this host, the next line to store and the
+    /// byte it starts at.
+    log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
+    last_main_read:
+        std::cell::RefCell<HashMap<String, (Duration, crate::ports::github::MainReading)>>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
     lanes_free_since: HashMap<String, Timestamp>,
+    /// Full build-slot snapshots and when that unchanged set was first seen.
+    build_blockages: HashMap<String, (BuildSlotSnapshot, Timestamp)>,
     /// Idle conditions present after the last claim attempt and after two
     /// consecutive claim attempts, respectively. Watch reads alone never
     /// advance this guard.
@@ -306,8 +316,11 @@ impl Dispatcher {
             last_span_delete: None,
             last_output_delete: None,
             last_watch: None,
+            log_read: Default::default(),
             last_pr_refresh: None,
+            last_main_read: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
+            build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),
@@ -415,7 +428,8 @@ impl Dispatcher {
         }
     }
 
-    /// Send the "placed nowhere" lines to `sink` instead of stderr.
+    /// Send the "placed nowhere" and history limit lines to `sink` instead of
+    /// stderr.
     pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
         self.unplaced_log = Box::new(sink);
     }
@@ -518,8 +532,22 @@ impl Dispatcher {
         }
     }
 
-    /// One look for work. Returns the tickets it launched a pass for.
+    /// One look for work. Returns the tickets it launched a pass for. Its
+    /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        self.store.keep_histories();
+        let launched = self.run_tick();
+        let too_large = self.store.drop_histories();
+        if too_large > 0 {
+            (self.unplaced_log)(&format!(
+                "yardd: dispatcher: histories that did not fit the pass limit of {} MiB and were read again: {too_large}",
+                crate::memory::PASS_HISTORY_LIMIT_BYTES / (1024 * 1024)
+            ));
+        }
+        launched
+    }
+
+    fn run_tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         // What `yard status` says of a tick that runs long: each step names
         // itself before it starts, and the drop, on any end, clears it.
         let shared = self.shared.clone();

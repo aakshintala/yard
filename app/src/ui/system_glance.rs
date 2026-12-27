@@ -440,7 +440,12 @@ mod tests {
                     _ => None,
                 },
                 resets_at: Some(NOW + 3 * DAY),
-                at_reset: None,
+                at_reset: match c {
+                    'l' => Some(47),
+                    'r' => Some(-70),
+                    _ => None,
+                },
+                runs_out_at: (c == 'r').then_some(NOW + 5 * DAY / 4),
             })
             .collect();
         let p = fuel_line(&quota, NOW);

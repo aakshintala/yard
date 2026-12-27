@@ -139,8 +139,12 @@ impl Conductor<'_> {
         };
         // What the watch holds a stall back on: a pass that waits on anything
         // else has seen the checks stop.
-        self.store
-            .see_checks(ticket.id, pending.iter().any(|check| !check.queued))?;
+        self.store.see_checks(
+            ticket.id,
+            pending
+                .iter()
+                .any(|check| check.name != crate::conductor::verdict::CI_CONTEXT && !check.queued),
+        )?;
         // `ci:<repo>`: the ticket's own clock on the head's checks, from the
         // step that began the wait, not from the push: a head that waited on
         // reviews is not late on its checks.
@@ -600,6 +604,19 @@ impl Conductor<'_> {
         let now = self.store.now();
         let window = self.settings().ci_start();
         if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
+            return Ok(None);
+        }
+        let repo = self.store.ticket(ticket)?.repo;
+        let runs = self
+            .code_host
+            .for_ticket(ticket)
+            .commit_runs(&repo, &commit.0)?;
+        if runs.iter().any(|run| {
+            matches!(
+                run.status.as_str(),
+                "pending" | "queued" | "waiting" | "requested"
+            )
+        }) {
             return Ok(None);
         }
         let workflows = match &facts.worktree {
