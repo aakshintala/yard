@@ -246,7 +246,10 @@ fn a_direct_reply_keeps_another_roles_name_plain_text() {
         let mut rt = thread_opened(&fake, size, 500);
         crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
-        write(&mut rt, "@surveyor look");
+        write(&mut rt, "@");
+        assert!(has(&rt, "reply-choice-design"), "{size:?}");
+        assert!(!has(&rt, "reply-choice-surveyor"), "{size:?}");
+        write(&mut rt, "surveyor look");
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |_| {
@@ -277,11 +280,17 @@ fn a_direct_reply_does_not_broadcast_a_name_typed_before_its_first_read() {
     until(&mut rt, |_| fake.blocked() > 0);
     crate::ui_tests::tap(&mut rt, "reply");
     write(&mut rt, "@all look");
+    assert!(crate::ui_tests::read(&mut rt, |st| matches!(
+        st.top(), super::Screen::Thread(t) if t.draft.pills().any(|(_, id)| id == "all")
+    )));
     fake.release_reads();
     until(
         &mut rt,
         |st| matches!(st.top(), super::Screen::Thread(t) if matches!(t.read, super::thread::Read::Ready(_))),
     );
+    assert!(crate::ui_tests::read(&mut rt, |st| matches!(
+        st.top(), super::Screen::Thread(t) if t.draft.pills().next().is_none()
+    )));
     fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
     crate::ui_tests::tap(&mut rt, "send");
     until(&mut rt, |_| {
