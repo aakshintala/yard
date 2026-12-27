@@ -916,6 +916,21 @@ mod tests {
     }
 
     #[test]
+    fn show_more_keeps_the_entry_top_at_the_channel_foot() {
+        let mut rt = cut_root_whole(&"The whole post has more words. ".repeat(120));
+        let top = element(&rt, "entry-500").unwrap().rect[1];
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let after = element(&rt, "entry-500").unwrap().rect[1];
+        assert!((top - after).abs() <= 1.0, "entry top moved from {top} to {after}");
+    }
+
+    #[test]
     fn show_more_on_a_cut_root_draws_it_whole_and_show_less_cuts_it_again() {
         let mut rt = cut_root();
         let words = texts(&rt);
