@@ -20,14 +20,17 @@ impl Store {
         let waiting: Option<(i64, String, i64, Option<i64>)> = self
             .conn
             .query_row(
-                "SELECT w.stop, w.role, w.waiting_since, NULL FROM stop_waits w WHERE w.ticket = ?1
+                "SELECT stop, role, waiting_since, sweep_at FROM (
+             SELECT w.stop, w.role, w.waiting_since, NULL AS sweep_at FROM stop_waits w WHERE w.ticket = ?1
              UNION ALL
              SELECT m.item, b.role, m.waiting_since, b.sweep_at
              FROM role_batch_members m JOIN role_batches b ON b.id = m.batch
              JOIN events e ON e.seq = m.item
              WHERE m.kind = 'stop' AND e.ticket_id = ?1 AND m.handed = 0
-               AND m.launched = 0 AND b.ended_at IS NULL
-             ORDER BY 1 DESC LIMIT 1",
+               AND m.launched = 0 AND b.ended_at IS NULL)
+             WHERE role = (SELECT addressee FROM posts WHERE kind = 'park' AND ticket = ?1
+                           ORDER BY id DESC LIMIT 1)
+             ORDER BY stop DESC, sweep_at DESC LIMIT 1",
                 [ticket.0],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )

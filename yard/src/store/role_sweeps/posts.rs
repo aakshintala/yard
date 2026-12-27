@@ -29,10 +29,16 @@ impl Store {
     pub(super) fn post_sweep_current(&self, post: i64, role: &str) -> Result<bool, StoreError> {
         let ask = self.post(post)?;
         let root = ask.topic.unwrap_or(ask.id);
-        match self.refuse_settled(root) {
-            Err(StoreError::Settled(_)) => return Ok(false),
-            Err(error) => return Err(error),
-            Ok(()) => {}
+        let settled: bool = self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM posts c WHERE c.topic = ?1 AND c.id > ?2 AND {})",
+                super::super::posts::CLOSES
+            ),
+            params![root, post],
+            |row| row.get(0),
+        )?;
+        if settled {
+            return Ok(false);
         }
         if let Some(ticket) = ask.ticket
             && self.ticket(ticket)?.state == crate::store::TicketState::Closed
@@ -74,7 +80,10 @@ impl Store {
                     let ask = self.post(post)?;
                     self.queue_activation(
                         &role,
-                        Subject::of(SubjectKind::Topic, Some(ask.topic.unwrap_or(post))),
+                        match ask.topic {
+                            Some(root) => Subject::of(SubjectKind::Topic, Some(root)),
+                            None => Subject::of(SubjectKind::Post, Some(post)),
+                        },
                         ask.ticket,
                         false,
                         "yardd",

@@ -261,6 +261,27 @@ fn a_moved_stop_leaves_the_sweep_and_one_moved_in_waits_for_it() {
 }
 
 #[test]
+fn a_frozen_stop_moved_to_another_role_shows_the_new_roles_sweep() {
+    let h = shared(
+        "[roles.other]\ncharter = {CHARTER}\nmodel = { model = \"model-a\", effort = \"medium\", family = \"family-a\" }\n",
+        10,
+    );
+    let (t, _) = stopped(&h, "moved while frozen", "job_failed");
+    h.clock.advance(15 * Duration::from_secs(60));
+    h.store.sweep_roles().unwrap();
+    // Keep the first role's frozen part unlaunched while the new taker waits.
+    h.store
+        .move_park(t, "other", "chief", Some("theirs"), || Ok(()))
+        .unwrap();
+    let wait = h.store.stop_sweep_wait(t).unwrap().unwrap();
+    assert_eq!((wait.since, wait.at), (901_000, 1_800_000));
+    h.clock.advance(15 * Duration::from_secs(60));
+    h.store.sweep_roles().unwrap();
+    let wait = h.store.stop_sweep_wait(t).unwrap().unwrap();
+    assert_eq!((wait.since, wait.at), (901_000, 1_800_000));
+}
+
+#[test]
 fn a_run_gets_the_lessons_of_its_stops_reasons() {
     let h = shared("", 10);
     let evidence = h.post("owner", "surveyor", PostKind::Post, None);

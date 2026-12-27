@@ -428,10 +428,15 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, 1);",
     ),
     (
-        // Only a stream has a `keeper`.
+        // A shelf item belongs to a work or a Direct thread, never both.
+        "shelf_items",
+        "INSERT INTO shelf_items (work, kind, ref, title, by, at, topic, pinned_by, pinned_at)
+             VALUES ('x', 'file', 'x', 'x', 'x', 1, (SELECT MIN(id) FROM posts), 'x', 1);",
+    ),
+    (
         "works",
-        "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
-             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
+        "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
+             VALUES ('x', 'x', 'x', 'x', 1, 1);",
     ),
     (
         // An ended activation has an `end_reason`, and a queued one has none.
