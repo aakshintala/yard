@@ -10,9 +10,12 @@
 use std::time::Duration;
 
 use yard::ports::job_runner::JobKind;
+use yard::store::DecisionKind;
 
 use super::assert_no_repeating_error;
-use super::worker::{Job, Rig};
+use super::harness::Yard;
+use super::hermetic;
+use super::worker::{Job, Rig, supervised_job};
 
 /// A yardd with its worker and runner up and registered, and a job of `kind`
 /// running on its host.
@@ -256,4 +259,45 @@ fn a_restart_of_yardd_that_tries_again_keeps_the_address_its_running_worker_know
     rig.wait_registered();
     assert_running(&mut rig, &mut job);
     assert_ends_done(&mut job);
+}
+
+/// Send `job`'s ticket back to `fix`, and see its check's processes end.
+fn placing_at_fix_ends(yard: &Yard, job: &Job) {
+    assert!(job.command_runs() && job.exit().is_none());
+    let by = Some("flywheel");
+    let decision = yard
+        .store()
+        .record_decision(job.ticket, DecisionKind::Role, "Fix it.", None, by, None)
+        .unwrap()
+        .name();
+    let ticket = job.ticket.to_string();
+    let placed = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .arg("--config")
+        .arg(yard.root.join("yard.toml"))
+        .args(["ticket", "place", &ticket, "fix", "--by", "flywheel"])
+        .args(["--decision", &decision])
+        .output()
+        .unwrap();
+    assert!(placed.status.success(), "{placed:?}");
+    let gone = yard.wait_for(
+        Duration::from_secs(30),
+        || !job.command_runs() && job.exit().as_deref() == Some("stopped"),
+        || {},
+    );
+    assert!(gone, "the check still runs\n{}", yard.log());
+}
+
+/// A running check's processes are ended where they run (t-1964): in
+/// yardd's own host, and through a worker.
+#[test]
+fn placing_a_ticket_at_fix_ends_its_running_checks_processes() {
+    let (rig, job) = running("place", JobKind::Check);
+    placing_at_fix_ends(&rig.yard, &job);
+
+    let mut yard = Yard::new("place-local", 1, |text| text);
+    yard.start();
+    let state = yard.config.jobs.state.clone();
+    let scratch = yard.root.join("run");
+    let job = supervised_job(&yard, &state, &scratch, 1, JobKind::Check);
+    placing_at_fix_ends(&yard, &job);
 }

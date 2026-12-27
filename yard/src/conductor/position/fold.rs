@@ -267,7 +267,8 @@ impl Facts {
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {
+                | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -307,7 +308,8 @@ impl Facts {
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {}
+                | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
@@ -1414,6 +1416,7 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. }
                 // The raise that follows, or the failed-check path, moves
                 // the position (t-702).
                 | Event::CheckFileSizeOnly { .. }
