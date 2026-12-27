@@ -813,7 +813,7 @@ pub(super) fn latest_entry(
             .min_w(0.0)
             .gap(4.0)
             .flex_wrap()
-            .items_start()
+            .items_baseline()
             .child(name_text.max_w_full().shrink_by(0.0).wrap_anywhere())
             .child(place_text.max_w_full().shrink_by(0.0).wrap_anywhere())
             .child(time)

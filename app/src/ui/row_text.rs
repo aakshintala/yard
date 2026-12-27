@@ -204,7 +204,7 @@ fn emit(out: &mut Line, c: char, style: Style) {
 }
 
 /// The marker run that opens at byte `at` of `md` and is cut off, if any: a run of `*`, `_`, `~`
-/// or a backtick, after the start or whitespace, followed by text that is not whitespace. Its
+/// or a backtick, not after a letter or digit, followed by text that is not whitespace. Its
 /// length in bytes and the style it opens: two or more `*`/`_` bold, an odd count italic. A lone
 /// `*` followed by a space, or one inside a word, opens nothing and stays.
 fn opener(md: &str, at: usize) -> Option<(usize, Style)> {
@@ -213,7 +213,7 @@ fn opener(md: &str, at: usize) -> Option<(usize, Style)> {
         return None;
     }
     let before = md[..at].chars().next_back();
-    if before.is_some_and(|c| !c.is_whitespace()) {
+    if before.is_some_and(|c| c.is_alphanumeric()) {
         return None;
     }
     let len = md.as_bytes()[at..]
@@ -371,5 +371,28 @@ mod tests {
         assert_eq!(plain("![alt](x.png)"), "![alt](x.png)");
         assert!(styled("![alt](x.png)").is_empty());
         assert_eq!(plain("  ---  "), "---");
+    }
+
+    #[test]
+    fn an_unclosed_bold_after_punctuation_drops_its_marker() {
+        assert_eq!(plain("See (**unfinished"), "See (unfinished");
+        assert_eq!(
+            styled("See (**unfinished"),
+            [("unfinished".to_owned(), bold())]
+        );
+    }
+
+    #[test]
+    fn each_style_reaches_its_rune_span_attribute() {
+        let l = line("**b** *i* `c`");
+        assert_eq!(l.text, "b i c");
+        let spans = l.spans(link_color());
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].weight, Some(700.0));
+        assert!(!spans[0].italic && !spans[0].mono);
+        assert_eq!(spans[1].weight, None);
+        assert!(spans[1].italic && !spans[1].mono);
+        assert!(spans[2].mono && !spans[2].italic);
+        assert_eq!(spans[2].weight, None);
     }
 }
