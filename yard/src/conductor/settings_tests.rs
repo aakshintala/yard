@@ -393,6 +393,7 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
                 test_jobs: vec![TestJob {
                     job: "test (linux)".to_string(),
                     artifact: "yard-junit-linux".to_string(),
+                    parts: vec![],
                 }],
             }),
         }

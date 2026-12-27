@@ -63,37 +63,18 @@ fn the_rerun_goes_to_the_node_the_questions_pass_ran_as() {
     assert_eq!(answered.payload["then"], "survey", "{rows:?}");
 }
 
+/// An estimate over the limit, or none, reruns the pass; one within it
+/// settles the questions.
 #[test]
-fn an_answer_to_questions_beside_an_oversized_estimate_reruns_the_questions_pass() {
-    let names = answered_after("answer-over", Some(1_200));
-    assert!(
-        names.contains(&"question.answered".to_string()),
-        "{names:?}"
-    );
-    assert!(
-        !names.contains(&"questions.answered".to_string()),
-        "{names:?}"
-    );
-}
-
-#[test]
-fn an_answer_to_questions_beside_a_small_estimate_settles_them() {
-    let names = answered_after("answer-small", Some(300));
-    assert!(
-        names.contains(&"questions.answered".to_string()),
-        "{names:?}"
-    );
-}
-
-#[test]
-fn an_answer_to_questions_with_no_estimate_reruns_the_questions_pass() {
-    let names = answered_after("answer-none", None);
-    assert!(
-        names.contains(&"question.answered".to_string()),
-        "{names:?}"
-    );
-    assert!(
-        !names.contains(&"questions.answered".to_string()),
-        "{names:?}"
-    );
+fn an_answer_to_questions_reruns_the_pass_unless_the_estimate_is_within_the_limit() {
+    for (name, estimate, reruns) in [
+        ("answer-over", Some(1_200), true),
+        ("answer-small", Some(300), false),
+        ("answer-none", None, true),
+    ] {
+        let names = answered_after(name, estimate);
+        let has = |event: &str| names.iter().any(|name| name == event);
+        assert_eq!(has("question.answered"), reruns, "{name}: {names:?}");
+        assert_eq!(has("questions.answered"), !reruns, "{name}: {names:?}");
+    }
 }

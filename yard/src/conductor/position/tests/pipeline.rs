@@ -1041,6 +1041,7 @@ fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     assert_ne!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
 }
@@ -1100,6 +1101,7 @@ fn a_new_placement_at_fix_runs_the_fix_again() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     events.push(placed);
     assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
