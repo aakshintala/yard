@@ -651,23 +651,13 @@ fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
     assert_eq!(after, authors);
     assert!(saves.iter().all(|e| e.payload["commit"].is_string()));
     assert_eq!(world.git.pushed(), [sha("c1")]);
-}
 
-/// A build that succeeded is saved after the conductor commits what it left,
-/// so the saved commit is the one `build.done` records, not the head before.
-#[test]
-fn a_successful_builds_save_is_the_commit_build_done_records() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-
-    assert_eq!(world.run(ticket), done());
-
-    let events = world.store.events(ticket).unwrap();
+    // A successful build saves the committed result, not its starting head.
     let built = events.iter().find(|e| e.name == "build.done").unwrap();
     let build = built.payload["job"].as_i64().unwrap();
-    let saved = events
+    let saved = saves
         .iter()
-        .find(|e| e.name == "wip.saved" && e.payload["after_job"].as_i64() == Some(build))
+        .find(|e| e.payload["after_job"].as_i64() == Some(build))
         .unwrap();
     assert_eq!(saved.payload["commit"], built.payload["commit"]);
 }

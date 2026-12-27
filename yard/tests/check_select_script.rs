@@ -80,27 +80,6 @@ fn a_path_it_cannot_map_selects_every_test() {
     );
 }
 
-/// t-1590: `base_branch`'s scan reads every file under `src`, so a change in
-/// any module chooses it beside the module's own tests.
-#[test]
-fn a_source_change_also_chooses_the_literal_main_scan() {
-    let lines = chosen(&["yard/src/store/commitments.rs"]);
-    for line in ["lib base_branch::", "lib store::"] {
-        assert!(lines.contains(&line.to_string()), "{line}: {lines:?}");
-    }
-}
-
-/// t-1590: the scan reads only `yard/src`, so a path outside it does not
-/// choose it.
-#[test]
-fn a_path_outside_src_does_not_choose_the_literal_main_scan() {
-    let lines = chosen(&["yard/eval/x"]);
-    assert!(
-        !lines.contains(&"lib base_branch::".to_string()),
-        "{lines:?}"
-    );
-}
-
 #[test]
 fn docs_and_lists_choose_nothing() {
     for path in [

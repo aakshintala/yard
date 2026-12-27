@@ -89,58 +89,43 @@ fn a_branch_without_the_line_flakes_a_test_main_quarantines_and_no_ticket_is_fil
 }
 
 #[test]
-fn a_line_whose_ticket_is_closed_quarantines_nothing() {
-    let world = World::new();
-    let fixing = listed(&world);
-    world.store.close_ticket(fixing).unwrap();
-    world.git.set_main_dir(QUARANTINE_DIR, &refs(&list(fixing)));
+fn a_line_whose_ticket_is_closed_or_not_found_quarantines_nothing() {
+    for closed in [true, false] {
+        let world = World::new();
+        let fixing = if closed {
+            let fixing = listed(&world);
+            world.store.close_ticket(fixing).unwrap();
+            fixing
+        } else {
+            TicketId(999)
+        };
+        world.git.set_main_dir(QUARANTINE_DIR, &refs(&list(fixing)));
 
-    sight_twice(&world);
+        sight_twice(&world);
 
-    assert_eq!(flake_tickets(&world), [format!("Flaky test: {FLAKY}")]);
-    assert!(noted(&world, fixing).is_empty());
+        assert_eq!(flake_tickets(&world), [format!("Flaky test: {FLAKY}")]);
+        if closed {
+            assert!(noted(&world, fixing).is_empty());
+        }
+    }
 }
 
 #[test]
-fn a_line_whose_ticket_is_not_found_quarantines_nothing() {
-    let world = World::new();
-    world
-        .git
-        .set_main_dir(QUARANTINE_DIR, &refs(&list(TicketId(999))));
+fn when_main_cannot_supply_a_list_the_branchs_own_list_quarantines() {
+    for unreadable in [true, false] {
+        let world = World::new();
+        let fixing = listed(&world);
+        // An unreadable main and a main with no directory both fall back.
+        world.git.set_main_unreadable(unreadable);
+        world
+            .git
+            .set_branch_dir(QUARANTINE_DIR, &refs(&list(fixing)));
 
-    sight_twice(&world);
+        sight_twice(&world);
 
-    assert_eq!(flake_tickets(&world), [format!("Flaky test: {FLAKY}")]);
-}
-
-#[test]
-fn when_main_cannot_be_read_the_branchs_own_list_quarantines() {
-    let world = World::new();
-    let fixing = listed(&world);
-    world.git.set_main_unreadable(true);
-    world
-        .git
-        .set_branch_dir(QUARANTINE_DIR, &refs(&list(fixing)));
-
-    sight_twice(&world);
-
-    assert!(flake_tickets(&world).is_empty());
-    assert_eq!(noted(&world, fixing).len(), 2);
-}
-
-#[test]
-fn when_main_has_no_list_the_branchs_own_list_quarantines() {
-    let world = World::new();
-    let fixing = listed(&world);
-    // Main answers, with no such file: that is not a list that clears the test.
-    world
-        .git
-        .set_branch_dir(QUARANTINE_DIR, &refs(&list(fixing)));
-
-    sight_twice(&world);
-
-    assert!(flake_tickets(&world).is_empty());
-    assert_eq!(noted(&world, fixing).len(), 2);
+        assert!(flake_tickets(&world).is_empty());
+        assert_eq!(noted(&world, fixing).len(), 2);
+    }
 }
 
 #[test]

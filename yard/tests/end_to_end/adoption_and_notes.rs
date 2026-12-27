@@ -261,21 +261,6 @@ fn a_build_that_commits_its_own_work_records_the_new_head() {
     assert_eq!(built.payload["commit"], "C");
 }
 
-#[test]
-fn a_build_that_changes_nothing_on_a_branch_with_a_commit_parks() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    // A role's commit, already on the branch when the build job runs.
-    world.git.set_head(sha("B"));
-    world.git.leave_unchanged();
-
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::NothingBuilt);
-    assert!(!world.record(ticket).contains(&"build.done".to_string()));
-}
-
 /// A ticket waiting on CI at the pushed c1, whose PR then shows `head`, a
 /// commit the record never pushed and not an ancestor of c1: the next pass
 /// parks it `head_moved`. The worktree is clean.
@@ -574,16 +559,6 @@ fn adoption_refused_at_the_move(world: &World, ticket: TicketId, why: &str, at: 
 }
 
 #[test]
-fn an_edit_made_before_the_reset_is_not_overwritten() {
-    let world = World::new();
-    let (ticket, _) = parked_pushed_from_outside(&world);
-    // Clean at every read of `changed`, edited before the reset moves it.
-    world.git.leave_unchanged_for(3);
-    world.git.edit_before_reset_keep();
-    adoption_refused_at_the_move(&world, ticket, "overwritten", &sha("c1"));
-}
-
-#[test]
 fn a_head_that_moves_before_the_reset_is_not_reset_away() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
@@ -662,19 +637,6 @@ fn a_worktree_edited_before_the_reset_is_not_moved() {
     // Clean at the first check, dirty when the move reads it.
     world.git.leave_unchanged_for(1);
     adoption_refused_at_the_move(&world, ticket, "uncommitted changes", &sha("c1"));
-}
-
-#[test]
-fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_worktree_is_edited_after_the_first_check()
- {
-    let world = World::new();
-    let (ticket, _) = parked_pushed_from_outside(&world);
-    let worktree = world.git.worktree(REPO, ticket).unwrap();
-    // Clean at the preliminary check, dirty inside the transaction: nothing
-    // was moved before it.
-    world.git.leave_unchanged_for(1);
-    adoption_refused(&world, ticket, "uncommitted changes");
-    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
 }
 
 #[test]

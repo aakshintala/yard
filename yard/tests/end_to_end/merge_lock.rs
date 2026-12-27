@@ -929,21 +929,6 @@ fn a_merge_hold_shows_over_a_pending_check_and_over_exhausted_refusals() {
     assert!(world.store.parks().unwrap().is_empty());
 }
 
-#[test]
-fn with_the_base_still_the_merge_check_runs_once() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
-    world.code_host.queue_base_heads(&["b1", "b1"]);
-
-    assert_eq!(
-        drive_with(&world, &merge_checked(&world), ticket),
-        Outcome::Done
-    );
-
-    assert_eq!(merge_checks(&world).len(), 1);
-}
-
 /// DECISION-mergerecheck-1: a merge check that passed leaves a receipt keyed
 /// by the merge's tree, so the retry after main moved during the merge call
 /// checks the same tree by the receipt and runs no second merge check.
@@ -1043,6 +1028,7 @@ fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge()
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.code_host.queue_base_heads(&["b1", "b1"]);
 
     assert_eq!(
         drive_with(&world, &merge_checked(&world), ticket),

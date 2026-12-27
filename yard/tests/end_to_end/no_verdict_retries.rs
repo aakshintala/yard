@@ -209,19 +209,6 @@ fn each_reviewer_kind_is_retried_once_on_the_same_commit_and_parks_naming_both_j
     }
 }
 
-#[test]
-fn a_review_that_loses_the_hub_with_empty_text_is_retried_once() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    lose_hub(&world, JobKind::Review);
-
-    assert_eq!(world.run(ticket), done());
-
-    assert_eq!(count(&world, JobKind::Review), 2);
-    assert_eq!(retries(&world, ticket).len(), 1);
-    assert_eq!(world.jobs.hub_asked(), 1);
-}
-
 /// The next job of `kind` ends as the runner reads one that lost the hub:
 /// failed, with empty text and the reason on its error output. That the live
 /// runner reads its exit 0 so is `lost_hub_live.rs`'s.
@@ -398,19 +385,7 @@ fn a_second_failure_after_a_refused_stop_parks_naming_both_jobs() {
     names_each_job(&world, ticket, JobKind::Review, &report.seen);
 }
 
-/// The session the lost job left behind is stopped before its retry runs.
-#[test]
-fn the_retry_of_a_job_that_lost_the_hub_stops_the_lost_job_first() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    lose_hub(&world, JobKind::Review);
-
-    assert_eq!(world.run(ticket), done());
-
-    assert_eq!(count(&world, JobKind::Review), 2);
-    assert_eq!(world.jobs.stopped().len(), 1, "{:?}", world.jobs.stopped());
-}
-
+/// A lost hub session is stopped and its review retried once.
 #[test]
 fn the_retry_stops_the_session_the_lost_job_named() {
     let world = World::new();
@@ -420,6 +395,10 @@ fn the_retry_stops_the_session_the_lost_job_named() {
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(world.jobs.stopped_sessions(), ["s_0"]);
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+    assert_eq!(world.jobs.hub_asked(), 1);
+    assert_eq!(world.jobs.stopped().len(), 1, "{:?}", world.jobs.stopped());
     assert!(retries(&world, ticket)[0]["may_still_run"].is_null());
 }
 

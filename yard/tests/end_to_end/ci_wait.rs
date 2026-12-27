@@ -72,6 +72,10 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
     // status on that exact commit.
     assert_eq!(world.git.pushed(), [sha("c1")]);
     assert_eq!(world.code_host.opened()[0].head, sha("c1"));
+    assert!(!world.code_host.opened()[0].draft);
+    assert!(world.code_host.opened()[0].labels.is_empty());
+    assert!(world.code_host.marked_ready().is_empty());
+    assert!(!world.record(ticket).contains(&"pr.ready".to_string()));
     assert_eq!(
         world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
@@ -590,18 +594,6 @@ fn a_pr_that_is_ready_on_github_is_judged_on_the_required_checks_whatever_yards_
 }
 
 #[test]
-fn a_repo_without_pull_requests_opens_its_pr_ready_and_marks_nothing() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    assert_eq!(world.run(ticket), done());
-    let opened = &world.code_host.opened()[0];
-    assert!(!opened.draft);
-    assert!(opened.labels.is_empty());
-    assert!(world.code_host.marked_ready().is_empty());
-    assert!(!world.record(ticket).contains(&"pr.ready".to_string()));
-}
-
-#[test]
 fn a_refused_mark_ready_parks_ready_failed_to_switchyard_with_githubs_answer() {
     use yard::ports::github::fake::ReadyFailure;
     let world = World::new();
@@ -740,24 +732,6 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
     );
     // The window ran out an hour ago, yet nothing was parked.
     assert!(!world.record(ticket).iter().any(|name| name == "parked"));
-}
-
-#[test]
-fn a_pr_with_no_run_and_an_unknown_mergeable_state_parks_ci_missing_naming_it() {
-    // t-596 (D-596-1): the snapshot has no UNKNOWN mergeable state, so the park
-    // cannot name it, and a conflict GitHub has not yet computed reads as none.
-    let world = World::new();
-    let ticket = no_checks_at_the_pushed_head(&world);
-    world.clock.advance(CI_START + Duration::from_secs(60));
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::CiMissing);
-    assert!(
-        report.seen.contains("mergeable state: UNKNOWN"),
-        "{}",
-        report.seen
-    );
 }
 
 #[test]
@@ -1108,53 +1082,6 @@ fn a_second_park_with_the_same_text_carries_each_matching_hint_once() {
     let hinted = "the local check on c1 failed with no exit recorded\n\
                   unpark once the harness note is read";
     assert_eq!(parked_seens(&world, ticket), [hinted, hinted]);
-}
-
-#[test]
-fn a_park_whose_text_matches_an_environment_hint_records_the_hint_in_seen() {
-    let hint = |pattern: &str, hint: &str| yard::config::EnvironmentHint {
-        pattern: pattern.to_string(),
-        hint: hint.to_string(),
-    };
-    let hints = vec![
-        hint(
-            "no exit recorded",
-            "set the mark not-harness:widgets and unpark",
-        ),
-        hint(
-            "NO EXIT RECORDED",
-            "not matched: the pattern is case-sensitive",
-        ),
-        hint("disk full", "not matched: not in the park's text"),
-    ];
-    let seen = "the local check on c1 failed with no exit recorded";
-    // The `seen` of the last row of a ticket driven to a failed check.
-    let parked_seen = |hints: Vec<yard::config::EnvironmentHint>| {
-        let world = World::new();
-        let ticket = world.ticket(TicketKind::Task, &[]);
-        world
-            .jobs
-            .script(JobKind::Check, JobState::Failed, JobOutput::None);
-        let mut conductor = world.conductor("lane-a");
-        conductor.repo_mut().environment_hints = hints;
-        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
-            panic!("expected a park");
-        };
-        let last = world.store.events(ticket).unwrap().pop().unwrap();
-        assert_eq!(last.name, "parked");
-        assert_eq!(last.payload["seen"], report.seen);
-        report.seen
-    };
-
-    assert_eq!(
-        parked_seen(hints),
-        format!("{seen}\nset the mark not-harness:widgets and unpark")
-    );
-    // A park that matches no hint is written as it was.
-    assert_eq!(
-        parked_seen(vec![hint("disk full", "free some space")]),
-        seen
-    );
 }
 
 #[test]

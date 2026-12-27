@@ -412,6 +412,12 @@ fn a_head_failing_only_what_main_fails_now_passes_and_merges() {
     let record = world.record(ticket);
     assert!(record.contains(&"verdict.posted".to_string()), "{record:?}");
     assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    let body = world.code_host.body(PrNumber(1)).unwrap();
+    assert!(body.contains("## Known failing on main"), "{body}");
+    assert!(
+        body.contains("yard/test (linux): yard::end_to_end widget::flaky_clock"),
+        "{body}"
+    );
 }
 
 #[test]
@@ -540,21 +546,6 @@ fn a_nextest_retry_flake_is_sighted_once_under_either_policy() {
         conductor.run(ticket).unwrap();
         assert_eq!(sightings(&world, ticket), ["\"c1\""], "{policy:?}");
     }
-}
-
-#[test]
-fn a_forgiven_failure_is_listed_in_full_in_the_pr_body() {
-    let world = World::new();
-    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
-    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
-    let conductor = verdict_conductor(&world);
-    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
-    let body = world.code_host.body(PrNumber(1)).unwrap();
-    assert!(body.contains("## Known failing on main"), "{body}");
-    assert!(
-        body.contains("yard/test (linux): yard::end_to_end widget::flaky_clock"),
-        "{body}"
-    );
 }
 
 #[test]

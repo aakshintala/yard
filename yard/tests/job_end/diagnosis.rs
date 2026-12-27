@@ -448,43 +448,6 @@ fn a_question_parks_for_the_role_its_kind_names() {
     }
 }
 
-/// A build that asked a question while the runner read success is not
-/// adopted as the finished build after the answer: the build runs again.
-#[test]
-fn an_answered_question_build_is_not_adopted_as_done() {
-    let world = World::new("answer-not-adopted");
-    let ticket = world.ticket();
-    world.reviews_approve(ticket);
-    world.jobs.script_text(
-        JobKind::Build,
-        JobState::Succeeded,
-        JobOutput::None,
-        "Asking.\n",
-    );
-    let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
-                      "summary": "refuse or evict"});
-    world.ends_with(JobKind::Build, ticket, "question", form.to_string());
-    let Outcome::Park(_) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    let answered = Event::QuestionAnswered {
-        by: "surveyor".to_string(),
-        then: None,
-    };
-    let (name, payload) = answered.to_row().unwrap();
-    world.store.append_event(ticket, &name, &payload).unwrap();
-    world
-        .store
-        .append_event(ticket, "unparked", &json!({"by": "surveyor"}))
-        .unwrap();
-    world.ends_with(JobKind::Build, ticket, "done", done_form("- Refuses."));
-
-    let report = world.run(ticket);
-
-    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
-    assert_eq!(world.started(JobKind::Build), 2);
-}
-
 /// A check repair that asked a question while the runner read success is not
 /// adopted as the finished repair after the answer: the repair runs again.
 #[test]
@@ -544,6 +507,13 @@ fn an_answer_runs_the_node_again_or_the_one_then_names() {
         let world = World::new(&format!("answer-{}", then.unwrap_or("same")));
         let ticket = world.ticket();
         world.reviews_approve(ticket);
+        // A successful runner result must not override the question form.
+        world.jobs.script_text(
+            JobKind::Build,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Asking.\n",
+        );
         let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
                       "summary": "refuse or evict"});
         world.ends_with(JobKind::Build, ticket, "question", form.to_string());

@@ -976,21 +976,6 @@ fn a_failed_check_with_no_exit_recorded_parks_and_starts_no_repair() {
 }
 
 #[test]
-fn a_lost_check_runs_again_on_the_same_head_and_is_not_a_failure() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world
-        .jobs
-        .script(JobKind::Check, JobState::Failed, check_ended("lost"));
-    assert_eq!(world.run(ticket), done());
-    let record = world.record(ticket);
-    assert_eq!(record[2..5], ["build.done", "check.lost", "check.done"]);
-    assert!(!record.contains(&"check.failed".to_string()));
-    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
-    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
-}
-
-#[test]
 fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1097,8 +1082,8 @@ fn a_check_that_lost_its_lane_token_twice_parks_job_failed() {
 }
 
 #[test]
-fn a_check_that_exited_75_or_a_signal_killed_is_lost_and_runs_again_with_no_repair() {
-    for exit in ["exit 75", "signal"] {
+fn a_lost_check_runs_again_with_no_repair() {
+    for exit in ["lost", "exit 75", "signal"] {
         let world = World::new();
         let ticket = world.ticket(TicketKind::Task, &[]);
         world

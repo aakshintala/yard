@@ -77,40 +77,35 @@ fn a_packed_branch_that_advances_is_seen_by_what_the_script_watches() {
     assert_ne!(before.text, Version::of(dir).text);
 }
 
-/// With no git history to name, the version still differs between sources.
+/// With no git history to name, both the main crate and its harness path
+/// dependency contribute to the source stamp and are watched.
 #[test]
 fn a_build_with_no_git_names_its_sources() {
-    let tree = Dir::new("archive");
-    let src = tree.0.join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(src.join("lib.rs"), "fn one() {}").unwrap();
-    let one = Version::of(&tree.0);
-    let hex = suffix(&one.text);
-    assert_eq!(hex.len(), 12, "{}", one.text);
-    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "{}", one.text);
-    assert_eq!(one.text, Version::of(&tree.0).text);
+    for (name, changed_root) in [("archive", "src"), ("archive-harness", "harness")] {
+        let tree = Dir::new(name);
+        let src = tree.0.join("src");
+        let harness = tree.0.join("harness/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&harness).unwrap();
+        std::fs::write(src.join("lib.rs"), "fn one() {}").unwrap();
+        std::fs::write(harness.join("lib.rs"), "fn one() {}").unwrap();
+        let one = Version::of(&tree.0);
+        let hex = suffix(&one.text);
+        assert_eq!(hex.len(), 12, "{}: {}", name, one.text);
+        assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "{}", one.text);
+        assert_eq!(one.text, Version::of(&tree.0).text);
 
-    std::fs::write(src.join("lib.rs"), "fn two() {}").unwrap();
-    assert_ne!(one.text, Version::of(&tree.0).text);
-    assert!(Version::of(&tree.0).watch.contains(&src));
-}
-
-/// The `harness` crate is a path dependency of `yardd` and the worker: a
-/// change confined to it still changes the version, and is watched.
-#[test]
-fn a_build_with_no_git_names_a_change_to_the_harness_crate() {
-    let tree = Dir::new("archive-harness");
-    let src = tree.0.join("src");
-    let harness = tree.0.join("harness/src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::create_dir_all(&harness).unwrap();
-    std::fs::write(src.join("lib.rs"), "fn one() {}").unwrap();
-    std::fs::write(harness.join("lib.rs"), "fn one() {}").unwrap();
-    let one = Version::of(&tree.0);
-    std::fs::write(harness.join("lib.rs"), "fn two() {}").unwrap();
-    let two = Version::of(&tree.0);
-    assert_ne!(one.text, two.text);
-    assert!(two.watch.contains(&tree.0.join("harness")));
+        let changed = tree.0.join(changed_root);
+        let file = if changed_root == "src" {
+            changed.join("lib.rs")
+        } else {
+            changed.join("src/lib.rs")
+        };
+        std::fs::write(file, "fn two() {}").unwrap();
+        let two = Version::of(&tree.0);
+        assert_ne!(one.text, two.text, "{name}");
+        assert!(two.watch.contains(&changed), "{name}: {:?}", two.watch);
+    }
 }
 
 /// A build run from a git hook has `GIT_DIR` set to the repository being

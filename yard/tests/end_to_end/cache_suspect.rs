@@ -64,25 +64,17 @@ fn suspects(world: &World, ticket: TicketId) -> usize {
         .count()
 }
 
+/// Platform differences and failures that name no test are not cache suspects.
 #[test]
-fn a_failed_test_after_a_local_pass_is_recorded_as_a_suspect() {
-    let (world, ticket) = parked_red(Some("ubuntu-latest"), "test cache::stale ... FAILED\n");
-    assert_eq!(suspects(&world, ticket), 1);
-}
-
-/// A failure on a macOS runner is a platform difference, not a cache.
-#[test]
-fn a_mac_only_failure_is_not_a_suspect() {
-    let (world, ticket) = parked_red(Some("self-hosted/macOS"), "test cache::stale ... FAILED\n");
-    assert_eq!(suspects(&world, ticket), 0);
-}
-
-/// A red check whose log names no failed test (a lint, a build) is not a
-/// failed test.
-#[test]
-fn a_failed_check_naming_no_test_is_not_a_suspect() {
-    let (world, ticket) = parked_red(Some("ubuntu-latest"), "error: could not compile\n");
-    assert_eq!(suspects(&world, ticket), 0);
+fn only_a_failed_linux_test_after_a_local_pass_is_a_suspect() {
+    for (platform, log, expected) in [
+        ("ubuntu-latest", "test cache::stale ... FAILED\n", 1),
+        ("self-hosted/macOS", "test cache::stale ... FAILED\n", 0),
+        ("ubuntu-latest", "error: could not compile\n", 0),
+    ] {
+        let (world, ticket) = parked_red(Some(platform), log);
+        assert_eq!(suspects(&world, ticket), expected, "{platform}: {log}");
+    }
 }
 
 /// A ticket marked `host:mac` failed on a platform difference, whatever the

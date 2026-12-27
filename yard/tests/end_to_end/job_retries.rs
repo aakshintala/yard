@@ -1316,15 +1316,10 @@ fn each_job_kind_gets_its_own_retry_on_a_commit() {
 }
 
 #[test]
-fn a_commit_by_hand_found_at_the_merge_step_is_checked_and_reviewed_before_merge() {
-    // Git has nothing to merge after the commit.
-    commit_by_hand_at_the_merge_step(MergeMain::UpToDate);
-}
-
-#[test]
-fn a_commit_by_hand_at_the_merge_step_is_not_hidden_under_a_merge_of_main() {
-    // Main would merge cleanly onto the commit, as m1: no merge runs on it.
-    commit_by_hand_at_the_merge_step(MergeMain::Merged(sha("m1")));
+fn a_commit_by_hand_at_the_merge_step_is_checked_and_reviewed_without_merging_main() {
+    for merge in [MergeMain::UpToDate, MergeMain::Merged(sha("m1"))] {
+        commit_by_hand_at_the_merge_step(merge);
+    }
 }
 
 /// A PR conflicting at the merge step parks once its repair leaves markers;

@@ -551,30 +551,6 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c3")]);
 }
 
-#[test]
-fn a_check_that_fails_again_after_its_repair_parks() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    for _ in 0..2 {
-        let output = local_failure(&["widgets::holds_three"], &[]);
-        world.jobs.script(JobKind::Check, JobState::Failed, output);
-    }
-
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.step, Step::Check);
-    assert_eq!(report.reason, ParkReason::JobFailed);
-    let record = world.record(ticket);
-    assert_eq!(
-        from_failure(&record, 3),
-        ["check.failed", "check.repaired", "parked"]
-    );
-    let failures = record.iter().filter(|name| *name == "check.failed");
-    assert_eq!(failures.count(), 1);
-    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
-}
-
 /// A check that fails after its repair with no test named, as a compile
 /// error does, parks too: no named test means no host failure to blame.
 #[test]
@@ -1610,7 +1586,16 @@ fn a_ruling_on_a_check_that_failed_after_its_repair_starts_a_job_with_the_ruling
     let Outcome::Park(report) = world.conductor("lane-a").run(ticket).unwrap().outcome else {
         panic!("expected a park");
     };
-    eprintln!("{}", report.seen);
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let record = world.record(ticket);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "parked"]
+    );
+    let failures = record.iter().filter(|name| *name == "check.failed");
+    assert_eq!(failures.count(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     let started = world.jobs.started().len();
     unpark_ruling(&world, ticket, "t912 ruling text");
     world.run(ticket);

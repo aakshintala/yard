@@ -133,33 +133,6 @@ fn repaired_commit(events: &[yard::store::EventRow]) -> CommitSha {
 }
 
 #[test]
-fn a_failing_regenerate_command_is_a_failed_repair() {
-    let world = World::new();
-    let ticket = conflicting_at_ci_wait(&world);
-    conflict_in(&world, &["app/screens/home.txt"]);
-    world.jobs.script(
-        JobKind::Check,
-        JobState::Failed,
-        local_failure(&["ui_tests::home"], &[]),
-    );
-
-    let Outcome::Park(report) = run_generated(&world, ticket).outcome else {
-        panic!("expected a park");
-    };
-
-    assert_eq!(report.reason, ParkReason::MergeConflict);
-    assert!(
-        report
-            .seen
-            .contains(&format!("the regenerate command `{REGENERATE}` failed")),
-        "{}",
-        report.seen
-    );
-    assert!(jobs_of(&world, JobKind::Fix).is_empty());
-    assert!(!world.record(ticket).contains(&"merge.repaired".to_string()));
-}
-
-#[test]
 fn a_mixed_conflict_hands_the_repair_job_the_generated_paths() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
@@ -494,6 +467,15 @@ fn a_ruling_on_a_failed_regenerate_starts_a_fix_job_with_the_ruling() {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(
+        report
+            .seen
+            .contains(&format!("the regenerate command `{REGENERATE}` failed")),
+        "{}",
+        report.seen
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(!world.record(ticket).contains(&"merge.repaired".to_string()));
     let regenerated = |world: &World| {
         jobs_of(world, JobKind::Check)
             .iter()

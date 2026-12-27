@@ -40,19 +40,24 @@ fn three_findings(world: &World, ticket: TicketId) {
 /// finding as already fixed without quoting the `why` is recorded as a
 /// `pipeline.smell`; one that quotes it is not.
 #[test]
-fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
-    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races the watchdog, \
-                       and the test fails if it is descheduled for 32 s.";
-    fix_why_round("fix-why", WHY, "round 3 already closes the finding", true);
-}
-
-/// t-292, D-292-1: a `why` the verify wrapped over lines is quoted by a
-/// one-line claim that folds the wrap, and that is no smell.
-#[test]
-fn a_one_line_claim_quoting_a_wrapped_why_is_no_smell() {
-    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races\nthe watchdog, and the test fails\nif it is descheduled for 32 s.";
-    let line = "already fixed: \"races the watchdog, and the test fails if it is descheduled\" no longer holds";
-    fix_why_round("fix-why-wrap", WHY, line, false);
+fn a_fix_receives_the_verify_why_and_detects_missing_but_not_wrapped_quotes() {
+    for (name, why, answer, smell) in [
+        (
+            "fix-why",
+            "The real-time smoke test's child (`sleep 30`) races the watchdog, \
+             and the test fails if it is descheduled for 32 s.",
+            "round 3 already closes the finding",
+            true,
+        ),
+        (
+            "fix-why-wrap",
+            "The real-time smoke test's child (`sleep 30`) races\nthe watchdog, and the test fails\nif it is descheduled for 32 s.",
+            "already fixed: \"races the watchdog, and the test fails if it is descheduled\" no longer holds",
+            false,
+        ),
+    ] {
+        fix_why_round(name, why, answer, smell);
+    }
 }
 
 fn fix_why_round(name: &str, why: &str, answer: &str, smell: bool) {

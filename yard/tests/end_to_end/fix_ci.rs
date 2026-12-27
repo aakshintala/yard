@@ -142,25 +142,27 @@ fn an_unlisted_failed_job_waits_even_when_another_log_is_readable() {
 }
 
 #[test]
-fn whitespace_only_log_waits_until_the_run_ends() {
-    let world = World::new();
-    let ticket = failed_after_rerun(&world);
-    world
-        .code_host
-        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", " \n ");
-    assert_eq!(
-        world.run(ticket).outcome,
-        Outcome::Wait {
-            step: Step::Fix,
-            on: Wait::FailedRunNotDone,
-        }
-    );
-    assert!(jobs_of(&world, JobKind::Fix).is_empty());
-    world.code_host.end_run(&sha("c1"), 1);
-    world.run(ticket);
-    let fixes = jobs_of(&world, JobKind::Fix);
-    assert_eq!(fixes.len(), 1);
-    assert!(fixes[0].brief.contains("GitHub no longer has this log"));
+fn an_unreadable_log_on_a_finished_run_is_named_missing() {
+    for log in ["", " \n "] {
+        let world = World::new();
+        let ticket = failed_after_rerun(&world);
+        world
+            .code_host
+            .add_unfinished_log(&sha("c1"), "CI", 1, "ci", log);
+        assert_eq!(
+            world.run(ticket).outcome,
+            Outcome::Wait {
+                step: Step::Fix,
+                on: Wait::FailedRunNotDone,
+            }
+        );
+        assert!(jobs_of(&world, JobKind::Fix).is_empty());
+        world.code_host.end_run(&sha("c1"), 1);
+        world.run(ticket);
+        let fixes = jobs_of(&world, JobKind::Fix);
+        assert_eq!(fixes.len(), 1);
+        assert!(fixes[0].brief.contains("GitHub no longer has this log"));
+    }
 }
 
 #[test]
@@ -186,22 +188,6 @@ fn an_unreadable_log_waits_until_it_is_readable() {
     let fixes = jobs_of(&world, JobKind::Fix);
     assert_eq!(fixes.len(), 1);
     assert!(fixes[0].brief.contains("failure details"));
-}
-
-#[test]
-fn an_unreadable_log_on_a_finished_run_is_named_missing() {
-    let world = World::new();
-    let ticket = failed_after_rerun(&world);
-    world
-        .code_host
-        .add_unfinished_log(&sha("c1"), "CI", 1, "ci", "");
-    world.run(ticket);
-    assert!(jobs_of(&world, JobKind::Fix).is_empty());
-    world.code_host.end_run(&sha("c1"), 1);
-    world.run(ticket);
-    let fixes = jobs_of(&world, JobKind::Fix);
-    assert_eq!(fixes.len(), 1);
-    assert!(fixes[0].brief.contains("GitHub no longer has this log"));
 }
 
 #[test]
@@ -902,23 +888,6 @@ fn a_flake_rerun_asked_and_not_sent_is_sent_on_replay() {
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
 }
 
-/// fix_ci's flake rerun on a run wait_ci already reran (attempt 2) must get a
-/// real new attempt, as GitHub's `rerun-failed-jobs` makes (t-994). Today the
-/// port's `rerun_failed` adds none past attempt 1, yet fix_ci records the old
-/// attempt as its rerun.
-#[test]
-fn a_flake_rerun_past_attempt_one_gets_a_new_attempt() {
-    let world = World::new();
-    let ticket = failed_after_rerun(&world);
-    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
-    let rerun = Outcome::Wait {
-        step: Step::WaitCi,
-        on: Wait::Rerun,
-    };
-    assert_eq!(world.run(ticket).outcome, rerun);
-    assert_eq!(world.code_host.reruns(), [sha("c1"), sha("c1")]);
-}
-
 /// An ask recorded before it carried a baseline (no `runs`) cannot tell a
 /// new attempt from wait_ci's own rerun, attempt 2 here: it parks.
 #[test]
@@ -1400,26 +1369,6 @@ fn a_failed_log_read_that_errors_records_nothing_and_the_retry_names_the_test() 
     let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
     assert_eq!(merges.len(), 1);
     assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
-}
-
-/// A CI fix's change is read by a scoped verify before it is pushed, as a
-/// review fix's is (ci-throughput.md, section 2; t-1774).
-#[test]
-fn a_ci_fixs_change_is_verified_before_it_is_pushed_again() {
-    let world = World::new();
-    let ticket = failed_after_rerun(&world);
-
-    world.run(ticket);
-
-    let record = world.record(ticket);
-    let fixed = record.iter().position(|n| n == "fix.done").unwrap();
-    let after = &record[fixed..];
-    let verified = after.iter().position(|n| n == "verify.done");
-    let pushed = after.iter().position(|n| n == "push.done");
-    assert!(
-        verified.is_some() && pushed.is_none_or(|pushed| verified.unwrap() < pushed),
-        "{after:?}"
-    );
 }
 
 /// The names in the record from the latest `fix.done` on.

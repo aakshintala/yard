@@ -554,12 +554,6 @@ fn parked_on_a_workflow_merge(world: &World) -> TicketId {
 }
 
 #[test]
-fn a_workflow_editing_merge_parks_for_a_hand_merge_after_one_pass() {
-    let world = World::new();
-    parked_on_a_workflow_merge(&world);
-}
-
-#[test]
 fn an_unpark_after_a_hand_merge_of_a_workflow_change_closes_the_ticket() {
     let world = World::new();
     let ticket = parked_on_a_workflow_merge(&world);

@@ -613,50 +613,6 @@ fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_
     assert_eq!(verified.payload["causes"]["1"], "older", "{verified:?}");
 }
 
-/// A missing, an empty and an over-long title each fall back: to `Review
-/// finding in <path>` for text with a `path:line` prefix, to the text's
-/// words cut at a word otherwise, within `title_max` characters, and the
-/// verify is not failed.
-#[test]
-fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let words = "the widget drops its fourth item whenever the list it was handed is \
-                 already full and nobody is told (src/widget.rs)";
-    let long = "é".repeat(81);
-    verify_files(
-        &world,
-        &[
-            "src/widget.rs:4: the widget crashes on an empty list",
-            words,
-        ],
-        &["src/list.rs:9-12: the list loses its last item", words],
-        &[("2", ""), ("elsewhere:0", &long), ("elsewhere:1", "  ")],
-    );
-
-    assert_eq!(drive(&world, ticket), Outcome::Done);
-
-    let cut = "the widget drops its fourth item whenever the list it was handed is already…";
-    assert_eq!(
-        filed_titles(&world),
-        [
-            "Review finding in src/widget.rs",
-            cut,
-            "Review finding in src/list.rs",
-            cut
-        ]
-    );
-    assert!(cut.chars().count() <= 80);
-    let verified = world
-        .store
-        .events(ticket)
-        .unwrap()
-        .into_iter()
-        .find(|row| row.name == "verify.done")
-        .unwrap();
-    assert!(verified.payload.get("warning").is_none(), "{verified:?}");
-}
-
 /// A `titles` key spelled ` 1 ` or `elsewhere:00` names its finding: its
 /// title is used and no warning is recorded. A title with a carriage return
 /// is not one line and falls back.

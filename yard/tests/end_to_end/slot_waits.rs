@@ -370,21 +370,23 @@ fn verify_with_mixed_findings_does_not_wait_for_slot() {
 }
 
 #[test]
-fn repeated_full_slot_timeouts_keep_waiting() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    for _ in 0..3 {
-        let outcome = blocked(&world, ticket, Some("full")).outcome;
-        assert!(
-            matches!(
-                outcome,
-                Outcome::Wait {
-                    on: Wait::BuildSlot(_),
-                    ..
-                }
-            ),
-            "{outcome:?}"
-        );
+fn full_and_spacing_slot_timeouts_keep_waiting() {
+    for (cause, attempts) in [("full", 3), ("spacing", 1)] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        for _ in 0..attempts {
+            let outcome = blocked(&world, ticket, Some(cause)).outcome;
+            assert!(
+                matches!(
+                    outcome,
+                    Outcome::Wait {
+                        on: Wait::BuildSlot(_),
+                        ..
+                    }
+                ),
+                "{cause}: {outcome:?}"
+            );
+        }
     }
 }
 
@@ -541,23 +543,6 @@ fn third_verify_full_slot_timeout_waits() {
         ));
         assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
     }
-}
-
-#[test]
-fn spacing_slot_timeout_waits_instead_of_parking() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let report = blocked(&world, ticket, Some("spacing"));
-    assert!(
-        matches!(
-            report.outcome,
-            Outcome::Wait {
-                on: Wait::BuildSlot(_),
-                ..
-            }
-        ),
-        "{report:?}"
-    );
 }
 
 #[test]

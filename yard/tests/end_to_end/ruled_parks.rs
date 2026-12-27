@@ -304,55 +304,6 @@ fn run_from_here(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
         .collect()
 }
 
-/// t-1463: a check fails and its repair is stopped; after the unpark, a
-/// placement at `check` starts a check next, not the repair again.
-#[test]
-fn a_placement_at_check_after_a_stopped_repair_checks_first() {
-    let world = World::new();
-    let ticket = parked_on_a_repair(&world, Repair::Stopped);
-    unpark_ruling(&world, ticket, "t1463 check it again");
-    place_at_check(&world, ticket);
-
-    let started = run_from_here(&world, ticket);
-
-    assert_eq!(started[0].0, JobKind::Check, "{:?}", world.record(ticket));
-}
-
-/// t-2207: a placed check must include the edits a blocked repair left.
-#[test]
-fn a_placed_check_tests_the_edits_left_by_a_blocked_repair() {
-    let world = World::new();
-    let ticket = parked_on_a_repair(&world, Repair::Blocked);
-    world.git.track_changes();
-    let failed_head = world
-        .store
-        .events(ticket)
-        .unwrap()
-        .into_iter()
-        .find(|event| event.name == "check.failed")
-        .unwrap()
-        .payload["commit"]
-        .clone();
-    // Model the uncommitted edits left in the lane by the repair.
-    world.git.touch();
-    unpark(&world, ticket);
-    place_at_check(&world, ticket);
-    let before = world.store.events(ticket).unwrap().len();
-
-    let started = run_from_here(&world, ticket);
-
-    assert_eq!(started[0].0, JobKind::Check, "{:?}", world.record(ticket));
-    let events = world.store.events(ticket).unwrap();
-    let checked = events[before..]
-        .iter()
-        .find(|event| event.name == "check.done")
-        .expect("the placed check must finish");
-    assert_ne!(
-        checked.payload["commit"], failed_head,
-        "the placed check tested the failed head without the repair's edits"
-    );
-}
-
 /// All unsuccessful repair outcomes take dirty work, but leave an unchanged
 /// head alone when the repair left no edits.
 #[test]
@@ -382,7 +333,8 @@ fn placed_checks_take_unsuccessful_repair_work_only_when_dirty() {
             unpark(&world, ticket);
             place_at_check(&world, ticket);
             let before = world.store.events(ticket).unwrap().len();
-            run_from_here(&world, ticket);
+            let started = run_from_here(&world, ticket);
+            assert_eq!(started[0].0, JobKind::Check, "{end:?} dirty={dirty}");
             let events = world.store.events(ticket).unwrap();
             let checked = events[before..]
                 .iter()
@@ -617,12 +569,13 @@ fn placed_check_does_not_commit_edits_left_by_its_first_attempt() {
     );
 }
 
-/// The same after a plain unpark, and after a repair that failed or ended
-/// blocked, ruled or not.
+/// A placement after either a plain or ruled unpark starts a check first,
+/// whether the repair stopped, failed or ended blocked.
 #[test]
 fn a_placement_at_check_checks_first_however_the_repair_ended() {
     for (end, ruled) in [
         (Repair::Stopped, false),
+        (Repair::Stopped, true),
         (Repair::Failed, false),
         (Repair::Failed, true),
         (Repair::Blocked, false),

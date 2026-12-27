@@ -85,6 +85,9 @@ fn a_clean_exit_with_no_form_is_no_result_even_with_status_done_in_its_text() {
         .map(|(_, rule)| rule)
         .collect();
     assert_eq!(rules, ["no_result"]);
+    assert!(park.seen.contains("no result recorded"), "{}", park.seen);
+    assert_eq!(world.started(JobKind::Build), 2);
+    assert_eq!(world.started(JobKind::Check), 0);
     assert!(world.named(ticket, "build.done").is_empty());
 }
 
@@ -440,65 +443,20 @@ fn a_fix_with_no_result_is_retried_by_resuming_the_lane_session() {
 }
 
 #[test]
-fn a_failed_build_that_was_not_cut_is_not_retried() {
-    let world = World::new("notcut");
-    let ticket = world.ticket();
-    world
-        .jobs
-        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, "boom\n");
-
-    let report = world.run(ticket);
-
-    let Outcome::Park(park) = report.outcome else {
-        panic!("expected a park: {report:?}");
-    };
-    assert_eq!(park.reason, ParkReason::JobFailed);
-    assert_eq!(world.started(JobKind::Build), 1);
-    assert!(retries(&world, ticket).is_empty());
-}
-
-#[test]
-fn a_build_that_ends_with_status_done_and_no_result_gets_one_more_turn() {
-    let world = World::new("statusdone");
-    let ticket = world.ticket();
-    // The runner calls the job succeeded: its text ends `STATUS: DONE`.
-    for _ in 0..2 {
-        world.jobs.script_text(
-            JobKind::Build,
-            JobState::Succeeded,
-            JobOutput::None,
-            "Built it.\n\nSTATUS: DONE\n",
-        );
+fn a_failed_build_or_harness_without_a_cut_is_not_retried() {
+    for (name, text) in [("notcut", "boom\n"), ("harness", "the backend errored\n")] {
+        let world = World::new(name);
+        let ticket = world.ticket();
+        world
+            .jobs
+            .script_text(JobKind::Build, JobState::Failed, JobOutput::None, text);
+        let report = world.run(ticket);
+        let Outcome::Park(park) = report.outcome else {
+            panic!("expected a park: {report:?}");
+        };
+        assert_eq!(park.reason, ParkReason::JobFailed);
+        assert!(!park.seen.contains("no result recorded"), "{}", park.seen);
+        assert_eq!(world.started(JobKind::Build), 1);
+        assert!(retries(&world, ticket).is_empty());
     }
-
-    let report = world.run(ticket);
-
-    let Outcome::Park(park) = report.outcome else {
-        panic!("expected a park: {report:?}");
-    };
-    assert_eq!(park.reason, ParkReason::JobFailed);
-    assert!(park.seen.contains("no result recorded"), "{}", park.seen);
-    assert_eq!(world.started(JobKind::Build), 2);
-    assert_eq!(world.started(JobKind::Check), 0);
-}
-
-#[test]
-fn a_build_whose_harness_failed_follows_the_failure_rules_not_the_extra_turn() {
-    let world = World::new("harness");
-    let ticket = world.ticket();
-    world.jobs.script_text(
-        JobKind::Build,
-        JobState::Failed,
-        JobOutput::None,
-        "the backend errored\n",
-    );
-
-    let report = world.run(ticket);
-
-    let Outcome::Park(park) = report.outcome else {
-        panic!("expected a park: {report:?}");
-    };
-    assert_eq!(park.reason, ParkReason::JobFailed);
-    assert!(!park.seen.contains("no result recorded"), "{}", park.seen);
-    assert_eq!(world.started(JobKind::Build), 1);
 }

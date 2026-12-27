@@ -172,19 +172,19 @@ fn killed_after_done_goes_on(name: &str, last: &str) {
 }
 
 #[test]
-fn a_build_that_records_done_and_then_times_out_goes_on() {
-    killed_after_done_goes_on(
-        "timeout",
-        "yard: the job ran past its timeout of 14400 s and was cancelled\n",
-    );
-}
-
-#[test]
-fn a_build_that_records_done_and_is_then_killed_by_the_idle_watchdog_goes_on() {
-    killed_after_done_goes_on(
-        "idle",
-        "yard: the harness gave no output for 300 s and was stopped\n",
-    );
+fn a_build_that_records_done_goes_on_after_a_timeout_or_idle_kill() {
+    for (name, last) in [
+        (
+            "timeout",
+            "yard: the job ran past its timeout of 14400 s and was cancelled\n",
+        ),
+        (
+            "idle",
+            "yard: the harness gave no output for 300 s and was stopped\n",
+        ),
+    ] {
+        killed_after_done_goes_on(name, last);
+    }
 }
 
 /// A stand-in `claude`: run 1, the question pass, is done with no questions;

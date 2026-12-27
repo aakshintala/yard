@@ -654,25 +654,6 @@ fn a_required_check_red_with_no_rerun_possible_parks_and_leaves_the_owner_no_ale
 }
 
 #[test]
-fn a_check_running_for_an_hour_is_not_a_queued_job_and_alerts_no_one() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.code_host.open_with(CheckState::Pending);
-    let pending = Outcome::Wait {
-        step: Step::WaitCi,
-        on: Wait::ChecksPending,
-    };
-    assert_eq!(world.run(ticket).outcome, pending);
-    // The job started: pending, but not queued.
-    let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
-    snapshot.checks[0].queued = false;
-    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
-    world.clock.advance(Duration::from_secs(90 * 60));
-    assert_eq!(world.run(ticket).outcome, pending);
-    assert_eq!(owner_alerts(&world), Vec::<String>::new());
-}
-
-#[test]
 fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queued() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -688,6 +669,7 @@ fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queu
     world.code_host.set_pr(PrNumber(1), running).unwrap();
     world.clock.advance(Duration::from_secs(90 * 60));
     assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
     // It is queued again (a rerun): this pass is the first sighting, 90
     // minutes after the push, and does not alert.
     world
@@ -1004,29 +986,6 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
     assert!(notes[0].contains("GitHub answers again for"), "{notes:?}");
 }
 
-#[test]
-fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.code_host.open_with(CheckState::Pending);
-    world.run(ticket);
-    let limited = Limited {
-        inner: &world.code_host,
-        on_open: Cell::new(false),
-        on_read: Cell::new(true),
-        refusals: Cell::new(0),
-        runs_down: Cell::new(false),
-        after_read: &|| {},
-        before_open: &|| {},
-        before_merge: &|| {},
-    };
-    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
-    world.clock.advance(Duration::from_secs(10 * 60));
-    world.run(ticket);
-    assert_eq!(owner_alerts(&world), Vec::<String>::new());
-    assert_eq!(owner_notes(&world), Vec::<String>::new());
-}
-
 /// `yardd`'s posts of `kind` to `to`, oldest first. Of `Event`, only the
 /// events that resolve a thread.
 fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<String> {
@@ -1206,6 +1165,8 @@ fn an_outage_of_ten_minutes_posts_nothing() {
     world.clock.advance(Duration::from_secs(5 * 60));
     world.run(ticket);
     assert_eq!(condition_posts(&world), Vec::<String>::new());
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    assert_eq!(owner_notes(&world), Vec::<String>::new());
     assert!(world.store.open_conditions().unwrap().is_empty());
 }
 

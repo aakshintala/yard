@@ -45,6 +45,10 @@ fn a_finding_on_code_the_branch_added_stays_on_the_ticket() {
     assert_eq!(cause(2), Cause::Implementation);
     assert_eq!(cause(3), Cause::Older);
     assert_eq!(cause(4), Cause::Branch);
+    assert_eq!(
+        findings.iter().find(|f| f.id == FindingId(4)).unwrap().body,
+        "src/widget.rs:40-41: the new loop leaks a handle"
+    );
     // The three kept open went to a fix after the verify.
     let kinds: Vec<JobKind> = world.jobs.started().iter().map(|s| s.kind).collect();
     let verify = kinds.iter().position(|k| *k == JobKind::Verify).unwrap();
@@ -144,31 +148,4 @@ fn a_branch_added_finding_with_cause_environment_takes_implementation() {
     assert_eq!(findings[0].cause, Cause::Implementation);
     let kinds: Vec<JobKind> = world.jobs.started().iter().map(|s| s.kind).collect();
     assert!(kinds.contains(&JobKind::Fix), "{kinds:?}");
-}
-
-/// t-1034: an `elsewhere` string on a line the branch added, outside the
-/// round's diff, is an open finding on this ticket for its next fix round,
-/// not a dropped warning; and it files no ticket.
-#[test]
-fn an_elsewhere_string_on_branch_code_becomes_an_open_finding() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.git.set_branch_adds(&["src/widget.rs:40"]);
-    let text = "src/widget.rs:40-41: the new loop leaks a handle";
-    verify_files(
-        &world,
-        &["src/old.rs:4: crashes on an empty list"],
-        &[text],
-        &[],
-    );
-
-    drive(&world, ticket);
-
-    let filed = world.store.list_tickets().unwrap();
-    assert_eq!(filed.len(), 2, "only the main-code finding is filed");
-    let findings = world.store.findings(ticket).unwrap();
-    assert!(
-        findings.iter().any(|f| f.body == text),
-        "no open finding for the branch's own line: {findings:?}"
-    );
 }
