@@ -38,7 +38,7 @@ fn ready_capacity_waits_are_global_unless_restricted_to_one_host() {
     let system = console.system().unwrap();
     assert_eq!(system["ready_any_lane"], 1);
     let clock: Arc<dyn Clock> = rig.clock.clone();
-    let (status, _) = crate::service::server::status(&rig.config, &clock, &rig.shared).unwrap();
+    let (status, text) = crate::service::server::status(&rig.config, &clock, &rig.shared).unwrap();
     for name in [host.as_str(), "other"] {
         let find = |value: &serde_json::Value| {
             value["hosts"]
@@ -52,7 +52,17 @@ fn ready_capacity_waits_are_global_unless_restricted_to_one_host() {
         let app = find(&system);
         let cli = find(&status);
         assert_eq!(app["waiting"]["lanes"], if name == host { 1 } else { 0 });
-        assert_eq!(app["waiting"]["lanes"], cli["lanes"]["waiting"]);
+        assert_eq!(cli["lanes"]["waiting"], 0);
+        assert_eq!(app["waiting"]["lanes"], cli["lane_cap_waiting"]);
+        let count = if name == host { 1 } else { 0 };
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("host {name}:")))
+            .unwrap();
+        assert!(
+            line.contains(&format!("; waiting for a lane {count}")),
+            "{line}"
+        );
     }
     // The report behind yard waits keeps the unrestricted minute unassigned.
     rig.advance(60);
