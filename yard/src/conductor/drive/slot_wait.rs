@@ -63,7 +63,7 @@ impl Conductor<'_> {
             return Err(Halt::Wait(step, Wait::BuildSlot(host)));
         }
         let kept = match cap {
-            Some(_) => self.jobs.keep_slot(spec.ticket, &host, spec.kind),
+            Some(_) => self.jobs.keep_slot(&host, spec),
             None => None,
         };
         let turn = match kept {

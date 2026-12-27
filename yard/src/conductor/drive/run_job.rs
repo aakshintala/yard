@@ -307,7 +307,7 @@ impl Conductor<'_> {
                 Some(handle) => handle,
                 None => {
                     self.record_start_state(step, spec, job.id)?;
-                    let Some(mut started) = self.pick(step, &job, spec)? else {
+                    let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would
                         // record, or an entry the marks bar: no supervisor
@@ -320,10 +320,6 @@ impl Conductor<'_> {
                         self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
-                    // A resumed session is sent only what is new.
-                    if let (Some(note), Some(news)) = (&kept_note, &mut started.lane.news) {
-                        news.push_str(note);
-                    }
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
                     let (handle, fresh) = self.start_or_park_stopped(step, &started, &job)?;

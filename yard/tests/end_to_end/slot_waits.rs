@@ -957,6 +957,7 @@ fn a_slot_that_passes_to_another_build_starts_no_job() {
 #[test]
 fn a_job_starts_only_with_a_slot_kept_and_is_told_so() {
     let world = World::new();
+    world.jobs.resumable();
     let ticket = world.ticket(TicketKind::Task, &[]);
     blocked(&world, ticket, Some("full"));
     let before = world.job_kinds().len();
@@ -977,6 +978,23 @@ fn a_job_starts_only_with_a_slot_kept_and_is_told_so() {
         .collect();
     assert!(told[0], "the job the slot is kept for");
     assert!(!told[1..].contains(&true), "no later job: {told:?}");
+    // A resumed session is sent its news alone.
+    let news: Vec<usize> = world
+        .jobs
+        .resumed_specs()
+        .iter()
+        .filter_map(|spec| spec.lane.news.as_deref())
+        .map(|news| news.matches("A build slot is kept for you").count())
+        .collect();
+    assert_eq!(
+        news.first(),
+        Some(&1),
+        "the resumed job is told once: {news:?}"
+    );
+    assert!(
+        news[1..].iter().all(|told| *told == 0),
+        "no later job: {news:?}"
+    );
 }
 
 #[test]

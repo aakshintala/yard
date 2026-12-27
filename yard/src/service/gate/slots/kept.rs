@@ -66,6 +66,8 @@ impl Taken {
         self.seekers
             .iter()
             .filter(|(ticket, seeker)| need.ticket != Some(**ticket) && now < seeker.until)
+            // Another job may have taken the last job slot since it asked.
+            .filter(|(ticket, seeker)| self.job_room_for(**ticket, &seeker.need))
             .filter_map(|(ticket, seeker)| Some((&seeker.need, self.tickets.get(ticket)?.began)))
             .filter(|(waits, since)| {
                 order::goes_before(waits, need)
@@ -73,6 +75,16 @@ impl Taken {
             })
             .filter(|(waits, _)| self.held(cap, waits).is_none())
             .min_by_key(|(waits, since)| (!waits.fix, !waits.marked, *since))
+    }
+
+    /// Whether `ticket`'s job, asking `need`, has a job slot to start in.
+    fn job_room_for(&self, ticket: TicketId, need: &Need) -> bool {
+        !need.takes_job
+            || self.job_room(&JobAsk {
+                ticket: Some(ticket),
+                repo: need.repo.clone(),
+                fix: need.fix,
+            })
     }
 
     /// `ticket` has its slot, or can no longer use one: none is kept or held
@@ -149,7 +161,13 @@ impl BuildSlots {
         }
         taken.unkeep(ticket);
         let began = taken.place_of(ticket, stops, now);
-        let kept = taken.kept.is_none()
+        // A red main's fix and a merge check take the slot kept for a ticket
+        // of a lower rank, which no command of its job has claimed.
+        let may = taken
+            .kept
+            .as_ref()
+            .is_none_or(|kept| !kept.need.fix && (need.fix || (need.first && !kept.need.first)));
+        let kept = may
             && taken
                 .held_behind(self.cap(), None, need, began, now)
                 .is_none();
@@ -212,11 +230,9 @@ impl BuildSlots {
         Some((kept.ticket, left))
     }
 
-    /// Whether a job slot is free here now, kept for a waiter or not.
-    pub fn job_slot_free(&self) -> bool {
-        let taken = self.lock();
-        taken
-            .job_cap
-            .is_none_or(|cap| taken.jobs.len() < cap as usize)
+    /// Whether `ticket`'s job, asking `need`, has a job slot here now, kept
+    /// for a waiter or not.
+    pub fn job_room_now(&self, ticket: TicketId, need: &Need) -> bool {
+        self.lock().job_room_for(ticket, need)
     }
 }

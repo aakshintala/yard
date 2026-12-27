@@ -1339,11 +1339,11 @@ pub trait JobRunner {
     }
 
     /// Whether a build slot of `host` is kept for `ticket`, which waits for
-    /// one and whose `kind` job starts next (worker.md section 6): one is
+    /// one and whose job `spec` starts next (worker.md section 6): one is
     /// when a slot is free and the slot order gives it to the ticket. `None`
     /// when the runner has no slot order for `host`.
-    fn keep_slot(&self, ticket: TicketId, host: &str, kind: JobKind) -> Option<bool> {
-        let _ = (ticket, host, kind);
+    fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+        let _ = (host, spec);
         None
     }
 

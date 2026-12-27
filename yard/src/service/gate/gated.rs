@@ -274,7 +274,8 @@ impl JobRunner for Gated<'_> {
         self.slots.number(key)
     }
 
-    fn keep_slot(&self, ticket: TicketId, host: &str, kind: JobKind) -> Option<bool> {
+    fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+        let (ticket, kind) = (spec.ticket, spec.kind);
         let slots = match host {
             crate::store::REVIEW_WORKER => self.review_slots?,
             _ if host == self.host() => self.slots,
@@ -284,10 +285,19 @@ impl JobRunner for Gated<'_> {
         if let Err(error) = (self.apply_caps)() {
             eprintln!("yardd: reading the build cap of {host}: {error}");
         }
-        let need = (self.need)(ticket).on_host(self.store, host);
+        // The rank the job's own build or check asks with.
+        let mut need = Need {
+            first: spec.command.is_some(),
+            ..(self.need)(ticket)
+        }
+        .on_host(self.store, host);
         // With no job slot free its job could not start, so no slot that
         // comes free is held for it.
-        let can_start = !takes_a_job(kind) || self.pool(self.to_review(kind)).job_slot_free();
+        need.takes_job = takes_a_job(kind);
+        let pool = self.pool(self.to_review(kind));
+        let can_start = pool.job_room_now(ticket, &need);
+        // Jobs counted on another host's slots are read here alone.
+        need.takes_job &= std::ptr::eq(pool, slots);
         let kept = can_start && slots.keep_for(ticket, &need);
         if !kept {
             // It still waits for its job slot, behind the build slot.

@@ -809,7 +809,7 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
-    fn keep_slot(&self, _: crate::types::TicketId, _: &str, _: JobKind) -> Option<bool> {
+    fn keep_slot(&self, _: &str, _: &JobSpec) -> Option<bool> {
         self.keep_slot.get()
     }
 
