@@ -21,6 +21,9 @@ struct Halves {
     /// Each test start: the check's key, the slot and the threads.
     tests: Vec<(String, u32, Option<u32>)>,
     ended: HashSet<String>,
+    /// The checks whose runner lost their token, and each token given.
+    tokenless: HashSet<String>,
+    given: Vec<(String, LaneToken)>,
     /// How many times a wait looked at its job's state.
     looks: usize,
 }
@@ -105,6 +108,10 @@ impl JobRunner for Split {
             if over {
                 return Ok(JobState::Succeeded);
             }
+            // A check that wants a token ends its wait as failed.
+            if state.tokenless.contains(key) {
+                return Ok(JobState::Failed);
+            }
             state = self.changed.wait(state).unwrap();
         }
     }
@@ -120,6 +127,16 @@ impl JobRunner for Split {
             && state.built.contains(&job.0)
             && !state.testing(&job.0)
             && !state.ended.contains(&job.0)
+    }
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.state.lock().unwrap().tokenless.contains(&job.0)
+    }
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        let mut state = self.state.lock().unwrap();
+        state.tokenless.remove(&job.0);
+        state.given.push((job.0.clone(), token));
+        self.changed.notify_all();
+        Ok(())
     }
     fn start_test(
         &self,
@@ -188,6 +205,69 @@ fn a_check_s_build_slot_is_free_while_its_tests_run() {
     jobs.end("c1");
     assert_eq!(waiting.join().unwrap(), JobState::Succeeded);
     assert_eq!(slots.test_number("c1"), None, "the test slot is freed");
+}
+
+/// A check whose runner restarted wants a new lane token before its next
+/// run: the gate mints one under the live claim and waits on, with the build
+/// slot held, then the test slot in its test half, and each freed once.
+#[test]
+fn a_check_given_a_new_token_after_a_restart_keeps_its_slot() {
+    for testing in [false, true] {
+        let jobs = Split::default();
+        let slots = BuildSlots::new(1);
+        slots.set_test_caps(u32::from(testing), None);
+        let store = claimed();
+        let gate = split_gate(&jobs, &slots, &store);
+        let key = "t-1-check-1-1";
+        let handle = gate.start(key, &spec(JobKind::Check)).unwrap();
+        let bound = Duration::from_millis(50);
+        if testing {
+            jobs.build_ends(key);
+            assert_eq!(gate.wait_for(&handle, bound).unwrap(), None);
+            jobs.until_testing(key);
+        }
+        let held = || match testing {
+            true => slots.test_number(key),
+            false => slots.number(key),
+        };
+        assert_eq!(held(), Some(1));
+        jobs.state.lock().unwrap().tokenless.insert(key.to_string());
+        assert_eq!(gate.wait_for(&handle, bound).unwrap(), None);
+        assert_eq!(held(), Some(1), "the slot is held over the new token");
+        {
+            let state = jobs.state.lock().unwrap();
+            let [(given, token)] = state.given.as_slice() else {
+                panic!("one token: {}", state.given.len());
+            };
+            assert_eq!(given, key);
+            assert!(!token.0.is_empty());
+        }
+        jobs.end(key);
+        assert_eq!(
+            gate.wait_for(&handle, bound).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        assert_eq!(held(), None, "freed at its end");
+    }
+}
+
+/// With the ticket's claim gone no token is minted for a check that wants
+/// one: the wait fails, and the check is left for the next holder.
+#[test]
+fn a_check_gets_no_new_token_without_a_live_claim() {
+    let jobs = Split::default();
+    let slots = BuildSlots::new(1);
+    let store = claimed();
+    let gate = split_gate(&jobs, &slots, &store);
+    let key = "t-1-check-1-1";
+    let handle = gate.start(key, &spec(JobKind::Check)).unwrap();
+    jobs.state.lock().unwrap().tokenless.insert(key.to_string());
+    let ticket: TicketId = "t-1".parse().unwrap();
+    store.release_claim(ticket, HOLDER).unwrap();
+    assert!(gate.wait_for(&handle, Duration::from_millis(50)).is_err());
+    let state = jobs.state.lock().unwrap();
+    assert!(state.given.is_empty());
+    assert!(state.tokenless.contains(key));
 }
 
 /// A guard holds a passed build's tests out of the test slot: the wait

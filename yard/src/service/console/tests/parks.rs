@@ -57,6 +57,53 @@ fn a_signed_unpark_unparks_by_the_owner_and_ends_the_park() {
 }
 
 #[test]
+fn a_changed_workflow_park_returns_a_retryable_conflict() {
+    let (world, phone) = enrolled("p-unpark-workflow-race");
+    let id = ticket(&world.store, "one", &[]).id;
+    world
+        .store
+        .append_event(
+            id,
+            "push.held",
+            &json!({
+                "commit": "c1", "branch": "yard/t-1", "remote": null
+            }),
+        )
+        .unwrap();
+    world
+        .store
+        .append_event(
+            id,
+            "parked",
+            &json!({
+                "step": "push", "reason": "workflow_edit", "seen": "held", "logs": []
+            }),
+        )
+        .unwrap();
+    let path = world.dir.join("yard.db");
+    let clock = world.clock.clone();
+    *world.lanes.6.lock().unwrap() = Some(Box::new(move || {
+        let other = Store::open(&path, clock.clone()).unwrap();
+        other
+            .append_event(
+                id,
+                "push.held",
+                &json!({
+                    "commit": "c2", "branch": "yard/t-1", "remote": null
+                }),
+            )
+            .unwrap();
+    }));
+    let (status, value) = signed(&world, &phone, &format!("/api/tickets/{id}/unpark"), "{}");
+    assert_eq!(status, "409", "{value}");
+    assert_eq!(
+        value["error"],
+        format!("{id}'s park or held push changed while its branch was read; try again")
+    );
+    assert!(!names(&world, id).iter().any(|name| name == "unparked"));
+}
+
+#[test]
 fn an_unpark_with_a_note_records_it_as_the_owners_decision() {
     let (world, phone) = enrolled("p-unpark-note");
     let id = parked(&world, &[]);

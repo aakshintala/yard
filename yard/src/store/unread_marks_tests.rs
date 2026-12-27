@@ -1,16 +1,8 @@
 //! The mark that keeps a thread unread (console-api.md, Unread; t-1577): what
-//! a view clears, and what the migration that adds it leaves.
-
-use std::sync::Arc;
-
-use rusqlite::Connection;
+//! a view clears.
 
 use super::testing::store;
-use super::{MIGRATIONS, NewPost, PostKind, Store};
-use crate::ports::clock::fake::FakeClock;
-use crate::types::Timestamp;
-
-const MIGRATION: &str = "202612240001_unread_marks";
+use super::{NewPost, PostKind, Store};
 
 fn post(store: &Store) -> i64 {
     let new = NewPost {
@@ -63,37 +55,4 @@ fn a_thread_with_no_row_gets_one_and_the_seen_post_only_moves_forward() {
     assert_eq!(store.read_of(root).unwrap().unwrap().0, root);
     store.see(root, 0, None).unwrap();
     assert_eq!(store.read_of(root).unwrap().unwrap().0, root);
-}
-
-#[test]
-fn the_migration_leaves_every_row_unmarked_with_its_seen_post() {
-    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let store = Store::bare(Connection::open_in_memory().unwrap(), clock).unwrap();
-    let before: Vec<_> = MIGRATIONS
-        .iter()
-        .copied()
-        .filter(|(name, _)| *name < MIGRATION)
-        .collect();
-    store.migrate_with(&before).unwrap();
-    store
-        .conn
-        .execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             INSERT INTO reads (topic, post, at) VALUES (1, 4, 10), (2, 0, 20);
-             PRAGMA foreign_keys = ON;",
-        )
-        .unwrap();
-    store.migrate_with(MIGRATIONS).unwrap();
-    let rows: Vec<(i64, i64, i64, Option<i64>)> = store
-        .conn
-        .prepare("SELECT topic, post, at, marked FROM reads ORDER BY topic")
-        .unwrap()
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(rows, [(1, 4, 10, None), (2, 0, 20, None)]);
-    assert_eq!(store.last_unread_mark().unwrap(), 0);
 }

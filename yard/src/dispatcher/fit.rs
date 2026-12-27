@@ -28,7 +28,7 @@ impl Dispatcher {
                 continue;
             }
             for (id, kind, tier) in self.store.harness_holders(&open.name)? {
-                if self.lanes.harness_gap(id, host, kind, tier) == Some(false) {
+                if self.lanes.harness_gap(&self.store, id, host, kind, tier) == Some(false) {
                     resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
                 }
             }
@@ -248,7 +248,10 @@ impl Dispatcher {
                 ticket.repo, ticket.not_harness
             );
             let fit = *fits.entry(key).or_insert_with(|| {
-                match self.lanes.harness_gap(ticket.id, host, kind, tier) {
+                match self
+                    .lanes
+                    .harness_gap(&self.store, ticket.id, host, kind, tier)
+                {
                     Some(true) => Fit::Gap(kind),
                     Some(false) => match node {
                         Some(node) => self.stop_fit(ticket, host, kind, tier, node),
@@ -334,7 +337,10 @@ impl Dispatcher {
             stopped,
             ..Default::default()
         };
-        match self.lanes.fit_pick(ticket.id, host, kind, tier, &quota) {
+        match self
+            .lanes
+            .fit_pick(&self.store, ticket.id, host, kind, tier, &quota)
+        {
             Some(pick) if pick.chosen.is_none() => Fit::Stopped(kind),
             Some(_) => Fit::Fits,
             None => Fit::Unread,
@@ -355,7 +361,7 @@ impl Dispatcher {
             .map(|(host, step)| {
                 let skipped = self
                     .lanes
-                    .fit_pick(ticket.id, host, *step, tiers.of(*step), quota)
+                    .fit_pick(&self.store, ticket.id, host, *step, tiers.of(*step), quota)
                     .map(|pick| pick.skipped)
                     .unwrap_or_default();
                 let entries: Vec<String> = skipped

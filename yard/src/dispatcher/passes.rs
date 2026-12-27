@@ -78,15 +78,17 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
-    // The pass is over: a ticket whose job asked for a job slot in it and
-    // found none keeps its place for the retry; any other (it parked, was
-    // held, lost its lane or closed) waits for none (worker.md section 6a).
-    // Another pass at work is the one that ends it, not this.
-    let other_pass = matches!(
+    // A waiter survives only a job-cap refusal or a build-slot hold. A
+    // different outcome cannot launch now, even if this pass asked earlier.
+    // A pass-lock refusal belongs to the other pass and changes nothing.
+    let keeps_wait = matches!(
         &result,
         Ok(Report {
             outcome: Outcome::Wait {
-                on: Wait::PassRunning,
+                on: Wait::Held(
+                    _,
+                    crate::ports::HeldBy::JobCap { .. } | crate::ports::HeldBy::BuildSlot { .. }
+                ),
                 ..
             },
             ..
@@ -100,9 +102,14 @@ pub fn pass(
         .iter()
         .map(String::as_str)
         .chain([crate::store::REVIEW_WORKER])
-        .filter(|_| !other_pass)
+        .filter(|_| !never_ran)
     {
-        shared.slots(host).end_pass(id);
+        let slots = shared.slots(host);
+        if keeps_wait {
+            slots.end_pass(id);
+        } else {
+            slots.forget_job_waiter(id);
+        }
     }
     let now = clock.monotonic();
     let mut state = shared.lock();
@@ -267,7 +274,9 @@ impl Dispatcher {
             }
             // An entry is left by the marks: the host's refusals and the job's
             // own pick decide whether one may run.
-            let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+            let pick = self
+                .lanes
+                .pick(&self.store, ticket.id, host, kind, tier, quota)?;
             if pick.chosen.is_some() {
                 return None;
             }
