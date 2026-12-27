@@ -412,26 +412,27 @@ impl Store {
     pub(super) fn hand_on_doc_ticket(
         &self,
         parent: TicketId,
-        repo: &str,
         slices: &[(TicketId, &str)],
     ) -> Result<(), StoreError> {
-        let shown = self.repo_decisions_matching(Some(repo), None, None, None, true)?;
-        for RepoDecision { post, state } in shown {
-            let Some(reach) = post.decision else {
-                continue;
-            };
-            if !state.live() || reach.doc_ticket != Some(parent) {
-                continue;
-            }
-            let id = format!("P-{}", post.id);
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id, doc FROM (SELECT p.id, p.doc, {} AS state FROM posts p
+             WHERE p.kind = 'decision' AND p.reach = 'repo' AND p.doc_ticket = ?1)
+             WHERE state IN ('pending', 'lapsed')",
+            state_sql(),
+        ))?;
+        let live: Vec<(i64, Option<String>)> = statement
+            .query_map([parent.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (post, doc) in live {
+            let id = format!("P-{post}");
             let first = |word: &str| slices.iter().find(|(_, body)| names(body, word));
             let heir = first(&id)
-                .or_else(|| reach.doc.as_deref().and_then(first))
+                .or_else(|| doc.as_deref().and_then(first))
                 .or(slices.last());
             if let Some((heir, _)) = heir {
                 self.conn.execute(
                     "UPDATE posts SET doc_ticket = ?2 WHERE id = ?1",
-                    params![post.id, heir.0],
+                    params![post, heir.0],
                 )?;
             }
         }

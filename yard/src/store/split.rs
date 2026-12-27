@@ -374,7 +374,7 @@ impl Store {
                 .copied()
                 .zip(slices.iter().map(|slice| slice.body.as_str()))
                 .collect();
-            self.hand_on_doc_ticket(parent.id, &parent.repo, &bodies)?;
+            self.hand_on_doc_ticket(parent.id, &bodies)?;
             let split = json!({"parent": parent.id, "slices": filed, "estimate": estimate});
             for slice in &filed {
                 self.append_event(*slice, TICKET_SPLIT, &split)?;
@@ -464,6 +464,14 @@ mod tests {
             let post = store
                 .new_post_reaching(&decision(Some(parent), "Keep the rule."), Some(&asked))
                 .unwrap();
+            // A second rule of the parent's, which no slice names.
+            let unnamed = NewReach {
+                doc_ticket: Some(parent),
+                ..repo_reach("docs/other.md")
+            };
+            let other = store
+                .new_post_reaching(&decision(Some(parent), "And this one."), Some(&unnamed))
+                .unwrap();
             let id = format!("P-{}", post.id);
             store
                 .new_post(&NewPost {
@@ -501,11 +509,16 @@ mod tests {
             let mut expected = before.clone();
             expected.post.decision.as_mut().unwrap().doc_ticket = Some(filed[heir]);
             assert_eq!(found(), expected, "{says:?}");
+            let moved = store.post(other.id).unwrap().decision.unwrap().doc_ticket;
+            assert_eq!(moved, Some(filed[2]), "{says:?}");
 
             store
                 .append_event(filed[heir], "merge.done", &json!({}))
                 .unwrap();
             assert_eq!(found().state, RepoDecisionState::Recorded);
+            store
+                .append_event(filed[2], "merge.done", &json!({}))
+                .unwrap();
             assert!(store.live_repo_decisions(REPO).unwrap().is_empty());
         }
     }
