@@ -1912,6 +1912,7 @@ fn a_receipt_comes_only_from_the_review_workers_matching_answer() {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
