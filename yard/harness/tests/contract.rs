@@ -187,7 +187,7 @@ fn replay_as(
             let events = stdout.lines().flat_map(|l| parser.line(l)).collect();
             (parser.finish(clean_exit, stderr, launched), events)
         }
-        Driver::Fiber | Driver::Muse => unreachable!("not in the shared suite"),
+        Driver::Fiber => unreachable!("not in the shared suite"),
     }
 }
 
