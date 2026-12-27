@@ -588,7 +588,7 @@ fn changed_lessons(
         entries.push(format!(
             "- L-{} {what}: {}\n",
             lesson.id,
-            crate::cli::escape(&lesson.text)
+            crate::cli::escape(&lessons::subject_lesson(&lesson.text))
         ));
     }
     if entries.is_empty() {

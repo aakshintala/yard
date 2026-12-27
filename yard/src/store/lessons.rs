@@ -276,7 +276,7 @@ impl fmt::Display for Scope {
 
 /// Whether `word` appears in `text` with no letter, digit, `_`, `-` or `.`
 /// joined to either side: `gh` is in "run gh pr view" and not in "gh-ci".
-fn whole_word(text: &str, word: &str) -> bool {
+pub(crate) fn whole_word(text: &str, word: &str) -> bool {
     let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "_-.".contains(c));
     text.match_indices(word).any(|(at, _)| {
         !joins(text[..at].chars().next_back()) && !joins(text[at + word.len()..].chars().next())

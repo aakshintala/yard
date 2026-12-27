@@ -104,6 +104,10 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 
 `python3 -I eval/verdict_measures.py --db <copy of yard.db> [--repo NAME] [--days 7] [--before-weeks 4]` prints measures 1, 2 and 4 of `docs/design/ci-throughput.md` section 7 for the last week and for the four weeks before it: failed heads while main was red or green, runner-hours and runs per merged ticket, forgiven and masked failures. `eval/test_verdict_measures.py` tests it.
 
+## Help-page use
+
+`python3 -I eval/help_use.py --db <copy of yard.db> [--since <UTC>] [--until <UTC>]` prints how many role sessions of the window opened a yard help page, the help calls, and help's share of all the text read. Before t-2199 and the other slices of t-2098, one morning's sessions read: 156 of 187 opened a help page, about 8% of the text (counted by hand for that ticket, not by this script). Measure after with `--since` the deploy. `eval/test_help_use.py` tests it.
+
 ## The daily harness canary
 
 `canary.py` runs one small task through each driver of the harness crate and keeps a scored series (`docs/design/eval.md`, section 12): `python3 -I eval/canary.py run`, then `report --days 14`.
