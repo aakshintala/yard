@@ -232,9 +232,17 @@ impl Gated<'_> {
             // A waiter was refused inside its pass, which held its claim: one
             // with no live claim lost its lane, and one that was stopped, held
             // or closed will not ask again.
-            let live = stopped(&self.store.events(ticket).map_err(reading)?).is_none()
+            let events = self.store.events(ticket).map_err(reading)?;
+            let live = stopped(&events).is_none()
+                && !self.store.ticket(ticket).map_err(reading)?.run_mark
                 && self.store.is_claimed(ticket).map_err(reading)?
-                && !self.store.is_held(ticket).map_err(reading)?;
+                && !self.store.is_held(ticket).map_err(reading)?
+                && (crate::store::blocker_allows_pass(&events)
+                    || self
+                        .store
+                        .open_blockers(ticket)
+                        .map_err(reading)?
+                        .is_empty());
             let found = match live {
                 true => job_ask_in(self.store, ticket, &effective, host).map_err(reading)?,
                 false => None,

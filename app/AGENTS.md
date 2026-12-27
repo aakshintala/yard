@@ -47,6 +47,16 @@ UPDATE_SCREENS=1 cargo test
 git diff screens/
 ```
 
+A change to a part many screens draw (the left column, the phone's bottom bar, a header) moves the drawings of nearly every screen, not only the changed module's. Then rewrite every kept drawing, not the changed module's alone. This is the one case where a builder runs the whole `--lib` suite. Repeat until no file in `screens/` changes, then run once more without `UPDATE_SCREENS`:
+
+```sh
+yard slot run -- sh -c 'cd app && UPDATE_SCREENS=1 cargo test --locked --lib'
+git diff app/screens/
+yard slot run -- sh -c 'cd app && cargo test --locked --lib'
+```
+
+Read `git diff app/screens/` each time and keep only the changes the ticket explains. A drawing that changed for another reason is a bug to report, not one to commit.
+
 ### Screenshots
 
 App tickets ask for screenshots on the phone and the Mac. From a lane, "screenshots" means PNGs of the headless test runtime: `SCREENSHOTS=<dir>` writes `<dir>/<drawing name>.png` beside each drawing the tests compare, from the same render the drawing's colours are sampled from, at the drawing's size and mode (`src/shots.rs`). Keep the directory outside the worktree, which yard commits whole. Through `yard slot run` the environment is cleared, so set the variable inside the command it runs: `yard slot run -- env SCREENSHOTS="$TMPDIR/shots" cargo test`. List the changed drawings against the merge base with the PR's base, not a local `main`, which may be stale:

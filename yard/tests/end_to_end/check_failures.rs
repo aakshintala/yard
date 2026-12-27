@@ -1355,6 +1355,7 @@ pub(super) fn with_check_left_running(world: &World, ticket: TicketId) -> yard::
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

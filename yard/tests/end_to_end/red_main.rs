@@ -1323,6 +1323,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

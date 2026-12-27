@@ -45,7 +45,35 @@ impl Clock for SystemClock {
         let since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
+        #[cfg(debug_assertions)]
+        let since_epoch = since_epoch.saturating_add(test_skip().unwrap_or_default());
         Timestamp(0).plus(since_epoch)
+    }
+
+    #[cfg(debug_assertions)]
+    fn monotonic(&self) -> Duration {
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        ORIGIN
+            .get_or_init(Instant::now)
+            .elapsed()
+            .saturating_add(test_skip().unwrap_or_default())
+    }
+
+    #[cfg(debug_assertions)]
+    fn sleep(&self, duration: Duration) {
+        let Some(start_skip) = test_skip() else {
+            std::thread::sleep(duration);
+            return;
+        };
+        let start = Instant::now();
+        loop {
+            let skipped = test_skip().unwrap_or_default().saturating_sub(start_skip);
+            let left = duration.saturating_sub(start.elapsed().saturating_add(skipped));
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
     }
 
     /// The host's local time zone; UTC if the host cannot say.
@@ -62,6 +90,31 @@ impl Clock for SystemClock {
                 name.to_string_lossy().into_owned()
             }
             _ => "UTC".to_string(),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn test_skip() -> Option<Duration> {
+    use std::sync::Mutex;
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let path = std::env::var_os("YARD_TEST_CLOCK")?;
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .filter(|value| *value >= *last);
+    match value {
+        Some(value) => {
+            *last = value;
+            Some(Duration::from_millis(value))
+        }
+        None => {
+            eprintln!(
+                "YARD_TEST_CLOCK: invalid or decreasing clock file {:?}",
+                path
+            );
+            std::process::exit(1);
         }
     }
 }

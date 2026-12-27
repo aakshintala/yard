@@ -344,6 +344,34 @@ impl Store {
         Ok((events, bytes))
     }
 
+    /// The last `most` of a ticket's events, oldest first.
+    pub fn last_events(&self, ticket: TicketId, most: usize) -> Result<Vec<EventRow>, StoreError> {
+        self.ticket(ticket)?;
+        let most = i64::try_from(most).unwrap_or(-1);
+        let mut statement = self.conn.prepare(
+            "SELECT seq, name, payload, at FROM events WHERE ticket_id = ?1
+             ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let rows = statement
+            .query_map(rusqlite::params![ticket.0, most], |row| {
+                let payload: String = row.get(2)?;
+                Ok((row.get(0)?, row.get(1)?, payload, Timestamp(row.get(3)?)))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .rev()
+            .map(|(seq, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
+
     /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
     /// for none: its place in the build-slot order ends when this changes.
     pub fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
