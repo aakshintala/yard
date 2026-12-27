@@ -1545,7 +1545,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - It takes at most 8,000 bytes, or a third of `subject_max_bytes` when that is less. The topic's own posts get the rest, and any room the block does not use. The 5 pairs fit at the default. At a lower setting the oldest pairs go first, and the last line counts them; a setting too low for that line gets no block. There is no key for these sizes (D-1928-2).
 - It is context only: it marks no post shown, read or answered. Threads placed in a channel are not in it.
 
-**The move of the old conversations** (migration `202612251901_direct_threads`, `src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. The migration gives every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
+**The move of the old conversations** (`src/store/posts/direct_migration.rs`). Before t-1974 each role had one standing topic of kind `dm`, with one session. A one-time migration, since squashed into the baseline (t-2454), gave every top-level message in it its own topic, holding the message and the posts that answer it, the chief's Direct included.
 
 - Post ids do not change, so links and quotes hold. The standing topic's other subscribers are subscribed to each thread. Questions stay as they were.
 - Read state is kept: nothing read becomes unread, and nothing unread or marked unread becomes read. A thread whose unread post no single read mark can keep unread is marked unread instead.
@@ -1554,9 +1554,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (t-1928,
 - An activation running on the old `dm` session during the update can still post: its reply lands in the thread of the post it answers. The `dm` session stays readable.
 - An old message replied to after the move starts a new session from a full brief.
 
-Only the migrations read the old layout: t-1975 removed the code for the standing topic.
-
-**The check before the migration merges.** `scripts/check-direct-migration.sh <store copy>` counts on its own copy, applies every pending migration, counts again and fails on any difference, naming posts by id only; its header owns the rule. Yard's role, not the lane, runs it on the newest backup once CI is green and posts the numbers. A merge hold stays until they match. A later change to the migration means a new run.
+Nothing reads the old layout now: t-1975 removed the code for the standing topic.
 
 ### Looking things up
 

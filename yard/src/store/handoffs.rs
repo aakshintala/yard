@@ -1260,8 +1260,6 @@ impl Store {
 }
 
 #[cfg(test)]
-mod sent_migration_tests;
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ports::github::redact::Known;

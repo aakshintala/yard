@@ -1217,17 +1217,28 @@ mod tests {
     #[test]
     fn an_old_direct_post_to_all_goes_by_its_thread_not_the_conversation() {
         let (store, _) = store(24);
-        let standing = crate::store::legacy_standing_topic(&store, ROLE);
         let at = 10 * DAY_MS - DAY_MS;
-        let say = |sender: &str, to: i64, body: &str| {
+        // The threads an old conversation became: each Direct with its role.
+        let top = |sender: &str, body: &str| {
             let id = post(&store, (sender, "all", "post"), at, body);
-            set(&store, id, "topic", standing.into());
+            store
+                .conn
+                .execute(
+                    "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
+                    rusqlite::params![id, ROLE],
+                )
+                .unwrap();
+            id
+        };
+        let say = |sender: &str, thread: i64, to: i64, body: &str| {
+            let id = post(&store, (sender, "all", "post"), at, body);
+            set(&store, id, "topic", thread.into());
             set(&store, id, "reply_to", to.into());
             id
         };
-        let theirs = say("surveyor", standing, "Theirs.");
-        say("owner", theirs, "in surveyor's");
-        let tagged = say("chief", standing, "To another.");
+        let theirs = top("surveyor", "Theirs.");
+        say("owner", theirs, theirs, "in surveyor's");
+        let tagged = top("chief", "To another.");
         set(
             &store,
             tagged,
@@ -1235,12 +1246,10 @@ mod tests {
             r#"["coordinator"]"#.to_string().into(),
         );
         // Two steps up the `reply_to` chain to the thread's top-level message.
-        let step = say("chief", tagged, "More.");
-        say("owner", step, "in chief's, coordinator tagged");
-        let mine = say("owner", standing, "top-level");
-        say("owner", mine, "under the owner's");
-
-        store.move_direct_threads().unwrap();
+        let step = say("chief", tagged, tagged, "More.");
+        say("owner", tagged, step, "in chief's, coordinator tagged");
+        let mine = top("owner", "top-level");
+        say("owner", mine, mine, "under the owner's");
 
         assert_eq!(
             owner_bodies(&store, ROLE),

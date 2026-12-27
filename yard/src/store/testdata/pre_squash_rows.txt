@@ -1,6 +1,22 @@
 activation_cap_alerts:
 
+activation_host:
+Integer(1)|Text("control")|Integer(0)|Integer(0)|
 activations:
+
+alert_batch_members:
+
+alert_batches:
+
+alert_copies:
+
+alert_delivery:
+
+alert_records:
+
+alert_work:
+
+app_reports:
 
 archive:
 
@@ -17,9 +33,38 @@ archive_text_idx:
 
 audit:
 
+backup_events:
+
+between_keys:
+
+board_text:
+
+board_text_config:
+Text("version")|Integer(4)|
+board_text_content:
+
+board_text_data:
+Integer(1)|Blob([])|
+Integer(10)|Blob([0, 0, 0, 0, 0, 0, 0])|
+board_text_docsize:
+
+board_text_idx:
+
+build_caps:
+
+builds:
+
 check_receipts:
 
+check_sightings:
+
+ci_ends:
+
 claims:
+
+closed_unstamped:
+
+commitment_listings:
 
 commitments:
 
@@ -33,15 +78,33 @@ condition_spans_cut:
 
 conditions:
 
+console_general_last:
+
 console_sessions:
 
 counters:
 Text("claim_gen")|Integer(0)|
+cpu_readings:
+
 decision_events:
 
 decisions:
 
+deploy_hosts_told:
+
+deploys:
+
 deps:
+
+direct_splits:
+
+dispatch_events:
+
+dispatch_stops:
+
+dispatch_streaks:
+
+entry_rows:
 
 events:
 
@@ -51,13 +114,25 @@ files:
 
 findings:
 
+fire_waits:
+
+fyi_unstarted:
+
 github_calls:
+
+hand_verdicts:
 
 handoffs:
 
 holds:
 
+host_build_starts:
+
+host_serves_none_since:
+
 host_workers:
+
+issue_imports:
 
 issue_polls:
 
@@ -71,6 +146,8 @@ jobs:
 
 journal:
 
+lane_reserves:
+
 ledger:
 
 lesson_changes:
@@ -78,6 +155,8 @@ lesson_changes:
 lesson_scopes:
 
 lessons:
+
+live_roots:
 
 lookups:
 
@@ -99,31 +178,59 @@ milestones_config_pending:
 Integer(1)|
 misses:
 
+moved_conversations:
+
+open_park_roots:
+
 owner_credentials:
 
 owner_enrolments:
 
 owner_writes:
 
-pause:
+park_untils:
 
-permission_requests:
+park_untils_held:
+
+pause:
 
 pictures:
 
+post_events:
+
+post_names:
+
 post_pickups:
+
+post_recipients:
 
 posts:
 
 push_settings:
-Integer(1)|Integer(1)|Integer(1)|Integer(1)|Integer(0)|
+Integer(1)|Integer(1)|Integer(1)|Integer(0)|
 push_subscriptions:
+
+quota_history:
 
 quota_readings:
 
+reaction_windows:
+
+reactions:
+
 reads:
 
+recent_keys:
+
 refusals:
+
+reminder_batch_members:
+
+reminder_batches:
+
+repo_pauses:
+
+reports:
 
 review_posts:
 
@@ -137,9 +244,19 @@ reviews:
 
 role_alerts:
 
+role_batch_members:
+
+role_batches:
+
 role_marks:
 
+role_names:
+
 role_status:
+
+role_thread_totals:
+
+round_alerts:
 
 runs:
 
@@ -158,6 +275,8 @@ search_text_idx:
 
 sends:
 
+service_start:
+
 session_days:
 
 session_events:
@@ -175,6 +294,8 @@ session_events_fts_docsize:
 
 session_events_fts_idx:
 
+session_posts:
+
 session_runs:
 
 sessions:
@@ -183,15 +304,31 @@ setting_events:
 
 settings:
 
+shelf_items:
+
 slot_holds:
 
+slot_waits:
+
 slots:
+
+stale_quarantine:
+
+standing_topics:
 
 standup_objections:
 
 standups:
 
+status_notes:
+
+status_preps:
+
+subscriptions:
+
 summary_jobs:
+
+thread_moves:
 
 ticket_actions:
 
@@ -199,6 +336,8 @@ ticket_blocks:
 
 ticket_blocks_from:
 Integer(1)|Integer(1000)|
+ticket_note_sequences:
+
 ticket_notes:
 
 ticket_waits:
@@ -213,7 +352,11 @@ tools_deployed:
 
 tools_wanted:
 
-topic_members:
+topic_last:
+
+topic_page_keys:
+
+topic_roots:
 
 topic_summaries:
 
@@ -221,15 +364,27 @@ topics_attached:
 
 triage_notes:
 
+unread_marks:
+Integer(0)|
 unstarted_posts:
+
+wait_sequences:
 
 waiters:
 
 webauthn_challenges:
 
+work_events:
+
+workflow_alerts:
+
 works:
 
 writes:
 
+yardd_outage:
+
 yardd_runs:
+
+yardd_samples:
 
