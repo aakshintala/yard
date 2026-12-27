@@ -14,6 +14,8 @@ use crate::ui_tests::{
     runtime_on, texts, until,
 };
 
+mod projections;
+
 /// Whether System has both its reads and nothing in flight.
 pub(crate) fn settled(st: &State) -> bool {
     find_ref(st).is_some_and(|s| {
@@ -121,17 +123,33 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 }
 
 #[test]
-fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
+fn each_read_is_drawn_on_the_phone_and_the_mac_light() {
+    each_read_is_drawn(false);
+}
+
+#[test]
+fn each_read_is_drawn_on_the_phone_and_the_mac_dark() {
+    each_read_is_drawn(true);
+}
+
+fn each_read_is_drawn(dark: bool) {
     // This variant of Quota has one subscription whose fuel
     // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
     let runway = edited(QUOTA, |v| {
         v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+        v["quota"][0]["at_reset"] = 48.into();
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
-        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][1]["at_reset"] = (-48).into();
+        v["quota"][1]["runs_out_at"] = (NOW + 3 * DAY / 5).into();
+        v["quota"][2]["rate_per_day"] = Value::Null;
+        v["quota"][2]["at_reset"] = Value::Null;
+        v["quota"][2]["runs_out_at"] = Value::Null;
         v["quota"][2]["resets_at"] = serde_json::Value::Null;
     });
+    let mut drawn = Vec::new();
+    let mut drawings = Vec::new();
     for (body, name) in [
         (SYSTEM, "running"),
         (TROUBLE, "trouble"),
@@ -141,7 +159,8 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
         (runway.as_str(), "runway"),
     ] {
         for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
-            for dark in [false, true] {
+            for dark in [dark] {
+                drawn.push((name, on));
                 let (_, mut rt) = system(body, size);
                 // Both reads landed whole: a read taken as failed would draw the page dimmed.
                 assert!(
@@ -166,7 +185,9 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 ] {
                     assert!(has(&rt, key), "{name} {on}: no {key}");
                 }
-                compare(&mut rt, &format!("system-{name}-{on}-{shade}"));
+                let drawing = format!("system-{name}-{on}-{shade}");
+                compare(&mut rt, &drawing);
+                drawings.push(drawing);
                 if name == "runway" {
                     assert!(
                         texts(&rt)
@@ -209,7 +230,9 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                     rt.frame(1.0 / 60.0);
                     assert!(has(&rt, key), "{name} {on}: no {key}");
                     assert!(in_window(&rt, key), "{name} {on}: {key} is off screen");
-                    compare(&mut rt, &format!("system-{name}-{on}-{shade}-{part}"));
+                    let drawing = format!("system-{name}-{on}-{shade}-{part}");
+                    compare(&mut rt, &drawing);
+                    drawings.push(drawing);
                 }
                 if body == SYSTEM {
                     // Work's other two lists, each drawn while on screen.
@@ -217,13 +240,40 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                     for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
                         click(&mut rt, button);
                         titles_are_readable(&rt, on, part);
-                        compare(&mut rt, &format!("system-{name}-{on}-{shade}-work-{part}"));
+                        let drawing = format!("system-{name}-{on}-{shade}-work-{part}");
+                        compare(&mut rt, &drawing);
+                        drawings.push(drawing);
                     }
                 }
                 assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
             }
         }
     }
+    assert_eq!(
+        drawn,
+        ["running", "trouble", "paused", "quota", "quiet", "runway"]
+            .into_iter()
+            .flat_map(|name| ["phone", "mac"].map(|on| (name, on)))
+            .collect::<Vec<_>>(),
+        "each read must be drawn on both devices"
+    );
+    let shade = if dark { "dark" } else { "light" };
+    let mut expected = Vec::new();
+    for name in ["running", "trouble", "paused", "quota", "quiet", "runway"] {
+        for on in ["phone", "mac"] {
+            let base = format!("system-{name}-{on}-{shade}");
+            expected.push(base.clone());
+            for part in ["attention", "machines", "work", "fuel"] {
+                expected.push(format!("{base}-{part}"));
+            }
+            if name == "running" {
+                for part in ["parked", "waiting"] {
+                    expected.push(format!("{base}-work-{part}"));
+                }
+            }
+        }
+    }
+    assert_eq!(drawings, expected, "every drawing must be compared");
 }
 
 /// Each ticket in Work's list of `part` shows its title with width, and every word of its row sits
@@ -1171,6 +1221,8 @@ fn a_fuel_shortage_row_and_a_full_host_row_open_their_tabs() {
     let body = edited(SYSTEM, |v| {
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][1]["at_reset"] = (-29).into();
+        v["quota"][1]["runs_out_at"] = (NOW + 31 * DAY / 20).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
     for (says, section) in [
@@ -1230,6 +1282,8 @@ fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][1]["at_reset"] = (-29).into();
+        v["quota"][1]["runs_out_at"] = (NOW + 31 * DAY / 20).into();
     });
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", &body);
@@ -1666,6 +1720,7 @@ fn monthly_runs_out(v: &mut Value) {
     v["quota"][5]["rate_per_day"] = 8.0.into();
     v["quota"][5]["resets_at"] = (NOW + 3 * DAY).into();
     v["quota"][5]["at_reset"] = (-14).into();
+    v["quota"][5]["runs_out_at"] = (NOW + 5 * DAY / 4).into();
 }
 
 #[test]
@@ -1675,7 +1730,7 @@ fn attention_orders_limits_by_the_servers_projection_then_left_then_name() {
         serde_json::json!({
             "name": name, "service": service, "limit": "Weekly", "left": left,
             "reset": "resets tomorrow", "resets_at": NOW + DAY, "rate_per_day": rate,
-            "at_reset": -1,
+            "at_reset": -1, "runs_out_at": NOW + (f64::from(left) / rate * DAY as f64) as i64,
         })
     };
     let body = edited(QUOTA, |v| {

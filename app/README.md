@@ -37,6 +37,7 @@ The app also builds for a browser. It opens on sample data (the console's fixtur
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock> --locked
 ./build-web.sh /tmp/yard-web      # the release bundle; prints its size
+./build-web.sh --quick /tmp/yard-web  # faster, unoptimised browser check
 python3 -m http.server 8000 -d /tmp/yard-web   # then open http://localhost:8000
 node web-test.mjs /tmp/yard-web   # headless Chromium (CHROME=<path> if none is on PATH), Node 22 or newer
 ```

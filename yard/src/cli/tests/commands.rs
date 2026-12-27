@@ -33,6 +33,7 @@ fn a_repos_check_timeout_reaches_its_check() {
         builder: None,
         tier: crate::types::Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -114,6 +115,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         builder: None,
         tier: crate::types::Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -129,7 +131,12 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     };
     let prompt = |repo: Option<&str>| {
         let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();
-        live.jobs.prepare(&spec).unwrap().prompt.unwrap()
+        let prompt = live.jobs.prepare(&spec).unwrap().prompt.unwrap();
+        let guidance = include_str!("../../../briefs/tests.md").trim_end();
+        prompt
+            .strip_prefix(&format!("{guidance}\n\n"))
+            .expect("build prompts start with the shared test guidance")
+            .to_string()
     };
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-1 t-1"));
     assert!(prompt(Some("example/gadgets")).starts_with("# Build a ticket\n"));
@@ -570,7 +577,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
     assert!(
         printed
             .text
-            .starts_with("## How an activation works\n\nYou are one activation")
+            .starts_with("## How an activation works\n\nYou are one session")
     );
     assert!(printed.text.contains("- Rule one."));
     assert!(printed.text.contains("hosts come back on their own"));
@@ -1250,5 +1257,47 @@ fn config_check_against_reads_each_files_own_role_files() {
     assert!(
         text.contains("roles.extra.ratifier\n  old: (not set)\n  new: \"surveyor\""),
         "{text}"
+    );
+}
+
+#[test]
+fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
+    let mut world = World::new("activation-show-sweep");
+    world.activate_flywheel();
+    world.config.sweep.minutes = 15;
+    let (spare, _) = crate::store::testing::store();
+    let store = std::mem::replace(&mut world.store, spare);
+    world.store = store.with_routing(world.config.park_routing());
+    for text in ["water", "feed"] {
+        world
+            .store
+            .add_commitment("flywheel", "in:2m", text, 30)
+            .unwrap();
+    }
+    world.clock.advance(std::time::Duration::from_secs(20 * 60));
+    world.store.fire_due().unwrap();
+    // The boundary after the one they began waiting in.
+    world.clock.advance(std::time::Duration::from_secs(15 * 60));
+    world.store.sweep_roles().unwrap();
+    let row = world.store.activation(1).unwrap();
+    let batch = row.subject().unwrap().id.unwrap();
+    world.store.record_part_members(batch).unwrap();
+    let started = crate::store::Started {
+        key: "A-1".to_string(),
+        ..crate::store::Started::default()
+    };
+    world.store.mark_running(1, &started).unwrap();
+    let ended = crate::store::Ended {
+        cost_usd: Some(0.25),
+        ..crate::store::Ended::default()
+    };
+    let exit = crate::store::Exit::Job { succeeded: true };
+    world.store.end_activation(1, exit, &ended).unwrap();
+
+    let shown = world.yard(&["activation", "show", "1"]).unwrap();
+    assert!(
+        shown.text.contains("\nsweep batch: 2 members, $0.25\n"),
+        "{}",
+        shown.text
     );
 }

@@ -294,6 +294,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, Step::Merge, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -549,6 +550,27 @@ impl Conductor<'_> {
                     && snapshot.state == PrState::Open
                     && !snapshot.conflicting()
                 {
+                    if snapshot.checks.iter().any(|check| {
+                        check.state == crate::ports::github::CheckState::Failed
+                            && check.run.is_some()
+                    }) {
+                        let runs = self
+                            .code_host
+                            .for_ticket(ticket.id)
+                            .commit_runs(&ticket.repo, &snapshot.head.0)?;
+                        for check in &mut snapshot.checks {
+                            if check.state == crate::ports::github::CheckState::Failed
+                                && check.run.is_some_and(|attempt| {
+                                    runs.iter().any(|run| {
+                                        run.run == attempt
+                                            && run.conclusion.as_deref() == Some("cancelled")
+                                    })
+                                })
+                            {
+                                check.state = crate::ports::github::CheckState::Pending;
+                            }
+                        }
+                    }
                     let settings = self.settings();
                     snapshot.expect(
                         settings

@@ -311,17 +311,24 @@ impl Store {
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT CAST(a.subject_id AS INTEGER) AS seq, e.ticket_id,
+            "WITH taken AS (
+                 SELECT id, queued_at, CAST(subject_id AS INTEGER) AS seq FROM activations
+                 WHERE role = ?1 AND subject_kind = 'park' AND queued_at >= ?2
+                 UNION ALL
+                 SELECT a.id, a.queued_at, m.item FROM activations a
+                 JOIN role_batch_members m ON a.subject_id = 'S-' || m.batch
+                 WHERE a.role = ?1 AND a.subject_kind = 'due' AND a.queued_at >= ?2
+                   AND m.kind = 'stop' AND m.launched = 1)
+             SELECT a.seq AS seq, e.ticket_id,
                     json_extract(e.payload, '$.reason'), t.state,
                     EXISTS (SELECT 1 FROM events u WHERE u.ticket_id = e.ticket_id
                             AND u.seq > e.seq AND u.name = 'unparked'),
                     json_group_array(a.id), MAX(a.queued_at)
-             FROM activations a
-             JOIN events e ON e.seq = CAST(a.subject_id AS INTEGER)
+             FROM taken a
+             JOIN events e ON e.seq = a.seq
              JOIN tickets t ON t.id = e.ticket_id
-             WHERE a.role = ?1 AND a.subject_kind = 'park' AND a.queued_at >= ?2
-             GROUP BY seq
-             ORDER BY MAX(a.queued_at) DESC, seq DESC",
+             GROUP BY a.seq
+             ORDER BY MAX(a.queued_at) DESC, a.seq DESC",
         )?;
         let rows = statement.query_map(params![role, period.since.0], |row| {
             let (seq, ticket): (i64, i64) = (row.get(0)?, row.get(1)?);
@@ -560,7 +567,10 @@ impl Store {
                  SELECT MIN(id) FROM activations
                  WHERE role = ?1 AND subject_kind = 'due'
                    AND (subject_id = ?3 OR subject_id IN (SELECT 'R-' || batch
-                        FROM reminder_batch_members WHERE commitment = ?3))
+                        FROM reminder_batch_members WHERE commitment = ?3
+                        UNION SELECT 'S-' || batch FROM role_batch_members
+                        WHERE (kind = 'reminder' AND item = ?3)
+                           OR (kind = 'fire' AND item = ?2)))
                    AND retry_of IS NULL AND COALESCE(started_at, queued_at) >= ?4
                  UNION
                  SELECT a.id FROM activations a JOIN taken t ON a.retry_of = t.id)

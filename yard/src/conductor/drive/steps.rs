@@ -442,6 +442,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, step, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -1069,6 +1070,7 @@ impl Conductor<'_> {
                     builder: None,
                     tier: self.tier(ticket.id, step, JobKind::Review)?,
                     repair: None,
+                    check_log: None,
                     conflict: None,
                     merge_review: Some(sections.join("\n\n")),
                     activation: None,
@@ -1480,6 +1482,7 @@ impl Conductor<'_> {
         let findings = fix_quotes::with_quotes(findings, &quotes, &survived);
         let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, findings)?;
         spec.lane.fix_again = !survived.is_empty();
+        spec.check_log = failed_check.map(|failure| failure.log.clone());
         let (job, result) = self.job(at.step, at.run, &spec, None)?;
         // The head is where the worktree is, not what the record says:
         // a crash after the commit leaves nothing to commit on the
@@ -1919,36 +1922,38 @@ impl Conductor<'_> {
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
-            let commit = commit.clone();
-            Event::Verified {
-                reading: reading.clone(),
-                job,
-                commit,
-                unquoted: unquoted
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                failed: failed
-                    .iter()
-                    .filter(|(id, _)| open.contains(id))
-                    .cloned()
-                    .collect(),
-                refused: refused
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                open,
-                surveyor,
-                causes: causes.clone(),
-                node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
-                warning: warning.clone(),
-            }
-            .to_record()
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
+                let commit = commit.clone();
+                Event::Verified {
+                    reading: reading.clone(),
+                    job,
+                    commit,
+                    unquoted: unquoted
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    failed: failed
+                        .iter()
+                        .filter(|(id, _)| open.contains(id))
+                        .cloned()
+                        .collect(),
+                    refused: refused
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    unsent: unsent.to_vec(),
+                    open,
+                    surveyor,
+                    causes: causes.clone(),
+                    node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
+                    warning: warning.clone(),
+                }
+                .to_record()
+            };
         let verdict = Verdict {
             commit: &commit,
             job,
@@ -1963,9 +1968,11 @@ impl Conductor<'_> {
             branch: &branch,
         };
         let by = self.recorded_by(job, JobKind::Verify)?;
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                event(open, surveyor, causes, unsent)
+                    .map(|record| recorded_by(record, by.as_deref()))
+            };
         self.store
             .record_verify(self.held(ticket.id), verdict, event)?;
         self.defer_for_red_main(ticket)?;

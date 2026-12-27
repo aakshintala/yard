@@ -124,9 +124,9 @@ fn unmark_started_hubs(dir: &Path) {
 pub(in crate::ports::job_runner) struct Reaper(Arc<Mutex<bool>>);
 
 impl Reaper {
-    /// `harness` gives the running harness's pid, whose status its driver
-    /// reads, or `None` while there is none: nothing is reaped then.
-    pub fn start(dir: PathBuf, harness: impl Fn() -> Option<u32> + Send + 'static) -> Reaper {
+    /// Reaping holds the handle's spawn lock so a retry cannot start with
+    /// a pid that this pass mistakes for an orphan.
+    pub fn start(dir: PathBuf, harness: harness::Handle) -> Reaper {
         let over = Arc::new(Mutex::new(false));
         let shared = Arc::clone(&over);
         thread::spawn(move || {
@@ -136,11 +136,14 @@ impl Reaper {
                 if *over {
                     return;
                 }
-                if let Some(pid) = harness() {
-                    reap_orphans(pid);
-                    if cfg!(target_os = "linux") {
-                        unmark_started_hubs(&dir);
+                let running = harness.with_harness_pid(|pid| {
+                    if let Some(pid) = pid {
+                        reap_orphans(pid);
                     }
+                    pid.is_some()
+                });
+                if running && cfg!(target_os = "linux") {
+                    unmark_started_hubs(&dir);
                 }
             }
         });

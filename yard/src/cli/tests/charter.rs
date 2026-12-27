@@ -204,6 +204,18 @@ fn a_result_over_charter_max_bytes_is_refused() {
 }
 
 #[test]
+fn a_result_that_takes_the_fixed_part_past_10_000_characters_is_refused() {
+    let world = charted("charter-fixed-part");
+    let path = world.config.authority.path.clone().unwrap();
+    let room = crate::config::authority::FIXED_PART_MAX_CHARS
+        - crate::config::authority::fixed_part_chars("", CHARTER);
+    std::fs::write(path, "a".repeat(room)).unwrap();
+    let decision = propose(&world, ADD_RULE);
+    ratify(&world, &decision);
+    refused(&world, &decision, "switchyard", "more than 10000");
+}
+
+#[test]
 fn a_diff_touching_may_decide_or_its_heading_is_refused() {
     let added =
         "--- a/charter.md\n+++ b/charter.md\n@@ -7,1 +7,2 @@\n - Its own lane.\n+- Every merge.\n";

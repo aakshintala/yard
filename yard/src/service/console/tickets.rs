@@ -1438,6 +1438,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::HostCheckCompleted { .. }
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
+        | Event::CheckMergeRepairGranted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
@@ -1579,6 +1580,7 @@ mod tests {
             warning: warning.map(str::to_string),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(
