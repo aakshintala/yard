@@ -557,8 +557,8 @@ pub struct PolledIssue {
     pub state: IssueState,
     /// The login that closed it, when GitHub names one.
     pub closed_by: Option<String>,
-    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
-    /// cursor and compares it with nothing else.
+    /// GitHub's `updated_at`. Yard uses it to advance the repo's cursor,
+    /// capped at the start of the listing, after processing the issue.
     pub updated_at: String,
 }
 

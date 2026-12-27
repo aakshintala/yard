@@ -209,7 +209,7 @@ A close by merging only considers sightings recorded after its `merge.done`; a c
 
 The spec settles who owns what (section 4.2): yard owns a published ticket's title, body and state and writes them to its issue; GitHub owns what outsiders write, pulled one way. The rules, by direction:
 
-The GitHub listing is paged in creation order, which an issue update cannot move. Yard then sorts the returned issues by update time before acting on them, so an update does not move an already eligible issue across the page boundary and hide another.
+The GitHub listing is paged in creation order, which an issue update cannot move. Yard then sorts the returned issues by update time before acting on them, so an update does not move an already eligible issue across the page boundary and hide another. A listing is not a snapshot: an issue may enter a page already read, or change after its page was read. The poll therefore advances its cursor no later than the time just before the listing began, leaving those changes for the next poll, including when it stops partway through.
 
 | Direction | Rule |
 |---|---|
