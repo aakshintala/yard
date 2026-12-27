@@ -551,7 +551,7 @@ pub(super) fn running_jobs(
     let gone =
         |at: &str| deploy.without.iter().any(|left| left == at) && shared.workers.get(at).is_none();
     for host in config.hosts.keys() {
-        let running = store.unfinished_jobs_on(host)?;
+        let running = store.unfinished_jobs_placed_on(host)?;
         jobs.extend(
             running
                 .into_iter()
