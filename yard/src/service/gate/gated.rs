@@ -232,6 +232,7 @@ impl Gated<'_> {
             // or closed will not ask again.
             let events = self.store.events(ticket).map_err(reading)?;
             let live = stopped(&events).is_none()
+                && !self.store.ticket(ticket).map_err(reading)?.run_mark
                 && self.store.is_claimed(ticket).map_err(reading)?
                 && !self.store.is_held(ticket).map_err(reading)?
                 && (crate::store::blocker_allows_pass(&events)
