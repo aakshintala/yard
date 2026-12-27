@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The route of the merge request, the one call whose lost answer matters
+/// after the call: see [`PortError::Unknown`].
+pub(super) const MERGE_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}/merge";
+
 /// Only installation core responses describe the installation's allowance.
 pub(super) enum RequestAuth<'a> {
     Installation(&'a str),
@@ -262,13 +266,23 @@ impl LiveGitHub {
                 actor: self.actor.clone(),
                 outcome: None,
             });
-            let (answer, wait) = sent.result?;
+            let merges = route == MERGE_ROUTE;
+            let (answer, wait) = match sent.result {
+                // The request went and its answer did not come: GitHub may
+                // still merge, so a merge is never sent again from here.
+                Err(error) if merges => return Err(unknown(error.to_string())),
+                sent => sent?,
+            };
             if answer.status >= 500 {
-                return Err(unavailable(format!(
+                let message = format!(
                     "{method} {route}: GitHub answered {}: {}",
                     answer.status,
                     answer.message()
-                )));
+                );
+                return Err(match merges {
+                    true => unknown(message),
+                    false => unavailable(message),
+                });
             }
             match wait {
                 Some(wait)

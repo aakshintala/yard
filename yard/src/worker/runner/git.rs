@@ -167,6 +167,9 @@ impl Runner {
                 GitCall::MoveBranch { worktree, from, to } => json(serde_json::to_value(
                     git.move_branch(&worktree, &from, &to)?,
                 )),
+                GitCall::PushEmpty { worktree, on } => {
+                    json(serde_json::to_value(git.push_empty(&worktree, &on)?))
+                }
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
                 }

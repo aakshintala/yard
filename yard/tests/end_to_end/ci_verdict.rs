@@ -157,6 +157,51 @@ fn put_build_failure(github: &FakeCodeHost, at: RunAttempt, test: &str, flaky: b
 }
 
 #[test]
+fn waiting_prs_share_main_run_lists_with_cancelled_commits() {
+    let world = World::new();
+    main_at(&world, "decided", 9, &[]);
+    world.code_host.set_history(vec![
+        (sha("newer"), CommitCi::Ended("cancelled".into())),
+        (sha("older"), CommitCi::Ended("cancelled".into())),
+        (sha("decided"), CommitCi::Green),
+    ]);
+    for (commit, id) in [("newer", 10), ("older", 11)] {
+        world.code_host.put_commit_run(
+            commit,
+            CommitRun {
+                workflow: "yard".into(),
+                run: RunAttempt {
+                    run: id,
+                    attempt: 1,
+                },
+                event: "push".into(),
+                status: "completed".into(),
+                conclusion: Some("cancelled".into()),
+            },
+        );
+    }
+    let first = pr_failing(&world, &["widget::holds_four"]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    assert!(matches!(
+        world.run(second).outcome,
+        Outcome::Wait {
+            on: Wait::ChecksPending,
+            ..
+        }
+    ));
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    snapshot.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(2), snapshot).unwrap();
+    let conductor = verdict_conductor(&world);
+    conductor.run(first).unwrap();
+    conductor.run(second).unwrap();
+    for commit in ["newer", "older", "decided"] {
+        assert_eq!(world.code_host.commit_run_reads(commit), 1, "{commit}");
+    }
+}
+
+#[test]
 fn build_failed_nextest_retry_is_not_sighted_or_in_failed_runs() {
     let world = World::new();
     main_at(&world, "main", 9, &[]);
@@ -469,10 +514,11 @@ fn a_same_commit_rerun_of_main_turning_green_is_not_forgiven_at_the_merge() {
     let world = World::new();
     main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
     let ticket = pr_failing(&world, &["widget::flaky_clock"]);
-    // After the verdict read main, its run 9 is rerun on the same commit
-    // and passes: the merge-time read (the second) must not reuse the old
-    // list.
-    world.code_host.after_history_read(2, |github| {
+    // After the verdict read main, run 9 is rerun on the same commit.
+    // Once the one-minute cache expires, the merge-time read sees its new attempt.
+    let clock = world.clock.clone();
+    world.code_host.after_history_read(2, move |github| {
+        clock.advance(std::time::Duration::from_secs(60));
         put_run_at(
             github,
             "m-red",

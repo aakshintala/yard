@@ -107,8 +107,14 @@ impl Conductor<'_> {
         let Ok(commits) = github.base_commits(&ticket.repo, MAIN_DEPTH) else {
             return false;
         };
-        for commit in commits {
-            let Ok(runs) = github.commit_runs(&ticket.repo, &commit.0) else {
+        for (index, commit) in commits.into_iter().enumerate() {
+            let Ok(runs) = crate::ports::github::main_run_cache::read(
+                &github,
+                &ticket.repo,
+                &commit.0,
+                index > 0,
+                &|| self.store.monotonic(),
+            ) else {
                 return false;
             };
             let runs: Vec<_> = runs.into_iter().filter(|run| run.event == "push").collect();
@@ -435,12 +441,17 @@ impl Decider<'_> {
             .base_commits(repo, MAIN_DEPTH)
             .map_err(|error| format!("main's commits: {error}"))?;
         for (index, commit) in commits.iter().enumerate() {
-            let runs: Vec<CommitRun> = github
-                .commit_runs(repo, &commit.0)
-                .map_err(|error| format!("main's runs at {commit}: {error}"))?
-                .into_iter()
-                .filter(|run| run.event == "push")
-                .collect();
+            let runs: Vec<CommitRun> = crate::ports::github::main_run_cache::read(
+                github,
+                repo,
+                &commit.0,
+                index > 0,
+                &|| self.store.monotonic(),
+            )
+            .map_err(|error| format!("main's runs at {commit}: {error}"))?
+            .into_iter()
+            .filter(|run| run.event == "push")
+            .collect();
             let decided = !runs.is_empty()
                 && runs.iter().all(|run| {
                     run.status == "completed" && run.conclusion.as_deref() != Some("cancelled")
