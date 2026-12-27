@@ -466,7 +466,7 @@ impl Dispatcher {
     /// and finished ones are stored at once, whatever the tick's length.
     ///
     /// The wait is `tick_secs`, unless the wake signal is raised, before or
-    /// during it: then it ends once `wake_floor_secs` have passed since it
+    /// during it: then it ends once two seconds have passed since it
     /// began. The wake is taken as the wait ends, so any number of raises
     /// make one tick, and a raise during that tick makes the next. `sleep`
     /// waits a step; `early` says it may end the step when a wake is raised.
@@ -474,7 +474,7 @@ impl Dispatcher {
     fn pause(&mut self, mut sleep: impl FnMut(Duration, bool)) -> bool {
         let service = self.live.get().service.clone();
         let tick = Duration::from_secs(service.tick_secs);
-        let floor = Duration::from_secs(service.wake_floor_secs).min(tick);
+        let floor = Duration::from_secs(2).min(tick);
         let shared = self.shared.clone();
         let start = self.clock.monotonic();
         loop {

@@ -258,10 +258,10 @@ impl<'a> Settings<'a> {
         self.config.briefs_for(self.repo)
     }
 
-    /// `[tickets] title_max`: the longest title yardd files, and past which
+    /// The fixed limit: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub fn title_max(&self) -> usize {
-        self.config.tickets.title_max
+        crate::config::DEFAULT_TITLE_MAX
     }
 
     /// `dispatch_stop_after`: jobs of one step in a row that fail on this
@@ -363,7 +363,6 @@ pub mod testing {
         config.dispatch_stop_after = 5;
         config.jobs.check_timeout_secs = 1800;
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        config.tickets.title_max = 80;
         config.waits = Default::default();
         config.quota = Default::default();
         config.models = Default::default();
