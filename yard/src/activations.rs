@@ -35,8 +35,8 @@ mod wake_model;
 
 #[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
 pub(crate) use brief::brief_of;
-use brief::{activation_handoff, run_before, session_age, start_brief, start_text};
 pub use brief::{compaction_of, restore, restored};
+use brief::{run_before, session_age, start_brief, start_text};
 pub use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
 };
@@ -390,53 +390,6 @@ fn moved_thread(
         .collect();
     let part = crate::briefs::shared(&config.jobs.briefs, crate::briefs::THREAD_MOVED_FILE)?;
     Ok(part.replace("{{posts}}", &posts.join("\n\n")))
-}
-
-/// What a run is told of the run `from` it takes over from (D-1777-1 point
-/// 3, D-1777-2): that run's final text and open findings, what it left open,
-/// and each message that arrived for the normal model, whole. The owner's
-/// words are not in yard's text: their posts come back by id.
-fn handed_over(
-    store: &Store,
-    config: &Config,
-    from: i64,
-) -> Result<(String, Option<i64>, Vec<i64>), String> {
-    let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
-    let before = store.activation(from).map_err(|error| error.to_string())?;
-    let (handoff, carried) = activation_handoff(store, &before)?;
-    let hand = store.hand_over(from).map_err(|error| error.to_string())?;
-    let mut parts = vec![handoff, read(crate::briefs::HANDED_UP_FILE)?];
-    if let Some(why) = hand.hand_up {
-        parts.push(read(crate::briefs::HANDED_UP_WHY_FILE)?.replace("{{why}}", &why));
-    }
-    let messages = store
-        .handed_messages(from)
-        .map_err(|error| error.to_string())?;
-    let mut owner_posts = Vec::new();
-    let mut others = Vec::new();
-    if !messages.is_empty() {
-        parts.push(read(crate::briefs::HANDED_UP_MESSAGES_FILE)?);
-    }
-    for (id, text) in messages {
-        let post = store.post(id).map_err(|error| error.to_string())?;
-        match store.owners_own(&post).map_err(|error| error.to_string())? {
-            true if owner_posts.contains(&id) => {}
-            true => owner_posts.push(id),
-            false => others.push(text),
-        }
-    }
-    if !owner_posts.is_empty() {
-        let ids: Vec<String> = owner_posts.iter().map(|id| format!("P-{id}")).collect();
-        parts
-            .push(read(crate::briefs::HANDED_UP_OWNER_FILE)?.replace("{{posts}}", &ids.join(", ")));
-    }
-    parts.extend(others);
-    let parts: Vec<&str> = parts
-        .iter()
-        .map(|part| part.trim_end())
-        .filter(|part| !part.is_empty())
-        .collect();
-    Ok((parts.join("\n\n"), carried, owner_posts))
 }
 
 /// The job of an activation: what it is told and nothing of a ticket's.
