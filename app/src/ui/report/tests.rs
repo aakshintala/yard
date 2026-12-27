@@ -445,6 +445,26 @@ fn a_read_that_lands_late_does_not_overwrite_a_newer_week() {
 }
 
 #[test]
+fn a_failed_standing_report_recovers_on_the_schedule() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    let path = "/api/reports/standing?repo=example%2Fyard";
+    fake.fail_reads(path, Some(503));
+    open(&mut rt, "reports-example-yard");
+    assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
+    let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+    assert_eq!(before, 1, "the initial report request failed");
+    fake.fail_reads(path, None);
+    rt.frame(11.0);
+    rt.frame(11.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+    assert!(after > before, "the visible failed report was not retried: {before} before, {after} after");
+}
+
+#[test]
 fn the_list_and_an_open_report_are_read_again_on_the_schedule() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, WIDE);
