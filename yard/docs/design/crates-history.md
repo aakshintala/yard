@@ -14,8 +14,16 @@ A mixed or unknown path, selection/build input, migration, app change, or
 documentation path takes the full fallback, even when a future docs-only
 rule could safely skip it. Historical deleted/unrecognized modules do too.
 
-First = checks-only extraction, all other production code still monolithic.
+First = the **optional checks-packaging pilot**, all production code still
+monolithic. This candidate is rejected as the first savings gate: only one
+landing is independently eligible. It is not scheduled by default, and these
+figures do not authorize a quiet window or fourteen-day measurement campaign.
+A production pilot must pass the separate read-only preflight in crates.md
+and publish its own intermediate-graph replay before filing its move.
 Final = the proposed reverse dependency closure, not a module-filter scheme.
+Percentages count ordinary workspace test attributes, not extra root/two-user
+executions; those privileged reruns stay always on and keep a separate
+inventory through each move. Their unchanged costs must enter minute estimates.
 Roots are intended crate owners, not a claim these crates already exist.
 `fallback` overrides all roots. Rounding is to one decimal point.
 
