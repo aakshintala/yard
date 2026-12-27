@@ -359,13 +359,19 @@ fn drain_keeps_a_cross_host_check_when_its_lane_is_excluded() {
     let dir = TempDir::new("deploy", "cross-host-drain");
     let config = crate::config::Config::parse(
         &(crate::config::testing::full("yard.db").replace("lane-host", "box")
-            + "\n[hosts.mac]\nlanes = 1\nbuilds = 1\n"), dir.path(),
-    ).unwrap();
+            + "\n[hosts.mac]\nlanes = 1\nbuilds = 1\n"),
+        dir.path(),
+    )
+    .unwrap();
     assert!(config.hosts.contains_key("mac"));
     assert!(config.hosts.contains_key("box"));
-    let ticket = store.new_ticket(&crate::store::testing::new_ticket("check", &[])).unwrap();
+    let ticket = store
+        .new_ticket(&crate::store::testing::new_ticket("check", &[]))
+        .unwrap();
     let lane = store.start_run(ticket.id, "box").unwrap();
-    let check = store.new_job(lane, ticket.id, crate::ports::job_runner::JobKind::Check).unwrap();
+    let check = store
+        .new_job(lane, ticket.id, crate::ports::job_runner::JobKind::Check)
+        .unwrap();
     store.set_job_host(check.id, "mac").unwrap();
     store.set_job_handle(check.id, &check.key).unwrap();
     let hosts = vec!["mac".to_string(), "box".to_string()];
@@ -375,7 +381,11 @@ fn drain_keeps_a_cross_host_check_when_its_lane_is_excluded() {
     assert_eq!(before.len(), 1);
     deploy.without.push("box".to_string());
     let after = super::run::running_jobs(&store, &config, &shared, &deploy).unwrap();
-    assert_eq!(after.len(), 1, "excluding the disconnected lane must not discard the live check on mac");
+    assert_eq!(
+        after.len(),
+        1,
+        "excluding the disconnected lane must not discard the live check on mac"
+    );
     assert_eq!(after[0].0, "mac");
 }
 
