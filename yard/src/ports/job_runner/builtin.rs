@@ -241,10 +241,6 @@ pub fn run(
         ordered(&dir.with_file_name(from))
             .is_some_and(|was| same_level(was.harness.as_ref(), picked))
     });
-    let key = dir
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
     if order.kind == super::JobKind::Activation {
         // Hooks live in the activation worktree rather than in the order.
         // Treat any nonempty hooks object as material that must not be lost.
@@ -287,57 +283,16 @@ pub fn run(
     } else {
         None
     };
-    let mut spec = harness::Spec {
+    let mut spec = harness_spec(
+        dir,
+        &order,
+        picked,
         driver,
-        program: picked.program.clone(),
-        cwd: order.worktree.clone(),
-        model: picked.model.clone(),
-        effort: picked.effort.clone(),
-        prompt: fs::read_to_string(dir.join("prompt.md"))?,
-        env: {
-            let mut env = vec![
-                ("DELEGATE_JOB_ID".into(), key.clone()),
-                ("DELEGATE_JOB_CHAIN".into(), key),
-            ];
-            env.extend(pinned_tools_env(
-                |name| std::env::var(name).ok(),
-                fiber_mark.as_deref().map(Path::new),
-            )?);
-            // The host's limit (worker.md section 6c) is in the
-            // supervisor's environment. A Fiber session does not get that
-            // environment, so the driver reads it here.
-            if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
-                env.push(("RUST_TEST_THREADS".into(), threads));
-            }
-            // An activation's own temp dir (t-1691), for the same reason. A
-            // resumed Fiber session keeps the path it was started with, so
-            // that path is made to lead to this activation's dir.
-            if order.kind == super::JobKind::Activation
-                && let Ok(tmp) = std::env::var("TMPDIR")
-            {
-                let tmp = match picked.carries_env {
-                    true => tmp,
-                    false => {
-                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
-                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
-                    }
-                };
-                env.push(("TMPDIR".into(), tmp));
-            }
-            env
-        },
+        fiber_mark.as_deref().map(Path::new),
         resume,
-        idle: Duration::from_secs(idle_window(driver, picked.idle_secs)),
-        tool_idle: Duration::from_secs(picked.tool_idle_secs),
-        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
-        grace: GRACE,
-        owner_messages: order.owner_messages.clone(),
-        keep_days: order.session_keep_days,
-        compact_tokens: order.compact_window_tokens,
         resume_same_level,
-        status: reports_status(order.kind, &|name| std::env::var(name).ok()),
-        startup: None,
-    };
+        job_timeout,
+    )?;
     // An activation on Claude Code starts with none of the startup
     // material a role does not use, and its fixed part in the system
     // prompt, which Claude Code caches across sessions; another harness
@@ -588,7 +543,7 @@ pub fn run(
             over_limit.map(|(used, limit)| format!("\n{}\n", limit_note(used, limit)))
         }
         Ended::Stopped => Some("\nyard: the job was stopped\n".to_string()),
-        Ended::Idle => Some(idle_stop_note(idle_window(driver, picked.idle_secs))),
+        Ended::Idle => Some(idle_stop_note(spec.idle.as_secs())),
         Ended::ToolIdle => Some(format!(
             "\nyard: a tool gave no output for {} s and the harness was stopped\n",
             picked.tool_idle_secs
@@ -1406,25 +1361,107 @@ fn job_deadline(start: Instant, limit: Duration, dir: &Path) -> harness::Deadlin
     })
 }
 
+/// The spec `run` starts the harness with for the job in `dir`. Its idle
+/// window is the pick's `idle_secs`, plus a minute for Fiber (t-2562); the
+/// stop note is built from that same spec.
+#[allow(clippy::too_many_arguments)] // each is an input `run` reads or records first
+fn harness_spec(
+    dir: &Path,
+    order: &Order,
+    picked: &super::live::HarnessOrder,
+    driver: harness::Driver,
+    fiber_mark: Option<&Path>,
+    resume: Option<String>,
+    resume_same_level: bool,
+    job_timeout: Option<Duration>,
+) -> io::Result<harness::Spec> {
+    let key = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(harness::Spec {
+        driver,
+        program: picked.program.clone(),
+        cwd: order.worktree.clone(),
+        model: picked.model.clone(),
+        effort: picked.effort.clone(),
+        prompt: fs::read_to_string(dir.join("prompt.md"))?,
+        env: {
+            let mut env = vec![
+                ("DELEGATE_JOB_ID".into(), key.clone()),
+                ("DELEGATE_JOB_CHAIN".into(), key),
+            ];
+            env.extend(pinned_tools_env(
+                |name| std::env::var(name).ok(),
+                fiber_mark,
+            )?);
+            // The host's limit (worker.md section 6c) is in the
+            // supervisor's environment. A Fiber session does not get that
+            // environment, so the driver reads it here.
+            if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
+                env.push(("RUST_TEST_THREADS".into(), threads));
+            }
+            // An activation's own temp dir (t-1691), for the same reason. A
+            // resumed Fiber session keeps the path it was started with, so
+            // that path is made to lead to this activation's dir.
+            if order.kind == super::JobKind::Activation
+                && let Ok(tmp) = std::env::var("TMPDIR")
+            {
+                let tmp = match picked.carries_env {
+                    true => tmp,
+                    false => {
+                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
+                    }
+                };
+                env.push(("TMPDIR".into(), tmp));
+            }
+            env
+        },
+        resume,
+        idle: Duration::from_secs(idle_window(driver, picked.idle_secs)),
+        tool_idle: Duration::from_secs(picked.tool_idle_secs),
+        deadline: job_timeout.map(|limit| job_deadline(Instant::now(), limit, dir)),
+        grace: GRACE,
+        owner_messages: order.owner_messages.clone(),
+        keep_days: order.session_keep_days,
+        compact_tokens: order.compact_window_tokens,
+        resume_same_level,
+        status: reports_status(order.kind, &|name| std::env::var(name).ok()),
+        startup: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// t-2562: at the default 300 s, a Fiber job waits 360 s of silence and
-    /// the stop names that window; another harness keeps 300 s.
+    /// t-2562: at the default 300 s, the spec `run` builds for a Fiber job
+    /// waits 360 s of silence and the stop note names that window; another
+    /// harness keeps 300 s. Built from the spec, not the pick, so a revert
+    /// to `picked.idle_secs` in `harness_spec` or in the stop note fails.
     #[test]
     fn a_fiber_job_waits_a_minute_longer_before_an_idle_stop_and_says_so() {
-        assert_eq!(idle_window(harness::Driver::Fiber, 300), 360);
-        assert_eq!(idle_window(harness::Driver::Claude, 300), 300);
-        assert_eq!(idle_window(harness::Driver::Grok, 300), 300);
-        assert_eq!(
-            idle_stop_note(idle_window(harness::Driver::Fiber, 300)),
-            "\nyard: the harness gave no output for 360 s and was stopped\n"
-        );
-        assert_eq!(
-            idle_stop_note(idle_window(harness::Driver::Claude, 300)),
-            "\nyard: the harness gave no output for 300 s and was stopped\n"
-        );
+        let root = crate::testing::TempDir::new("builtin", "idle-window");
+        let job = root.path().join("t-0-build-1");
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("prompt.md"), "subject").unwrap();
+        for (name, window) in [("fiber", 360), ("claude", 300)] {
+            let order: Order = serde_json::from_value(json!({
+                "kind": "build", "worktree": root.path(), "findings": [],
+                "harness": {"name": name, "program": "never-started", "model": "example/role", "idle_secs": 300, "tool_idle_secs": 1800},
+            }))
+            .unwrap();
+            let picked = order.harness.as_ref().unwrap();
+            let driver = harness::Driver::named(&picked.name).unwrap();
+            let spec = harness_spec(&job, &order, picked, driver, None, None, false, None).unwrap();
+            assert_eq!(spec.idle, Duration::from_secs(window), "{name}");
+            assert_eq!(spec.tool_idle, Duration::from_secs(1800), "{name}");
+            assert_eq!(
+                idle_stop_note(spec.idle.as_secs()),
+                format!("\nyard: the harness gave no output for {window} s and was stopped\n"),
+            );
+        }
     }
 
     #[test]
