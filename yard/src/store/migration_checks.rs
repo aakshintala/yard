@@ -523,6 +523,17 @@ const SEEDS: &[(&str, &str)] = &[
         "INSERT INTO reminder_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",
     ),
     (
+        // A sweep time is aligned to a minute.
+        "role_batches",
+        "INSERT INTO role_batches (role, sweep_at, part, ended_at) VALUES ('x', 900000, 1, 1);",
+    ),
+    (
+        // A member is one of three kinds.
+        "role_batch_members",
+        "INSERT INTO role_batch_members (batch, kind, item, waiting_since)
+             VALUES ((SELECT MIN(id) FROM role_batches), 'alert', 1, 1);",
+    ),
+    (
         // `ticket_id <> blocked_by` needs a second ticket.
         "deps",
         "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)

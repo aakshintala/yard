@@ -407,9 +407,14 @@ pub(super) fn attention(sys: &client::System, now: i64) -> Vec<Row> {
             out.push(Row {
                 mark: Mark::Watch,
                 says: format!(
-                    "{} runs out {}, {early} days before it resets",
+                    "{} runs out {}, {} before it resets",
                     q.full_name(),
-                    day_part(at)
+                    day_part(at),
+                    if early == 0 {
+                        "less than a day".to_owned()
+                    } else {
+                        format!("{early} days")
+                    }
                 ),
                 line: "Work goes to the other subscriptions first.".into(),
                 opens: Opens::Section("system-fuel"),

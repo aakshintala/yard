@@ -23,6 +23,7 @@ mod owner;
 mod prompts;
 mod reminders;
 mod status_prep;
+mod sweeps;
 mod unstarted;
 
 use decisions::decisions;
@@ -40,6 +41,7 @@ pub use owner::{OwnerMessage, Owners};
 pub(crate) use prompts::met_part;
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
 pub use reminders::reminders_over;
+pub use sweeps::sweep_over;
 pub(crate) use unstarted::UNSTARTED_PART;
 
 use crate::config::authority::AUTHORITY_TITLE;
@@ -53,6 +55,8 @@ use crate::types::{TicketId, Timestamp};
 
 /// Part 1's file, in the briefs dir.
 pub const PREAMBLE_FILE: &str = "activation.md";
+/// Part 1's heading.
+pub const PREAMBLE_HEADING: &str = "How an activation works";
 
 /// What a triage brief says to do (console-api.md ticket 16), in the briefs
 /// dir; shown in its subject part.
@@ -531,8 +535,8 @@ pub fn build_carrying(
     }
     let about = about(store, subject)?;
     let note = triage_note(store, name, subject)?;
-    let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
+    let preamble_part = whole(PREAMBLE_HEADING, preamble, PREAMBLE_MAX_BYTES);
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
     }
     let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
@@ -592,7 +596,7 @@ pub fn build_carrying(
     // A reminder batch lists its members in its subject and names no other
     // live reminder, one the role lately added included.
     let skip = match subject.wake {
-        Some(Wake::Reminders) => live_commitments(store, name)?
+        Some(Wake::Reminders | Wake::Sweep) => live_commitments(store, name)?
             .iter()
             .map(|commitment| commitment.name())
             .collect(),
@@ -702,7 +706,7 @@ fn restore_subject(
     // A reminder batch's list, and a preparation run's, is in no other part,
     // so it is put back whole.
     let header_max = match subject.wake {
-        Some(Wake::Reminders) => role.subject_max_bytes,
+        Some(Wake::Reminders | Wake::Sweep) => role.subject_max_bytes,
         _ if subject.kind == SubjectKind::StatusPrep => role.subject_max_bytes,
         _ => SUBJECT_HEADER_MAX,
     };
@@ -1246,6 +1250,13 @@ fn subject_part(
                 format!("events left out; `yard events {}`", ticket.id),
             )
         }
+        SubjectKind::Due if subject.wake == Some(Wake::Sweep) => (
+            sweeps::lead(store, id)?,
+            sweeps::entries(store, id)?,
+            // A start gives these a further part first (`sweep_over`), so
+            // only a preview prints this.
+            "items left out; they go to a further run".to_string(),
+        ),
         SubjectKind::Due if subject.wake == Some(Wake::Reminders) => (
             reminders::lead(id),
             reminders::entries(store, id)?,
@@ -1866,6 +1877,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
         ),
         // A repeating commitment stays open through its fires: `done` is
         // refused, and a clean exit settles the fire.
+        SubjectKind::Due if subject.wake == Some(Wake::Sweep) => sweeps::ASK.to_string(),
         SubjectKind::Due if subject.wake == Some(Wake::Reminders) => reminders::ASK.to_string(),
         SubjectKind::Due if repeating => format!(
             "A repeating commitment of yours fired ({}){ticket}: do what its `due` post asks. \

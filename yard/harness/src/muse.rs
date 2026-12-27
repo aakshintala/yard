@@ -380,22 +380,23 @@ pub(crate) fn attempt(
         Ok(p) => p,
         Err(e) => return failed(parser, format!("prompt file: {e}")),
     };
-    let spawned = Command::new(&spec.program)
-        .args(argv(
-            &spec.model,
-            spec.effort.as_deref(),
-            &session,
-            &spec.cwd,
-            &prompt.0,
-        ))
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own group, so a stop also ends the commands the model started.
-        .process_group(0)
-        .spawn();
+    let spawned = handle.spawn(
+        Command::new(&spec.program)
+            .args(argv(
+                &spec.model,
+                spec.effort.as_deref(),
+                &session,
+                &spec.cwd,
+                &prompt.0,
+            ))
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Its own group, so a stop also ends the commands the model started.
+            .process_group(0),
+    );
     let child = match spawned {
         Ok(c) => c,
         Err(e) => return failed(parser, format!("{}: {e}", spec.program)),

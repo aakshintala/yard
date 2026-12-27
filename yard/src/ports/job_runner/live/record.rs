@@ -78,8 +78,8 @@ pub(super) fn resumed_brief(
 }
 
 /// What a session that does not get the job's environment is told so it
-/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
-/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+/// can end its job, in the briefs dir: `{{about}}`, `{{facts}}`, `{{command}}`
+/// and `{{build}}` are filled in by the supervisor (`builtin.rs`).
 pub const ENDING_BRIEF: &str = "ending.md";
 
 /// What every model session's prompt ends with, in the briefs dir, on every
@@ -92,6 +92,10 @@ pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
 /// The worktree and scratch permission for ticket authors, including resumes.
 /// Shared rather than repo-overridable, like the CPU rule.
 pub const JOB_WORKTREE_BRIEF: &str = "job-worktree.md";
+
+/// Shared test guidance at the start of build and fix briefs, read from
+/// `[jobs] briefs` alone (t-1832).
+pub const TESTS_BRIEF: &str = "tests.md";
 
 /// The code-review method (t-1210): the one copy of the `code-review`
 /// skill's text, which leads a first review's brief (a `review` job with no
@@ -351,6 +355,9 @@ pub(super) fn usage(record: &Value) -> Usage {
             .and_then(|n| u32::try_from(n).ok()),
         last_context: count("/yard/lastContext"),
         owner_unread: count("/yard/ownerUnread").and_then(|n| u32::try_from(n).ok()),
+        repeated_error_at: record
+            .pointer("/yard/repeatedErrorAt")
+            .and_then(Value::as_i64),
         // The runner measures it beside the record, not in it.
         worktree_build_mb: None,
         build: super::super::BuildMeasure::default(),

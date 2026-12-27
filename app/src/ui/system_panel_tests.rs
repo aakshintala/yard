@@ -315,7 +315,9 @@ fn needs_attention_shows_only_when_there_is_any() {
 fn fuel() -> String {
     let line = |service: &str, limit: &str, left: u32, rate: Value, resets: Value| {
         json!({"name": format!("raw/{service}/{limit}"), "service": service, "limit": limit,
-            "left": left, "rate_per_day": rate, "resets_at": resets, "reset": ""})
+            "left": left, "rate_per_day": rate, "resets_at": resets, "reset": "",
+            "at_reset": if service == "Codex" && limit == "Weekly" { Some(-30) } else { None },
+            "runs_out_at": if service == "Codex" && limit == "Weekly" { Some(NOW + 2 * DAY) } else { None }})
     };
     edited(QUIET, |v| {
         v["quota"] = json!([
