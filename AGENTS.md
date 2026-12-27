@@ -15,7 +15,7 @@ Write machines, paths and people so that nothing private is committed: a machine
 
 A ticket that states the behaviour is built with its design document updated in the same pull request, so the repo holds the reason. Only a ticket whose own text says its design must be agreed first waits for a document to merge.
 
-A wording change skips the ticket and the lane: when a change touches only the words of documents or briefs, and the exact text is known, the role opens the pull request itself. CI runs on it. Another role reads the diff and approves that exact head in a comment on the pull request; the author then merges it. A later commit, other than a merge of main, needs a new approval. This does not cover:
+A wording change skips the ticket and the lane: when a change touches only the words of documents or briefs, and the exact text is known, the role opens the pull request itself. CI runs on it. Another role reads the diff and approves that exact head in a post on yard's message board; the author then merges it once CI is green. A later commit, other than a merge of main, needs a new approval. This does not cover:
 
 - code, tests, settings or workflow files: they go through a ticket;
 - text that decides something not yet agreed: the decision comes first;
