@@ -2,6 +2,8 @@
 
 This design changes how a ticket's steps are defined and how the jobs of one lane hand work to each other. It builds on harness.md, which lets yard resume a session and read its events.
 
+The `fix_ci` job reads finished failed jobs' logs even while their Actions run continues. If such a log is empty, the fix waits and retries; once the run ends it starts even if the log is still missing, naming it as missing. Logs of running jobs are not read. Finished-run-only readers keep their existing scope.
+
 ## The problem
 
 Four things are fixed in code or left to text today.
