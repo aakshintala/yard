@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::CheckCommand;
 
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
@@ -575,4 +576,202 @@ fn naming_the_pid_of_a_claimed_slot_keeps_a_place_begun_since() {
     assert!(ask(&slots, "other", &of(2, check())).is_err());
     slots.free_key("a.slot.1");
     assert_eq!(ask(&slots, "c.slot.1", &of(1, run())), Ok(1));
+}
+
+/// One slot, held, that ticket 1 waits for with no job, then freed.
+fn freed_for_ticket_1() -> (Arc<BuildSlots>, Arc<FakeClock>) {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(!slots.keep_for(TicketId(1), &of(1, check())));
+    slots.end_pass(TicketId(1));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("x");
+    (slots, clock)
+}
+
+/// The same, with the slot kept and the ticket's job started.
+fn kept_for_job() -> (Arc<BuildSlots>, Arc<FakeClock>) {
+    let (slots, clock) = freed_for_ticket_1();
+    assert!(slots.keep_for(TicketId(1), &of(1, check())));
+    slots.keep_until(TicketId(1), "job");
+    (slots, clock)
+}
+
+/// A later build asks before the ticket's pass, and again before its job's
+/// command: the ticket's job gets the slot (t-2493).
+#[test]
+fn a_kept_slot_goes_to_its_tickets_job_though_a_later_build_asks_first() {
+    let (slots, _) = freed_for_ticket_1();
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    assert!(slots.keep_for(TicketId(1), &of(1, check())));
+    slots.keep_until(TicketId(1), "job");
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    assert_eq!(ask(&slots, "job.slot.1", &of(1, run())), Ok(1));
+}
+
+#[test]
+fn a_kept_slot_not_asked_for_in_five_minutes_goes_on_and_the_place_stays() {
+    let (slots, clock) = kept_for_job();
+    clock.advance(Duration::from_secs(299));
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+    assert!(ask(&slots, "other", &of(3, check())).is_err());
+    clock.advance(Duration::from_secs(1));
+    let late = waiting(&slots, "job.slot.1", of(1, run()), 1);
+    slots.free_key("later");
+    assert!(ask(&slots, "newest", &of(4, check())).is_err());
+    assert!(ask(&slots, "other", &of(3, check())).is_err());
+    assert_eq!(late.join().unwrap(), Ok(1));
+}
+
+/// The job ends without a build, or the pass ends without a job.
+#[test]
+fn a_kept_slot_is_free_once_its_job_or_its_pass_ends() {
+    let (slots, _) = kept_for_job();
+    slots.free_key("job");
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+
+    let (slots, _) = freed_for_ticket_1();
+    assert!(slots.keep_for(TicketId(1), &of(1, check())));
+    slots.end_pass(TicketId(1));
+    slots.retain_seekers(|_| false);
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+}
+
+#[test]
+fn a_merge_check_takes_a_kept_slot_no_command_has_claimed() {
+    let (slots, _) = kept_for_job();
+    let merge = Need {
+        first: true,
+        ..of(3, check())
+    };
+    assert_eq!(ask(&slots, "merge", &merge), Ok(1));
+    assert_eq!(slots.kept(), None);
+    assert!(ask(&slots, "job.slot.1", &of(1, run())).is_err());
+}
+
+/// One slot is kept at a time, so the second ticket goes on once the first's
+/// job has claimed its slot, whichever's pass comes first.
+#[test]
+fn two_waiting_tickets_take_two_free_slots_in_turn() {
+    let (slots, clock) = timed(2);
+    slots.reserve("x", None);
+    slots.reserve("y", None);
+    let keep = |id| slots.keep_for(TicketId(id), &of(id, check()));
+    for id in [1, 2] {
+        assert!(!keep(id));
+        slots.end_pass(TicketId(id));
+        clock.advance(Duration::from_secs(1));
+    }
+    slots.free_key("x");
+    slots.free_key("y");
+    assert!(keep(2));
+    assert!(!keep(1));
+    for (id, key) in [(2, "b"), (1, "a")] {
+        assert!(keep(id));
+        slots.keep_until(TicketId(id), key);
+        let key = format!("{key}.slot.1");
+        assert!(ask(&slots, &key, &of(id, run())).is_ok());
+        assert_eq!(slots.claim(&key, None), Ok(true));
+    }
+}
+
+/// The gate's own path, from the pass that asks to the started job: a full
+/// job pool keeps no build slot, and a kept one has 5 minutes from the start.
+#[test]
+fn the_gate_keeps_a_slot_for_a_ticket_whose_job_can_start() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, _) = store();
+    let id = ticket(&store, "t", &[]).id;
+    store.claim(id, HOLDER, LEASE).unwrap();
+    let gate = Gated {
+        need: &|ticket| of(ticket.0, check()),
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let host = HOLDER.strip_prefix("run@").unwrap_or(HOLDER);
+    let other = JobAsk {
+        ticket: None,
+        repo: "example/other".to_string(),
+        fix: false,
+    };
+    slots.reserve_job("other", None, other);
+    let build = JobSpec {
+        ticket: id,
+        ..spec(JobKind::Build)
+    };
+    assert_eq!(gate.keep_slot(host, &build), Some(false));
+    assert_eq!(slots.kept(), None);
+    slots.free_key("other");
+    assert_eq!(gate.keep_slot(host, &build), Some(true));
+    assert_eq!(slots.kept(), Some((id, None)));
+    gate.start("job", &build).unwrap();
+    assert!(matches!(slots.kept(), Some((on, Some(_))) if on == id));
+    assert_eq!(gate.keep_slot("elsewhere", &build), None);
+}
+
+/// The job pool fills after a waiting ticket asked: the next build has the
+/// freed slot at once, and the ticket keeps its place (t-2493).
+#[test]
+fn a_full_job_pool_holds_no_freed_slot_for_a_waiting_ticket() {
+    let (slots, clock) = timed(1);
+    slots.set_job_caps(Some(1), Some(1));
+    slots.reserve("x", None);
+    let need = Need {
+        takes_job: true,
+        ..of(1, check())
+    };
+    assert!(!slots.keep_for(TicketId(1), &need));
+    slots.end_pass(TicketId(1));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    let other = JobAsk {
+        ticket: None,
+        repo: "example/other".to_string(),
+        fix: false,
+    };
+    slots.reserve_job("other", None, other);
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+}
+
+/// A waiting red main's fix, and a waiting merge check, take the slot kept
+/// for an ordinary job when their own pass asks through the gate (t-2493).
+#[test]
+fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
+    for (fix, command) in [(true, None), (false, Some(CheckCommand::new("true")))] {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        let (store, _) = store();
+        let ordinary = ticket(&store, "ordinary", &[]).id;
+        let ahead = ticket(&store, "ahead", &[]).id;
+        let need = |id: TicketId| Need {
+            fix: fix && id == ahead,
+            ..of(id.0, check())
+        };
+        let gate = Gated {
+            need: &need,
+            ..gate(&jobs, &slots, &store, FOREVER)
+        };
+        let host = HOLDER.strip_prefix("run@").unwrap_or(HOLDER);
+        let waits = |ticket, kind, command| JobSpec {
+            ticket,
+            command,
+            ..spec(kind)
+        };
+        let build = waits(ordinary, JobKind::Build, None);
+        assert_eq!(gate.keep_slot(host, &build), Some(true));
+        let kind = match command {
+            Some(_) => JobKind::Check,
+            None => JobKind::Fix,
+        };
+        assert_eq!(
+            gate.keep_slot(host, &waits(ahead, kind, command)),
+            Some(true)
+        );
+        assert_eq!(slots.kept(), Some((ahead, None)));
+        assert_eq!(gate.keep_slot(host, &build), Some(false));
+    }
 }

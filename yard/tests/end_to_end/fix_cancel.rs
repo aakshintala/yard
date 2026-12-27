@@ -104,7 +104,17 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     running.checks[0].queued = false;
     world.code_host.set_pr(PrNumber(3), running).unwrap();
     world.run(fix);
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     world.run(victim);
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     let rerun = ("rerun", RunAttempt { run: 7, attempt: 1 });
     assert_eq!(world.code_host.run_acts(), vec![cancel, rerun]);
     assert!(world.record(victim).contains(&"ci.requeued".to_string()));

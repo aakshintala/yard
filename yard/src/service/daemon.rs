@@ -91,6 +91,8 @@ pub enum ServiceError {
     #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
     Install(String),
     #[error("{0}")]
+    RoleAccount(String),
+    #[error("{0}")]
     QuickCheck(String),
 }
 
@@ -543,6 +545,10 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
+    // SAFETY: geteuid has no preconditions.
+    config
+        .check_daemon_role_uid(unsafe { libc::geteuid() })
+        .map_err(ServiceError::RoleAccount)?;
     // Before any thread starts: it sets the process's time zone.
     crate::store::cards::set_process_zone(
         config
