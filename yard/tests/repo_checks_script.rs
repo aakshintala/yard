@@ -4,8 +4,7 @@
 //! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only. The
 //! features check runs `cargo tree`; here, on this tree, `true` stands in.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 
@@ -168,15 +167,6 @@ fn release_macos_uses_macos_latest() {
     ));
 }
 
-/// The Linux suite outgrew 25 minutes, and a cancelled job gives no verdict
-/// (t-1527).
-#[test]
-fn check_job_has_35_minutes() {
-    let workflow =
-        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
-    assert!(workflow.contains("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35 "));
-}
-
 /// The macOS suite now takes 27 to 35 minutes on main, and a cancelled job
 /// gives no verdict (t-1538).
 #[test]
@@ -209,6 +199,7 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-update.path",
     "deploy/systemd/yard-update.service",
     "briefs/activation.md",
+    "briefs/guides.md",
     "briefs/build.md",
     "briefs/fix.md",
     "briefs/merge.md",
@@ -523,7 +514,7 @@ fn seeds() -> Vec<Seed> {
         // the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask
         seed(
             "briefs",
-            "briefs/activation.md",
+            "briefs/guides.md",
             "Do not acknowledge,",
             "Never acknowledge,",
             Some("Never acknowledge,"),

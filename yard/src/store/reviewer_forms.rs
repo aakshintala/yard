@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn the_review_briefs_define_the_two_severities() {
         let blocks = "- `blocks`: the change breaks something it claims or touches, loses data, \
-            opens a security hole, or has no test for a claim.";
+            opens a security hole, or has a claim for which no test, at any layer, would fail if the claim were false.";
         let note = "- `note`: anything else (naming, structure, style, a better way).";
         for brief in ["review", "review-behaviour", "review-merge"] {
             let path =

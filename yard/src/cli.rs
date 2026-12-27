@@ -68,6 +68,7 @@ pub use shelf::ShelfCommand;
 mod activation;
 mod args;
 mod board;
+pub(crate) mod command_forms;
 mod post_edits;
 mod post_refs;
 mod report;

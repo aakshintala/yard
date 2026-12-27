@@ -718,13 +718,13 @@ fn current_park(store: &Store, ticket: TicketId, topic: Option<i64>) -> Result<(
     }
 }
 
-fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
+pub(super) fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("ticket {id} does not exist")))
 }
 
 /// A refusal of the store's park checks: the ticket is not parked.
-fn not_parked(error: StoreError) -> Refusal {
+pub(super) fn not_parked(error: StoreError) -> Refusal {
     match error {
         StoreError::Refused { reason, .. } => Refusal::new(409, reason),
         error => error.into(),
