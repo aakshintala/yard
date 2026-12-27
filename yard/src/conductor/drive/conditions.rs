@@ -647,6 +647,28 @@ impl Conductor<'_> {
     /// Renew this conductor's claim, or take the ticket when nobody holds it.
     /// Fails when another holder has a live claim. A ticket being closed on
     /// request is taken even while it has open blockers.
+    /// The wait of a ticket an open blocker keeps from starting anything: it
+    /// has no pushed head. `under_way` names the job this pass may still
+    /// read: of one kind, or with `None` of any.
+    pub(super) fn blocked_start(
+        &self,
+        ticket: TicketId,
+        under_way: Option<JobKind>,
+    ) -> Result<Option<Wait>, StoreError> {
+        let by = self.store.open_blockers(ticket)?;
+        if by.is_empty()
+            || self.store.blocker_allows_pass(ticket)?
+            || self.store.job_under_way(ticket, under_way)?
+        {
+            return Ok(None);
+        }
+        let by: Vec<String> = by.iter().map(ToString::to_string).collect();
+        Ok(Some(Wait::Blockers(format!(
+            "waiting for {}",
+            by.join(", ")
+        ))))
+    }
+
     pub(super) fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let (holder, lease) = (&self.holder, self.settings().lease());
         let renewed = match closing {

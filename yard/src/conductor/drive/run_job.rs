@@ -206,6 +206,13 @@ impl Conductor<'_> {
         self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
+                // A blocker added since the pass began: a job under way is
+                // read, and no other starts, a retry included.
+                if step != Step::AfterMerge
+                    && let Some(on) = self.blocked_start(spec.ticket, Some(kind))?
+                {
+                    return Err(Halt::Wait(step, on));
+                }
                 let held = self.held(spec.ticket);
                 let reserved = match read {
                     Some(read) => self.store.reserve_review_job(held, run, kind, read)?,
