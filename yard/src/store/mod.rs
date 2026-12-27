@@ -191,6 +191,7 @@ pub use standup::{
 };
 mod hand_verdicts;
 mod thread_moves;
+mod thread_picks;
 pub use thread_moves::ThreadMove;
 mod tickets;
 mod tokens;

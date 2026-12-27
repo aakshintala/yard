@@ -1415,6 +1415,7 @@ mod headlines;
 mod heavy;
 mod hidden;
 mod inbox;
+mod model_picks;
 mod nav_state;
 mod overlap;
 mod parks;
