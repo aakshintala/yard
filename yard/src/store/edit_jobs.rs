@@ -105,6 +105,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "UPDATE jobs SET edit_claimed_at = ?1
              WHERE edit IS NOT NULL AND edit_result IS NOT NULL
+               AND CASE WHEN json_valid(edit_result)
+                        THEN json_extract(edit_result, '$.unremoved') = 1 ELSE 1 END
                AND json_extract(edit_result, '$.unremoved') = 1
                AND (edit_claimed_at IS NULL OR edit_claimed_at < ?2)
              RETURNING id, edit",
@@ -176,6 +178,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use crate::store::testing::{count_operation, store};
+
+    #[test]
+    fn a_malformed_edit_result_is_reported_when_claimed() {
+        let (store, _) = store();
+        store
+            .conn
+            .execute(
+                "INSERT INTO jobs (kind, key, started_at, caller, edit, edit_result)
+             VALUES ('helper', 'bad-edit', 0, 'chief', '{}', 'not json')",
+                [],
+            )
+            .unwrap();
+        assert!(store.claim_unremoved_edits(i64::MAX).is_err());
+    }
 
     #[test]
     fn claiming_unremoved_edits_does_not_scan_ended_job_history() {
