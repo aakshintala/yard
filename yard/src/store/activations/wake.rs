@@ -354,6 +354,9 @@ impl Store {
             // `post`s that start no thread.
             let root = post.kind.opens_topic() && self.is_root(post)?;
             if starts_addressee {
+                if self.wait_role_post(post, &post.addressee)? {
+                    return Ok(());
+                }
                 self.queue_activation(
                     &post.addressee,
                     subject(SubjectKind::Post),
@@ -395,6 +398,9 @@ impl Store {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
                 if post.fyi.contains(role) || !self.post_concerns(post, topic.root.id, role)? {
                     self.record_fyi_unstarted(post.id, role)?;
+                    continue;
+                }
+                if self.wait_role_post(post, role)? {
                     continue;
                 }
                 self.queue_activation(
@@ -473,6 +479,9 @@ impl Store {
             if post.fyi.contains(taker) || !self.post_concerns(post, root.id, taker)? {
                 return self.record_fyi_unstarted(post.id, taker);
             }
+            if self.wait_role_post(post, taker)? {
+                return Ok(());
+            }
             self.queue_activation(
                 taker,
                 Subject::of(SubjectKind::Park, Some(seq)),
@@ -504,6 +513,13 @@ impl Store {
                 WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, None, Some(post)))
             });
             if woken {
+                let root = post.topic.unwrap_or(post.id);
+                if !post.fyi.contains(role)
+                    && self.post_concerns(post, root, role)?
+                    && self.wait_role_post(post, role)?
+                {
+                    continue;
+                }
                 let subject = Subject {
                     kind: SubjectKind::Due,
                     id: Some(post.id),
@@ -688,7 +704,9 @@ impl Store {
                 for item in self.current_sweep_items(id)? {
                     said.push(match item {
                         SweepItem::Reminder(one) => format!("{}\n{}", one.trigger, one.text),
-                        SweepItem::Fire(post, _) | SweepItem::Alert(post) => self.post(post)?.body,
+                        SweepItem::Fire(post, _)
+                        | SweepItem::Alert(post)
+                        | SweepItem::Post(post) => self.post(post)?.body,
                         SweepItem::Stop { seq, ticket, .. } => {
                             let ticket = self.ticket(ticket)?;
                             let stop = self.stop_event(seq)?.ok_or(StoreError::NoParkEvent(seq))?;

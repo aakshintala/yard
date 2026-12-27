@@ -213,9 +213,27 @@ Source scans written as tests (the hermetic lint, `this_tree_passes`, the migrat
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
 
-### As built (t-861)
+### As built: live configuration (checked for t-2632)
 
-Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+The live `yard.toml` check runs source scans, fmt and clippy, and the app's
+tests for app changes. It runs **no server tests**. The repository contains
+`local-check.sh` and `check-select.sh`, but the live check does not call them.
+Their existence is not evidence that module-selected server tests run today.
+This live-state correction uses the t-2632 measurement report; the deployed
+configuration is not a tracked file in this repository.
+
+[crates.md](crates.md) proposes crate boundaries and conservative reverse-
+dependency selection, with full main tests, unchanged report/quarantine
+safety and a second-role agreement before enabling fewer PR tests. Once the
+split exists, adding fast crate-selected server tests locally is a separate
+measured configuration decision; do not restore module filters as a substitute.
+
+### Historical implementation: t-861 scripts, not the live check
+
+The following describes the checked-in scripts and t-861's earlier run, not
+what the live `yard.toml` invokes now.
+
+With `check = "bash yard/scripts/local-check.sh"`, the script runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
 
 - a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
 - a file under `yard/tests/<name>` selects that file's tests (below);
