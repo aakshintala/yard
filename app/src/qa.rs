@@ -122,12 +122,13 @@ impl Driver {
     }
 
     /// `size iphone|narrow|ipad|mac`: the app started again at that size, on the same store, at
-    /// Home. `narrow` is the narrowest iPhone the app supports, laid out as on iPhone.
+    /// Home. `narrow` is the narrowest iPhone the app supports, laid out as on iPhone. `ipad` is
+    /// drawn as a real iPad is: the device is the iOS one (`device.phone`), at the iPad's size.
     fn resize(&mut self, rest: &str) -> Reply {
         let (size, phone) = match rest {
             "iphone" => (PHONE, true),
             "narrow" => (NARROW, true),
-            "ipad" => (IPAD, false),
+            "ipad" => (IPAD, true),
             "mac" => (MAC, false),
             _ => return Err("size takes iphone, narrow, ipad or mac".into()),
         };
