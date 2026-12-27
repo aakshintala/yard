@@ -61,7 +61,7 @@ fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
         })
         .unwrap();
 
-    // The removed Summarise route, which an older app still presses, is an
+    // The removed summary route, which an older app still presses, is an
     // unknown route.
     let old = format!("/api/topics/{note}/summary");
     let (status, value) = post_json(world.addr, &phone, &old, "{}");

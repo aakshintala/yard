@@ -88,14 +88,6 @@ pub struct Console {
     /// [`crate::config::Config::triage`].
     #[serde(default)]
     pub triage: Option<String>,
-    /// Read by nothing: left from the removed thread summary feature until
-    /// its settings go.
-    #[serde(default = "summary_reserve_tokens")]
-    pub summary_reserve_tokens: u64,
-    /// The tokens summary jobs started in one day of the owner's time
-    /// zone may be charged.
-    #[serde(default = "max_summary_tokens_per_day")]
-    pub max_summary_tokens_per_day: u64,
     /// The role that reads the owner's reply to a post from `yardd` when
     /// the thread's ticket has no open park taken by a role (console-api.md
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
@@ -173,14 +165,6 @@ pub struct Console {
     pub apns_team_id: Option<String>,
     #[serde(default)]
     pub apns_topic: Option<String>,
-}
-
-pub(super) fn summary_reserve_tokens() -> u64 {
-    20_000
-}
-
-pub(super) fn max_summary_tokens_per_day() -> u64 {
-    200_000
 }
 
 /// `[console] push_hosts` when none is given.
