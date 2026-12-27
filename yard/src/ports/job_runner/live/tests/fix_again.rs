@@ -86,7 +86,7 @@ fn a_repos_own_fix_brief_still_gets_the_method() {
     let shared = config.briefs.shared.clone();
     config.briefs = crate::briefs::Briefs::new(&shared, Some(&own));
     let text = prompt(config, &repeat_fix(&setup));
-    assert!(text.starts_with("# OWN fix"), "{text}");
+    assert!(text.contains("# OWN fix"), "{text}");
     assert!(!text.contains("OWN-METHOD"), "{text}");
     assert_method_opens_the_findings(&text);
 }

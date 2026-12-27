@@ -259,7 +259,7 @@ The store closes the findings in `Store::record_review`; the position fold reads
 
 The reviewer gives each finding a severity, beside its cause:
 
-- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has no test for a claim;
+- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has a claim for which no test at any layer would fail if the claim were false;
 - `note`: anything else (naming, structure, style, a better way).
 
 A finding with no severity counts as blocking. Only blocking findings become fix work and hold the merge. A note goes on the PR and never into a fix round: it is kept in the store with the ticket for the retro pass to find patterns in.
