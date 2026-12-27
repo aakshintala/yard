@@ -7,7 +7,7 @@ Read the diff, then the code paths it touches. Find behaviour that is wrong: inp
 Report only behaviour this change introduced or changed. Each finding names the file and line, the input or state, and what goes wrong. Give each finding a cause: `implementation` when the change is wrong; `test_gap` when the code is right but no test, at any layer, would fail if the claim were false; `spec_gap` when no doc, ADR or amendment settles what is right, and then say what must be decided. Do not report style or naming.
 
 Give each finding a severity, `blocks` or `note`:
-- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has a claim for which no test, at any layer, would fail if the claim were false. A blocking finding goes back as a fix and holds the merge.
+- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has a claim for which no test, at any layer, would fail if the claim were false. A blocking finding goes back as a fix and holds the merge. A claim with no test is not a finding when its failure would only be annoying or look slightly off; something untrue shown is never in that group.
 
 Do not ask for a second test of what a test already proves, for a test at a slower layer, or for one of a case that cannot go wrong differently. A deleted test is a finding only if you can name a fault that nothing else catches.
 - `note`: anything else (naming, structure, style, a better way). A note is posted on the PR and kept for the retro pass; it is never sent back as a fix and never holds the merge.
