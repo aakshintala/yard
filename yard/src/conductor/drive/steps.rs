@@ -670,7 +670,14 @@ impl Conductor<'_> {
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let github = self.code_host.for_ticket(ticket.id);
-        match github.rerun_failed(&ticket.repo, &commit)? {
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
+        let answer = github.rerun_failed(&ticket.repo, &commit);
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
+        match answer? {
             Rerun::Requested { runs, tests } => {
                 let event = Event::RerunRequested {
                     commit,

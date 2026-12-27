@@ -237,6 +237,7 @@ impl TokenCache {
 
 #[derive(Default)]
 struct Shared {
+    main_verdict_runs: super::main_run_cache::MainRunCache,
     caches: Mutex<Caches>,
     /// Held while a token is made, so passes that find the same token missing
     /// make one between them.
@@ -355,6 +356,14 @@ impl Answer {
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
+        port: "github",
+        message,
+    }
+}
+
+/// A merge was sent and got no clear answer.
+fn unknown(message: String) -> PortError {
+    PortError::Unknown {
         port: "github",
         message,
     }
