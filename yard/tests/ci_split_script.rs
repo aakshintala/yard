@@ -3,9 +3,7 @@
 //! `scripts/merge-parts.py`, which joins the parts' reports into one and fails
 //! unless every listed test has exactly one result.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-
+use crate::hermetic;
 use std::path::{Path, PathBuf};
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");

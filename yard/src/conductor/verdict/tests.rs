@@ -806,14 +806,18 @@ fn a_part_missing_from_a_joined_report_is_not_forgiven() {
     let root = crate::testing::temp_path("verdict-merge-parts");
     let _ = std::fs::remove_dir_all(&root);
     let parts = root.join("parts");
-    std::fs::create_dir_all(&parts).unwrap();
+    let (listed, part) = (parts.join("yard-part-list"), parts.join("yard-part-1"));
+    std::fs::create_dir_all(&listed).unwrap();
+    std::fs::create_dir_all(&part).unwrap();
     let list = full_list(&[("yard", &[("a", true), ("b", true)])]);
-    std::fs::write(parts.join(BINARIES_FILE), list).unwrap();
+    std::fs::write(listed.join(BINARIES_FILE), list).unwrap();
+    std::fs::write(part.join("outcome"), "failure 1\n").unwrap();
     let judged = |cases: &[(&str, Outcome)]| {
-        std::fs::write(parts.join(JUNIT_FILE), junit(&[("yard", cases)])).unwrap();
+        std::fs::write(part.join(JUNIT_FILE), junit(&[("yard", cases)])).unwrap();
         crate::testing::command("python3")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-parts.py"))
             .args([&parts, &root])
+            .args(["1", "1"])
             .output()
             .unwrap();
         let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
