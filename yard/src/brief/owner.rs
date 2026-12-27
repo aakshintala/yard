@@ -235,9 +235,14 @@ pub(super) fn thread_posts(store: &Store, subject: Subject) -> Result<Vec<Post>,
                 .map_or_else(|| Ok(Vec::new()), topic)
         }
         // The post that fired a commitment, which its due post names.
-        (SubjectKind::Due, None) => {
-            let Some(due) = store.commitment(id)?.fired_post else {
-                return Ok(Vec::new());
+        (SubjectKind::Due, None | Some(Wake::Fire)) => {
+            let due = if subject.wake == Some(Wake::Fire) {
+                id
+            } else {
+                let Some(due) = store.commitment(id)?.fired_post else {
+                    return Ok(Vec::new());
+                };
+                due
             };
             let due = store.post(due)?;
             let matched = due_match(&due.body, due.detail.as_deref().unwrap_or_default());

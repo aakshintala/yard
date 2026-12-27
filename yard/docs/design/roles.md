@@ -1463,7 +1463,7 @@ A prompt that starts or resumes an activation is yard's text, then one message p
 2. For a reply, the post it replies to, quoted: its headline, or for a question the title it asked, in 400 bytes with the id and sender. A longer one is cut and names the post that holds the rest. Never its body: a resumed session holds it, and a new session has the thread in yard's text.
 3. The owner's words, whole and unchanged.
 
-Which posts are given:
+Which posts are given: a commitment fire includes the owner post that matched it, for repeating commitments as well as one-shot ones.
 
 | Session | Owner posts given as messages |
 |---|---|
