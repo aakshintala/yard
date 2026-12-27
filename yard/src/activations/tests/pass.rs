@@ -79,6 +79,18 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
             .pass_post(post.id, " surveyor owns this topic ")
             .unwrap();
         assert_eq!(pass.why, "surveyor owns this topic");
+        assert_eq!(pass.unsubscribe, Some(root));
+        let output = super::standup::yard(
+            &h,
+            &["topic", "pass", &post.id.to_string(), "--why", "not mine"],
+        );
+        assert!(
+            output
+                .text
+                .contains(&format!("yard topic unsubscribe {root}")),
+            "{}",
+            output.text
+        );
         h.writing(None);
         h.jobs.hold(false);
         h.tick();
@@ -87,17 +99,13 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
         let declared = row.declared.clone().expect("a pass is a declaration");
         assert_eq!(
             (declared.end, declared.post, declared.why.as_str()),
-            (
-                EndReason::Settled,
-                Some(post.id),
-                "surveyor owns this topic"
-            )
+            (EndReason::Settled, Some(post.id), "not mine")
         );
         // The activations list shows the pass and why.
         let line = crate::cli::activation_line(&row);
         assert!(
             line.contains(&format!(
-                "declared: settled (passed post {}): surveyor owns this topic",
+                "declared: settled (passed post {}): not mine",
                 post.id
             )),
             "{line}"

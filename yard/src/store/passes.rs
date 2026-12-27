@@ -23,6 +23,9 @@ pub const PASS_WHY_MAX_BYTES: usize = 200;
 pub struct Pass {
     pub post: i64,
     pub why: String,
+    /// A thread the caller may leave, if it is not its own.
+    #[serde(skip)]
+    pub unsubscribe: Option<i64>,
 }
 
 impl Store {
@@ -100,6 +103,17 @@ impl Store {
         if let Some(open) = self.held_open(&row, subject)? {
             return refuse(open);
         }
+        let passed = self.post(post)?;
+        let root_id = passed.topic.unwrap_or(passed.id);
+        let root = self.post(root_id)?;
+        let owner_addressed: bool = direct.as_ref() == Some(&row.role)
+            || self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM posts p WHERE (p.id = ?1 OR p.topic = ?1)
+                 AND p.sender = 'owner' AND (p.addressee = ?2 OR ?2 IN (SELECT value FROM json_each(p.tags))))",
+                rusqlite::params![root_id, row.role],
+                |row| row.get(0),
+            )?;
+        let unsubscribe = (root.sender != row.role && !owner_addressed).then_some(root_id);
         self.write_declaration(id, super::EndReason::Settled, None, why, Some(post))?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -107,6 +121,7 @@ impl Store {
         Ok(Pass {
             post,
             why: why.to_string(),
+            unsubscribe,
         })
     }
 }

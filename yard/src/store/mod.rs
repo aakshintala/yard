@@ -183,6 +183,7 @@ pub(crate) use standing_migration::legacy_standing_topic;
 mod standing_migration;
 mod standing_reports;
 mod standup;
+mod standup_empty;
 mod stop_notice;
 mod summaries;
 pub use standing::{STANDING_RESTORE_LINE, direct_by_subscribers};

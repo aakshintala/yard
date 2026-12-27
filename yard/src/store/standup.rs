@@ -1311,6 +1311,7 @@ impl Store {
             "\n## Figures, the last 24 hours\n{}",
             self.day_figures(now)?
         );
+        body += &format!("\n{}", self.standup_empty_figures(now)?);
         body += &format!(
             "\n## Figures a measure may use\nPer role (`--role`, default the entry's): {}.\n\
              Per repo (`--repo`): {} (`--reason <park reason>`, default every reason).\n",
