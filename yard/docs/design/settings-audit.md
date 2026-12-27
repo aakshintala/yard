@@ -159,14 +159,14 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `console.apns_key_id` | none | push/apns.rs:275 | 1 | Set in our live files. |
 | `console.apns_team_id` | none | push/apns.rs:276 | 1 | Set in our live files. |
 | `console.apns_topic` | none | push/apns.rs:277 | 1 | Set in our live files. |
-| `console.stuck_minutes` | 60 (at least 5) | service/console.rs:1276 | 1 | Changed with `yard set`. |
+| `console.stuck_minutes` | 60 (at least 5) | service/console/system.rs:31 | 1 | Changed with `yard set`. |
 | `console.session_days` | 7 | service/console/passkey.rs:314 | 2 | A person who wants sign-ins to last longer or shorter; a permission. |
 | `console.signed_writes` | false | service/console/passkey.rs:322 | 2 | A person who wants every write signed; strengthens a check. |
 | `console.triage` | the config's triage role | config/load.rs:503 | 2 | A new project whose console filings go to another role. |
 | `console.yardd_replies_to` | `tickets.unknown_filer` | config/load.rs:311 | 2 | A team with another role layout; an operating setting. |
 | `console.workflow_diff_max_lines` | 200 (at least 20) | store/workflow_edits.rs:221 | 2 | A repo with long workflow files; it bounds what the owner reviews on a card. |
-| `console.silent_minutes` | 120 (10 to 1440) | service/console.rs:1446 | 2 | A team with slower models; an operating setting. |
-| `console.start_command` | none | service/console.rs:1642 | 2 | A person installing yard, whose start command differs by operating system. |
+| `console.silent_minutes` | 120 (10 to 1440) | service/console/system.rs:201 | 2 | A team with slower models; an operating setting. |
+| `console.start_command` | none | service/console/system.rs:397 | 2 | A person installing yard, whose start command differs by operating system. |
 | `console.file_max_bytes` | 10000000 | config/load.rs:479 | 2 | A team that attaches videos, or a small disk; an upload limit. |
 | `console.files_max_total_bytes` | 5000000000 | config/load.rs:480 | 2 | A host with more or less disk; an upload limit. |
 | `console.file_kinds` | all kinds | config/load.rs:481 | 2 | A team that refuses some kinds of upload; a permission. |

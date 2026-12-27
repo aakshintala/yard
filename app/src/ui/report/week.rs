@@ -20,6 +20,7 @@ pub(in crate::ui) struct Week {
     pub(in crate::ui) repo: Option<String>,
     pub(in crate::ui) repos: Vec<String>,
     pub(in crate::ui) read: Read<Box<reports::Week>>,
+    reading: bool,
     /// The day whose numbers a chart's box shows, while hovered or held.
     pub(super) shown: Option<(Chart, usize)>,
     /// The read whose answer this week takes: a read started before the owner left and came
@@ -40,6 +41,7 @@ impl Week {
             repo: None,
             repos: Vec::new(),
             read: Read::Loading,
+            reading: false,
             shown: None,
             token: fresh(),
         }
@@ -66,7 +68,10 @@ impl Chart {
 /// Reads `range` for the week holding `token`; the answer lands only on that week.
 pub(in crate::ui) fn fetch(st: &mut State, range: Range, token: u64) {
     let Some(origin) = st.kept() else { return };
-    let repo = weeks(st).find(|w| w.token == token).and_then(|w| w.repo.clone());
+    let repo = weeks(st).find(|w| w.token == token).and_then(|w| {
+        w.reading = true;
+        w.repo.clone()
+    });
     crate::ui::run(
         st,
         move |f| reports::week(f, &origin, range, repo.as_deref()),
@@ -78,6 +83,7 @@ pub(in crate::ui) fn fetch(st: &mut State, range: Range, token: u64) {
 pub(super) fn land(st: &mut State, token: u64, answer: Result<reports::Week, crate::client::ReadError>) {
     for w in weeks(st) {
         if w.token == token {
+            w.reading = false;
             if let Ok(r) = &answer { w.repos = r.repos.clone(); }
             w.read = match (&answer, &w.read) {
                 (Ok(r), _) => Read::Ready(Box::new(r.clone())),
@@ -92,7 +98,7 @@ pub(super) fn land(st: &mut State, token: u64, answer: Result<reports::Week, cra
 /// Reads each open, read week again on the page's schedule.
 pub(super) fn again(st: &mut State) -> bool {
     let open: Vec<(Range, u64)> = weeks(st)
-        .filter(|w| matches!(w.read, Read::Ready(_)))
+        .filter(|w| !w.reading)
         .map(|w| (w.range, w.token))
         .collect();
     for (range, token) in &open {
