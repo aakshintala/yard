@@ -556,7 +556,7 @@ fn a_full_brief_carries_headlines_without_journal_lines() {
     let opened = h.post_on(ROLE, "surveyor", t1);
     let line = h
         .store
-        .add_journal("why: the split keeps the PR small", None)
+        .add_journal(&format!("why: the split keeps {t1} small"), None)
         .unwrap();
     h.writing(None);
     h.end_all(&[t2]);
