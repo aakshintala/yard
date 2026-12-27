@@ -41,6 +41,19 @@ fn external(world: &World) -> Value {
     world.value(&["ticket", "show", "t-1", "--json"])["external"].clone()
 }
 
+/// The news cursor of each hold: nothing public reads it until the watch does.
+fn baselines(world: &World) -> Vec<(i64, String)> {
+    let database = rusqlite::Connection::open(&world.config.database).unwrap();
+    let mut statement = database
+        .prepare("SELECT comment_at, comment_url FROM external_holds ORDER BY number")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 #[test]
 fn an_external_hold_keeps_the_state_and_time_of_its_read_until_cleared() {
     let world = world("external-hold");
@@ -54,14 +67,20 @@ fn an_external_hold_keeps_the_state_and_time_of_its_read_until_cleared() {
         {"url": PULL, "name": "other/tool#8", "state": "open", "checked_at": read_at.0},
     ]);
     assert_eq!(external(&world), held);
+    let newest = (5, format!("{ISSUE}#issuecomment-1"));
+    assert_eq!(baselines(&world), [newest.clone(), newest.clone()]);
     let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
     assert!(shown.contains("\nwaiting on other/tool#7"), "{shown}");
     assert_eq!(ready(&world), 0);
 
     // Set again, it reads nothing and changes nothing.
     world.clock.advance(std::time::Duration::from_secs(1));
+    let mut later = found(ExternalState::Open);
+    later.newest_comment.as_mut().unwrap().created_at = Timestamp(9);
+    world.code_host.set_external("other/tool#7", later);
     world.value(&hold(ISSUE));
     assert_eq!(external(&world), held);
+    assert_eq!(baselines(&world), [newest.clone(), newest]);
     assert_eq!(world.code_host.external_reads().len(), 2);
 
     world.value(&["ticket", "hold", "t-1", "--clear", "--external", ISSUE]);
