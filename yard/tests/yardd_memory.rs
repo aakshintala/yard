@@ -5,7 +5,7 @@
 
 use crate::hermetic;
 
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
@@ -14,12 +14,15 @@ use std::time::{Duration, Instant};
 use yard::ports::clock::SystemClock;
 use yard::store::Store;
 
-struct Daemon(Child);
+struct Daemon(Child, std::path::PathBuf);
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        if let Ok(log) = std::fs::read_to_string(&self.1) {
+            eprintln!("daemon diagnostics:\n{log}");
+        }
     }
 }
 
@@ -40,8 +43,12 @@ WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 31700
 INSERT INTO jobs (id, run_id, kind, key, state, started_at, ended_at, model, family)
 SELECT i, 1 + i % 1500, 'build', 'k' || i, 'succeeded',
        unixepoch() * 1000, unixepoch() * 1000, 'm', 'f' FROM n;
-UPDATE jobs SET state = 'running', ended_at = NULL, handle = key, host = 'lane-host'
+UPDATE jobs SET state = NULL, ended_at = NULL, handle = key, host = 'lane-host', briefed_at = 0
 WHERE id > 31678;
+UPDATE runs SET ended_at = NULL, outcome = NULL
+WHERE id IN (SELECT run_id FROM jobs WHERE state IS NULL);
+UPDATE tickets SET state = 'open'
+WHERE id IN (SELECT ticket_id FROM runs WHERE outcome IS NULL);
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 153000)
 INSERT INTO events (ticket_id, name, payload, at)
 SELECT 1 + i % 1500, 'fix.evidence',
@@ -59,10 +66,10 @@ SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
 -- thread's final page once, rather than recomputing it on every reply.
 INSERT INTO topic_roots (root) SELECT id FROM posts WHERE topic IS NULL;
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 2800)
-INSERT INTO decisions (id, ticket_id, n, kind, text, at)
+INSERT INTO decisions (id, ticket_id, n, kind, text, at, decided_by, ratified_by, ratified_at)
 SELECT i, 1 + i % 1500, i, 'team',
        'Keep the existing behaviour. ' || replace(hex(zeroblob(200 + i % 800)), '0', 'a'),
-       unixepoch() * 1000 FROM n;
+       unixepoch() * 1000, 'flywheel', 'switchyard', unixepoch() * 1000 FROM n;
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 16400)
 INSERT INTO session_runs (id, job, ticket, kind, harness, model, started_at, ended_at, events)
 SELECT i, 'k' || i, 1 + i % 1500, 'build', 'fiber', 'm',
@@ -80,6 +87,12 @@ COMMIT;
 
 fn get(listen: &str, path: &str) -> String {
     let mut stream = TcpStream::connect(listen).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(120)))
+        .unwrap();
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: {listen}\r\nCookie: yard_session=sess\r\n\
@@ -96,6 +109,175 @@ fn status_kb(pid: u32, field: &str) -> u64 {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let line = status.lines().find(|line| line.starts_with(field)).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+fn sample(pid: u32, stage: &str) {
+    let smaps = std::fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap();
+    let mut mapping = "";
+    let mut pools = Vec::new();
+    for line in smaps.lines() {
+        if line
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.contains('-'))
+        {
+            mapping = line;
+        }
+        if let Some(kb) = line.strip_prefix("Anonymous:") {
+            let kb: u64 = kb.split_whitespace().next().unwrap().parse().unwrap();
+            if kb >= 1024 {
+                pools.push((mapping, kb));
+            }
+        }
+    }
+    eprintln!(
+        "memory {stage}: RssAnon={} KiB VmHWM={} KiB Threads={} anonymous-pools={pools:?}",
+        status_kb(pid, "RssAnon:"),
+        status_kb(pid, "VmHWM:"),
+        status_kb(pid, "Threads:")
+    );
+}
+
+struct Worker {
+    stream: TcpStream,
+    thread: Option<std::thread::JoinHandle<()>>,
+    sends: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Worker {
+    fn connect(listen: &str, token: &str) -> Self {
+        use yard::worker::protocol::{BUILD, JobDirState, JobEntry, Message, VERSION};
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut stream = loop {
+            match TcpStream::connect(listen) {
+                Ok(stream) => break stream,
+                Err(error) => {
+                    assert!(Instant::now() < deadline, "worker connect: {error}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let register = Message::Register {
+            host: "lane-host".to_string(),
+            token: token.to_string(),
+            version: VERSION.to_string(),
+            build: BUILD.to_string(),
+            clones: "clones".into(),
+            worktrees: "worktrees".into(),
+            guards: Some(Vec::new()),
+            update: None,
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+            jobs: (31679..=31700)
+                .map(|id| JobEntry {
+                    key: format!("k{id}"),
+                    state: JobDirState::Running,
+                    tools: None,
+                })
+                .collect(),
+        };
+        stream.write_all(register.line().as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let registered = yard::worker::read(&mut reader).unwrap().unwrap();
+        assert!(
+            matches!(registered, Message::Registered { .. }),
+            "{registered:?}"
+        );
+        stream
+            .write_all(
+                Message::Capacity {
+                    lanes: Some(0),
+                    builds: Some(0),
+                    jobs: Some(22),
+                    repos: vec!["example/widgets".to_string()],
+                    only_marked: false,
+                    refuse_harness: Vec::new(),
+                    check_env: Vec::new(),
+                    test_threads: None,
+                    os: Some("linux".to_string()),
+                    split: false,
+                }
+                .line()
+                .as_bytes(),
+            )
+            .unwrap();
+        let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = sends.clone();
+        let mut writer = stream.try_clone().unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut seq = 0;
+            loop {
+                seq += 1;
+                if writer
+                    .write_all(
+                        Message::Heartbeat {
+                            seq,
+                            running: 22,
+                            gauges: None,
+                            guards: Some(Vec::new()),
+                        }
+                        .line()
+                        .as_bytes(),
+                    )
+                    .is_err()
+                {
+                    break;
+                }
+                match yard::worker::read(&mut reader) {
+                    Ok(Some(message)) => {
+                        let ok = match &message {
+                            Message::Send { .. } => {
+                                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                serde_json::json!("sent")
+                            }
+                            Message::Cache {
+                                call: yard::worker::protocol::CacheCall::SlotDirs,
+                                ..
+                            } => serde_json::json!([]),
+                            Message::Tokens { .. } => serde_json::json!(37),
+                            _ => serde_json::Value::Null,
+                        };
+                        if let Some(id) = message.id()
+                            && writer
+                                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+                // HeartbeatAck has no call id and never needs an answer.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Self {
+            stream,
+            thread: Some(thread),
+            sends,
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        eprintln!(
+            "worker delivered {} messages",
+            self.sends.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        self.thread.take().unwrap().join().unwrap();
+    }
 }
 
 #[test]
@@ -122,16 +304,34 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
     let repo = example.find("[repos.\"example/widgets\"]").unwrap();
     let hosts = example.find("[hosts.lane-host]").unwrap();
     let briefs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-    let text = [&example[..repo], "[repos]\n\n", &example[hosts..]]
-        .concat()
-        .replace("worker_token = \"keys/lane-host.token\"\n", "")
-        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+    let console_only = hermetic::opt_in("YARD_MEMORY_CONSOLE_ONLY").is_some();
+    let no_worker = hermetic::opt_in("YARD_MEMORY_NO_WORKER").is_some();
+    let no_console = hermetic::opt_in("YARD_MEMORY_NO_CONSOLE").is_some();
+    let worker_listen = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let text = if console_only {
+        [&example[..repo], "[repos]\n\n", &example[hosts..]].concat()
+    } else {
+        example.to_string()
+    };
+    let text = text
+        .replace("tick_secs = 30", "tick_secs = 2")
+        .replace("wait_secs = 60", "wait_secs = 2")
+        .replace(
+            "worker_listen = \"100.64.0.1:7879\"",
+            &format!("worker_listen = {worker_listen:?}"),
+        )
         .replace(
             "briefs = \"briefs\"",
             &format!("briefs = {:?}", briefs.display().to_string()),
         );
     let text = format!("{text}\n[console]\nlisten = \"{listen}\"\n");
     std::fs::write(root.join("yard.toml"), &text).unwrap();
+    const TOKEN: &str = "memory-fixture-worker-token-0000000000";
+    std::fs::write(root.join("keys/lane-host.token"), TOKEN).unwrap();
     let config = yard::config::Config::parse(&text, &root).unwrap();
     drop(Store::open(&config.database, Arc::new(SystemClock)).unwrap());
     let db = rusqlite::Connection::open(&config.database).unwrap();
@@ -163,6 +363,9 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
 
     let log = std::fs::File::create(root.join("yardd.log")).unwrap();
     let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
+    if hermetic::opt_in("YARD_MEMORY_TWO_ARENAS").is_some() {
+        command.env("MALLOC_ARENA_MAX", "2");
+    }
     let daemon = Daemon(
         command
             .arg("--config")
@@ -171,6 +374,7 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
             .stderr(log)
             .spawn()
             .unwrap(),
+        root.join("yardd.log"),
     );
     let pid = daemon.0.id();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -179,23 +383,38 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    sample(pid, "started");
+    let worker = (!console_only && !no_worker).then(|| Worker::connect(&worker_listen, TOKEN));
+    // Let the real dispatcher, deliverer and worker-link do multiple turns,
+    // including their reads of the seeded running jobs and decision sources.
+    std::thread::sleep(Duration::from_secs(8));
+    sample(pid, "dispatcher-deliverer-workers");
     let paths = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
-    for path in paths {
-        let answer = get(&listen, path);
-        assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
-    }
-    std::thread::scope(|scope| {
-        for client in 0..16 {
-            let listen = &listen;
-            scope.spawn(move || {
-                for turn in 0..24 {
-                    let path = paths[(client + turn) % paths.len()];
-                    let answer = get(listen, path);
-                    assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
-                }
-            });
+    if !no_console {
+        for path in paths {
+            let answer = get(&listen, path);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
         }
-    });
+        std::thread::scope(|scope| {
+            for client in 0..16 {
+                let listen = &listen;
+                scope.spawn(move || {
+                    for turn in 0..24 {
+                        let path = paths[(client + turn) % paths.len()];
+                        let answer = get(listen, path);
+                        assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
+                    }
+                });
+            }
+        });
+    }
+    sample(pid, "console-ended");
+    // Continue the non-console loads after requests stop. Freed pools in
+    // worker-link and deliverer must not rely on a console request to trim.
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_secs(1));
+        sample(pid, "workers-only");
+    }
 
     // The backup yardd starts with is part of the peak, so it is waited for.
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -226,6 +445,14 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         "memory console: now={own} MiB peak={peak} MiB threads={}",
         status_kb(pid, "Threads:")
     );
+    sample(pid, "settled");
+    if let Some(worker) = &worker {
+        assert!(
+            worker.sends.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            "the deliverer sent no decision to the fake worker"
+        );
+    }
+    drop(worker);
     assert!(
         own < 150 && peak < 300,
         "yardd holds {own} MB of its own with no request open (limit 150), \
