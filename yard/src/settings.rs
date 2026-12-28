@@ -814,7 +814,7 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
 }
 
 /// A merged config and what it was built from: the file and the stored rows.
-type Built = (Config, Vec<SettingRow>, Arc<Config>);
+type Built = (Arc<Config>, Vec<SettingRow>, Arc<Config>);
 
 /// The merged configs built in this process, by database, newest last, for
 /// every store to share (settings.md). More than one is kept for a database
@@ -827,13 +827,13 @@ const KEPT: usize = 4;
 
 /// [`merged`] over the rows in use, built once for a given `file` and `rows`.
 /// A merge that fails is not kept.
-fn built(file: &Config, rows: Vec<SettingRow>) -> Result<Arc<Config>, String> {
+fn built(file: &Arc<Config>, rows: Vec<SettingRow>) -> Result<Arc<Config>, String> {
     // Held over the build, so two stores asking at once share one.
     let mut all = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
     let kept = all.entry(file.database.clone()).or_default();
     if let Some((.., config)) = kept
         .iter()
-        .find(|(was, read, _)| *read == rows && was == file)
+        .find(|(was, read, _)| *read == rows && (Arc::ptr_eq(was, file) || **was == **file))
     {
         return Ok(config.clone());
     }
@@ -855,7 +855,8 @@ fn built(file: &Config, rows: Vec<SettingRow>) -> Result<Arc<Config>, String> {
 /// or the file's, is used.
 #[inline(never)]
 pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
-    read_in_force(file, store, || Arc::new(file.clone())).map(Arc::unwrap_or_clone)
+    let file = Arc::new(file.clone());
+    read_in_force(&file, store, || file.clone()).map(Arc::unwrap_or_clone)
 }
 
 /// [`in_force`] with no copy of the config, for a caller that only reads it.
@@ -868,7 +869,7 @@ pub(crate) fn in_force_shared(
 
 /// `own` is `file` as the caller shares it, used when no value applies.
 fn read_in_force(
-    file: &Config,
+    file: &Arc<Config>,
     store: &Store,
     own: impl Fn() -> Arc<Config>,
 ) -> Result<Arc<Config>, StoreError> {
