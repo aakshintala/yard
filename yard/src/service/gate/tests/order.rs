@@ -229,6 +229,25 @@ fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
 }
 
 #[test]
+fn an_ineligible_queued_merge_check_does_not_hold_a_free_slot() {
+    let slots = Arc::new(BuildSlots::new(2));
+    let limited = Need {
+        builds: Some(1),
+        ..need("limited", 0, 0)
+    };
+    slots.reserve_with("holder", None, limited.clone());
+    let merge = Need {
+        first: true,
+        ..limited
+    };
+    let waiter = waiting(&slots, "merge", merge, 1);
+    let result = ask(&slots, "other", &need("other", 0, 0));
+    slots.withdraw("merge");
+    waiter.join().unwrap().unwrap_err();
+    assert_eq!(result, Ok(2));
+}
+
+#[test]
 fn an_absent_check_the_host_does_not_fit_holds_nobody_back() {
     let slots = BuildSlots::new(2);
     let large = Need {
