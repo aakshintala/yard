@@ -10,6 +10,7 @@ pub mod clock;
 pub mod git;
 pub mod github;
 pub mod job_runner;
+pub mod rental;
 
 /// The limit a hold of `yardd`'s names, so the wait it ends in is recorded
 /// with its reason (`docs/design/worker.md`, section 6b).

@@ -2,6 +2,10 @@
 
 What the stage 1 modules promise each other. `spec.md` says why; this page says what must not break, and each module's `//!` header says what it holds and what it may be edited for. Change a contract in its own PR, not inside a feature.
 
+## Rental port
+
+The check-machine `Rental` port, its fake and boat.dev adapter live in `src/ports/rental/` (machines.md, Check machines). It exposes service facts and bounded operations without dispatching a check. A label lookup precedes each create; callers serialize creates for a label and must resolve multiple matches. `NoAnswer` on a changing call does not imply failure. Unknown machine and command states are never guessed. Deadlines passed to the port are absolute Unix seconds. Rental keys are read for each request and must not appear in logs or errors.
+
 ## Migrations
 
 - A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
