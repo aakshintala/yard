@@ -1768,7 +1768,6 @@ pub fn execute_store_on(
                     name,
                     slug,
                     scope,
-                    keeper,
                     by,
                 },
         } => {
@@ -1776,7 +1775,7 @@ pub fn execute_store_on(
                 slug: slug.clone(),
                 name: name.clone(),
                 scope: scope.clone(),
-                keeper: keeper.clone(),
+                keeper: None,
                 by: named(by)?.to_string(),
             })?;
             let text = work.slug.clone();
@@ -1843,11 +1842,9 @@ pub fn execute_store_on(
                 .iter()
                 .map(|work| {
                     format!(
-                        "{}\t{}\t{}\t{}\t{}",
+                        "{}\tcurrent\t{}\t{}",
                         work.slug,
-                        if work.current { "current" } else { "finished" },
                         work.open,
-                        work.keeper.as_deref().unwrap_or("-"),
                         escape(&work.name)
                     )
                 })

@@ -1575,15 +1575,6 @@ struct TriageEntry {
     short: String,
 }
 
-impl TriageEntry {
-    fn same(line: String) -> Self {
-        Self {
-            short: line.clone(),
-            full: line,
-        }
-    }
-}
-
 /// A triage list: its heading, then its entries. With no entries the
 /// heading says so.
 struct TriageGroup {
@@ -1627,17 +1618,15 @@ fn role_entries(roles: &[RoleLine], room: usize) -> Result<Vec<String>, BriefErr
     Ok(lines)
 }
 
-/// The lists a triage brief places the note against: current pieces of
-/// work in full, streams with keeper and key rule, pieces finished in the
-/// last 30 days by name and scope, and the owner's other open threads
-/// (D-125-1).
+/// The unhidden channels and the owner's other open threads, for a triage
+/// brief.
 fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefError> {
     let facts = store.triage_facts(note.id)?;
     let mut groups = Vec::new();
     let mut works = TriageGroup {
         heading: match facts.works.is_empty() {
-            true => "### Pieces of work\n\nNone open.\n".to_string(),
-            false => "### Pieces of work\n".to_string(),
+            true => "### Channels\n\nNone.\n".to_string(),
+            false => "### Channels\n".to_string(),
         },
         entries: Vec::new(),
     };
@@ -1663,42 +1652,6 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
         works.entries.push(TriageEntry { full, short });
     }
     groups.push(works);
-    if !facts.streams.is_empty() {
-        groups.push(TriageGroup {
-            heading: "\n### Streams\n\nOne open thread per key: a root posted with \
-                      `--work <slug> --key <text>` is refused while the stream holds one with \
-                      that key.\n"
-                .to_string(),
-            entries: facts
-                .streams
-                .iter()
-                .map(|stream| {
-                    TriageEntry::same(format!(
-                        "- `{}`: {}. Scope: {}. Keeper: {}.\n",
-                        stream.slug,
-                        stream.name,
-                        stream.scope,
-                        stream.keeper.as_deref().unwrap_or("-")
-                    ))
-                })
-                .collect(),
-        });
-    }
-    if !facts.finished.is_empty() {
-        groups.push(TriageGroup {
-            heading: "\n### Finished in the last 30 days\n".to_string(),
-            entries: facts
-                .finished
-                .iter()
-                .map(|work| {
-                    TriageEntry::same(format!(
-                        "- `{}`: {}. Scope: {}.\n",
-                        work.slug, work.name, work.scope
-                    ))
-                })
-                .collect(),
-        });
-    }
     let mut threads = TriageGroup {
         heading: match facts.threads.is_empty() {
             true => "\n### The owner's other open threads\n\nNone.\n".to_string(),

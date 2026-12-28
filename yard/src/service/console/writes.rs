@@ -26,12 +26,11 @@ pub enum Target {
     AppReport,
     /// `POST /api/topics`: start a thread.
     Open,
-    /// `POST /api/works`: open a channel, with or without a keeper.
+    /// `POST /api/works`: open a channel.
     Works,
     /// `POST /api/works/{slug}/hidden`: hide or show a channel.
     Hidden(String),
-    /// `POST /api/works/{slug}`: edit a channel. A session write, and an
-    /// action one when the body names `keeper`.
+    /// `POST /api/works/{slug}`: edit a channel, a session write.
     Work(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
@@ -432,16 +431,15 @@ struct Place {
 pub(super) struct Works {
     name: String,
     scope: String,
-    /// An older console's switch for a channel with a keeper; the keeper
-    /// alone decides now, so it is read and ignored.
+    /// An older console's channel switch, read and ignored.
     #[serde(default, rename = "stream")]
     _stream: Option<bool>,
-    #[serde(default)]
-    keeper: Option<String>,
+    #[serde(default, rename = "keeper")]
+    _keeper: Option<Value>,
 }
 
-/// `POST /api/works/{slug}`: what to change. An absent field stays as it
-/// is; `keeper: null` removes the keeper.
+/// `POST /api/works/{slug}`: an absent field stays as it is; legacy keeper
+/// values are ignored.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Edit {
@@ -449,37 +447,22 @@ struct Edit {
     name: Option<String>,
     #[serde(default)]
     scope: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    keeper: Option<Option<String>>,
-}
-
-/// A field that is there, `null` or not.
-fn present<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(deserializer).map(Some)
+    #[serde(default, rename = "keeper")]
+    _keeper: Option<Value>,
 }
 
 /// `POST /api/works/{slug}`, by `owner` (console-api.md, "Channels"). 404 for
 /// a slug no channel has, 400 `general` for General, 409 for a name another
 /// place shows.
 fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
-    let Edit {
-        name,
-        scope,
-        keeper,
-    } = parse(body)?;
+    let Edit { name, scope, .. } = parse(body)?;
     if slug == "general" {
         return Err(Refusal::coded(400, "general", "General cannot be edited"));
     }
     if store.find_work(slug)?.is_none() {
         return Err(Refusal::new(404, format!("no channel has slug {slug}")));
     }
-    let edit = WorkEdit {
-        name,
-        scope,
-        keeper,
-    };
+    let edit = WorkEdit { name, scope };
     let edited = store.edit_work(slug, &edit, OWNER)?;
     let (text, staying, slug) = (edited.text(), edited.staying, edited.work.slug);
     let value = json!({ "ok": true, "text": text, "slug": slug, "staying": staying });
@@ -1205,27 +1188,16 @@ fn every_role(names: Vec<String>, roles: &[&str]) -> Vec<String> {
 /// [`run`]'s `Works` write, in its own frame (t-470).
 fn works_write(
     store: &Store,
-    roles: &[&str],
+    _roles: &[&str],
     body: &[u8],
 ) -> Result<(Value, Option<i64>), Refusal> {
-    let Works {
-        name,
-        scope,
-        keeper,
-        ..
-    } = parse(body)?;
-    if let Some(keeper) = keeper.as_ref().filter(|k| !roles.contains(&k.as_str())) {
-        return Err(Refusal::new(
-            400,
-            format!("keeper {keeper} is not a configured role"),
-        ));
-    }
+    let Works { name, scope, .. } = parse(body)?;
     let slug = slug_of(&name);
     let work = store.open_work(&NewWork {
         slug,
         name,
         scope,
-        keeper,
+        keeper: None,
         by: OWNER.to_string(),
     })?;
     let reply = json!({

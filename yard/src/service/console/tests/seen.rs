@@ -577,8 +577,8 @@ fn a_channel_already_named_inbox_keeps_its_own_mark_all_read() {
     rusqlite::Connection::open(&world.config.database)
         .unwrap()
         .execute(
-            "INSERT INTO works (slug, name, scope, opened_by, keeper, at, last_at)
-             VALUES ('inbox', 'Inbox', 'Scope', 'surveyor', NULL, 0, 0)",
+            "INSERT INTO works (slug, name, scope, opened_by, at, last_at)
+             VALUES ('inbox', 'Inbox', 'Scope', 'surveyor', 0, 0)",
             [],
         )
         .unwrap();
