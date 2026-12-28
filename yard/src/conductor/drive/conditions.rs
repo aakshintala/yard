@@ -530,10 +530,15 @@ impl Conductor<'_> {
             || (report.reason == ParkReason::Environment
                 && report.step == Step::Fix
                 && !facts.environment_findings().is_empty());
+        // A group's park names each member parked: one placed again, or a
+        // finding settled, since the read makes it stale.
+        let parks = group_parks(self.shape(ticket), facts);
+        let of_group = one_park(&parks)
+            .is_some_and(|park| (park.step, park.reason) == (report.step, report.reason));
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
-            if from_findings {
+            if from_findings || of_group {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
                     match Event::from_row(row) {
@@ -548,7 +553,8 @@ impl Conductor<'_> {
                         }
                     }
                 }
-                let placed = place(self.shape(ticket), &Facts::fold(&events), pr).position;
+                let latest = Facts::fold(&events);
+                let placed = place(self.shape(ticket), &latest, pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
                 // So does a spec gap park.
@@ -556,6 +562,7 @@ impl Conductor<'_> {
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
                         && match report.reason {
+                            _ if of_group => group_parks(self.shape(ticket), &latest) == parks,
                             ParkReason::FindingStuck => {
                                 now.seen == stuck_seen(self.shape(ticket), facts, |_| None)
                             }
@@ -910,10 +917,9 @@ impl Conductor<'_> {
             .events(ticket)?
             .into_iter()
             .rev()
-            .find(|event| event.name == WIP_SAVED)
-            .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
-        if let Some(commit) = last {
-            let payload = serde_json::json!({"commit": commit, "after_job": job.0});
+            .find(|event| event.name == WIP_SAVED);
+        if let Some(mut payload) = last.map(|event| event.payload) {
+            payload["after_job"] = serde_json::json!(job.0);
             self.store
                 .append_with_next_write(ticket, WIP_SAVED, &payload);
         }
@@ -962,28 +968,37 @@ impl Conductor<'_> {
         ticket: TicketId,
         job: JobId,
     ) -> Result<(&'static str, serde_json::Value), ConductorError> {
-        let worktree = Facts::fold(&self.events(ticket)?).worktree;
-        Ok(
-            match worktree.map(|worktree| self.git.save_wip(&worktree)) {
-                Some(Ok(commit)) => (
+        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+            let error = "the ticket has no worktree recorded";
+            return Ok((
+                WIP_FAILED,
+                serde_json::json!({"error": error, "after_job": job.0}),
+            ));
+        };
+        let error = match self.git.save_wip(&worktree) {
+            Ok(commit) => {
+                return Ok((
                     WIP_SAVED,
                     serde_json::json!({"commit": commit.0, "after_job": job.0}),
-                ),
-                Some(Err(error)) => {
-                    let error = error.to_string();
-                    (
-                        WIP_FAILED,
-                        serde_json::json!({"error": error, "after_job": job.0}),
-                    )
+                ));
+            }
+            Err(error) => error.to_string(),
+        };
+        let mut failed = serde_json::json!({"error": error, "after_job": job.0});
+        // The remote takes no workflow edit from a save: yardd's host keeps
+        // it instead (parks.md section 3).
+        if crate::conductor::refused_for_workflows(&error).is_some() {
+            let repo = self.store.ticket(ticket)?.repo;
+            match self.git.keep_refused_save(&repo, ticket, &worktree) {
+                Ok(commit) => {
+                    return Ok((
+                        WIP_SAVED,
+                        serde_json::json!({"commit": commit.0, "after_job": job.0, "kept": true}),
+                    ));
                 }
-                None => {
-                    let error = "the ticket has no worktree recorded";
-                    (
-                        WIP_FAILED,
-                        serde_json::json!({"error": error, "after_job": job.0}),
-                    )
-                }
-            },
-        )
+                Err(keep) => failed["kept_error"] = serde_json::json!(keep.to_string()),
+            }
+        }
+        Ok((WIP_FAILED, failed))
     }
 }

@@ -49,7 +49,22 @@ impl Store {
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<bool, StoreError> {
-        let roots: Vec<i64> = match (subject.kind, subject.id) {
+        for root in self.subject_roots(role, subject, ticket)? {
+            if self.attached_live(root)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Threads belonging to a subject, not other threads the run visited.
+    pub(super) fn subject_roots(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<Vec<i64>, StoreError> {
+        Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => vec![id],
             (SubjectKind::Post, Some(id)) | (SubjectKind::Due, Some(id))
                 if subject.kind == SubjectKind::Post || subject.wake == Some(Wake::Post) =>
@@ -69,13 +84,7 @@ impl Store {
                 None => Vec::new(),
             },
             _ => Vec::new(),
-        };
-        for root in roots {
-            if self.attached_live(root)?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        })
     }
 
     /// Attach `role`'s live session to the topic `id` is in (section 8), or,
