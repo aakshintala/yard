@@ -23,6 +23,36 @@ fn thread_10_draws_markdown_day_lines_groups_and_ticks_at_390_1200_and_1000() {
 }
 
 #[test]
+fn two_posts_by_one_role_a_minute_apart_each_show_their_name_and_time() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let first = thread["posts"][0].clone();
+    let at = 1_796_209_800_000_i64;
+    let posts: Vec<_> = [(1_u64, at), (2, at + 60_000)]
+        .into_iter()
+        .map(|(id, at)| {
+            let mut post = first.clone();
+            post["id"] = id.into();
+            post["sender"] = "surveyor".into();
+            post["kind"] = "reply".into();
+            post["at"] = at.into();
+            post["text"] = format!("Post {id}, the first paragraph.\n\nA second paragraph.").into();
+            post
+        })
+        .collect();
+    thread["posts"] = posts.into();
+    fake.serve("/api/topics/10", thread.to_string());
+    let rt = opened(&fake, PHONE, 10);
+    let name = crate::ui::home::name("surveyor");
+    let names = texts(&rt).iter().filter(|t| **t == name).count();
+    assert_eq!(names, 2, "each post shows its writer's name: {:?}", texts(&rt));
+    for post in [at, at + 60_000] {
+        assert!(texts(&rt).contains(&hm(post)), "each post shows its time: {:?}", texts(&rt));
+    }
+}
+
+#[test]
 fn a_wide_table_wraps_and_a_long_code_line_scrolls_sideways_inside_the_post() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
