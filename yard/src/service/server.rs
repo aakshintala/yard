@@ -964,6 +964,20 @@ impl Server {
                 )
             }
             Command::Job {
+                command: JobCommand::Log { job, offset, .. },
+            } => {
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                super::job_log::log(
+                    &config,
+                    &store,
+                    &self.shared.workers,
+                    &caller.actor,
+                    *job,
+                    *offset,
+                )
+            }
+            Command::Job {
                 command: JobCommand::Show { job },
             } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
@@ -1249,6 +1263,8 @@ mod bound_token_tests;
 mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;
+#[cfg(test)]
+mod job_log_tests;
 #[cfg(test)]
 mod kept_tests;
 #[cfg(test)]
