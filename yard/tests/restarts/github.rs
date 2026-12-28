@@ -130,6 +130,7 @@ impl GitHub {
 
     /// Serve `zip`, whose digest is `digest`, as the release artifact of
     /// the passing run on `commit`.
+    #[cfg(target_os = "linux")]
     pub fn release(&self, commit: &str, zip: &Path, digest: &str) {
         let release = (commit.to_string(), zip.to_path_buf(), digest.to_string());
         self.state().release = Some(release);
