@@ -8,6 +8,19 @@ use super::*;
 use crate::store::{compress_copy, unpack_copy};
 use crate::testing::TempDir;
 
+thread_local! {
+    // Replace only this thread's attachment copy with a command that succeeds
+    // without copying anything; other tests continue to use real rsync.
+    pub(super) static OMIT_FILE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct OmitFileCopy;
+impl Drop for OmitFileCopy {
+    fn drop(&mut self) {
+        OMIT_FILE_COPY.with(|omit| omit.set(false));
+    }
+}
+
 const DAY: i64 = 24 * HOUR_MS;
 /// Thursday 1970-01-01, 00:16:40 UTC.
 const THURSDAY: i64 = 1_000_000;
@@ -241,6 +254,41 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     for sub in ["daily", "weekly"] {
         assert_eq!(names(&to.join(sub)), [format!("yard-{SUNDAY}.db.zst")]);
     }
+}
+
+#[test]
+fn successful_copy_missing_attachment_does_not_publish_database() {
+    let dir = TempDir::new("backup-push", "missing-after-copy");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(local.join("files")).unwrap();
+    std::fs::create_dir_all(to.join("daily")).unwrap();
+    let previous = format!("yard-{}.db.zst", THURSDAY - DAY);
+    std::fs::write(to.join("daily").join(&previous), b"previous").unwrap();
+    std::fs::write(local.join("files/attachment"), b"attachment").unwrap();
+    let written = copy(&local, THURSDAY, b"database");
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    OMIT_FILE_COPY.with(|omit| omit.set(true));
+    let _reset = OmitFileCopy;
+    push(
+        &store,
+        &destinations,
+        &written,
+        &local.join("files"),
+        Timestamp(THURSDAY),
+        LIMITS,
+    );
+    assert!(
+        !store
+            .backup_pushes(&destinations)
+            .unwrap()
+            .last()
+            .unwrap()
+            .ok
+    );
+    assert!(!to.join("files/attachment").exists());
+    assert_eq!(names(&to.join("daily")), [previous]);
+    assert!(names(&to.join("weekly")).is_empty());
 }
 
 #[test]

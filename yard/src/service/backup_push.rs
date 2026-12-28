@@ -353,8 +353,16 @@ impl Remote {
             ),
             Destination::Ssh { .. } | Destination::Local(_) => {
                 self.check_files(files, false)?;
+                #[cfg(test)]
+                let program = if tests::OMIT_FILE_COPY.with(|omit| omit.get()) {
+                    "true"
+                } else {
+                    "rsync"
+                };
+                #[cfg(not(test))]
+                let program = "rsync";
                 self.run(
-                    Command::new("rsync")
+                    Command::new(program)
                         .args(["-rt", "--ignore-existing"])
                         .arg(&from)
                         .arg(&to),
