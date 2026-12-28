@@ -707,8 +707,17 @@ fn a_not_found_fix_is_asked_for_a_test_commit_only_on_an_empty_branch() {
                 }),
             )
             .unwrap();
-        world.ends_with(JobKind::Fix, ticket, "done", done_form("- The fix."));
+        world.reviews_approve(ticket);
+        let mut fix: serde_json::Value = serde_json::from_str(&done_form("- The fix.")).unwrap();
+        fix["left_out"] = json!("Why no test: only a full disk shows it.");
+        world.ends_with(JobKind::Fix, ticket, "done", fix.to_string());
         world.run(ticket);
+        let body = world.code_host.body(PR).expect("fix opens a PR");
+        assert!(
+            body.contains("## Why no test\n\nonly a full disk shows it."),
+            "{body}"
+        );
+        assert_eq!(body.matches("only a full disk").count(), 1, "{body}");
         let started = world.jobs.started();
         let fix = started
             .iter()
