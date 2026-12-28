@@ -89,6 +89,26 @@ fn the_chief_and_the_owner_run_an_edit_job_in_a_fresh_worktree_and_no_one_else_d
 }
 
 #[test]
+fn interrupted_edit_start_names_the_left_worktree() {
+    use crate::ports::git::Git;
+
+    let (h, git) = with_git();
+    let helper = h.store.new_caller_helper(CHIEF, "model-a").unwrap();
+    let worktree = git.job_worktree(REPO, helper.id.0, "main").unwrap();
+    // Stop after creating the folder, before recording the edit or starting.
+    restart_yardd(&h);
+    h.clock.advance(Duration::from_secs(120));
+    poll_caller_helpers(&h.store, &h.jobs).unwrap();
+    let recovered = h.store.helper(helper.id).unwrap();
+    let reason = recovered.reason.unwrap_or_default();
+    assert!(
+        reason.contains(&worktree.path.display().to_string()),
+        "left worktree {} is not named in failure: {reason}",
+        worktree.path.display()
+    );
+}
+
+#[test]
 fn a_worktree_that_cannot_be_made_fails_the_job() {
     let (h, _) = with_git();
     // A git with no root makes no worktree.
