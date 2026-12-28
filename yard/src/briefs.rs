@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Briefs {
     /// `[jobs] briefs`.
-    pub shared: PathBuf,
+    pub(crate) shared: PathBuf,
     /// The repo's own `briefs`, when it names one.
-    pub own: Option<PathBuf>,
+    pub(crate) own: Option<PathBuf>,
 }
 
 impl From<PathBuf> for Briefs {
@@ -27,7 +27,7 @@ impl From<PathBuf> for Briefs {
 
 impl Briefs {
     /// `[jobs] briefs` with `own` over it.
-    pub fn new(shared: &Path, own: Option<&Path>) -> Briefs {
+    pub(crate) fn new(shared: &Path, own: Option<&Path>) -> Briefs {
         Briefs {
             shared: shared.to_path_buf(),
             own: own.map(Path::to_path_buf),
@@ -38,7 +38,7 @@ impl Briefs {
     /// has it, else `[jobs] briefs`'. Only a file certainly absent from the
     /// repo's directory falls through: one there that cannot be read fails
     /// when it is read, naming it.
-    pub fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         match &self.own {
             Some(own) if own.join(name).try_exists().unwrap_or(true) => own.join(name),
             _ => self.shared.join(name),
@@ -46,14 +46,14 @@ impl Briefs {
     }
 
     /// Brief file `name`, read now; the error names the path.
-    pub fn read(&self, name: &str) -> Result<String, String> {
+    pub(crate) fn read(&self, name: &str) -> Result<String, String> {
         let path = self.path(name);
         std::fs::read_to_string(&path)
             .map_err(|error: io::Error| format!("{}: {error}", path.display()))
     }
 
     /// Brief file `name` with each `{{key}}` in `values` filled in.
-    pub fn fill(&self, name: &str, values: &[(&str, &str)]) -> Result<String, String> {
+    pub(crate) fn fill(&self, name: &str, values: &[(&str, &str)]) -> Result<String, String> {
         Ok(fill(&self.read(name)?, values))
     }
 }
@@ -61,57 +61,73 @@ impl Briefs {
 /// The worked cards (`docs/design/console-cards.md`, What roles are told).
 /// `yard guide question` prints them; `improve.md` names their path where it
 /// says `{{cards}}`.
-pub const CARDS_FILE: &str = "cards.md";
+pub(crate) const CARDS_FILE: &str = "cards.md";
+/// The methods `activation.md` names, each read on demand like the cards
+/// (`docs/design/roles.md`, section 6). Their sources are in
+/// `briefs/methods/`, linked into `briefs/` so that an install, which copies
+/// `briefs/*.md` only, holds them beside the other files.
+pub(crate) const METHOD_FILES: [&str; 3] =
+    ["grilling.md", "codebase-design.md", "splitting-work.md"];
 /// The role names part of `activation.md` (console-api.md, Display names):
 /// the sentence and its list, in the briefs dir.
-pub const ROLE_NAMES_FILE: &str = "role_names.md";
+pub(crate) const ROLE_NAMES_FILE: &str = "role_names.md";
 /// The most bytes the role names part takes of part 1's budget (roles.md,
 /// section 6), its sentence and list together.
-pub const ROLE_NAMES_MAX_BYTES: usize = 1000;
+pub(crate) const ROLE_NAMES_MAX_BYTES: usize = 1000;
 /// What a run on a cheaper model is told (roles.md section 10).
-pub const CHEAPER_RUN_FILE: &str = "cheaper-run.md";
+pub(crate) const CHEAPER_RUN_FILE: &str = "cheaper-run.md";
 /// Added for one in an owner's thread.
-pub const OWNER_THREAD_RUN_FILE: &str = "owner-thread-run.md";
+pub(crate) const OWNER_THREAD_RUN_FILE: &str = "owner-thread-run.md";
 /// What the normal model is told of answers a cheaper one posted.
-pub const THREAD_MOVED_FILE: &str = "thread-moved.md";
+pub(crate) const THREAD_MOVED_FILE: &str = "thread-moved.md";
 /// The line sent with a message such a run is not to act on.
-pub const HAND_OVER_MESSAGE_FILE: &str = "hand-over-message.md";
+pub(crate) const HAND_OVER_MESSAGE_FILE: &str = "hand-over-message.md";
 /// The line sent with a message that changed an owner thread's pick.
-pub const REPICK_MESSAGE_FILE: &str = "repick-message.md";
+pub(crate) const REPICK_MESSAGE_FILE: &str = "repick-message.md";
 /// What the run that follows a changed pick is told of those messages.
-pub const REPICKED_FILE: &str = "repicked.md";
+pub(crate) const REPICKED_FILE: &str = "repicked.md";
 /// What a run on a model the owner picked, below the role's own, is told.
-pub const PICKED_RUN_FILE: &str = "picked-model-run.md";
+pub(crate) const PICKED_RUN_FILE: &str = "picked-model-run.md";
 /// The heading of what a run is told of the one that handed to it.
-pub const HANDED_UP_FILE: &str = "handed-up.md";
+pub(crate) const HANDED_UP_FILE: &str = "handed-up.md";
 /// What that run left open, at `{{why}}`.
-pub const HANDED_UP_WHY_FILE: &str = "handed-up-why.md";
+pub(crate) const HANDED_UP_WHY_FILE: &str = "handed-up-why.md";
 /// The line before the messages that arrived while it ran.
-pub const HANDED_UP_MESSAGES_FILE: &str = "handed-up-messages.md";
+pub(crate) const HANDED_UP_MESSAGES_FILE: &str = "handed-up-messages.md";
 /// Names the owner's posts among them, which are given as their own messages.
-pub const HANDED_UP_OWNER_FILE: &str = "handed-up-owner.md";
+pub(crate) const HANDED_UP_OWNER_FILE: &str = "handed-up-owner.md";
 
 /// Brief file `name` of `[jobs] briefs` (`dir`), which activations read.
-pub fn shared(dir: &Path, name: &str) -> Result<String, String> {
+pub(crate) fn shared(dir: &Path, name: &str) -> Result<String, String> {
     let path = dir.join(name);
     std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The longest path the budget of part 1 leaves out: `{{methods}}` is filled
+/// with one, and a briefs directory of any length the host allows is valid.
+pub const PATH_MAX_BYTES: usize = 4096;
+
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
 /// `names` (each role's id and display name, in config order) as its role
 /// names part (`role_names.md`, `{{role_names}}`) and the command forms at
-/// `{{command_forms}}`. The first [`command_forms::ALWAYS`] forms are always
+/// `{{command_forms}}`, and the directory of the methods at `{{methods}}`,
+/// whose length is not counted against the limit. The first [`command_forms::ALWAYS`] forms are always
 /// there; the names are cut to the room they leave under
 /// [`PREAMBLE_MAX_BYTES`], then further forms are added while they fit.
-pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
     let template = Briefs::from(shared.to_path_buf()).read(crate::brief::PREAMBLE_FILE)?;
     let lines = command_forms::lines()?;
+    let methods = shared.display().to_string();
     let mut count = command_forms::ALWAYS.min(lines.len());
     let render = |names: &str, count: usize| {
         let forms = lines[..count].join("\n");
         fill(
             &template,
-            &[("role_names", names), ("command_forms", &forms)],
+            &[
+                ("role_names", names),
+                ("command_forms", &forms),
+                ("methods", &methods),
+            ],
         )
     };
     let size = |text: &str| {
@@ -119,16 +135,17 @@ pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<Stri
             .text
             .len()
     };
-    let room = PREAMBLE_MAX_BYTES.saturating_sub(size(&render("", count)));
+    let counted = |text: &str| size(text).saturating_sub(methods.len());
+    let room = PREAMBLE_MAX_BYTES.saturating_sub(counted(&render("", count)));
     let names = role_names_part_within(shared, names, room.min(ROLE_NAMES_MAX_BYTES))?;
-    while count < lines.len() && size(&render(&names, count + 1)) <= PREAMBLE_MAX_BYTES {
+    while count < lines.len() && counted(&render(&names, count + 1)) <= PREAMBLE_MAX_BYTES {
         count += 1;
     }
     Ok(render(&names, count))
 }
 
 /// `improve.md`, the self-improvement run's preamble, filled the same way.
-pub fn improve_preamble(shared: &Path) -> Result<String, String> {
+pub(crate) fn improve_preamble(shared: &Path) -> Result<String, String> {
     preamble(shared, crate::improve::PREAMBLE_FILE)
 }
 
@@ -141,7 +158,7 @@ fn preamble(shared: &Path, file: &str) -> Result<String, String> {
 /// `- <id>: <name>` lines cut to [`ROLE_NAMES_MAX_BYTES`]: the lines that
 /// fit, then a line counting the rest. Empty with no names, so the part is
 /// left out with its sentence.
-pub fn role_names_part(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn role_names_part(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
     role_names_part_within(shared, names, ROLE_NAMES_MAX_BYTES)
 }
 
@@ -174,7 +191,7 @@ fn role_names_part_within(
 /// `preamble` with the role names part after it, so a run whose preamble is
 /// not `activation.md` (improve, status) reads the same names as the others
 /// (roles.md section 6, part 1a). `preamble` unchanged with no names.
-pub fn with_role_names(
+pub(crate) fn with_role_names(
     shared: &Path,
     names: &[(&str, &str)],
     preamble: &str,
@@ -189,7 +206,7 @@ pub fn with_role_names(
 /// `text` with each `{{key}}` of `values` replaced in one pass: a value is
 /// never searched for placeholders, so one that quotes `{{key}}` arrives as
 /// written. A placeholder not in `values` is left as it is.
-pub fn fill(text: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn fill(text: &str, values: &[(&str, &str)]) -> String {
     let mut filled = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -249,6 +266,30 @@ mod tests {
         assert_eq!(text, "a {{y}} b 2 {{z}} {{");
     }
 
+    /// A role is sent to a method only if the file is at the path the
+    /// preamble gives: each file its lines name ships in the briefs.
+    #[test]
+    fn every_method_the_activation_preamble_names_is_in_the_briefs() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let preamble = activation_preamble(&shipped, &[]).unwrap();
+        let lead = format!(
+            "Methods, each read only when you start that work, in `{}`:\n",
+            shipped.display()
+        );
+        let lines = preamble.split_once(&lead).expect("the methods lines").1;
+        let named: Vec<&str> = lines
+            .lines()
+            .take_while(|line| line.starts_with("- `"))
+            .map(|line| line.split('`').nth(1).unwrap())
+            .collect();
+        assert_eq!(named, METHOD_FILES);
+        for name in named {
+            let text = std::fs::read_to_string(shipped.join(name)).expect(name);
+            assert!(text.starts_with("# "), "{name}");
+            assert!(crate::cli::doctor::brief_files().contains(&name.to_string()));
+        }
+    }
+
     fn rendered(heading: &'static str, text: &str) -> usize {
         crate::brief::whole(heading, text, usize::MAX).text.len()
     }
@@ -281,7 +322,8 @@ mod tests {
         for names in [&[][..], &names[..]] {
             let preamble = activation_preamble(&shipped, names).unwrap();
             let part = crate::brief::whole(PREAMBLE_HEADING, &preamble, usize::MAX);
-            assert!(part.text.len() <= PREAMBLE_MAX_BYTES, "{}", part.text.len());
+            let counted = part.text.len() - shipped.display().to_string().len();
+            assert!(counted <= PREAMBLE_MAX_BYTES, "{counted}");
             assert!(!preamble.contains("{{"), "{preamble}");
             for line in &lines[..command_forms::ALWAYS] {
                 assert!(preamble.contains(line), "{line}\n{preamble}");

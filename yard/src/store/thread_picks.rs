@@ -28,6 +28,9 @@ pub struct RunPicks {
     pub picked: bool,
 }
 
+/// The `(model, effort)` pick a write gives, until its post is stored.
+pub(super) type PendingPick = Box<(Option<String>, Option<String>)>;
+
 /// `recorded` at the picked `effort`: an entry with none takes no pick.
 fn at_effort(recorded: &str, effort: &str) -> String {
     let id = model_id(recorded);
@@ -76,7 +79,7 @@ impl Store {
         effort: Option<String>,
         write: impl FnOnce() -> T,
     ) -> T {
-        let was = self.pending_pick.replace(Some((model, effort)));
+        let was = self.pending_pick.replace(Some(Box::new((model, effort))));
         let out = write();
         self.pending_pick.replace(was);
         out
@@ -84,9 +87,10 @@ impl Store {
 
     /// Store the pick that came with `post`, when one did.
     pub(super) fn set_pending_pick(&self, post: &Post) -> Result<(), StoreError> {
-        let Some((model, effort)) = self.pending_pick.borrow().clone() else {
+        let Some(pick) = self.pending_pick.borrow().clone() else {
             return Ok(());
         };
+        let (model, effort) = *pick;
         if (model.is_some() || effort.is_some())
             && let Some(root) = self.owner_thread_root(post.id)?
         {

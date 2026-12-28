@@ -13,9 +13,9 @@ use super::{Post, PostKind, QuestionBody, Store, StoreError, Topic};
 
 /// The question a typed yes or no answers, and the answer's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypedAnswer {
-    pub question: Post,
-    pub body: String,
+pub(crate) struct TypedAnswer {
+    pub(crate) question: Post,
+    pub(crate) body: String,
 }
 
 /// `text` as a plain yes or no: all of it, trimmed, without case or one
@@ -128,7 +128,7 @@ impl Store {
     /// the thread since it. None for any other text,
     /// for a choice the question does not offer, and for a question with a
     /// card, which only a button answers.
-    pub fn typed_answer(
+    pub(crate) fn typed_answer(
         &self,
         thread: i64,
         named: Option<i64>,
@@ -163,7 +163,7 @@ impl Store {
     /// follows in the same transaction: the reply is sent to each running
     /// session as any post is, and starts nobody through its thread, since
     /// the answer does, so `asker` is started once.
-    pub fn before_answer<T>(&self, asker: &str, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn before_answer<T>(&self, asker: &str, f: impl FnOnce() -> T) -> T {
         let was = self.answer_follows.replace(Some(asker.to_string()));
         let out = f();
         self.answer_follows.replace(was);
@@ -180,7 +180,7 @@ impl Store {
     /// the reply from answering, whatever was posted after the reply. Of the
     /// note that closed a question it is told that alone
     /// ([`Store::close_line`]).
-    pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
+    pub(crate) fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
         if let Some(line) = self.close_line(reply)? {
             return Ok(Some(line.to_string()));
         }

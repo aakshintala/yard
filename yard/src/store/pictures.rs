@@ -17,20 +17,20 @@ use serde_json::json;
 use super::{Store, StoreError};
 
 /// The largest picture, in bytes.
-pub const PICTURE_MAX_BYTES: usize = 512 * 1024;
+pub(crate) const PICTURE_MAX_BYTES: usize = 512 * 1024;
 /// The fewest pixels a side may have.
-pub const PICTURE_MIN_SIDE: u32 = 64;
+pub(crate) const PICTURE_MIN_SIDE: u32 = 64;
 /// The most pixels a side may have.
-pub const PICTURE_MAX_SIDE: u32 = 1024;
+pub(crate) const PICTURE_MAX_SIDE: u32 = 1024;
 
 /// The audit action a picture set writes.
-pub const PICTURE_SET: &str = "picture.set";
+pub(crate) const PICTURE_SET: &str = "picture.set";
 /// The audit action a picture cleared writes.
-pub const PICTURE_CLEARED: &str = "picture.cleared";
+pub(crate) const PICTURE_CLEARED: &str = "picture.cleared";
 
 /// The type of a picture, from its leading bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PictureType {
+pub(crate) enum PictureType {
     Png,
     Jpeg,
     Webp,
@@ -38,7 +38,7 @@ pub enum PictureType {
 
 impl PictureType {
     /// The media type it is served with.
-    pub fn mime(self) -> &'static str {
+    pub(crate) fn mime(self) -> &'static str {
         match self {
             PictureType::Png => "image/png",
             PictureType::Jpeg => "image/jpeg",
@@ -55,26 +55,26 @@ impl PictureType {
 
 /// A stored picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Picture {
-    pub kind: PictureType,
-    pub bytes: Vec<u8>,
+pub(crate) struct Picture {
+    pub(crate) kind: PictureType,
+    pub(crate) bytes: Vec<u8>,
     /// SHA-256 of the bytes, lowercase hex.
-    pub hash: String,
+    pub(crate) hash: String,
 }
 
 /// What setting a picture stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PictureSet {
-    pub name: String,
+pub(crate) struct PictureSet {
+    pub(crate) name: String,
     #[serde(rename = "type")]
-    pub mime: &'static str,
-    pub size: usize,
-    pub width: u32,
-    pub height: u32,
-    pub hash: String,
+    pub(crate) mime: &'static str,
+    pub(crate) size: usize,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) hash: String,
     /// Whether setting it cleared a close-up of the picture before.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub small_cleared: bool,
+    pub(crate) small_cleared: bool,
 }
 
 /// The table of full pictures.
@@ -90,7 +90,7 @@ fn refused(code: &'static str, reason: impl Into<String>) -> StoreError {
 }
 
 /// The reason given for a picture of `len` bytes, over the limit.
-pub fn too_large(len: usize) -> String {
+pub(crate) fn too_large(len: usize) -> String {
     format!(
         "the picture is {} KB; the most is {} KB",
         len.div_ceil(1024),
@@ -100,7 +100,7 @@ pub fn too_large(len: usize) -> String {
 
 /// Check `bytes` as a picture: its type and its size in pixels, or the
 /// refusal, coded `size`, `type` or `dimensions`.
-pub fn check_picture(bytes: &[u8]) -> Result<(PictureType, u32, u32), StoreError> {
+pub(crate) fn check_picture(bytes: &[u8]) -> Result<(PictureType, u32, u32), StoreError> {
     if bytes.len() > PICTURE_MAX_BYTES {
         return Err(refused("size", too_large(bytes.len())));
     }
@@ -244,7 +244,7 @@ impl Store {
     /// clearing its close-up, which shows the old one. Refused, storing
     /// nothing, for bytes [`check_picture`] refuses. Writes `picture.set`
     /// to the audit, and `picture.cleared` for a close-up cleared.
-    pub fn set_picture(
+    pub(crate) fn set_picture(
         &self,
         name: &str,
         bytes: &[u8],
@@ -262,7 +262,7 @@ impl Store {
     /// Set the close-up of `name`'s picture, replacing any it had. Refused,
     /// storing nothing, as [`Store::set_picture`] refuses, and when `name`
     /// has no picture.
-    pub fn set_small_picture(
+    pub(crate) fn set_small_picture(
         &self,
         name: &str,
         bytes: &[u8],
@@ -283,7 +283,7 @@ impl Store {
 
     /// Clear `name`'s picture and its close-up, as `by`. Whether it had a
     /// picture: with none, nothing is written.
-    pub fn clear_picture(&self, name: &str, by: &str) -> Result<bool, StoreError> {
+    pub(crate) fn clear_picture(&self, name: &str, by: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             let had = self.drop_picture(FULL, name, by)?;
             self.drop_picture(SMALL, name, by)?;
@@ -347,12 +347,12 @@ impl Store {
     }
 
     /// `name`'s picture, `None` when it has none.
-    pub fn picture(&self, name: &str) -> Result<Option<Picture>, StoreError> {
+    pub(crate) fn picture(&self, name: &str) -> Result<Option<Picture>, StoreError> {
         self.picture_in(FULL, name)
     }
 
     /// The close-up of `name`'s picture, `None` when it has none.
-    pub fn small_picture(&self, name: &str) -> Result<Option<Picture>, StoreError> {
+    pub(crate) fn small_picture(&self, name: &str) -> Result<Option<Picture>, StoreError> {
         self.picture_in(SMALL, name)
     }
 
@@ -377,12 +377,12 @@ impl Store {
     }
 
     /// The content hash of every name's picture.
-    pub fn picture_hashes(&self) -> Result<BTreeMap<String, String>, StoreError> {
+    pub(crate) fn picture_hashes(&self) -> Result<BTreeMap<String, String>, StoreError> {
         self.hashes_in(FULL)
     }
 
     /// The content hash of every close-up.
-    pub fn small_picture_hashes(&self) -> Result<BTreeMap<String, String>, StoreError> {
+    pub(crate) fn small_picture_hashes(&self) -> Result<BTreeMap<String, String>, StoreError> {
         self.hashes_in(SMALL)
     }
 
@@ -413,7 +413,7 @@ fn checked(name: &str, bytes: &[u8]) -> Result<PictureSet, StoreError> {
 /// for [`check_picture`], which reads only the header.
 #[cfg(test)]
 pub mod samples {
-    pub fn png(width: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
         let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         out.extend(width.to_be_bytes());
         out.extend(height.to_be_bytes());
@@ -421,7 +421,7 @@ pub mod samples {
         out
     }
 
-    pub fn jpeg(width: u16, height: u16) -> Vec<u8> {
+    pub(crate) fn jpeg(width: u16, height: u16) -> Vec<u8> {
         // SOI, an APP0 segment, then a baseline frame header.
         let mut out = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
         out.extend(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
@@ -432,7 +432,7 @@ pub mod samples {
         out
     }
 
-    pub fn webp_lossy(width: u16, height: u16) -> Vec<u8> {
+    pub(crate) fn webp_lossy(width: u16, height: u16) -> Vec<u8> {
         let mut out = b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0".to_vec();
         out.extend([0, 0, 0, 0x9d, 0x01, 0x2a]);
         out.extend(width.to_le_bytes());
@@ -440,14 +440,14 @@ pub mod samples {
         out
     }
 
-    pub fn webp_lossless(width: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn webp_lossless(width: u32, height: u32) -> Vec<u8> {
         let mut out = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec();
         let bits = (width - 1) | (height - 1) << 14;
         out.extend(bits.to_le_bytes());
         out
     }
 
-    pub fn webp_extended(width: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn webp_extended(width: u32, height: u32) -> Vec<u8> {
         let mut out = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
         out.extend(&(width - 1).to_le_bytes()[..3]);
         out.extend(&(height - 1).to_le_bytes()[..3]);
@@ -455,7 +455,7 @@ pub mod samples {
     }
 
     /// A GIF of a fine size, with no image data: a wrong type.
-    pub fn gif() -> Vec<u8> {
+    pub(crate) fn gif() -> Vec<u8> {
         let mut out = b"GIF89a".to_vec();
         out.extend(200u16.to_le_bytes());
         out.extend(200u16.to_le_bytes());
@@ -464,7 +464,7 @@ pub mod samples {
         out
     }
 
-    pub const SVG: &[u8] =
+    pub(crate) const SVG: &[u8] =
         b"\xef\xbb\xbf <svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
 }
 

@@ -13,16 +13,16 @@ use super::peer_uid;
 /// `[role]` in a role runner's config. Every key is required.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RoleRunner {
+pub(crate) struct RoleRunner {
     /// The one user the runner takes a connection from, and its jobs'
     /// supervisors a `send` from: `yardd`'s, by name or uid.
     #[serde(rename = "user", deserialize_with = "uid")]
-    pub uid: u32,
+    pub(crate) uid: u32,
     /// `yardd`'s database, the App private keys and this host's worker token
     /// files: the runner does not start while it can read one.
-    pub store: PathBuf,
-    pub app_keys: Vec<PathBuf>,
-    pub worker_tokens: Vec<PathBuf>,
+    pub(crate) store: PathBuf,
+    pub(crate) app_keys: Vec<PathBuf>,
+    pub(crate) worker_tokens: Vec<PathBuf>,
 }
 
 fn uid<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

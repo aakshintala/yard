@@ -21,21 +21,18 @@ pub(in crate::ui) fn press_row(
 
 /// A list row's thread menu: a long press opens the thread's ⋯, and a right click on the Mac too
 /// (app.md, A row in a list). `of` is the row's own data of its thread.
-pub(in crate::ui) fn with_thread_menu(
-    row: El,
-    id: u64,
-    title: String,
-    of: RowThread,
-) -> El {
+pub(in crate::ui) fn with_thread_menu(row: El, id: u64, title: String, of: RowThread) -> El {
     let right = title.clone();
     row.on_long_press(
         move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
             thread::menu::open_row_at(st, id, title.clone(), [e.window_x, e.window_y], of)
         },
     )
-    .on_secondary_press(move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
-        thread::menu::open_row_at(st, id, right.clone(), [p.x, p.y], of)
-    })
+    .on_secondary_press(
+        move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
+            thread::menu::open_row_at(st, id, right.clone(), [p.x, p.y], of)
+        },
+    )
 }
 
 /// The shared full-width list row, with its action attached by the caller.
@@ -66,14 +63,8 @@ pub(in crate::ui) fn heading(words: &str, k: &Kit) -> El {
         .pb(4.0)
 }
 
-/// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
-/// thread.
-pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
-    owed(t, nav, None, false, k)
-}
-
-/// [`owed_row`] as Inbox draws it: the title in full, wrapped and never cut.
-/// `line` goes under the title.
+/// One owed thread as Inbox draws it: the asker's mark, the title in full, wrapped and never
+/// cut, "<Role> in <channel>" and the time. `line` goes under the title. Opens the thread.
 pub(in crate::ui) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
     owed(t, nav, line, true, k)
 }

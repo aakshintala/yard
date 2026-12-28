@@ -99,7 +99,7 @@ fn gray(mut rgba: Vec<u8>) -> Vec<u8> {
 }
 
 /// Holds the picture at `hash`, decoded, for drawing from the next frame.
-pub fn land(hash: &str, width: u32, height: u32, rgba: Vec<u8>) {
+pub(crate) fn land(hash: &str, width: u32, height: u32, rgba: Vec<u8>) {
     let loaded = Loaded {
         stored: Pixels::from_rgba(width, height, rgba.clone()),
         grayed: Pixels::from_rgba(width, height, gray(rgba)),
@@ -108,7 +108,7 @@ pub fn land(hash: &str, width: u32, height: u32, rgba: Vec<u8>) {
 }
 
 /// Whether the picture at `hash` is ready to draw.
-pub fn landed(hash: &str) -> bool {
+pub(crate) fn landed(hash: &str) -> bool {
     PICTURES.with(|p| p.borrow().contains_key(hash))
 }
 
@@ -164,7 +164,7 @@ pub(super) fn forget() {
 /// content hash the nav gives, keyed `picture-<role>` once loaded. A name the file does not hold,
 /// or no mark, draws the role's initial, "Y" for the owner. A retired role's picture and mark are
 /// grayed. `running` adds the dot of a session running.
-pub fn view(
+pub(crate) fn view(
     mark: Option<&Mark>,
     picture: Option<&str>,
     role: &str,
@@ -227,7 +227,7 @@ pub fn view(
 
 /// The dot of a session running, for the lower right of `role`'s mark or picture of `size`
 /// points, keyed `running-<role>`.
-pub fn running_dot(role: &str, size: f32, k: &Kit) -> El {
+pub(crate) fn running_dot(role: &str, size: f32, k: &Kit) -> El {
     let dot = size * 0.4;
     el().key(format!("running-{role}"))
         .pin(None, None, Some(-2.0), Some(-2.0))
@@ -241,7 +241,7 @@ pub fn running_dot(role: &str, size: f32, k: &Kit) -> El {
 /// The dot of `role`'s state for the lower right of its mark or picture, keyed
 /// `<state>-<role>`, ringed in the row's background so it reads on any picture: green while
 /// `working`, red when `stuck`, a hollow ring when `idle`. The row's label says it in words.
-pub fn state_dot(role: &str, state: RoleState, k: &Kit) -> El {
+pub(crate) fn state_dot(role: &str, state: RoleState, k: &Kit) -> El {
     let inner = el().w(8.0).h(8.0).radius(4.0);
     let inner = match state {
         RoleState::Working => inner.fill(k.c.success.icon),

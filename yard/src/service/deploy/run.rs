@@ -46,7 +46,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(60);
 type Check = Box<dyn Fn(&Path) -> Result<(), String> + Send>;
 
 /// What runs a deploy, on a thread of its own.
-pub struct Engine {
+pub(crate) struct Engine {
     config: Live,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
@@ -74,7 +74,12 @@ enum Fetched {
 
 impl Engine {
     /// The engine of a yardd that reads its config at `path`.
-    pub fn new(config: Live, path: PathBuf, clock: Arc<dyn Clock>, shared: Arc<Shared>) -> Engine {
+    pub(crate) fn new(
+        config: Live,
+        path: PathBuf,
+        clock: Arc<dyn Clock>,
+        shared: Arc<Shared>,
+    ) -> Engine {
         let check = move |yard: &Path| config_check(yard, &path, CHECK_LIMIT);
         Engine {
             config,
@@ -96,7 +101,7 @@ impl Engine {
     }
 
     /// Look at the deploy until yardd ends.
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         let mut store = None;
         loop {
             if store.is_none() {
@@ -117,7 +122,7 @@ impl Engine {
     /// Take the deploy that runs, if one does, as far as it goes now. Each
     /// move is recorded by itself, so it can be made again after a restart
     /// at any point.
-    pub fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
+    pub(crate) fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
         let config = self.config.get();
         let Some(deploy) = store.deploy()? else {
             // The watch may have ended it: its old caps go into force.
@@ -506,7 +511,7 @@ fn end_and_tell(
 }
 
 /// Put every host's caps in the store into force.
-pub fn apply_all(store: &Store, config: &Config, shared: &Shared) -> Result<(), StoreError> {
+pub(crate) fn apply_all(store: &Store, config: &Config, shared: &Shared) -> Result<(), StoreError> {
     for host in config.hosts.keys() {
         apply_caps(store, config, shared, host)?;
     }

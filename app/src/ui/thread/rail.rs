@@ -43,7 +43,7 @@ const GLYPH: f32 = 7.0;
 
 /// Whether the rail is open, and for which thread; kept on [`State`].
 #[derive(Default)]
-pub struct Open {
+pub(crate) struct Open {
     /// The thread whose panel is dropped under its bar, from 900 points.
     panel: Option<u64>,
     /// The thread's ⋯ sheet under 900 points, and whether it shows the rail.
@@ -331,7 +331,7 @@ fn close(st: &mut State) {
 }
 
 /// Escape closes the panel; false when none is open.
-pub fn escape(st: &mut State) -> bool {
+pub(crate) fn escape(st: &mut State) -> bool {
     if st.rail.panel.is_none() || st.rail.sheet.is_open() {
         return false;
     }
@@ -452,7 +452,7 @@ fn shown(st: &State) -> Option<(&Thread, &client::Thread)> {
 }
 
 /// The panel under the bar from 900 points, or the ⋯ sheet under it.
-pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+pub(crate) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some((t, thread)) = shown(st) else {
         return;
     };

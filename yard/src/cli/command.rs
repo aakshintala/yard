@@ -7,6 +7,11 @@ use super::*;
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    /// Check a page without running its queries.
+    Page {
+        #[command(subcommand)]
+        command: PageCommand,
+    },
     /// Print role guidance for a topic, or list the available guides.
     Guide { topic: Option<String> },
     /// Create, show, list, close and link tickets.

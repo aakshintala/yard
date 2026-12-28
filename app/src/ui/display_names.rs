@@ -9,7 +9,7 @@ use super::compose::ALL;
 use crate::client::nav::Nav;
 
 /// Each role that has a display name: its id and the name.
-pub type Display = BTreeMap<String, String>;
+pub(crate) type Display = BTreeMap<String, String>;
 
 thread_local! {
     /// The names of the nav the frame is drawn with, so every label reads them the same way.
@@ -123,11 +123,11 @@ fn every<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)>
 /// A role's name or id written at the start of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Match<'a> {
-    pub id: &'a str,
+    pub(crate) id: &'a str,
     /// The bytes of the text it takes.
-    pub len: usize,
+    pub(crate) len: usize,
     /// It is the display name that is written, not the id.
-    pub named: bool,
+    pub(crate) named: bool,
 }
 
 /// Whether `c`, right after a name or an id, runs it on into another word. A hyphen and an
