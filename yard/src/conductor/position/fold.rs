@@ -181,6 +181,14 @@ impl Facts {
         }
     }
 
+    /// The park member `node` of a group recorded on the head.
+    pub fn member_park(&self, node: &str) -> Option<&crate::conductor::step::ParkReport> {
+        self.member_parks
+            .iter()
+            .find(|parked| parked.node == node && Some(&parked.head) == self.head.as_ref())
+            .map(|parked| &parked.park)
+    }
+
     /// The open findings [`STUCK`] verifies in a row have left open.
     pub fn stuck(&self) -> Vec<FindingId> {
         self.left_open
@@ -267,7 +275,9 @@ impl Facts {
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -307,7 +317,9 @@ impl Facts {
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {}
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
@@ -620,12 +632,21 @@ impl Facts {
  compared: None,
 });
                 }
+                Event::MemberParked { member, head, park } => {
+                    facts.member_parks.retain(|parked| parked.node != *member);
+                    facts.member_parks.push(MemberPark {
+                        node: member.clone(),
+                        head: head.clone(),
+                        park: park.clone(),
+                    });
+                }
                 Event::TicketPlaced {
                     node,
                     decision,
                     after_job,
                     ..
                 } => {
+                    facts.member_parks.clear();
                     // A newer placement supersedes an earlier answer's send-back.
                     facts.sent_back = None;
                     facts.placed_after = *after_job;
@@ -684,7 +705,14 @@ impl Facts {
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
-                Event::CheckMainRed { commit, .. } => {
+                Event::CheckMainRed {
+                    commit,
+                    tests,
+                    checks,
+                    ..
+                } => {
+                    facts.main_red_tests = tests.clone();
+                    facts.main_red_checks = checks.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
@@ -1061,6 +1089,9 @@ impl Facts {
                         }
                     }
                     facts.raise(node, findings);
+                    if facts.fix_unverified {
+                        facts.beside.extend(findings.iter().copied());
+                    }
                     facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
@@ -1184,6 +1215,7 @@ impl Facts {
                     // A group's failed check went to this fix too, unless
                     // main has all of it.
                     facts.fix_of_check(commit, false);
+                    facts.beside.retain(|id| !findings.contains(id));
                     let before = facts.head.replace(commit.clone());
                     if !facts.fix_unverified {
                         facts.ci_fix_verify = None;
@@ -1327,7 +1359,10 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id))
+                        .filter(|id| {
+                            !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id)
+                        })
+                        .filter(|id| !facts.beside.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings
@@ -1343,6 +1378,11 @@ impl Facts {
                         .collect();
                     facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
+                    // Once that verify has ended, they are open findings like
+                    // any other.
+                    if !facts.fix_unverified {
+                        facts.beside.clear();
+                    }
                     facts.unquoted = unquoted;
                 }
                 // A deferred finding is closed for good, as a settled one
@@ -1414,6 +1454,7 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. }
                 // The raise that follows, or the failed-check path, moves
                 // the position (t-702).
                 | Event::CheckFileSizeOnly { .. }
@@ -1474,6 +1515,7 @@ impl Facts {
                 } => {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
+                    facts.member_parks.clear();
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;

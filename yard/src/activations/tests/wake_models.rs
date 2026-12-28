@@ -751,6 +751,8 @@ fn an_owners_words_a_run_did_not_take_move_the_next_one_up() {
     assert_eq!(key_of(&h, next.id).as_deref(), Some("normal"));
 }
 
+mod linked_decisions;
+
 #[test]
 fn an_improve_run_starts_on_the_normal_model() {
     let h = harness(&format!("improve_every_hours = 4\n{}", every_key()));

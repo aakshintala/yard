@@ -777,6 +777,14 @@ pub struct Slice {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobOutput {
     None,
+    /// Fiber's reviewer denied the last attempt to end this job.
+    DeniedEnding {
+        command: String,
+        reason: String,
+        /// A verify's host reading remains available if its form was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<String>,
+    },
     /// A review: one entry per blocking finding, its text and cause. No
     /// blocking findings means it approves.
     Review {
@@ -1251,6 +1259,10 @@ impl JobRunner for FreshJobs<'_> {
     }
 }
 
+/// Adds to a spec what is read only for a job that starts
+/// ([`JobRunner::start_filled`]).
+pub type Fill<'a> = dyn Fn(&mut JobSpec) -> Result<(), PortError> + 'a;
+
 pub trait JobRunner {
     /// The entry a job for `spec` starts on, picked from its step's list at
     /// the ticket's tier by the family rules, recorded on the job's row
@@ -1273,6 +1285,56 @@ pub trait JobRunner {
     /// caller records the key before it calls, so a handle lost in a crash
     /// can be had again from [`JobRunner::find`].
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
+
+    /// [`JobRunner::start`], waiting at most `bound` in the caller's thread
+    /// for a build slot: one thread runs every member of a group, so a check
+    /// queued for a slot must not hold back the reviews beside it. A start
+    /// that got none keeps its place in the queue for the next ask, as one
+    /// whose own wait ran out does. Default: a runner that queues for no
+    /// slot starts as it always does.
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        let _ = bound;
+        self.start(key, spec)
+    }
+
+    /// [`JobRunner::start`], or [`JobRunner::start_within`] with a `bound`,
+    /// for a spec whose brief lacks texts that are read only for a job that
+    /// starts: `fill` adds them. A runner that can refuse a start calls it
+    /// only once the start is let through. Default: fill, then start.
+    fn start_filled(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Option<Duration>,
+        fill: &Fill,
+    ) -> Result<JobHandle, PortError> {
+        let mut spec = spec.clone();
+        fill(&mut spec)?;
+        match bound {
+            Some(bound) => self.start_within(key, &spec, bound),
+            None => self.start(key, &spec),
+        }
+    }
+
+    /// [`JobRunner::resume`] as [`JobRunner::start_filled`] starts: the
+    /// prompt is the filled spec's `lane.news`.
+    fn resume_filled(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        fill: &Fill,
+    ) -> Result<JobHandle, PortError> {
+        let mut spec = spec.clone();
+        fill(&mut spec)?;
+        let news = spec.lane.news.clone().unwrap_or_default();
+        self.resume(key, from, &spec, &news)
+    }
 
     /// The job that was started under `key`, when there is one.
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError>;

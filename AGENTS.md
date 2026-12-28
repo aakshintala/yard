@@ -2,6 +2,8 @@
 
 Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
+Yard is built only for its owner. Do not make a change more general for other users, other code hosts, or agent tools and machines the owner does not use. The agent tools are Claude Code, Fiber, Antigravity and Grok Build; the machines are the owner’s own, and yard rents none.
+
 ## This repo is public
 
 Write machines, paths and people so that nothing private is committed: a machine by its role ("the Mac", "the box"), a path relative to the repo or as `~/...`, a person by role ("the owner", "the chief", "yard's role"). Home-directory paths, host names, user names, email addresses and keys never go in a commit.
@@ -35,16 +37,16 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Merges of main, check bypasses or lost work in the conductor: `yard/docs/design/conductor-holes.md`.
 - What a ticket or PR must say, and their templates: `yard/docs/design/descriptions.md`.
 - Per-repo settings, checks, build limits, or which brief file is added where: `yard/docs/design/repos.md`.
-- Who changes a repo's tests, review and merge approval, or the owner's yes to a merge (not built): `yard/docs/design/repo-policy.md`.
-- Adding a repo (not built): `yard/docs/design/repo-add.md`.
+- Who changes a repo's tests, review and merge approval, or the owner's yes to a merge (not planned): `yard/docs/design/repo-policy.md`.
+- Adding a repo (not planned): `yard/docs/design/repo-add.md`.
 - What yard asks of a code host such as GitHub, or the order its code moves to that interface: `yard/docs/design/code-hosts.md`.
 - Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
 - Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
 - Setting up yard for a new person: the install script, the chief's own session, or the interview: `yard/docs/design/setup.md`.
-- What a release must pass, its number and notes, data kept across updates, or the published guides (not built): `yard/docs/design/release.md`.
+- What a release must pass, its number and notes, data kept across updates, or the published guides (not planned): `yard/docs/design/release.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
-- Renting a machine, or what yard asks of a service that rents them (not built): `yard/docs/design/machines.md`.
+- Renting a machine, or what yard asks of a service that rents them (not planned): `yard/docs/design/machines.md`.
 - Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
 - Picking a job's model: `yard/docs/design/models.md`.
 - Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.

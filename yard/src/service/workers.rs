@@ -183,11 +183,26 @@ impl Listener {
                         ),
                     },
                     Err(refusal) => {
-                        let named = match &message {
-                            Message::Register { host, .. } => format!("{peer} ({host})"),
-                            _ => peer.clone(),
+                        let (named, configured) = match &message {
+                            Message::Register { scope, .. } if scope.review => {
+                                (format!("{peer} ({REVIEW_WORKER})"), true)
+                            }
+                            Message::Register { host, .. } => (
+                                format!("{peer} ({host})"),
+                                self.config.get().hosts.contains_key(host),
+                            ),
+                            _ => (peer.clone(), true),
                         };
-                        dropped(&named, &refusal.detail);
+                        if refusal.unknown_host || !configured {
+                            self.shared.drops.note_key(
+                                &named,
+                                &refusal.detail,
+                                &peer,
+                                "unconfigured host",
+                            );
+                        } else {
+                            dropped(&named, &refusal.detail);
+                        }
                         let reason = match refusal.proven {
                             true => refusal.detail,
                             false => REFUSED.to_string(),
@@ -238,7 +253,10 @@ impl Listener {
             connection.close();
         };
         // A revoke reaches the connection from here, not only once it is in
-        // the table.
+        // the table, and closes it by this check.
+        if let Some(check) = self.token_check(&proof) {
+            connection.set_token_check(check);
+        }
         let _pending = self.shared.workers.register_pending(&connection);
         // From the check that no worker is connected to the connection's
         // insertion, `yard host forget` waits: the stop list and the
@@ -267,10 +285,9 @@ impl Listener {
                 Ok(false) => return refuse("the worker's token is no longer live".to_string()),
                 Err(error) => return refuse(format!("yardd could not read its store: {error}")),
             }
+            #[cfg(test)]
+            self.shared.workers.pause_after_token_use();
             expires_at = *at;
-        }
-        if let Some(check) = self.token_check(&proof) {
-            connection.set_token_check(check);
         }
         // The review worker holds no lane's work: no ticket is placed on
         // it, it has no build slots and no worktrees to forget, and a pass
@@ -872,6 +889,7 @@ impl Listener {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call,
                 token: None,
             };

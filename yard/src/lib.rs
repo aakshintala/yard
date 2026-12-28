@@ -30,6 +30,7 @@ pub mod gauges;
 pub mod import;
 pub mod improve;
 pub mod memory;
+pub mod pages;
 pub mod ports;
 pub mod push;
 pub mod sends;

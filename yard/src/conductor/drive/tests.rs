@@ -1112,7 +1112,7 @@ fn restart_ends_a_job_whose_stored_handle_is_missing_from_the_runner() {
         holder: "lane-host",
         lease,
     };
-    let (next, left_behind) = store.reserve_job(held, run, JobKind::Check).unwrap();
+    let (next, left_behind) = store.reserve_job(held, run, JobKind::Check, true).unwrap();
     assert!(!left_behind);
     assert_ne!(next.key, job.key);
 }

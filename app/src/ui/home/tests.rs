@@ -4,6 +4,7 @@ use rune::Runtime;
 use rune::prefs::Prefs;
 
 use super::*;
+use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, until};
 
@@ -242,7 +243,7 @@ fn kept_place(rt: &mut Runtime<State>) -> Option<String> {
 }
 
 #[test]
-fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channels() {
+fn the_phone_lists_six_channels_in_nav_order_then_more_channels_and_fewer_channels() {
     let mut rt = opened(kept(KEPT), PHONE);
     rt.update(|st, _| {
         let Some(Home {
@@ -252,16 +253,16 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
         else {
             panic!("read")
         };
-        for (i, unread) in [0, 0, 3].into_iter().enumerate() {
+        l.nav.works.clear();
+        // w2 is unread and w7 is the newest: neither moves a channel out of the nav's order.
+        for i in 0..8 {
             l.nav.works.push(crate::client::nav::Work {
                 slug: format!("w{i}"),
                 name: format!("W{i}"),
                 scope: String::new(),
-                keeper: None,
-                kind: "work".into(),
                 open: 0,
                 needs_you: 0,
-                unread,
+                unread: if i == 2 { 3 } else { 0 },
                 last_at: Some(i as i64),
                 hidden: false,
             });
@@ -277,10 +278,16 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
             .collect::<Vec<_>>()
     };
     let first = rows(&rt);
-    assert_eq!(first.len(), 6, "{first:?}");
-    assert!(
-        has(&rt, "channel-w2") && !has(&rt, "channel-w0"),
-        "the unread one is in the six: {first:?}"
+    assert_eq!(
+        first,
+        [
+            "channel-general",
+            "channel-w0",
+            "channel-w1",
+            "channel-w2",
+            "channel-w3",
+            "channel-w4"
+        ]
     );
     assert!(crate::ui_tests::texts(&rt).contains(&"More channels".to_string()));
     rt.click("channels-more");
@@ -293,7 +300,7 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
 }
 
 #[test]
-fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
+fn the_phone_lists_channels_in_nav_order_whatever_their_needs_unread_and_latest_post() {
     let mut rt = opened(kept(KEPT), PHONE);
     rt.update(|st, _| {
         let Some(Home {
@@ -321,8 +328,6 @@ fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
                 slug: slug.into(),
                 name: slug.to_uppercase(),
                 scope: String::new(),
-                keeper: None,
-                kind: "work".into(),
                 open: 0,
                 needs_you,
                 unread,
@@ -339,16 +344,16 @@ fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
         .filter_map(|e| e.key)
         .filter(|k| k.starts_with("channel-"))
         .collect();
-    // b is promoted by needs-you alone, c by unread; then the rest by latest post.
+    // b needs the owner and c is unread, yet both keep the nav's order. f and g wait behind More.
     assert_eq!(
         rows,
         [
+            "channel-general",
+            "channel-a",
             "channel-b",
             "channel-c",
             "channel-d",
             "channel-e",
-            "channel-f",
-            "channel-g"
         ]
     );
 }
@@ -763,6 +768,77 @@ fn running(fake: &Arc<Fake>) -> Runtime<State> {
     until(&mut rt, home_settled);
     assert_eq!(read(&mut rt, health), None);
     rt
+}
+
+#[test]
+fn five_sign_in_answers_do_not_show_down() {
+    let fake = Arc::new(Fake::console());
+    fake.require_session("reader-token");
+    fake.require_reader();
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| crate::ui::signin::forward(st));
+    for _ in 0..5 {
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| !reading(st));
+    }
+    assert_ne!(read(&mut rt, health), Some(Health::Down));
+    assert!(read(&mut rt, |st| st.signin.open), "the sign-in sheet is not open");
+}
+
+/// A 401 `sign_in` between failed reads is an answer: it clears the failed count, so Down shows
+/// only after three failed reads in a row again, and the retry after it waits as a failed read's
+/// does (4 s after the third read in a row that did not land).
+#[test]
+fn a_sign_in_answer_between_failed_reads_is_not_down() {
+    let fake = Arc::new(Fake::console());
+    fake.require_session("reader-token");
+    fake.require_reader();
+    fake.set_token(KEPT, Some("reader-token".into()));
+    let mut rt = running(&fake);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until_never_down(&mut rt, |st| fails(st) == 1 && !reading(st));
+    rt.update(|st, _| st.due = Some(st.clock));
+    until_never_down(&mut rt, |st| fails(st) == 2 && !reading(st));
+    fake.require_session("expired");
+    rt.update(|st, _| st.due = Some(st.clock));
+    until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
+    let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+    assert!((3.0..=4.0).contains(&wait), "the retry after sign-in waits {wait} s");
+    fake.require_session("reader-token");
+    rt.update(|st, _| st.due = Some(st.clock));
+    until_never_down(&mut rt, |st| fails(st) == 1 && !reading(st));
+    rt.update(|st, _| st.due = Some(st.clock));
+    until_never_down(&mut rt, |st| fails(st) == 2 && !reading(st));
+    rt.update(|st, _| st.due = Some(st.clock));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    assert_eq!(read(&mut rt, fails), TRIES);
+}
+
+/// With no list ever read, three failed reads draw "Could not reach Yard". A 401 `sign_in` after
+/// them is an answer: Down clears and so does that view, which goes back to Loading.
+#[test]
+fn a_sign_in_answer_clears_the_failed_view_when_no_list_has_landed() {
+    let fake = Arc::new(Fake::console());
+    fake.require_session("reader-token");
+    fake.require_reader();
+    fake.set_token(KEPT, Some("reader-token".into()));
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    assert!(has(&rt, "home-error"), "the failed view is not drawn at Down");
+    fake.fail_reads("/api/nav", None);
+    fake.require_session("expired");
+    // A pull keeps the failed view while its read is out, which is where the view can outlive
+    // Down; a scheduled refresh would have set Loading first.
+    rt.update(|st, _| assert!(pull_read(st)));
+    until(&mut rt, |st| !reading(st));
+    assert_eq!(read(&mut rt, health), None);
+    assert!(
+        !has(&rt, "home-error"),
+        "Could not reach Yard after Yard answered sign-in"
+    );
 }
 
 /// Home's failed reads in a row.

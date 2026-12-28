@@ -52,6 +52,16 @@ pub struct SightingHeld {
 }
 
 impl Store {
+    /// Count reopenings without loading the ticket's history.
+    pub fn reopen_count(&self, ticket: TicketId) -> Result<u64, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM events WHERE ticket_id = ?1 AND name = ?2",
+            params![ticket.0, TICKET_REOPENED],
+            |row| row.get(0),
+        )?;
+        Ok(count as u64)
+    }
+
     /// The merged fix of this test's flake ticket, if applicable to its current run.
     pub fn merged_fix(
         &self,
@@ -363,8 +373,7 @@ impl Store {
                 return Ok(false);
             }
             let events = self.events(ticket)?;
-            // Only the latest run counts: an earlier run's close and merge
-            // were undone by its own reopening.
+            // A hand close of a reopened ticket retains its earlier fix.
             let current = events
                 .iter()
                 .rposition(|event| event.name == TICKET_REOPENED)
@@ -378,6 +387,16 @@ impl Store {
                 .iter()
                 .rev()
                 .find(|event| event.name == "merge.done")
+                .or_else(|| {
+                    (reason != QUIET)
+                        .then(|| {
+                            events[..current]
+                                .iter()
+                                .rev()
+                                .find(|event| event.name == "merge.done")
+                        })
+                        .flatten()
+                })
                 .and_then(|event| event.payload.get("pr").and_then(Value::as_u64));
             let reopened = json!({
                 "by": by,

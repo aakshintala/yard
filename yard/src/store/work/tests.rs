@@ -208,6 +208,10 @@ fn prepared_writes_include_triggers_and_empty_deletes_but_not_temp_tables() {
     assert_eq!(work.taken().writes, 5);
     store.conn.execute_batch("INSERT INTO temp.scratch VALUES (1); UPDATE temp.scratch SET id = 2; DELETE FROM temp.scratch;").unwrap();
     assert_eq!(work.taken().writes, 5);
+    assert_eq!(
+        work.taken().write_tables,
+        [("source".to_string(), 3), ("target".to_string(), 2)].into()
+    );
 }
 
 #[test]
