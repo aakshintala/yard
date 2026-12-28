@@ -86,6 +86,11 @@ fn another_manifest_path_requires_a_clean() {
         build(&a, &target).1,
         a.canonicalize().unwrap().display().to_string()
     );
+    assert_eq!(
+        run(&b, &target),
+        a.canonicalize().unwrap().display().to_string(),
+        "kept artifacts should reproduce the stale manifest path"
+    );
     let (prepared, said) = build(&b, &target);
     assert!(matches!(prepared, Prepared::Cleaned(_)));
     assert_eq!(said, b.canonicalize().unwrap().display().to_string());
@@ -102,6 +107,11 @@ fn an_untagged_nested_target_requires_cleaning() {
     build(&a, &target);
     assert_eq!(run(&a, &nested), "before");
     fs::remove_file(nested.join("CACHEDIR.TAG")).unwrap();
+    assert_eq!(
+        run(&b, &nested),
+        "before",
+        "kept nested artifacts should reproduce the stale binary"
+    );
     build(&b, &target);
     assert_eq!(run(&b, &nested), "after");
 }
