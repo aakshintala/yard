@@ -10,6 +10,8 @@
 //!
 //! Edit it for: The CLI's socket.
 
+#[cfg(test)]
+mod activation_test;
 pub mod actor;
 pub mod authz;
 pub mod backup_push;
@@ -22,6 +24,7 @@ pub mod drops;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
+mod job_log;
 mod lines;
 mod live_lanes;
 pub mod owner;
