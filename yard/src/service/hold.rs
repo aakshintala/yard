@@ -493,6 +493,14 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.workflow_runs(repo, workflow, branch)
     }
 
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, PortError> {
+        self.code_host.workflow_run(repo, run)
+    }
+
     fn run_jobs(
         &self,
         repo: &str,
@@ -564,6 +572,10 @@ impl GitHub for HoldMerges<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.code_host.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.code_host.commit_check_passed(repo, commit, name)
     }
 
     fn commit_passed(

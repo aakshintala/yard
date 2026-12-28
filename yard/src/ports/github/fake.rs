@@ -132,6 +132,8 @@ pub struct FakeCodeHost {
     on_history_read: RefCell<Option<(u32, HistoryChange)>>,
     /// The checks [`GitHub::commit_failed`] answers, by commit.
     commit_failed: RefCell<Vec<(CommitSha, Vec<Check>)>>,
+    /// The commits and check names [`GitHub::commit_check_passed`] denies.
+    check_unpassed: RefCell<Vec<(String, String)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
     workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
     /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
@@ -252,6 +254,7 @@ impl FakeCodeHost {
             history_next: RefCell::new(None),
             on_history_read: RefCell::new(None),
             commit_failed: RefCell::new(Vec::new()),
+            check_unpassed: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
@@ -1052,6 +1055,13 @@ impl FakeCodeHost {
         *self.on_history_read.borrow_mut() = Some((nth, Box::new(change)));
     }
 
+    /// Make [`GitHub::commit_check_passed`] deny `name` on `commit`; every
+    /// other check has passed.
+    pub fn set_check_unpassed(&self, commit: &str, name: &str) {
+        let unpassed = (commit.to_string(), name.to_string());
+        self.check_unpassed.borrow_mut().push(unpassed);
+    }
+
     /// The checks [`GitHub::commit_failed`] answers for `commit`, each
     /// failed on Actions run 9.
     pub fn set_commit_failed(&self, commit: &str, failed: &[&str]) {
@@ -1661,6 +1671,17 @@ impl GitHub for FakeCodeHost {
         Ok(runs)
     }
 
+    fn workflow_run(&self, _repo: &str, id: i64) -> Result<Option<WorkflowRun>, PortError> {
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let runs = self.workflow_runs.borrow();
+        Ok(runs
+            .iter()
+            .find(|(_, run)| run.id == id)
+            .map(|(_, run)| run.clone()))
+    }
+
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
         Ok(self.fix_runs.borrow().0.clone())
     }
@@ -1828,6 +1849,18 @@ impl GitHub for FakeCodeHost {
             Some((_, super::CommitCi::Ended(_))) => BaseCi::Red,
             _ => BaseCi::Pending,
         })
+    }
+
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        commit: &str,
+        name: &str,
+    ) -> Result<bool, PortError> {
+        let unpassed = self.check_unpassed.borrow();
+        Ok(!unpassed
+            .iter()
+            .any(|(sha, check)| sha == commit && check == name))
     }
 
     /// The history's CI at `commit` is green: every counted check is there.

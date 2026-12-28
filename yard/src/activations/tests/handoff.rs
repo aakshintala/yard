@@ -189,6 +189,38 @@ fn a_stopped_runs_restart_shows_what_was_written_after_its_cursor() {
 /// A ticket event newer than the session's cursor is shown after the
 /// line too, though nothing was written to the store.
 #[test]
+fn a_failed_parks_restart_shows_an_unblock_from_another_session() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "subject", &[]).id;
+    let blocker = ticket(&h.store, "dependency", &[]).id;
+    h.store.block(t1, blocker).unwrap();
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    let other = crate::store::journal_tests::running(&h.store, ROLE, "improve", None);
+    h.writing(Some(other));
+    h.store.unblock(t1, blocker).unwrap();
+    h.writing(None);
+    h.store
+        .end_activation(other, Exit::Stopped, &Ended::default())
+        .unwrap();
+    let [_] = h.tick().try_into().unwrap();
+    let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert!(
+        prompt.contains(&format!("unblocked from {blocker}")),
+        "{prompt}"
+    );
+    assert!(prompt.contains("## The factory now"), "{prompt}");
+    assert!(
+        !prompt.contains(&format!("Blocked by: {blocker}")),
+        "{prompt}"
+    );
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+}
+
+#[test]
 fn a_stopped_runs_restart_shows_a_ticket_event_newer_than_its_cursor() {
     let h = harness("");
     h.jobs.resumable();

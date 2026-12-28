@@ -92,6 +92,12 @@ pub enum BaseCi {
     Pending,
 }
 
+/// Yard's Mac tests, a job of `.github/workflows/yard-macos.yml`: they run
+/// on a timer, not with each main run.
+pub const MAC_CHECK: &str = "check-macos";
+/// The job of that workflow that decides whether [`MAC_CHECK`] runs.
+pub const MAC_CHECK_DUE: &str = "check-macos-due";
+
 /// CI on one commit of the base branch, as `yard deploy pick` reads it
 /// (worker.md, section 9a): from the same push runs and checks the read of
 /// main's head uses.
@@ -557,8 +563,8 @@ pub struct PolledIssue {
     pub state: IssueState,
     /// The login that closed it, when GitHub names one.
     pub closed_by: Option<String>,
-    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
-    /// cursor and compares it with nothing else.
+    /// GitHub's `updated_at`. Yard uses it to advance the repo's cursor,
+    /// capped at the start of the listing, after processing the issue.
     pub updated_at: String,
 }
 
@@ -1066,6 +1072,16 @@ pub trait GitHub {
         })
     }
 
+    /// The run with id `run`, of any workflow and branch, at its newest
+    /// attempt; `None` when GitHub has no such run, as after it was deleted.
+    /// An adapter that cannot read it fails.
+    fn workflow_run(&self, _repo: &str, _run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
+        })
+    }
+
     /// The runs of pull requests in progress on runners, with their
     /// workflows' median times. An adapter that cannot say lists none.
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
@@ -1136,6 +1152,21 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "commit_main_state",
+        })
+    }
+
+    /// Whether a check run named `name` on `commit` ended `success`;
+    /// `skipped`, `neutral` and a commit status do not count. An adapter
+    /// that cannot read it fails.
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _name: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_check_passed",
         })
     }
 
@@ -1575,6 +1606,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.workflow_runs(repo, workflow, branch))
     }
 
+    fn workflow_run(&self, repo: &str, run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_run(repo, run))
+    }
+
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
     }
@@ -1633,6 +1668,10 @@ impl GitHub for ForTicket<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_check_passed(repo, commit, name))
     }
 
     fn commit_passed(
