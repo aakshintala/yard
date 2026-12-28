@@ -2,13 +2,16 @@
 //! compared with a ticket-id column (`=`, `==`, `!=`, `<>`, `IN`), it is
 //! rewritten to read as `N`. Every other `'t-N'` is left as written.
 //!
-//! Where the column's table is not certain (a CTE, a subquery), the
-//! rewrite picks by the value's type, so a text column still compares
-//! with the text.
+//! A column of a CTE or subquery is followed to the column it selects. One
+//! that selects anything else (a JSON value, an expression, a `key`) is no
+//! ticket id. One that is a ticket id on only some sides of a compound is
+//! refused, naming `N`.
 //!
 //! Edit it for: Which comparisons take the printed ticket form.
 
 use std::ops::Range;
+
+use super::QUERY_ALIASES;
 
 /// The columns besides `tickets.id` that hold a ticket id.
 const COLUMNS: &[&str] = &[
@@ -20,14 +23,10 @@ const COLUMNS: &[&str] = &[
     "wait_ticket",
 ];
 
-/// The tables with both `ticket` and `ticket_id`, real or a query alias.
-const BOTH_NAMES: &[&str] = &[
-    "events",
-    "posts",
-    "decisions",
-    "jobs",
-    "reviews",
-    "journal_own",
+/// Words a parenthesis may follow without being a function's.
+const BEFORE_PAREN: &[&str] = &[
+    "select", "distinct", "all", "where", "and", "or", "not", "on", "when", "then", "else", "case",
+    "having", "by",
 ];
 
 /// Words that follow a table in `FROM` and so are not its alias.
@@ -147,16 +146,34 @@ fn tokens(sql: &str) -> Vec<Token> {
 /// What a name in `FROM` reads.
 enum Source {
     Table(String),
-    /// A subquery or CTE, by the scope of its body.
-    Query(usize),
+    /// A subquery or CTE: the scope of its body, and the column names a CTE
+    /// lists for itself.
+    Query(usize, Vec<String>),
 }
 
 /// A statement, or the inside of one pair of parentheses; each side of a
-/// `UNION` is one of its own.
+/// compound (`UNION`) is one of its own.
 #[derive(Default)]
 struct Scope {
     parent: Option<usize>,
+    /// The next side of a compound.
+    next: Option<usize>,
     sources: Vec<(String, Source)>,
+}
+
+/// What a column holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Holds {
+    TicketId,
+    Other,
+    /// A ticket id on some sides of a compound only.
+    Both,
+}
+
+fn combined(found: impl IntoIterator<Item = Holds>) -> Option<Holds> {
+    found
+        .into_iter()
+        .reduce(|a, b| if a == b { a } else { Holds::Both })
 }
 
 struct Parsed {
@@ -164,6 +181,8 @@ struct Parsed {
     scopes: Vec<Scope>,
     /// The scope each token is in.
     scope_of: Vec<usize>,
+    /// For each `(`, its `)`.
+    closes: Vec<Option<usize>>,
 }
 
 fn parse(sql: &str) -> Parsed {
@@ -185,16 +204,18 @@ fn parse(sql: &str) -> Parsed {
         if token.is("union") || token.is("intersect") || token.is("except") {
             scopes.push(Scope {
                 parent: scopes[current].parent,
-                sources: Vec::new(),
+                ..Scope::default()
             });
-            current = scopes.len() - 1;
+            let side = scopes.len() - 1;
+            scopes[current].next = Some(side);
+            current = side;
         }
         scope_of.push(current);
         if token.is("(") {
             open.push((i, current));
             scopes.push(Scope {
                 parent: Some(current),
-                sources: Vec::new(),
+                ..Scope::default()
             });
             current = scopes.len() - 1;
             inside[i] = current;
@@ -202,7 +223,7 @@ fn parse(sql: &str) -> Parsed {
     }
 
     // `name [(columns)] AS [[NOT] MATERIALIZED] (`
-    let mut ctes: Vec<(&str, usize)> = Vec::new();
+    let mut ctes: Vec<(&str, usize, Vec<String>)> = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         if !token.is("as") || i == 0 {
             continue;
@@ -218,13 +239,21 @@ fn parse(sql: &str) -> Parsed {
             continue;
         }
         let mut name = i - 1;
+        let mut columns = Vec::new();
         if tokens[name].is(")") {
             match closes.iter().position(|close| *close == Some(name)) {
-                Some(from) if from > 0 => name = from - 1,
+                Some(from) if from > 0 => {
+                    columns = tokens[from + 1..name]
+                        .iter()
+                        .filter(|t| t.kind == Kind::Word)
+                        .map(|t| t.text.clone())
+                        .collect();
+                    name = from - 1;
+                }
                 _ => continue,
             }
         }
-        ctes.push((&tokens[name].text, inside[body]));
+        ctes.push((&tokens[name].text, inside[body], columns));
     }
 
     let word = |i: usize| tokens.get(i).filter(|t| t.kind == Kind::Word);
@@ -239,7 +268,7 @@ fn parse(sql: &str) -> Parsed {
                 let body = inside[at];
                 let Some(close) = closes[at] else { break };
                 at = close + 1;
-                (String::new(), Source::Query(body))
+                (String::new(), Source::Query(body, Vec::new()))
             } else {
                 let Some(mut table) = word(at) else { break };
                 if tokens.get(at + 1).is_some_and(|t| t.is(".")) {
@@ -248,8 +277,8 @@ fn parse(sql: &str) -> Parsed {
                     at += 2;
                 }
                 at += 1;
-                let source = match ctes.iter().find(|(name, _)| *name == table.text) {
-                    Some((_, body)) => Source::Query(*body),
+                let source = match ctes.iter().find(|(name, ..)| *name == table.text) {
+                    Some((_, body, columns)) => Source::Query(*body, columns.clone()),
                     None => Source::Table(table.text.clone()),
                 };
                 (table.text.clone(), source)
@@ -275,143 +304,299 @@ fn parse(sql: &str) -> Parsed {
         tokens,
         scopes,
         scope_of,
+        closes,
     }
 }
 
 impl Parsed {
-    /// The sources `column` may come from: the one `qualifier` names, or
-    /// every one of the nearest scope that reads any.
-    fn sources(&self, mut scope: usize, qualifier: Option<&str>) -> Vec<&Source> {
-        loop {
-            let found: Vec<&Source> = self.scopes[scope]
-                .sources
-                .iter()
-                .filter(|(name, _)| qualifier.is_none_or(|q| q == name))
-                .map(|(_, source)| source)
-                .collect();
-            match self.scopes[scope].parent {
-                Some(parent) if found.is_empty() => scope = parent,
-                _ => return found,
-            }
-        }
+    fn is(&self, at: usize, text: &str) -> bool {
+        self.tokens.get(at).is_some_and(|t| t.is(text))
     }
 
-    /// Whether `source` is `tickets`, or a query that reads it.
-    fn reads_tickets(&self, source: &Source, depth: usize) -> bool {
-        match source {
-            Source::Table(table) => table == "tickets",
-            Source::Query(body) => {
-                depth < 8
-                    && self.scopes[*body]
-                        .sources
-                        .iter()
-                        .any(|(_, inner)| self.reads_tickets(inner, depth + 1))
-            }
+    /// `from..=to` without the parentheses that only wrap it.
+    fn bare(&self, mut from: usize, mut to: usize) -> (usize, usize) {
+        while from + 1 < to && self.is(from, "(") && self.closes[from] == Some(to) {
+            from += 1;
+            to -= 1;
         }
+        (from, to)
     }
 
-    /// What the literal at `literal` reads as when compared with the column
-    /// whose name is the token at `column`; None when that column holds no
+    /// The name of the column `from..=to` is, when it is `[[s.]t.]column`.
+    fn column(&self, from: usize, to: usize) -> Option<usize> {
+        let word = |at: usize| self.tokens[at].kind == Kind::Word;
+        ((to - from).is_multiple_of(2)
+            && (from..=to).all(|at| match (at - from) % 2 {
+                0 => word(at),
+                _ => self.is(at, "."),
+            }))
+        .then_some(to)
+    }
+
+    /// The operand that ends at `to`; None for a function's call.
+    fn operand_before(&self, to: usize) -> Option<(usize, usize)> {
+        let mut from = to;
+        if self.is(to, ")") {
+            from = self.closes.iter().position(|close| *close == Some(to))?;
+            let called = from.checked_sub(1).is_some_and(|at| {
+                let before = &self.tokens[at];
+                before.kind == Kind::Word && !BEFORE_PAREN.contains(&before.text.as_str())
+            });
+            if called {
+                return None;
+            }
+        } else {
+            while from >= 2 && self.is(from - 1, ".") {
+                from -= 2;
+            }
+        }
+        Some(self.bare(from, to))
+    }
+
+    /// The operand that starts at `from`.
+    fn operand_after(&self, from: usize) -> Option<(usize, usize)> {
+        let mut to = from;
+        if self.is(from, "(") {
+            to = self.closes[from]?;
+        } else {
+            while self.is(to + 1, ".") {
+                to += 2;
+            }
+            if to >= self.tokens.len() || self.is(to + 1, "(") {
+                return None;
+            }
+        }
+        Some(self.bare(from, to))
+    }
+
+    /// `from..=to` split at the commas of `scope`.
+    fn items(&self, scope: usize, from: usize, to: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut start = from;
+        for at in from..=to {
+            if self.scope_of[at] == scope && self.is(at, ",") {
+                out.extend((start < at).then(|| (start, at - 1)));
+                start = at + 1;
+            }
+        }
+        out.extend((start <= to).then_some((start, to)));
+        out
+    }
+
+    /// The result columns of the `SELECT` in `scope`: the name each has and
+    /// the tokens it selects.
+    fn selected(&self, scope: usize) -> Vec<(Option<&str>, (usize, usize))> {
+        let here = |at: &usize| self.scope_of[*at] == scope;
+        let all = 0..self.tokens.len();
+        let Some(select) = all.clone().find(|at| here(at) && self.is(*at, "select")) else {
+            return Vec::new();
+        };
+        let mut from = select + 1;
+        if self.is(from, "distinct") || self.is(from, "all") {
+            from += 1;
+        }
+        let ends = ["from", "where", "group", "order", "limit", "window"];
+        let end = (from..self.tokens.len())
+            .find(|at| {
+                // A token of an outer scope is past this one's parenthesis.
+                let mut inner = Some(self.scope_of[*at]);
+                while inner.is_some_and(|s| s != scope) {
+                    inner = inner.and_then(|s| self.scopes[s].parent);
+                }
+                inner.is_none() || (here(at) && ends.iter().any(|word| self.is(*at, word)))
+            })
+            .unwrap_or(self.tokens.len());
+        if from >= end {
+            return Vec::new();
+        }
+        self.items(scope, from, end - 1)
+            .into_iter()
+            .map(|(a, b)| {
+                let last = &self.tokens[b];
+                if b >= a + 2 && self.is(b - 1, "as") {
+                    return (Some(last.text.as_str()), (a, b - 2));
+                }
+                let implicit = b > a
+                    && last.kind == Kind::Word
+                    && !last.is("end")
+                    && (self.tokens[b - 1].kind != Kind::Punct || self.is(b - 1, ")"));
+                match implicit {
+                    true => (Some(last.text.as_str()), (a, b - 1)),
+                    false => (
+                        self.column(a, b).map(|at| self.tokens[at].text.as_str()),
+                        (a, b),
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    /// What the column `from..=to` of `scope` holds; an expression is no
     /// ticket id.
-    fn read_as(&self, sql: &str, column: usize, literal: usize) -> Option<String> {
-        let written = &self.tokens[literal].text;
-        let number = written.strip_prefix("'t-")?.strip_suffix('\'')?;
-        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+    fn holds(&self, scope: usize, from: usize, to: usize, depth: usize) -> Option<Holds> {
+        let (from, to) = self.bare(from, to);
+        let Some(at) = self.column(from, to) else {
+            return Some(Holds::Other);
+        };
+        let qualifier = (at >= from + 2).then(|| self.tokens[at - 2].text.as_str());
+        self.resolve(scope, qualifier, &self.tokens[at].text, depth)
+    }
+
+    /// What the column `name` of a query's body holds; None when it has no
+    /// such column.
+    fn output(&self, body: usize, names: &[String], name: &str, depth: usize) -> Option<Holds> {
+        if depth > 8 {
             return None;
         }
-        let name = self.tokens[column].text.as_str();
-        let qualified = column >= 2 && self.tokens[column - 1].is(".");
-        let qualifier = qualified.then(|| self.tokens[column - 2].text.as_str());
-        let sources = self.sources(self.scope_of[column], qualifier);
-        let all = |tables: &[&str]| {
-            !sources.is_empty()
-                && sources.iter().all(
-                    |source| matches!(source, Source::Table(t) if tables.contains(&t.as_str())),
-                )
+        let first = self.selected(body);
+        let at = match names.is_empty() {
+            true => first.iter().position(|(n, _)| *n == Some(name)),
+            false => Some(names.iter().position(|n| n == name)?),
         };
-        let certain = match name {
-            "id" if all(&["tickets"]) => true,
-            "id" if sources.iter().any(|s| self.reads_tickets(s, 0)) => false,
-            "ticket" | "ticket_id" => all(BOTH_NAMES),
-            _ if COLUMNS.contains(&name) => false,
-            _ => return None,
-        };
-        if certain {
-            return Some(number.to_string());
+        let sides = std::iter::successors(Some(body), |side| self.scopes[*side].next);
+        match at {
+            Some(at) => combined(sides.filter_map(|side| {
+                let (_, (from, to)) = *self.selected(side).get(at)?;
+                self.holds(side, from, to, depth + 1)
+            })),
+            // `*` or `t.*`
+            None => combined(sides.filter_map(|side| {
+                self.selected(side).iter().find_map(|(_, (from, to))| {
+                    if !self.is(*to, "*") {
+                        return None;
+                    }
+                    let qualifier = (*to >= from + 2).then(|| self.tokens[*to - 2].text.as_str());
+                    self.resolve(side, qualifier, name, depth + 1)
+                })
+            })),
         }
-        // The column with its qualifiers, as written.
-        let mut from = column;
-        while from >= 2 && self.tokens[from - 1].is(".") {
-            from -= 2;
+    }
+
+    /// What `[qualifier.]name`, read in `scope`, holds.
+    fn resolve(
+        &self,
+        mut scope: usize,
+        qualifier: Option<&str>,
+        name: &str,
+        depth: usize,
+    ) -> Option<Holds> {
+        if depth > 8 {
+            return None;
         }
-        let column = &sql[self.tokens[from].at.start..self.tokens[column].at.end];
-        Some(format!(
-            "(CASE typeof({column}) WHEN 'integer' THEN {number} ELSE {written} END)"
-        ))
+        loop {
+            let sources: Vec<&Source> = self.scopes[scope]
+                .sources
+                .iter()
+                .filter(|(n, _)| qualifier.is_none_or(|q| q == n))
+                .map(|(_, source)| source)
+                .collect();
+            // A query's columns are known, and a name one of them has is
+            // no table's, or SQLite would call it ambiguous.
+            let queried = combined(sources.iter().filter_map(|source| match source {
+                Source::Query(body, names) => self.output(*body, names, name, depth + 1),
+                Source::Table(_) => None,
+            }));
+            if queried.is_some() {
+                return queried;
+            }
+            let tables: Vec<&str> = sources
+                .iter()
+                .filter_map(|source| match source {
+                    Source::Table(table) => Some(table.as_str()),
+                    Source::Query(..) => None,
+                })
+                .collect();
+            if !tables.is_empty() {
+                let is_id = name == "id" && tables.contains(&"tickets");
+                if is_id || COLUMNS.contains(&name) {
+                    return Some(Holds::TicketId);
+                }
+                // A result column's own name, used in the same `SELECT`.
+                let real = QUERY_ALIASES
+                    .iter()
+                    .any(|(table, alias, _)| *alias == name && tables.contains(table));
+                let named = self.selected(scope).into_iter().find(|(n, (from, to))| {
+                    *n == Some(name) && !self.column(*from, *to).is_some_and(|at| self.is(at, name))
+                });
+                return match named {
+                    Some((_, (from, to))) if !real && qualifier.is_none() => {
+                        self.holds(scope, from, to, depth + 1)
+                    }
+                    _ => Some(Holds::Other),
+                };
+            }
+            scope = self.scopes[scope].parent?;
+        }
+    }
+
+    /// The number of the literal `'t-N'` at `from..=to`.
+    fn number(&self, (from, to): (usize, usize)) -> Option<&str> {
+        let token = &self.tokens[from];
+        let number = token.text.strip_prefix("'t-")?.strip_suffix('\'')?;
+        (from == to && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(number)
     }
 }
 
-/// `sql` with each `'t-N'` compared with a ticket-id column read as `N`.
-pub(super) fn numbered(sql: &str) -> String {
+/// `sql` with each `'t-N'` compared with a ticket-id column read as `N`, or
+/// the refusal of one compared with a column that is only partly a ticket id.
+pub(super) fn numbered(sql: &str) -> Result<String, String> {
     let parsed = parse(sql);
     let tokens = &parsed.tokens;
-    let is = |i: usize, text: &str| tokens.get(i).is_some_and(|t| t.is(text));
-    let mut edits: Vec<(usize, String)> = Vec::new();
-    let mut edit = |column: usize, literal: usize| {
+    let mut edits: Vec<(usize, &str)> = Vec::new();
+    let mut refused = None;
+    let mut edit = |column: (usize, usize), literal: (usize, usize)| {
+        let Some(number) = parsed.number(literal) else {
+            return;
+        };
         // A literal that is part of a longer expression is left alone.
-        if !is(literal + 1, "||")
-            && let Some(as_read) = parsed.read_as(sql, column, literal)
-        {
-            edits.push((literal, as_read));
+        if parsed.column(column.0, column.1).is_none() || parsed.is(literal.1 + 1, "||") {
+            return;
+        }
+        match parsed.holds(parsed.scope_of[column.1], column.0, column.1, 0) {
+            Some(Holds::TicketId) => edits.push((literal.0, number)),
+            Some(Holds::Both) => {
+                refused = Some(format!(
+                    "ticket ids are integers; write {number} instead of 't-{number}'"
+                ));
+            }
+            _ => {}
         }
     };
     for (i, token) in tokens.iter().enumerate() {
         if ["=", "==", "!=", "<>"].iter().any(|op| token.is(op)) && i > 0 {
-            if tokens[i - 1].kind == Kind::Word && tokens.get(i + 1).is_some() {
-                edit(i - 1, i + 1);
-            } else if tokens[i - 1].kind == Kind::Text {
-                // `'t-N' = [[schema.]table.]column`
-                let mut column = i + 1;
-                while is(column + 1, ".") {
-                    column += 2;
-                }
-                if tokens.get(column).is_some_and(|t| t.kind == Kind::Word) && !is(column + 1, "(")
-                {
-                    edit(column, i - 1);
-                }
+            if let (Some(left), Some(right)) =
+                (parsed.operand_before(i - 1), parsed.operand_after(i + 1))
+            {
+                edit(left, right);
+                edit(right, left);
             }
-        } else if token.is("in") && i > 0 && is(i + 1, "(") {
-            let column = if is(i - 1, "not") {
+        } else if token.is("in") && i > 0 && parsed.is(i + 1, "(") {
+            let before = if parsed.is(i - 1, "not") {
                 i.checked_sub(2)
             } else {
                 Some(i - 1)
             };
-            let Some(column) = column.filter(|c| tokens[*c].kind == Kind::Word) else {
+            let column = before.and_then(|to| parsed.operand_before(to));
+            let close = parsed.closes[i + 1];
+            let (Some(column), Some(close)) = (column, close) else {
                 continue;
             };
-            let mut depth = 0;
-            for (at, inner) in tokens.iter().enumerate().skip(i + 1) {
-                if is(at, "(") {
-                    depth += 1;
-                } else if is(at, ")") {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                } else if depth == 1
-                    && inner.kind == Kind::Text
-                    && (is(at - 1, "(") || is(at - 1, ","))
-                {
-                    edit(column, at);
+            if close > i + 2 {
+                for (from, to) in parsed.items(parsed.scope_of[i + 2], i + 2, close - 1) {
+                    edit(column, parsed.bare(from, to));
                 }
             }
         }
     }
+    if let Some(why) = refused {
+        return Err(why);
+    }
     edits.sort_by_key(|(literal, _)| *literal);
     let mut out = sql.to_string();
-    for (literal, as_read) in edits.into_iter().rev() {
+    for (literal, number) in edits.into_iter().rev() {
         // Spaces keep the number apart from a keyword written against it.
-        out.replace_range(tokens[literal].at.clone(), &format!(" {as_read} "));
+        out.replace_range(tokens[literal].at.clone(), &format!(" {number} "));
     }
-    out
+    Ok(out)
 }

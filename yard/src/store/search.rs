@@ -779,7 +779,7 @@ fn run_query_try(
                 }),
             }
         };
-        let numbered = ticket_ids::numbered(sql);
+        let numbered = ticket_ids::numbered(sql).map_err(StoreError::Lookup)?;
         let mut statement = match conn.prepare(&numbered) {
             Ok(statement) => statement,
             Err(error) => {
@@ -1034,7 +1034,7 @@ mod tests {
             .conn
             .execute_batch(&format!(
                 "INSERT INTO events (ticket_id, at, name, payload)
-                     VALUES ({n}, 0, 'probe', '{{\"ticket\":\"t-{n}\"}}');
+                     VALUES ({n}, 0, 'probe', '{{\"ticket\":\"t-{n}\",\"n\":{n}}}');
                  INSERT INTO jobs (kind, key, started_at, caller)
                      VALUES ('build', 't-{n}', 0, 'flywheel'), ('build', 't-{n}-1', 0, 'flywheel');"
             ))
@@ -1067,6 +1067,10 @@ mod tests {
                     format!("NOT {column} != 't-#'"),
                     format!("NOT {column} <> 't-#'"),
                     format!("NOT {column} NOT IN ('t-#')"),
+                    format!("({column}) = 't-#'"),
+                    format!("((x.{column})) = ('t-#')"),
+                    format!("('t-#') = ({column})"),
+                    format!("({column}) IN (('t-#'))"),
                 ] {
                     let sql = format!("SELECT count(*) FROM {table} AS x WHERE {test}");
                     assert_eq!(count(&sql), all, "{sql}");
@@ -1074,6 +1078,13 @@ mod tests {
             }
             for sql in [
                 "WITH c AS (SELECT id FROM tickets) SELECT count(*) FROM c WHERE c.id = 't-#'",
+                "WITH c AS (SELECT id AS wanted FROM tickets)
+                     SELECT count(*) FROM c WHERE wanted = 't-#'",
+                "WITH c(wanted) AS (SELECT id FROM tickets)
+                     SELECT count(*) FROM c WHERE wanted = 't-#'",
+                "SELECT count(*) FROM (SELECT * FROM (SELECT t.id one FROM tickets t))
+                     WHERE one = 't-#'",
+                "SELECT count(*) FROM (SELECT id AS wanted FROM tickets WHERE wanted = 't-#')",
                 "SELECT count(*) FROM (SELECT ticket_id FROM events WHERE name = 'probe')
                      WHERE ticket_id = 't-#'",
                 // Text is compared as written.
@@ -1084,6 +1095,21 @@ mod tests {
             ] {
                 assert_eq!(count(sql), 1, "{sql}");
             }
+            // A value that is no ticket id stays text, whatever it is named.
+            for sql in [
+                "SELECT count(*) FROM (SELECT json_extract(payload, '$.n') AS ticket FROM events)
+                     WHERE ticket = 't-#'",
+                "WITH c AS (SELECT payload ->> 'n' AS ticket_id FROM events)
+                     SELECT count(*) FROM c WHERE (ticket_id) IN ('t-#')",
+                "SELECT count(*) FROM tickets WHERE abs(id) = 't-#'",
+            ] {
+                assert_eq!(count(sql), 0, "{sql}");
+            }
+            let mixed = format!(
+                "SELECT * FROM (SELECT id AS v FROM tickets UNION SELECT key FROM jobs)
+                     WHERE v = 't-{n}'"
+            );
+            assert!(refusal(&store, &mixed).contains(&format!("write {n} ")));
             let shown = store.query("SELECT id = 't-1' FROM tickets").unwrap();
             assert_eq!(shown.columns, ["id = 't-1'"]);
         }
