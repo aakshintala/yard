@@ -159,6 +159,61 @@ the live calm hour after deployment; the lane does not read allowance counts.
 
 The t-2396 follow-up found that forecast omitted per-ticket verdict reads of main's run lists. For the local two-PR fixture with two cancelled newer commits, the newest commit's list was requested five times before and once after the change. If that exact workload repeats once per minute with one page per list, this one commit saves 240 list requests per hour; an older cancelled commit, once warm, is listed six rather than 60 times per hour. This is not a production-hour measurement: caller-level counts, the number of waiting PRs, pagination and the distribution of cancelled commits are unknown. The merge and main-colour reads still need current checks, statuses and unfinished-run conclusions; those routes save zero from this change. The verdict still lists each PR head's runs and main's commit history, and those requests are not included in the saving. A calm-hour total and the amount above or below 1,487 remain unmeasured until a role reads `yard status` after deployment.
 
+Reads of one pull request are counted by the part of yard that made them
+(t-2742): the request record keeps a caller for a `GET` of `pulls/{n}`, and
+`yard status` and the low-allowance alert count each caller apart. A caller
+written as `module::function` is the function that wanted the read; a bare
+name such as `fetch_pr` is a read no function has named. A pass that waits on
+checks reads its pull request once: what keeps the `ci:<repo>` conditions
+reuses the pass's own read, where it read the pull request and its checks a
+second time. Every pass still reads before it decides a merge, so a waiting
+ticket is still read once every `wait_secs`.
+
+The pass was found to be the largest caller on 28 December, from one hour of
+the records of every ticket and commitment, those that closed or merged in
+that hour included, since the running yard named no caller yet. `yard status`
+counted 1,811 such reads. The once-a-minute refresh reads again only a pull
+request recorded as closed on an open ticket, and no ticket had one in the
+hour. The waits for CI to end that were open at any time in the hour add up
+to about 200 reads. Opening, merging and merging main happened some tens of
+times. The rest, about 1,500, are the conductor's passes. This is worked out
+from the records, not counted per caller.
+
+### Conditional REST reads (t-2799)
+
+Repeated REST GETs still reach GitHub on every read, including the reads
+before a merge. A process-shared cache sends the previous 200 answer's ETag
+as `If-None-Match`; a 304 returns its saved body and last-page link metadata.
+The call log keeps the wire status (304) and that response's allowance headers.
+The key is the token plus the full URL and query. Renewal or dropping a token
+also drops its answers; the token's 50-minute life is unchanged.
+
+The LRU holds at most 2 MiB of answer bodies, validators, keys and entry
+accounting, small against yardd's memory limit; an oversized answer is not
+kept. Only 200s with ETags qualify. Writes, GraphQL, tokens, job logs and
+artifacts are not conditional. Answers containing null `mergeable` are not
+kept: it is UNVERIFIED whether GitHub changes their ETag when its background
+calculation finishes. A 304 without a saved answer fails rather than exposing
+an empty answer. There is no time-based reuse. The saved-request forecasts
+above are distinct from the charged-read saving here, which is unmeasured
+until deployment.
+
+After deployment, this read-only query counts hourly conditional confirmations,
+charged installation REST reads (non-304 responses), and requests without an
+answer separately. Non-304 counts are a conservative proxy for charges, not
+a reconstruction of GitHub's allowance accounting:
+
+```sql
+SELECT (at / 3600000) * 3600000 AS hour_ms,
+       sum(status = 304) AS unchanged_304,
+       sum(status IS NOT NULL AND status <> 304) AS charged_reads,
+       sum(status IS NULL) AS no_answer
+FROM github_calls
+WHERE at >= (unixepoch('now') - 86400) * 1000
+  AND method = 'GET' AND installation_token = 1
+GROUP BY hour_ms ORDER BY hour_ms;
+```
+
 ### Whether a red main holds merges
 
 `[repos."<owner>/<name>"] red_main_holds_merges` is a bool, default `true`. With `true`, a red main holds every merge of its repo but a `fixes_main` ticket's.

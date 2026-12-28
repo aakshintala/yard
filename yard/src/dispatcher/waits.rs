@@ -611,7 +611,9 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
             .cause(OVERLAP)
             .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
-        Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
+        Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone | Wait::CiHistoryRead => {
+            Waiting::new(Reason::Ci)
+        }
         Wait::Held(_, held_by) => match held_by {
             HeldBy::Port => on(Waiting::new(Reason::OwnLimit)),
             HeldBy::BuildSlot { cause, detail } => on(Waiting::new(Reason::BuildSlot)

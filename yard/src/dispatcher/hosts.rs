@@ -305,6 +305,22 @@ pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
         .collect()
 }
 
+/// The host an unplaced capacity wait can be charged to. Availability and
+/// free lanes do not restrict a ticket: only its mark and admission rules do.
+pub(super) fn sole_host(config: &Config, shared: &Shared, ticket: &Ticket) -> Option<String> {
+    if let Some(host) = &ticket.host_mark {
+        return Some(host.clone());
+    }
+    let rule = kind_rule(config, ticket);
+    let mut eligible = config.host_order().into_iter().filter(|host| {
+        serves(config, shared, host, &ticket.repo)
+            && rule.admits(kinds::host_kind(config, shared, host))
+            && mark_bars(config, shared, ticket, host, false).is_none()
+    });
+    let host = eligible.next()?.clone();
+    eligible.next().is_none().then_some(host)
+}
+
 /// Why a ticket marked for `marked` is not placed there, as `yard status`
 /// and `yard ticket show` print it: "held for host <name>: <reason>".
 fn held_for(
