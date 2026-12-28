@@ -286,7 +286,7 @@ impl Conductor<'_> {
             let related = match worktree {
                 Some(worktree) => {
                     facts.pushed_all.contains(&commit)
-                        || match mine.as_ref().expect("history initialized") {
+                        || match mine.as_ref().and_then(Option::as_ref) {
                             Some(mine) => {
                                 let mut related = false;
                                 for ours in mine {
