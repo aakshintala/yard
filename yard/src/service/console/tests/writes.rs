@@ -1481,6 +1481,57 @@ fn restart_role_names_a_role_and_with_nothing_running_answers_409_and_writes_not
     assert_eq!(code, "409", "{value}");
     assert_eq!(value["error"], "flywheel has nothing running");
     assert!(actions(&world).is_empty());
+
+    let mut routing = crate::store::testing::team();
+    routing.activating.insert(
+        "flywheel".into(),
+        crate::store::Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_minutes: 60,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(routing);
+    let post = root(&world, "owner", "flywheel", PostKind::Post, "Please help");
+    let subject = crate::store::Subject::parse(&format!("post:{post}")).unwrap();
+    let run = store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    store
+        .mark_running(
+            run.id,
+            &crate::store::Started {
+                key: run.job_key(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/restart-role",
+        r#"{"role": "flywheel"}"#,
+    );
+    assert_eq!(code, "200", "{value}");
+    assert!(
+        store
+            .activation(run.id)
+            .unwrap()
+            .stop_requested_at
+            .is_some()
+    );
+    store
+        .end_activation(run.id, crate::store::Exit::Stopped, &Default::default())
+        .unwrap();
+    let rows = store.startable_activations().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].subject, format!("post:{post}"));
+    assert_eq!(actions(&world).len(), 1);
 }
 
 #[test]

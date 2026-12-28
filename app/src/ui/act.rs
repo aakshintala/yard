@@ -36,7 +36,7 @@ impl Stopping {
     /// The page's own words for the sheet.
     fn about(self) -> &'static str {
         match self {
-            Stopping::Role => "Stops the role's current session. It starts again the next time something is addressed to it. Nothing on the board is lost. Lanes keep running.",
+            Stopping::Role => "Stops the role's running sessions and starts their unfinished work again. Nothing on the board is lost. Lanes keep running.",
             Stopping::Lane => "The lane's current job is cancelled and the ticket is parked with the reason \"stopped by you\". Its worktree and PR stay.",
             Stopping::Workers => "The worker process on each connected lane host restarts itself. Running jobs keep running: they outlive the worker, which picks them up again when it reconnects. A host that is not connected is named in the answer. The store is not touched.",
         }

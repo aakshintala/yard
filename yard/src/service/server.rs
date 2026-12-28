@@ -1093,10 +1093,25 @@ impl Server {
                 if !self.config.get().role_names().contains(&role.as_str()) {
                     return Err(CliError::Service(format!("no role is named {role}")));
                 }
-                // debt: no role activation runs through yardd's job runner
-                // until roles.md R5's runner; then this cancels the role's
-                // running one. Upgrade with R5, as the console's button.
-                Err(CliError::Service(format!("{role} has nothing running")))
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let text = format!("Restarting {role}");
+                let count = store.joined(|| {
+                    let count = store.restart_role_activations(role)?;
+                    if count != 0 {
+                        store.action_post(&caller.actor.name(), None, &text)?;
+                    }
+                    Ok::<_, StoreError>(count)
+                })?;
+                if count == 0 {
+                    return Err(CliError::Service(format!("{role} has nothing running")));
+                }
+                Ok(Output {
+                    value: json!({"ok": true, "text": text}),
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
             }
             Command::Restart {
                 command: RestartCommand::Workers,

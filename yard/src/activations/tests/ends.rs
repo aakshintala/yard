@@ -4,6 +4,39 @@
 use super::*;
 
 #[test]
+fn restarting_a_role_stops_running_work_and_only_restarts_unanswered_subjects() {
+    let mut h = harness("max_parallel = 3\n");
+    h.jobs.hold(true);
+    let first = h.post("owner", ROLE, PostKind::Post, None);
+    let second = h.post("owner", ROLE, PostKind::Post, None);
+    let started = h.tick();
+    assert_eq!(started.len(), 2);
+    let answered = started
+        .iter()
+        .copied()
+        .find(|id| h.row(*id).subject == format!("post:{second}"))
+        .unwrap();
+    h.writing(Some(answered));
+    h.post(ROLE, "", PostKind::Post, Some(second));
+    h.writing(None);
+    assert_eq!(h.store.restart_role_activations(ROLE).unwrap(), 2);
+    // Repeating the request while cancellation is pending does not duplicate work.
+    assert_eq!(h.store.restart_role_activations(ROLE).unwrap(), 2);
+    h.tick();
+    h.tick();
+    let rows = h.rows();
+    for id in started {
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+    }
+    let retried: Vec<_> = rows
+        .iter()
+        .filter(|row| row.state == ActivationState::Running)
+        .collect();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].subject, format!("post:{first}"));
+}
+
+#[test]
 fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
     let h = harness("");
     let root = h.post("surveyor", ROLE, PostKind::Post, None);

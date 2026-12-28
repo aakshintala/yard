@@ -488,6 +488,25 @@ impl Store {
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
+        let role_restart = reason == EndReason::Stopped
+            && self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM activation_role_restarts WHERE activation = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?;
+        self.conn.execute(
+            "DELETE FROM activation_role_restarts WHERE activation = ?1",
+            [id],
+        )?;
+        let answered_owner: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM posts p LEFT JOIN posts parent ON parent.id = p.reply_to
+             WHERE p.activation = ?1 AND p.reply_to IS NOT NULL
+               AND (parent.sender = 'owner' OR p.addressee = 'owner'
+                    OR EXISTS(SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')))",
+            [id],
+            |row| row.get(0),
+        )?;
+        let restart_unanswered = role_restart && !answered_owner;
         // A role that runs well again ends its failed-twice alerts
         // (console-api.md, Alerts a role acts on).
         if matches!(reason, EndReason::Settled | EndReason::Waiting) {
@@ -533,6 +552,22 @@ impl Store {
         let reminders = self.is_reminder_run(subject)?;
         let prep = subject.kind == SubjectKind::StatusPrep;
         if subject.kind == SubjectKind::Alerts || reminders || prep {
+            if restart_unanswered {
+                let next = self.insert_activation(
+                    &row.role,
+                    subject,
+                    row.ticket,
+                    row.uncapped,
+                    YARDD,
+                    None,
+                    row.standup,
+                )?;
+                self.carry_owner_cause(id, next, false)?;
+                self.wake_ended_kept()?;
+                let row = self.activation(id)?;
+                tx.commit()?;
+                return Ok(row);
+            }
             if let Some(writes) = &writes {
                 let (card, more) = crate::store::alerts::writes_list::compacted_card(
                     &row.role,
@@ -562,7 +597,7 @@ impl Store {
         let attached = self.thread_attached(&row)?;
         // An event came while it ran: whatever it ended as, it starts a
         // fresh one (section 5). A stop dropped the ones before it.
-        let mut follow_up = row.again;
+        let mut follow_up = row.again || restart_unanswered;
         // Its ticket or subject is over, or is itself a failure alert: a
         // failed end alerts no one and restarts nothing (D-1075-1).
         let over = reason.retried() && self.subject_settled(&row, subject)?;
@@ -645,7 +680,7 @@ impl Store {
                 }
             }
         }
-        if (follow_up || hand.moves()) && !attached {
+        if (follow_up || hand.moves()) && (!attached || restart_unanswered) {
             let next = self.insert_activation(
                 &row.role,
                 subject,
