@@ -261,6 +261,7 @@ impl Dispatcher {
                         let judged = pinned.is_none() && !closing.contains(&id);
                         // A row that does not parse fails the ticket as a pass
                         // error does, before placement reads it as Unread.
+                        progress.step(progress::FITTING);
                         if judged
                             && let Err(error @ StoreError::BadEvent { .. }) =
                                 self.stop_target(&ticket)
@@ -282,7 +283,6 @@ impl Dispatcher {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,
                         };
-                        progress.step("fitting tickets to hosts");
                         let placed = placement(
                             &self.store,
                             &self.config,
@@ -358,6 +358,7 @@ impl Dispatcher {
                 // is not launched: no pass, no lane (`docs/design/models.md`,
                 // section 4).
                 if is_ready && !closing.contains(&id) {
+                    progress.step(progress::QUOTA);
                     let events = self.store.history(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
@@ -390,6 +391,7 @@ impl Dispatcher {
                         continue;
                     }
                 }
+                progress.step(progress::ADMISSION);
                 let admitted = match admission(
                     &self.store,
                     &self.config,
@@ -478,6 +480,7 @@ impl Dispatcher {
             Ok(())
         })();
         // Written before the passes start, so a pass's own row comes after.
+        progress.step(progress::WAIT_ROWS);
         for (id, row) in rows {
             if busy.contains(&id) {
                 continue;
