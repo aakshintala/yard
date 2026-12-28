@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Warns when a CI job is near its time limit (t-1530).
 
-`check` and `check-macos` in .github/workflows/yard.yml use this two ways:
+`check` and the jobs a pull request's `check` is split into, in
+.github/workflows/yard.yml, and `check-macos` in yard-macos.yml use this two
+ways:
 
 - `--run SCRIPT`, as the shell of their steps: runs the step's script with
   `bash -e`, passing its output through and ending with its status. When the
@@ -34,8 +36,8 @@ SHARE = 0.8
 SLOWEST = 10
 JUNIT = Path(__file__).resolve().parent.parent / "target/nextest/ci/junit.xml"
 # nextest's line for a finished test, or for one still running past a minute:
-#         PASS [   0.012s] (  3/120) yard::restarts a_test
-#         SLOW [> 60.000s] (───────) yard::restarts a_test
+#         PASS [   0.012s] (  3/120) yard::suite restarts::a_test
+#         SLOW [> 60.000s] (───────) yard::suite restarts::a_test
 TEST_LINE = re.compile(
     r"\s*[A-Z][A-Z0-9 +-]* \[\s*(>?)\s*([0-9.]+)s\] (?:\([^)]*\) )?(\S+ \S+)\s*$"
 )

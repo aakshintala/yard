@@ -90,6 +90,10 @@ Nothing is held or marked on the product repo: the pool's issues are closed, so 
 
 `python3 -I eval/verdict_measures.py --db <copy of yard.db> [--repo NAME] [--days 7] [--before-weeks 4]` prints measures 1, 2 and 4 of `docs/design/ci-throughput.md` section 7 for the last week and for the four weeks before it: failed heads while main was red or green, runner-hours and runs per merged ticket, forgiven and masked failures. `eval/test_verdict_measures.py` tests it.
 
+## Help-page use
+
+`python3 -I eval/help_use.py --db <copy of yard.db> [--since <UTC>] [--until <UTC>]` prints how many role sessions of the window opened a yard help page, the help calls, and help's share of all the text read. Sessions whose logs were pruned are counted apart, as `sessions_pruned`, so compare windows where that is 0. The yard role runs both figures once the change is live, on one copy of `yard.db`: before with `--until` the UTC time t-2098's first slice went live, after with `--since` the UTC time t-2199 went live. The figures are pending and will be posted on t-2199 (D-2199-2). For scale, one morning's sessions before t-2098's slices read: 156 of 187 opened a help page, about 8% of the text (counted by hand for that ticket, not by this script, so not the before figure). `eval/test_help_use.py` tests it.
+
 ## The daily harness canary
 
 `canary.py` runs one small task through each driver of the harness crate and keeps a scored series (`docs/design/eval.md`, section 12): `python3 -I eval/canary.py run`, then `report --days 14`.

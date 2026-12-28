@@ -556,6 +556,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, Step::Command, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -986,19 +987,19 @@ impl Conductor<'_> {
             _ => None,
         };
         // Every failed test fails on the base too, and a check of main's
-        // `main_checks` is red: the failure is main's. No fix round or park: the ticket waits for
+        // `main_checks` is red (`local_main_read` says by which run): the failure is main's. No fix round or park: the ticket waits for
         // main, then merges it in and the check runs again (order.md,
         // section 4). The ticket marked to fix main is not held by its red.
         if tests.is_none()
             && !ticket.fixes_main
             && !suspects(&result.output).is_empty()
-            && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+            && let Some(red) = self
+                .local_main_read(ticket)?
+                .0
+                .filter(|red| !red.failed.is_empty())
         {
-            let event = Event::CheckMainRed {
-                job,
-                commit,
-                what: red.what(),
-            };
+            let tests = suspects(&result.output);
+            let event = self.check_main_red(ticket, job, commit, red.what(), tests)?;
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {

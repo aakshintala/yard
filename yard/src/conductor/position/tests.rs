@@ -11,6 +11,7 @@ mod fix_cancel;
 mod fix_ci;
 mod gap_ruling;
 mod group;
+mod orders;
 mod pipeline;
 mod placed_fix;
 mod plan_placed;
@@ -103,6 +104,8 @@ fn a_check_result_that_is_not_a_loss_ends_the_streak_of_lost_checks() {
         job: JobId(3),
         commit: sha("c1"),
         what: "main is red".to_string(),
+        tests: Vec::new(),
+        checks: Vec::new(),
     };
     let failed = Event::CheckFailed {
         job: JobId(3),
@@ -236,6 +239,7 @@ fn round_open(number: u32, open: &[i64], surveyor: &[i64]) -> Vec<Event> {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     events
 }

@@ -6,19 +6,22 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-44 Replay a Mac lane's events after a network break" 16 182 330 20 bg=#e0e0e0 ink=#202020
 - "t-47 Scrollback search keeps the current match in view" 16 222 330 20 bg=#e0e0e0 ink=#202020
 - "t-52 Back up the store with VACUUM INTO every hour" 16 262 330 20 bg=#e0e0e0 ink=#202020
-act-why "" 16 292 358 28 bg=#e0e0e0 ink=#202020
-- "wrong plan" 24 298 342 16 bg=#e0e0e0 ink=#202020 label="Why are you stopping it?"
-- "Flywheel is told, and the ticket's record keeps it." 16 324 358 12 bg=#e0e0e0 ink=#606060
-act-confirm "" 16 348 74 24 bg=#e0e0e0 ink=#a04040 label="Confirm"
-- "Confirm" 28 350 50 20 bg=#e0e0e0 ink=#a04040
-act-line "Say why you are stopping it" 0 372 390 36 bg=#e0e0e0 ink=#606060
+- "Why are you stopping it?" 16 292 358 20 bg=#e0e0e0 ink=#202020
+act-why "" 16 316 358 28 bg=#e0e0e0 ink=#202020
+- "wrong plan" 24 322 342 16 bg=#e0e0e0 ink=#202020 label="Why are you stopping it?"
+- "Flywheel is told, and the ticket's record keeps it." 16 348 358 12 bg=#e0e0e0 ink=#606060
+act-confirm "" 16 372 74 24 bg=#e0e0e0 ink=#a04040 label="Confirm"
+- "Confirm" 28 374 50 20 bg=#e0e0e0 ink=#a04040
+act-line "Say why you are stopping it" 0 396 390 36 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
+- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060

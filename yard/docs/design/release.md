@@ -23,9 +23,9 @@ Open tickets build most of this. The right column is what this page adds.
 | Updating from a release, and undoing it | t-1913 | Telling the person, asking them, service files and the helper itself (t-1934 too), and what an undo loses (section 5) |
 | Install and interview on clean Ubuntu | t-1919, t-1920 | Any tool but Claude Code, and ARM (section 4) |
 | Install and interview on a clean Mac | t-1938, t-1939, t-1941 | Any tool but Claude Code (section 4) |
-| One tool's role session | t-1820, t-1821 | All seven together, a lane's job, and what the result does to a release (section 3) |
-| Checks by hand | t-1862, t-1791, t-1792, ticket 1894, t-1789 | One list that says they are all done for one build (section 4) |
-| Guides | ticket 1893 (rented machines), t-1937 (a Mac by hand) | Every other guide (section 6) |
+| One tool's role session | t-1820, t-1821 | All six together, a lane's job, and what the result does to a release (section 3) |
+| Checks by hand | t-1862, t-1791, t-1792, t-1894, t-1789 | One list that says they are all done for one build (section 4) |
+| Guides | t-1893 (rented machines), t-1937 (a Mac by hand) | Every other guide (section 6) |
 
 Three groups of tickets are not filed yet, so this page names them as waits and does not list them: the build of t-1994's design (repo-policy.md section 5), the last two steps of the interview (setup.md section 4), and step 5 of the unattended run (setup.md section 7), which comes with those two.
 
@@ -56,7 +56,7 @@ A release is `X.Y.Z`:
 3. Whether the store's form changes. If it does, the release can't be rolled back once it is kept (section 5).
 4. What does not work.
 
-`release.sh` uses the file as the release's text and adds one table under it: each of the seven tools, the version tested, and `passed`, `failed` or `not tested`, with the last release it passed in.
+`release.sh` uses the file as the release's text and adds one table under it: each of the six tools, the version tested, and `passed`, `failed` or `not tested`, with the last release it passed in.
 
 ### What must pass
 
@@ -66,7 +66,7 @@ A release is `X.Y.Z`:
 | The interview on clean Ubuntu | t-1920 | All |
 | The interview on a clean Mac | t-1941 | All |
 | An update from the release before, and its undo (section 5) | Row 6 | All. 1.0.0 goes from `rc.1` to the last candidate |
-| The short check of the seven tools (section 3) | Row 7 | All |
+| The short check of the six tools (section 3) | Row 7 | All |
 | The full round (section 4) | Row 9 | 1.0.0 only |
 
 A release that mends one fault passes the same gates. An urgent fix is when a broken update hurts most.
@@ -75,7 +75,7 @@ Each gate's command writes one line to `checks.jsonl`: the commit, the gate, the
 
 Publishing is the last step and is never automatic. Who says yes to it is OPEN (section 9).
 
-## 3. The short check of the seven tools
+## 3. The short check of the six tools
 
 One command: `python3 -I eval/release_tools.py <candidate>`. It runs the candidate's own programs, not a build of the checkout. It adds a lane's job and a verdict for the release to what t-1820 builds.
 
@@ -86,31 +86,30 @@ For each tool, one at a time:
 | # | Step | From | Result when it goes wrong |
 |---|---|---|---|
 | 1 | The program is there. Its version is written down | New | Not there: `not tested` |
-| 2 | It is logged in, by the tool's own check | setup.md section 3 | Not logged in: `not tested`, with the login command. A tool with no such check, as Pi has none known, goes on to step 4, where a refused login is `not tested` too |
-| 3 | For Muse, the owner's recorded yes for this candidate | New | No yes: `not tested`. No session starts |
-| 4 | A role's session: the seven parts of the activation check | t-1820's command, called as it is | A required part fails: `failed`. An optional part: a note. Provider down or out of quota: `not tested` |
-| 5 | A lane's job: one small task written to a file and graded | `eval/canary.py`, the day's task, with that tool's driver | No case passes, or the run breaks: `failed`. Provider down or out of quota: `not tested` |
-| 6 | The line for `checks.jsonl` | New | |
+| 2 | It is logged in, by the tool's own check | setup.md section 3 | Not logged in: `not tested`, with the login command. A tool with no such check, as Pi has none known, goes on to step 3, where a refused login is `not tested` too |
+| 3 | A role's session: the seven parts of the activation check | t-1820's command, called as it is | A required part fails: `failed`. An optional part: a note. Provider down or out of quota: `not tested` |
+| 4 | A lane's job: one small task written to a file and graded | `eval/canary.py`, the day's task, with that tool's driver | No case passes, or the run breaks: `failed`. Provider down or out of quota: `not tested` |
+| 5 | The line for `checks.jsonl` | New | |
 
-Steps 4 and 5 both run because a role and a lane start a tool in different ways, and either can break alone. The check starts no `yardd` pipeline and touches no repo. That is the full round's work.
+Steps 3 and 4 both run because a role and a lane start a tool in different ways, and either can break alone. The check starts no `yardd` pipeline and touches no repo. That is the full round's work.
 
-If step 4 or 5 fails, it is run once more and both logs are kept. Two failures count as real, as in setup.md section 7.
+If step 3 or 4 fails, it is run once more and both logs are kept. Two failures count as real, as in setup.md section 7.
 
 ### Time and cost
 
-| | One tool | Seven tools |
+| | One tool | Six tools |
 |---|---|---|
-| Longest, by the caps | 25 minutes: 15 for the lane's job (the canary's 900 s) and 10 proposed for the role's session | Just under 3 hours |
-| Most tokens, by the caps | 400,000: 300,000 for the lane's job (the canary's cap) and 100,000 proposed for the role's session | 2.8 million |
+| Longest, by the caps | 25 minutes: 15 for the lane's job (the canary's 900 s) and 10 proposed for the role's session | 2.5 hours |
+| Most tokens, by the caps | 400,000: 300,000 for the lane's job (the canary's cap) and 100,000 proposed for the role's session | 2.4 million |
 
 - Both double if every step has to be run again.
 - The real figures should be far below the caps. That is UNVERIFIED: Codex, Pi, Grok Build and Antigravity have no driver yet or no measured run. The first run writes down each tool's time and tokens, and this table then gets them.
-- The runs use the logins' subscriptions, so they use up quota and, for a subscription, add no bill. What they cost in dollars is UNVERIFIED. Muse, Grok Build, Codex and Antigravity report no cost, so the line says "cost not reported" and never 0.
+- The runs use the logins' subscriptions, so they use up quota and, for a subscription, add no bill. What they cost in dollars is UNVERIFIED. Grok Build, Codex and Antigravity report no cost, so the line says "cost not reported" and never 0.
 - Each tool uses one cheap model, named in `eval/canary/config.json`.
 
 ### Who starts it
 
-The chief, by hand, once a candidate is out. No timer starts it, and no change to main does. It asks for the Muse yes first, each time. A yes for one candidate does not cover the next.
+The chief, by hand, once a candidate is out. No timer starts it, and no change to main does.
 
 It runs on the host whose lanes hold the logins, under a user of its own or the lane's (OPEN, section 9).
 
@@ -142,7 +141,7 @@ It runs once, on the last candidate, when everything else on the 1.0 list is mer
 
 | # | Step | Where |
 |---|---|---|
-| 1 | The gates of section 2, with all seven tools `passed` | As there |
+| 1 | The gates of section 2, with all six tools `passed` | As there |
 | 2 | **Each tool hosts the chief.** The interview up to a passing `yard-setup status` with no repo, then a restart and a deleted session (setup.md section 7, steps 3 and 4) | Clean Ubuntu, once per tool |
 | 3 | **Each tool does real work.** One role is activated on it and answers a post. One small ticket goes from claim to merge with that tool building it and a tool of another model family reviewing it | The same machine, on the test repo |
 | 4 | The rest of the interview: the first repo, a second family, a merged one-line ticket (setup.md section 7, step 5) | Clean Ubuntu, x86-64 and ARM; a clean Mac |
@@ -150,16 +149,16 @@ It runs once, on the last candidate, when everything else on the 1.0 list is mer
 | 6 | An update from `rc.1`, its undo, and a restore from a backup | Clean Ubuntu and a clean Mac |
 | 7 | Sleep, and a restart with FileVault on (t-1939, setup.md section 7) | A real Mac |
 | 8 | The apps by hand: web in Safari (t-1791) and in Chrome on Android (t-1792), Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices, and Android's emulator |
-| 9 | A rented machine takes a real ticket (ticket 1894) | boat.dev |
+| 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
 Steps already done by hand for an earlier build count only if nothing they cover has changed since. The row then names that build.
 
 ### When a step fails
 
-The fix goes to main and makes a new candidate. The section 2 gates always run again on it. The other steps run again only where the fix changed what they cover, and the chief writes why each other row still stands. Muse needs a new yes.
+The fix goes to main and makes a new candidate. The section 2 gates always run again on it. The other steps run again only where the fix changed what they cover, and the chief writes why each other row still stands.
 
-If a tool can't be made to pass, whether 1.0 ships without it is the owner's decision. The design does not assume it: seven tools were decided.
+If a tool can't be made to pass, whether 1.0 ships without it is the owner's decision. The design does not assume it: six tools were decided.
 
 ### What the owner has to do or pay for
 
@@ -167,9 +166,8 @@ None of these is settled here. Each is a question for the owner, and the documen
 
 | Needed | For | The question |
 |---|---|---|
-| Logins for all seven tools | Steps 1 to 5 | Are the lanes' own logins used, or separate ones made for tests, as setup.md section 7 proposes? |
+| Logins for all six tools | Steps 1 to 5 | Are the lanes' own logins used, or separate ones made for tests, as setup.md section 7 proposes? |
 | The monthly cost of test logins | The same | What is the most they may cost, and with which daily limit? |
-| A yes to each paid Muse run | Steps 1 to 3 | Asked each time |
 | A test GitHub account with its App and a small repo | Steps 3 and 4 | Who holds the account? |
 | An Apple-chip Mac to run clean Mac images | Steps 4 to 6, and t-1941 on every release | Which one, and may it be busy for that long? |
 | An ARM Linux machine | Step 4 | Owned or rented, and at what cost? |
@@ -203,7 +201,7 @@ An install may go from 1.0 straight to 1.3. Every step since 1.0 is still there,
 
 The change: until the deploy is kept, `yardd` refuses every write with `deploying`, the error it already gives to commands that need more than the store.
 
-- `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form.
+- `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form. Built (t-2411), ahead of the refusal it waits on.
 - The app and the console keep what was typed, say that yard is updating, and send it when `yardd` takes it.
 - `yard deploy status` and `stop` still work. So do reads.
 - The deploy's own records may be written. The helper's result file already carries them over an undo.
@@ -300,11 +298,11 @@ The reader runs yard and doesn't write its code.
 | Guide | Covers | Can be written after |
 |---|---|---|
 | Start here | What yard is, what it costs to run, which machines, the one-line install on Ubuntu and a Mac, the interview, what to do if it stops | t-1917, t-1918, t-1940, the interview's last two steps |
-| Agent tools | Each of the seven: account, login, what it can do in yard, its limits, where it does not run | t-1822 to t-1831, t-1921 to t-1926, t-1942 |
+| Agent tools | Each of the six: account, login, what it can do in yard, its limits, where it does not run | t-1822 to t-1831, t-1921 to t-1926, t-1942 |
 | Repos and their rules | Adding a repo, its tests, review and who merges; the merge card; a free private repo; removing one | The tickets of repo-policy.md section 5, t-1788 |
-| Every day | Asking for work, tickets, threads, answering a question, parks and holds in plain words, the apps and notifications | t-1783, t-1852 to t-1861, ticket 1907, ticket 1908, t-1976 to t-1978 |
+| Every day | Asking for work, tickets, threads, answering a question, parks and holds in plain words, the apps and notifications | t-1783, t-1852 to t-1861, t-1907, t-1908, t-1976 to t-1978 |
 | Updates, backups and when something breaks | What a release's question means, going back, restoring a copy, moving to a new machine; yard won't start, a full disk, a bad update | t-1913, t-1916, t-1920, rows 2 to 4 |
-| Rented machines | | Is ticket 1893 |
+| Rented machines | | Is t-1893 |
 | All of yard on one Mac, by hand | | Is t-1937 |
 
 ### For people who extend yard
@@ -315,7 +313,7 @@ The reader writes Rust and wants yard to work with one more host, tool or servic
 |---|---|---|---|
 | Adding a code host | The interface, what the host reports and what yard judges, what a host may lack, recording its replies, the config, trying it on a scratch repo. GitLab and Forgejo as worked examples on paper (code-hosts.md section 6) | One set of tests over the interface, run on the fake and on the GitHub adapter over recorded replies. A new adapter adds itself to the list and brings its replies | The last step of code-hosts.md section 7 (t-1834 to t-1847) |
 | Adding an agent tool | The driver, reading its stream, resume, limits, the reviewer and hooks, what a role needs, logins and environment, the canary and the activation check | `harness/tests/contract.rs`, changed so that a driver that lacks one of the required recorded streams fails by name; today each test lists its drivers by hand | t-1817 to t-1820, and the first new driver of t-1822 to t-1831, as the worked example |
-| Adding a machine provider | The two interfaces of machines.md, the questions its section 6 asks of a service, keys and what they may reach, cost, sleep and wake, deletion | One set of tests over the `Rental` interface, run on the fake and on the boat.dev adapter over recorded replies: a machine is never made twice, a spent limit stops it, deletion is seen to have worked | t-1881 to ticket 1892: the interfaces and the boat.dev adapter |
+| Adding a machine provider | The two interfaces of machines.md, the questions its section 6 asks of a service, keys and what they may reach, cost, sleep and wake, deletion | One set of tests over the `Rental` interface, run on the fake and on the boat.dev adapter over recorded replies: a machine is never made twice, a spent limit stops it, deletion is seen to have worked | t-1881 to t-1892: the interfaces and the boat.dev adapter |
 
 The fake runs the same tests as the real adapters. Otherwise yard's own suite, which runs on the fakes, would prove nothing about them.
 
@@ -335,17 +333,17 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. "Waits for"
 | 4 | An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
 | 5 | Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/` | 1 to 5, t-1920; t-1941 for a Mac |
-| 7 | The short check of the seven tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
-| 8 | The interview's test takes any of the seven tools, and runs on ARM | `deploy/setup/test/` | t-1920, t-1921 to t-1926, t-1807; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |
+| 7 | The short check of the six tools, by one command | `eval/release_tools.py`+, its test, `eval/canary.py`, `eval/canary/config.json`, `docs/design/eval.md` section 12 | 1, t-1820, t-1822 to t-1831, t-1789. Can be built with the tools that have drivers |
+| 8 | The interview's test takes any of the six tools, and runs on ARM | `deploy/setup/test/` | t-1920, t-1921 to t-1926, t-1807; t-1941 and t-1942 for a Mac; step 5 of the unattended run, not filed yet |
 | 9 | The last squash, then the full round and the tag of 1.0.0 | `src/store/migrations/`, `src/store/testdata/`, `src/store/baseline/tests.rs`, `docs/contracts.md`; then `deploy/releases/1.0.0.md`, `deploy/releases/1.0.0-round.md` | Every other row, and every open 1.0 ticket. The owner's answers in section 9 |
 | 10 | Guide: start here, with the guides' index and a new top for the repo's README, which today says yard is not a product | `docs/guides/README.md`+, `docs/guides/start.md`+, the repo's `README.md` | t-1917, t-1918, t-1940, the interview's last two steps |
 | 11 | Guide: agent tools | `docs/guides/tools.md`+ | 10, t-1822 to t-1831, t-1921 to t-1926, t-1942 |
 | 12 | Guide: repos and their rules | `docs/guides/repos.md`+ | 10, t-1788, the tickets of repo-policy.md section 5 |
-| 13 | Guide: every day | `docs/guides/every-day.md`+ | 10, t-1783, t-1852 to t-1861, ticket 1907, ticket 1908, t-1976 to t-1978 |
+| 13 | Guide: every day | `docs/guides/every-day.md`+ | 10, t-1783, t-1852 to t-1861, t-1907, t-1908, t-1976 to t-1978 |
 | 14 | Guide: updates, backups and when something breaks | `docs/guides/updates.md`+, `deploy/UPDATE.md` | 2, 3, 4, 10, t-1916, t-1920 |
 | 15 | Adding a code host: the shared tests, the guide, and "Sending a change" | `src/ports/code_host/contract_tests.rs`+, `src/ports/github/live/tests/`, `docs/guides/add-code-host.md`+, `docs/guides/sending-a-change.md`+ | 10, the last of t-1834 to t-1847 |
 | 16 | Adding an agent tool: required streams per driver, and the guide | `harness/tests/contract.rs`, `harness/tests/streams/`, `docs/guides/add-agent-tool.md`+ | 10, 15 for the shared page, t-1817 to t-1820, one of t-1822 to t-1831 |
-| 17 | Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to ticket 1892 |
+| 17 | Adding a machine provider: the shared tests, and the guide | `src/ports/rental/contract_tests.rs`+, `src/ports/rental/`, `docs/guides/add-machine-provider.md`+ | 10, 15 for the shared page, t-1881 to t-1892 |
 
 `+` marks a new file. Row 9 is cut in two when it is filed: the squash merges before `rc.1`, and the round needs both candidates. Rows 3 and 5 are the ones to start early: row 3 waits for nothing and protects the team's own store as well, and after the tag a missing row 5 can't be made up.
 
@@ -359,15 +357,15 @@ Checked against the open tickets as t-1995 lists them. The nearest ones, and why
 | 6 | t-1920 | It breaks an upgrade in the interview's machine. It doesn't start from an older release's data |
 | 7 | t-1820, t-1821 | They check a role on one tool. Row 7 calls that, adds a lane's job, and decides about a release |
 | 8 | t-1920, t-1921 to t-1926 | The first runs Claude Code only. The rest make a tool work as host, and don't add it to the test |
-| 9 | t-1939, t-1862, t-1791, t-1792, ticket 1894, t-1789 | Row 9 collects their results for one build and doesn't redo them |
-| 10 to 14 | ticket 1893, t-1937 | Those two guides are linked, not written again |
-| 15 to 17 | t-1834 to t-1847, t-1817 to t-1831, t-1881 to ticket 1892 | They build the interfaces and adapters. None has shared tests or a guide in its summary |
+| 9 | t-1939, t-1862, t-1791, t-1792, t-1894, t-1789 | Row 9 collects their results for one build and doesn't redo them |
+| 10 to 14 | t-1893, t-1937 | Those two guides are linked, not written again |
+| 15 to 17 | t-1834 to t-1847, t-1817 to t-1831, t-1881 to t-1892 | They build the interfaces and adapters. None has shared tests or a guide in its summary |
 
 ## 8. Rejected
 
 - **The number in the tag alone.** A program could not say which release it is without asking GitHub.
 - **A final build made anew from the tagged commit.** It would be other files than the ones tested.
-- **Testing the seven tools on every change.** Decided against: it spends seven quotas many times a day to find what is mostly the tools' own changes, which t-1821 catches.
+- **Testing the six tools on every change.** Decided against: it spends six quotas many times a day to find what is mostly the tools' own changes, which t-1821 catches.
 - **Counting `not tested` as passed**, or leaving it out of the notes. A person would choose a tool nobody had tried.
 - **Holding every release for a missing login.** One expired login would hold back a fix for everyone.
 - **Automatic updates**, even for small fixes. Decided: the chief asks.
@@ -391,7 +389,7 @@ For the owner, beside the table at the end of section 4:
 To be checked by the row named:
 
 - UNVERIFIED: every time, token and cost figure in section 3 that isn't a cap (row 7).
-- UNVERIFIED: that Grok Build, Muse, Codex, Pi and Antigravity can each be run with no person there, as the check needs. `agy -p` may hang (row 7).
+- UNVERIFIED: that Grok Build, Codex, Pi and Antigravity can each be run with no person there, as the check needs. `agy -p` may hang (row 7).
 - UNVERIFIED: that GitHub's answer for the newest release leaves out pre-releases in the way section 2 relies on, and allows one read a day with no login from many installs behind one address (row 2).
 - UNVERIFIED: that an app one release older or newer than `yardd` works. The app is updated apart from it, so `rc.1`'s app is tried against `rc.2`'s `yardd` and the other way round in step 8 of the full round.
 

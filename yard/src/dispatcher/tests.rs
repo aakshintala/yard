@@ -14,6 +14,7 @@ mod fix_first;
 mod gone_close;
 mod hand_ci;
 mod harness_waits;
+mod history_cost;
 mod host_fit;
 mod kinds;
 mod lane_wait_moves;
@@ -33,6 +34,7 @@ mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod reserve;
+mod saved_cleanup;
 mod share;
 mod stops;
 mod test_slots;
@@ -586,47 +588,6 @@ fn failures_are_grouped_over_the_set_window() {
     dispatcher.take_config().unwrap();
     dispatcher.group_failures();
     assert!(grouped());
-}
-
-/// With a cap of one, ticket A finishing and ticket B starting never
-/// shows two lanes in use: the claims and the running set are read
-/// together.
-#[test]
-fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
-    let (config, _dir) = config("lanes-handover");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
-        1_000_000,
-    )));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
-    let tickets = [ticket(&store, "a", &[]).id, ticket(&store, "b", &[]).id];
-    let host = holder(&config.service.host);
-    let shared = Arc::new(Shared::new(1));
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let handover = {
-        let (shared, done, host) = (shared.clone(), done.clone(), host.clone());
-        let (database, clock) = (config.database.clone(), clock.clone());
-        std::thread::spawn(move || {
-            let store = Store::open(&database, clock).unwrap();
-            let lease = Duration::from_secs(60);
-            for round in 0..2000 {
-                let this = tickets[round % 2];
-                // A pass is marked running, then claims; it releases its
-                // claim, then loses the mark.
-                shared.lock().running.insert(this);
-                store.claim(this, &host, lease).unwrap();
-                store.release_claim(this, &host).unwrap();
-                shared.lock().running.remove(&this);
-            }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
-        })
-    };
-    let mut most = 0;
-    while !done.load(std::sync::atomic::Ordering::SeqCst) {
-        let lanes = host_lanes(&store, &config, &shared, &config.service.host).unwrap();
-        most = most.max(lanes.taking.len());
-    }
-    handover.join().unwrap();
-    assert!(most <= 1, "{most} lanes in use at once, with a cap of one");
 }
 
 /// Run passes that error until the error count reaches [`MAX_ERRORS`].

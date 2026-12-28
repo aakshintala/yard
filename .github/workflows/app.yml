@@ -28,21 +28,44 @@ jobs:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR that changes nothing under app/ ends here: the job still runs and reports, so the
-      # required check is never missing, and uploads an empty report (below), so the yard/ci
-      # verdict never reads a skipped job's missing artifact as a failure (t-1125). The app's tests read yard/console/fixtures/ and build and
-      # start yardd from yard/ (live_tests.rs), and this file decides the job, so a change to any
-      # of them runs it too.
+      # A PR skips the job's steps when it changes nothing under app/, yard/ or this file, or
+      # when every changed file is documentation (the `docs` pattern of yard.yml's scope step,
+      # t-1445). The job still runs and reports, so the required check is never missing, and
+      # uploads an empty report (below), so the yard/ci verdict never reads a skipped job's
+      # missing artifact as a failure (t-1125). Never skipped, because the app's tests or build
+      # read them: yard/docs/design/app.md (app/tests/design_lines.rs), settings.md (a test in
+      # yard/src/settings.rs), yard/briefs/ (compiled into yardd) and yard/console/ (the fixtures
+      # the app's tests read). A PR that mixes documentation with another file runs, as does one
+      # whose changed files cannot be listed or are none. Pushes to main always run. This file
+      # decides the job, so a change to it runs the job too.
       - id: scope
         working-directory: .
         env:
           EVENT: ${{ github.event_name }}
         run: |
           skip=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) \
-            && ! printf '%s\n' "$files" | grep -qE '^(app/|yard/|\.github/workflows/app\.yml$)'; then
-            skip=true
+          diff_ok=false
+          # --no-renames lists a moved file under its old path too (t-1445).
+          if files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ]; then
+            diff_ok=true
           fi
+          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
+          read_by_job='^(yard/docs/design/(app|settings)\.md|yard/(briefs|console)/)'
+          if [ "$EVENT" = pull_request ] && [ "$diff_ok" = true ] \
+            && ! grep -qE "$read_by_job" <<< "$files"; then
+            if ! grep -qvE "$docs" <<< "$files"; then
+              skip=true
+            elif ! grep -qE "$docs" <<< "$files" \
+              && ! grep -qE '^(app/|yard/|\.github/workflows/app\.yml$)' <<< "$files"; then
+              skip=true
+            fi
+          fi
+          release=true
+          if [ "$EVENT" = pull_request ] && [ "$skip" = false ] && [ "$diff_ok" = true ] \
+            && ! printf '%s\n' "$files" | grep -qE '^(app/(build-web\.sh|Cargo\.toml|Cargo\.lock)|\.github/workflows/app\.yml)$'; then
+            release=false
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
           printf 'changed:\n%s\nskip: %s\n' "$files" "$skip"
       # The libraries Rune loads at run time on Linux (its README, "Linux system packages").
@@ -57,8 +80,12 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
+          # New key makes main save target/quick; an exact cache match is never saved again.
+          key: web-quick
           # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
           save-if: ${{ github.event_name == 'push' }}
+      - if: steps.scope.outputs.skip != 'true'
+        run: python3 tests/test_web_build.py
       - if: steps.scope.outputs.skip != 'true'
         run: cargo fmt --check
       # Timed, with the size of the build directory after: on a cache miss these are the cold numbers.
@@ -89,7 +116,7 @@ jobs:
       # or moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
         run: bash ../yard/scripts/quarantine-skips.sh app --check-listed target/nextest/ci/binaries.json
-      # The web build: its release bundle, opened in the runner's Chrome, has to draw the sample
+      # The web build, opened in the runner's Chrome, has to draw the sample
       # Home with no error in the browser's console. wasm-bindgen's command has to be the version
       # Cargo.lock holds; `ring` compiles with the runner's clang.
       - id: bindgen
@@ -104,9 +131,19 @@ jobs:
       - if: steps.scope.outputs.skip != 'true'
         run: |
           start=$(date +%s)
-          ./build-web.sh "$RUNNER_TEMP/web"
+          if [ "${{ steps.scope.outputs.release }}" != false ]; then
+            ./build-web.sh "$RUNNER_TEMP/web"
+          else
+            CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web"
+          fi
           CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
           echo "web: $(( $(date +%s) - start )) s"
+      # Keep the quick profile separate from release so main can cache both sets of dependencies.
+      # Only main saves the cache, avoiding PR caches evicting it under the shared 10 GB limit.
+      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
+        run: |
+          CARGO_TARGET_DIR=target/quick ./build-web.sh --quick "$RUNNER_TEMP/web-quick"
+          echo "quick target: $(du -sh target/quick | cut -f1); total target: $(du -sh target | cut -f1) (uncompressed; shared cache limit 10 GB)"
       # A skipped job reports zero tests, as yard.yml does for a docs-only change.
       - if: ${{ !cancelled() && steps.scope.outputs.skip == 'true' }}
         run: |

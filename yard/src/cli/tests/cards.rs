@@ -278,11 +278,10 @@ fn each_worked_card_in_the_briefs_passes_card_check() {
     assert!(has(2, "date") && has(2, "number"), "{:?}", types[2]);
 }
 
-/// Every production entry point that builds an activation brief fills the
-/// Cards section with the worked cards' path: `yard activation brief` and
-/// the activation's own `brief_of`, for an ordinary subject and for improve.
+/// `yard activation brief` names the card guide for an ordinary subject and
+/// the worked cards' path for improve.
 #[test]
-fn every_activation_brief_entry_point_names_the_worked_cards() {
+fn every_activation_brief_says_where_the_worked_cards_are() {
     let mut world = World::new("cards-brief-entries");
     let charter = world.dir.join("charter.md");
     world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
@@ -321,7 +320,11 @@ fn every_activation_brief_entry_point_names_the_worked_cards() {
                 subject,
             ])
             .unwrap();
-        assert!(printed.text.contains(&named), "{subject}: {}", printed.text);
+        let said = match subject {
+            "improve" => named.as_str(),
+            _ => "`question` (asking the owner)",
+        };
+        assert!(printed.text.contains(said), "{subject}: {}", printed.text);
         assert!(!printed.text.contains("{{cards}}"), "{subject}");
         let parsed = crate::store::Subject::parse(subject).unwrap();
         let built = crate::activations::brief_of(
@@ -336,7 +339,7 @@ fn every_activation_brief_entry_point_names_the_worked_cards() {
             false,
         )
         .unwrap();
-        assert!(built.text().contains(&named), "{subject}: {}", built.text());
+        assert!(built.text().contains(said), "{subject}: {}", built.text());
         assert!(!built.text().contains("{{cards}}"), "{subject}");
     }
 }

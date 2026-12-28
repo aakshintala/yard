@@ -11,10 +11,14 @@ const TOPICS: &[(&str, &str)] = &[
         "question",
         "Questions to the owner, keep-list approval and cards",
     ),
+    (
+        "commands",
+        "Command forms and what the everyday commands do",
+    ),
     ("decision", "Decisions, reach and ratification"),
     ("query", "Querying the store and its tables"),
     ("lesson", "Lessons and what not to record as one"),
-    ("channel", "Channels and their threads"),
+    ("channel", "Channels, their threads and how to post"),
     ("merge", "Merge holds and approvals"),
     ("flake", "Flaky checks and their records"),
     ("release", "Release and deployment guidance"),
@@ -64,13 +68,22 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
         return Output::new(TOPICS, text);
     };
     let (text, commands): (String, &[&[&str]]) = match topic {
-        "question" => (format!("## Questions to the owner\n{}\n\n## Cards\n{}\n\n## Worked cards\n{}", section("## Questions to the owner", "## Cards")?, section("## Cards", "## What is not a lesson")?.replace("{{cards}}", "the examples below"), CARDS), &[&["post"], &["card", "check"], &["decision", "record"]]),
+        "question" => (format!("## Questions to the owner\n{}\n\n## Cards\n{}\n\n{}", section("## Questions to the owner", "## Cards")?, section("## Cards", "## What is not a lesson")?, CARDS), &[&["post"], &["card", "check"], &["decision", "record"]]),
         "decision" => (format!("## Deciding as a team\n{}\n\nThe authority file overrides older guidance and charters. See yard/docs/design/roles.md for the current rules.", section("## Deciding as a team", "## Questions to the owner")?), &[&["post"], &["decision", "record"], &["answer"], &["settle"]]),
-        "query" => (format!("## Looking things up\n{}\n\nUse `yard query --schema` for the current tables and columns.", section("## Looking things up", "## End")?), &[&["query"]]),
+        "query" => (format!("## Looking things up\n{}\n\nUse `yard query --schema` for the current tables and columns.", section("## Looking things up", "## Posting")?), &[&["query"]]),
+        "commands" => (
+            format!(
+                "## Commands\n{}\n\n## Journal\n{}\n\n## Forms\nEach starts `yard`:\n{}",
+                section("## Commands\n", "## Journal")?,
+                section("## Journal", "## End")?,
+                super::command_forms::lines().map_err(CliError::Service)?.join("\n")
+            ),
+            &[&["activation", "end"], &["activation", "hand-up"], &["job", "run"]],
+        ),
         "lesson" => (format!("## Lessons\n{}\nA lesson is a fact about what a role should do differently, supported by evidence. Changes are proposed and take effect through the stand-up.", section("## What is not a lesson", "## Looking things up")?), &[&["lesson", "add"], &["lesson", "list"], &["lesson", "rescope"], &["lesson", "retire"]]),
-        "channel" => ("Use the channel whose subject fits; otherwise open a channel, not General. A reply stays in its thread. A keeper maintains a channel's keyed threads. See yard/docs/design/console-api.md for the channel rules.".into(), &[&["work", "open"], &["work", "list"], &["work", "edit"], &["topic"]]),
+        "channel" => (format!("## Posting\n{}\n\nA keeper maintains a channel's keyed threads. See yard/docs/design/console-api.md for the channel rules.", section("## Posting", "## Commands\n")?), &[&["work", "open"], &["work", "list"], &["work", "edit"], &["topic"]]),
         "merge" => ("A merge hold waits for its named event and clears itself. A second-review approval counts only while its role is the repo's current role. It carries to a new head only when every later first-parent commit is a merge of main onto the one before and the PR diff against where it left main is byte-identical to the approved head's; a commit the clone cannot read carries nothing. Any other change needs a new approval. See yard/docs/design/move.md section 10, yard/docs/design/pipeline.md and yard/docs/design/repo-policy.md.".into(), &[&["ticket", "hold"], &["approve"], &["unpark"]]),
-        "flake" => ("A flake claim is not a record on its own: CI must pass on the rerun. List recorded flaky tests with `yard flake list`; investigate recurring failures rather than weakening checks. See yard/docs/design/review-rounds.md.".into(), &[&["flake", "list"], &["search"]]),
+        "flake" => ("A flake claim is not a record on its own: CI must pass on the rerun. List recorded flaky tests with `yard flake list`; investigate recurring failures rather than weakening checks. The flake rules are in yard/docs/design/ci-throughput.md, yard/docs/design/repos.md and yard/briefs/fix-ci.md.".into(), &[&["flake", "list"], &["search"]]),
         "release" => ("The release design and its gates are in yard/docs/design/release.md; it marks unbuilt work and open decisions. Yard's own install deploys passing main independently of published releases. Check deployment status before acting.".into(), &[&["deploy", "status"], &["deploy", "pick"]]),
         _ => return Err(CliError::Usage(format!("unknown guide {topic:?}; run `yard guide` to list topics"))),
     };
@@ -81,6 +94,7 @@ pub(super) fn show(topic: Option<&str>) -> Result<Output, CliError> {
         "decision" => {
             "`yard post --from <role> --to <role> --kind decision --ticket <id> --text <text> [--major]`\n`yard post --from <role> --to <role> --kind decision --reach repo --repo <owner/name> --doc <path> --text <text>`"
         }
+        "commands" => "`yard activation end --settled --why <line>`",
         "query" => "`yard query \"SELECT id, title FROM tickets\"`\n`yard query --schema`",
         "lesson" => {
             "`yard lesson add --role <role> --kind <command|quirk|fact> --scope <scope> --evidence <id> --text <text>`\n`yard lesson list --role <role> [--subject <subject>]`"
@@ -182,6 +196,7 @@ mod tests {
         let list = show(None).unwrap();
         let expected = [
             ("question", "keep-list", "yard card check"),
+            ("commands", "Threads never close", "yard job run"),
             ("decision", "ratifies", "yard post"),
             ("query", "tickets(id", "yard query --schema"),
             ("lesson", "supported by evidence", "yard lesson add"),

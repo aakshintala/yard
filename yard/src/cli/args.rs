@@ -896,7 +896,8 @@ pub enum CommitmentCommand {
         /// topic:<id>:closed, live:<ticket> (its merge is in the running
         /// yardd), job:<id>:ended, ticket:<id>:job_ended,
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
-        /// passed at that commit or a later one), host:<name>:free,
+        /// passed at that commit or a later one),
+        /// run:<owner>/<name>:<run id>:ended (a workflow run), host:<name>:free,
         /// deploy:done, or, for a deadline only and with --no-event,
         /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
@@ -1582,9 +1583,9 @@ pub enum ActivationCommand {
         /// What is left open, in one line.
         #[arg(long)]
         why: String,
-        /// In a run of the shared sweep: only this listed reminder (`C-<n>`)
-        /// or alert (`P-<n>`) goes to the normal model, and the run goes on
-        /// with the others. Repeat it for more.
+        /// In a run of the shared sweep: only this listed reminder (`C-<n>`),
+        /// alert (`P-<n>`) or stopped ticket (`t-<n>`) goes to the normal
+        /// model, and the run goes on with the others. Repeat it for more.
         #[arg(long, conflicts_with = "corrected")]
         only: Vec<String>,
         /// The owner said an earlier answer in this thread was wrong.

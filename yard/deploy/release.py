@@ -123,6 +123,20 @@ def archive(files):
     return out.getvalue()
 
 
+def mac_verdict(runs):
+    """scripts/mac_check.py's `verdict`."""
+    newest = {}
+    for run in runs:
+        if run['name'] == 'check-macos' and run['conclusion'] != 'skipped':
+            suite = run['check_suite']['id']
+            if suite not in newest or run['id'] > newest[suite]['id']:
+                newest[suite] = run
+    ended = [run['conclusion'] for run in newest.values()]
+    if any(end not in (None, 'success', 'neutral') for end in ended):
+        return False
+    return True if 'success' in ended else None
+
+
 def make(repo, commit, tag):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', tag):
         raise Refusal('invalid tag')
@@ -140,8 +154,14 @@ def make(repo, commit, tag):
         raise Refusal('no green yard push run on main')
     checks = pages(f'repos/{repo}/commits/{commit}/check-runs?filter=latest&per_page=100', 'check_runs')
     statuses = pages(f'repos/{repo}/commits/{commit}/status?per_page=100', 'statuses')
-    if not (checks or statuses) or not all(c['status'] == 'completed' and c['conclusion'] in ('success', 'neutral', 'skipped') for c in checks) or not all(s['state'] == 'success' for s in statuses):
+    # check-macos is judged over every run: a later one that skipped the tests
+    # must not hide its verdict.
+    mac = mac_verdict(pages(f'repos/{repo}/commits/{commit}/check-runs?check_name=check-macos&filter=all&per_page=100', 'check_runs'))
+    if not (checks or statuses) or not all(c['status'] == 'completed' and c['conclusion'] in ('success', 'neutral', 'skipped') for c in checks if c.get('name') != 'check-macos') or not all(s['state'] == 'success' for s in statuses):
         raise Refusal('commit checks are not green')
+    # The release holds Mac binaries, so a Mac must have tested the commit.
+    if mac is not True:
+        raise Refusal('check-macos has not passed on this commit: `gh workflow run yard-macos.yml --ref main` starts it on main\'s newest commit')
     selected = max(full, key=lambda r: r['id'])
     workflow = obj(f'repos/{repo}/actions/workflows/{selected["workflow_id"]}')
     if workflow['name'] != 'yard' or workflow['path'] != '.github/workflows/yard.yml':

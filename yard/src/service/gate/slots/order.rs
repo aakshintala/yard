@@ -12,7 +12,7 @@ const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
 const PLACE_KEPT: Duration = Duration::from_secs(300);
 /// How long past its next expected ask a yardd check keeps its rank
 /// (D-1509-1).
-const AWAY_PAST: Duration = Duration::from_secs(30);
+pub(super) const AWAY_PAST: Duration = Duration::from_secs(30);
 
 /// A take's place in the order, kept until its key gets a slot: for a `yard
 /// slot run`, until its guard claims the slot.
@@ -38,9 +38,10 @@ pub(super) struct Place {
 
 /// A ticket's place: its first unserved ask, whichever job or check made it,
 /// until one of its guards claims a slot or it parks, is unparked or closes
-/// (D-2218-1). No clock ends it, and no slot is kept free for it.
+/// (D-2218-1). No clock ends it. While the ticket asks for nothing a slot is
+/// kept for it only by the rules of `slots/kept.rs`.
 pub(super) struct TicketPlace {
-    began: Duration,
+    pub(super) began: Duration,
     /// [`HoldLedger::stops`] when it was made: the place is over once that
     /// changes.
     stops: i64,
@@ -53,13 +54,22 @@ fn job_of(key: &str) -> Option<&str> {
 
 /// Whether the rules of [`Taken::held`] and [`Taken::fits`] give a slot to
 /// `a` before `b`, whichever waited longer.
-fn goes_before(a: &Need, b: &Need) -> bool {
-    if b.fix {
+pub(super) fn goes_before(a: &Need, b: &Need) -> bool {
+    if a.fix != b.fix {
+        return a.fix;
+    }
+    if a.fix {
         return false;
     }
-    a.fix
-        || (a.first && !b.first && (a.marked || !b.marked))
-        || (a.marked && !b.marked && b.level != Priority::Urgent && a.level <= b.level)
+    let (a_urgent, b_urgent) = (a.level == Priority::Urgent, b.level == Priority::Urgent);
+    if a_urgent != b_urgent {
+        return a_urgent;
+    }
+    if a_urgent {
+        return false;
+    }
+    (a.first && !b.first && (a.marked || !b.marked))
+        || (a.marked && !b.marked && !b_urgent && a.level <= b.level)
 }
 
 impl BuildSlots {
@@ -110,13 +120,7 @@ impl Taken {
         place.spent = false;
         place.away = None;
         if let Some(ticket) = need.ticket {
-            let stopped = stops.is_some_and(|stops| {
-                let kept = self.tickets.get(&ticket);
-                kept.is_some_and(|kept| kept.stops != stops)
-            });
-            if stopped {
-                self.end_ticket_place(ticket);
-            }
+            self.end_stopped_place(ticket, stops);
             let began = match self.places.get(key) {
                 Some(place) if !place.stale => place.began,
                 _ => now,
@@ -125,6 +129,30 @@ impl Taken {
                 began,
                 stops: stops.unwrap_or(0),
             });
+        }
+    }
+
+    /// When `ticket`, which asks for nothing itself, began to wait: its place,
+    /// or a new one from `now` when it has none.
+    pub(super) fn place_of(
+        &mut self,
+        ticket: TicketId,
+        stops: Option<i64>,
+        now: Duration,
+    ) -> Duration {
+        self.end_stopped_place(ticket, stops);
+        let place = self.tickets.entry(ticket).or_insert(TicketPlace {
+            began: now,
+            stops: stops.unwrap_or(0),
+        });
+        place.began
+    }
+
+    /// End `ticket`'s place when it was stopped or released since it was made.
+    fn end_stopped_place(&mut self, ticket: TicketId, stops: Option<i64>) {
+        let place = self.tickets.get(&ticket);
+        if stops.is_some_and(|stops| place.is_some_and(|place| place.stops != stops)) {
+            self.end_ticket_place(ticket);
         }
     }
 
@@ -194,6 +222,7 @@ impl Taken {
         if job_of(key).is_none() {
             // A check has no guard: its grant is its claim.
             if let Some(ticket) = self.places.remove(key).and_then(|place| place.ticket) {
+                self.unkeep(ticket);
                 self.end_ticket_place(ticket);
             }
         } else if let Some(place) = self.places.get_mut(key) {
@@ -206,6 +235,7 @@ impl Taken {
     pub(super) fn claimed(&mut self, key: &str) {
         let turn = self.turn(key);
         if let Some(ticket) = self.keys.get(key).and_then(|need| need.ticket) {
+            self.unkeep(ticket);
             self.end_ticket_place(ticket);
         }
         let (Some(job), Some(turn)) = (job_of(key), turn) else {
@@ -265,8 +295,9 @@ impl Taken {
 
     /// Why `key`'s build may not take a free slot now: a rule of
     /// [`Taken::held`], or else the slot is for a build ahead of it that the
-    /// host fits: among equals one that began to wait first, or an absent
-    /// check of a higher rank.
+    /// host fits: among equals one that began to wait first, an absent check
+    /// of a higher rank, or a waiting ticket whose turn it is
+    /// ([`Taken::seeking`]).
     pub(super) fn held_in_turn(
         &self,
         cap: u32,
@@ -274,14 +305,33 @@ impl Taken {
         need: &Need,
         now: Duration,
     ) -> Option<HeldBack> {
+        // A key with no place is held by the rules of `held` alone.
+        let Some(began) = self.turn(key) else {
+            return self.held(cap, need);
+        };
+        self.held_behind(cap, Some(key), need, began, now)
+    }
+
+    /// [`Taken::held_in_turn`] for a build that waits since `began`: `key`'s,
+    /// or with no key a waiting ticket's that asks for nothing itself.
+    pub(super) fn held_behind(
+        &self,
+        cap: u32,
+        key: Option<&str>,
+        need: &Need,
+        began: Duration,
+        now: Duration,
+    ) -> Option<HeldBack> {
         if let Some(why) = self.held(cap, need) {
             return Some(why);
         }
-        let began = self.turn(key)?;
         let mut ahead: Vec<(&Need, Duration)> = self
             .places
             .iter()
-            .filter(|(other, _)| other.as_str() != key)
+            .filter(|(other, place)| match key {
+                Some(key) => other.as_str() != key,
+                None => place.ticket != need.ticket,
+            })
             .filter_map(|(other, place)| {
                 let (waits, absent) = match self.waiting.get(other) {
                     Some(waits) => (waits, false),
@@ -298,8 +348,20 @@ impl Taken {
                 };
                 (first && self.held(cap, waits).is_none()).then_some((waits, turn))
             })
+            .chain(self.seeking(cap, need, began, now))
             .collect();
-        ahead.sort_by_key(|(waits, began)| (!waits.fix, !waits.first, *began));
+        ahead.sort_by_key(|(waits, began)| {
+            let tier = if waits.fix {
+                0
+            } else if waits.level == Priority::Urgent {
+                1
+            } else if waits.first {
+                2
+            } else {
+                3
+            };
+            (tier, *began)
+        });
         // Each build ahead that fits beside those before it has a slot kept.
         let mut kept: Vec<&Need> = Vec::new();
         for (waits, _) in ahead {
@@ -310,8 +372,16 @@ impl Taken {
         let first = kept.first()?;
         // A host that spaces its starts has one next start, not one a slot.
         let spaced = self.gauges.as_ref().is_some_and(Gauges::spaces_starts);
-        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(HeldBack::Queued {
-            ticket: first.ticket,
-        })
+        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(
+            if first.level == Priority::Urgent && need.level != Priority::Urgent && !need.fix {
+                HeldBack::Urgent {
+                    ticket: first.ticket,
+                }
+            } else {
+                HeldBack::Queued {
+                    ticket: first.ticket,
+                }
+            },
+        )
     }
 }

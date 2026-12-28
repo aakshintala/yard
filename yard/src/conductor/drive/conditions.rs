@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The wait of a ticket the open blockers `by` keep from starting a job.
+pub(super) fn blockers_wait(by: &[TicketId]) -> Wait {
+    let by: Vec<String> = by.iter().map(ToString::to_string).collect();
+    Wait::Blockers(format!("waiting for {}", by.join(", ")))
+}
+
 impl Conductor<'_> {
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
     /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
@@ -524,10 +530,15 @@ impl Conductor<'_> {
             || (report.reason == ParkReason::Environment
                 && report.step == Step::Fix
                 && !facts.environment_findings().is_empty());
+        // A group's park names each member parked: one placed again, or a
+        // finding settled, since the read makes it stale.
+        let parks = group_parks(self.shape(ticket), facts);
+        let of_group = one_park(&parks)
+            .is_some_and(|park| (park.step, park.reason) == (report.step, report.reason));
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
-            if from_findings {
+            if from_findings || of_group {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
                     match Event::from_row(row) {
@@ -542,7 +553,8 @@ impl Conductor<'_> {
                         }
                     }
                 }
-                let placed = place(self.shape(ticket), &Facts::fold(&events), pr).position;
+                let latest = Facts::fold(&events);
+                let placed = place(self.shape(ticket), &latest, pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
                 // So does a spec gap park.
@@ -550,6 +562,7 @@ impl Conductor<'_> {
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
                         && match report.reason {
+                            _ if of_group => group_parks(self.shape(ticket), &latest) == parks,
                             ParkReason::FindingStuck => {
                                 now.seen == stuck_seen(self.shape(ticket), facts, |_| None)
                             }
@@ -606,6 +619,19 @@ impl Conductor<'_> {
         if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
             return Ok(None);
         }
+        let repo = self.store.ticket(ticket)?.repo;
+        let runs = self
+            .code_host
+            .for_ticket(ticket)
+            .commit_runs(&repo, &commit.0)?;
+        if runs.iter().any(|run| {
+            matches!(
+                run.status.as_str(),
+                "pending" | "queued" | "waiting" | "requested"
+            )
+        }) {
+            return Ok(None);
+        }
         let workflows = match &facts.worktree {
             Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
             None => Err("the ticket has no worktree recorded".to_string()),
@@ -634,6 +660,24 @@ impl Conductor<'_> {
     /// Renew this conductor's claim, or take the ticket when nobody holds it.
     /// Fails when another holder has a live claim. A ticket being closed on
     /// request is taken even while it has open blockers.
+    /// The wait of a ticket an open blocker keeps from starting anything: it
+    /// has no pushed head. `under_way` names the job this pass may still
+    /// read: of one kind, or with `None` of any.
+    pub(super) fn blocked_start(
+        &self,
+        ticket: TicketId,
+        under_way: Option<JobKind>,
+    ) -> Result<Option<Wait>, StoreError> {
+        let by = self.store.open_blockers(ticket)?;
+        if by.is_empty()
+            || self.store.blocker_allows_pass(ticket)?
+            || self.store.job_under_way(ticket, under_way)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(blockers_wait(&by)))
+    }
+
     pub(super) fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let (holder, lease) = (&self.holder, self.settings().lease());
         let renewed = match closing {
@@ -845,7 +889,8 @@ impl Conductor<'_> {
                 source,
             })
         };
-        rows.into_iter().map(read).collect()
+        let events = rows.into_iter().map(read).collect::<Result<Vec<_>, _>>()?;
+        Ok(events)
     }
 
     /// Save the worktree to `refs/yard/wip/<branch>` after a job and record
