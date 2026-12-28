@@ -870,6 +870,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.workflow_runs(repo, workflow, branch)
     }
 
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, PortError> {
+        self.code_host.workflow_run(repo, run)
+    }
+
     fn run_jobs(
         &self,
         repo: &str,

@@ -18,8 +18,10 @@ use crate::types::{CommitSha, FindingId};
 
 mod facts;
 mod fold;
+mod group_parks;
 
 pub use facts::*;
+pub use group_parks::*;
 
 /// What the conductor does next with a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +192,10 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         // A ruling sent a held workflow change back: its fix runs first,
         // outside the round count (parks.md section 3b).
         Position::Run(Step::Fix)
+    } else if state != Some(PrState::Closed)
+        && let Some(report) = one_park(&group_parks(shape, facts))
+    {
+        Position::Park(report)
     } else {
         match next_step(shape, facts) {
             step if state == Some(PrState::Closed) => park(
