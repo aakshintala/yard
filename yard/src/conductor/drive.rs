@@ -43,6 +43,7 @@ use crate::ports::job_runner::{
 };
 use crate::store::LaneSession;
 use crate::store::MergeStop;
+use crate::store::PrWritten;
 use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings, NewPost,
@@ -199,6 +200,9 @@ pub struct Conductor<'a> {
     /// refuses, and a second call does nothing. `None` where no lanes are
     /// counted (a direct run, most tests).
     pub retake: Option<&'a dyn Fn() -> Result<(), StoreError>>,
+    /// Set when a job starting now is told that main is red; false as a
+    /// conductor is built.
+    pub told_main_red: std::sync::atomic::AtomicBool,
 }
 
 impl Conductor<'_> {

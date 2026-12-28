@@ -97,9 +97,6 @@ pub(super) struct Taken {
     /// Start of the last host-wide refresh. A deadline, not an owned lease:
     /// another waiter can refresh even if the previous reader never returns.
     refresh_started: Option<Instant>,
-    /// How many of `queued` are merge checks ([`Need::first`]): a free slot
-    /// is kept for each of them before any other build takes one.
-    first_queued: usize,
     /// What the host last read of its disks and memory; `None` before its
     /// first reading, and then nothing is guarded.
     gauges: Option<Gauges>,
@@ -315,22 +312,27 @@ impl Taken {
         // checks and a red main's fix, which goes ahead of them too.
         let kept = if need.first || need.fix || need.level == crate::types::Priority::Urgent {
             0
-        } else if need.marked {
-            // An unmarked check does not keep a slot from a marked build:
-            // it is itself held until the marked one has gone.
-            self.waiting
-                .values()
-                .filter(|waits| {
-                    waits.first && waits.marked && waits.level != crate::types::Priority::Urgent
-                })
-                .count()
         } else {
-            self.first_queued.saturating_sub(
-                self.waiting
-                    .values()
-                    .filter(|waits| waits.first && waits.level == crate::types::Priority::Urgent)
-                    .count(),
-            )
+            // Only checks that could actually take a slot reserve one. Check
+            // their own needs, not the later build's, without reserving for
+            // other checks recursively (a check itself has `first`).
+            let mut checks: Vec<_> = self
+                .waiting
+                .iter()
+                .filter(|(_, waits)| {
+                    waits.first
+                        && waits.level != crate::types::Priority::Urgent
+                        && (!need.marked || waits.marked)
+                })
+                .collect();
+            checks.sort_by_key(|(key, _)| self.turn(key));
+            let mut reserved = Vec::new();
+            for (_, check) in checks {
+                if self.fits_beside(cap, check, &reserved).is_none() {
+                    reserved.push(check);
+                }
+            }
+            reserved.len()
         };
         if self.restoring {
             return Some(HeldBack::Restoring);
@@ -1088,9 +1090,6 @@ impl BuildSlots {
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
         }
-        if need.first {
-            taken.first_queued += 1;
-        }
         self.changed.notify_all();
         let mut cause = None;
         let granted = loop {
@@ -1242,9 +1241,6 @@ impl BuildSlots {
         }
         taken.waiting.remove(key);
         taken.fixes.remove(key);
-        if need.first {
-            taken.first_queued -= 1;
-        }
         if granted.is_err() {
             let now = taken.monotonic();
             taken.unserved(key, &need, now);
@@ -1432,6 +1428,19 @@ impl BuildSlots {
         }
     }
 
+    /// Give back a disconnected caller's grant only while it is still
+    /// unclaimed. A retry may already have claimed the same key.
+    pub fn free_unclaimed(&self, key: &str) -> bool {
+        let mut taken = self.lock();
+        if !taken.unclaimed.contains_key(key) {
+            return false;
+        }
+        if self.give_back_key(&mut taken, key, "caller gone") {
+            self.changed.notify_all();
+        }
+        true
+    }
+
     /// Free every slot `key` holds, its test slot too: its job has ended.
     pub fn free_ended(&self, key: &str) {
         if self.give_back_all(&mut self.lock(), key, "job ended") {
@@ -1476,18 +1485,33 @@ impl BuildSlots {
     /// Block until `what` holds of the slots. For tests that need to know a
     /// start reached the queue.
     #[cfg(test)]
+    #[track_caller]
     pub(super) fn until(&self, what: impl Fn(&Taken) -> bool) {
+        self.until_within(Duration::from_secs(60), what);
+    }
+
+    #[cfg(test)]
+    #[track_caller]
+    fn until_within(&self, bound: Duration, what: impl Fn(&Taken) -> bool) {
+        let deadline = Instant::now() + bound;
         let mut taken = self.lock();
         while !what(&taken) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "timed out waiting for gate condition after {bound:?}"
+            );
             taken = self
                 .changed
-                .wait(taken)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(taken, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
     /// Block until `count` starts wait for a slot.
     #[cfg(test)]
+    #[track_caller]
     pub(crate) fn until_queued(&self, count: usize) {
         self.until(|taken| taken.queued == count);
     }
@@ -1509,5 +1533,21 @@ impl Drop for Clearing<'_> {
             }
         }
         self.slots.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn an_unmet_gate_condition_panics_at_its_caller() {
+        let panic = std::panic::catch_unwind(|| {
+            let slots = BuildSlots::new(1);
+            slots.until_within(Duration::from_millis(10), |_| false);
+        })
+        .expect_err("an unmet condition must time out");
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(message.contains("timed out waiting for gate condition"));
     }
 }

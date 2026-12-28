@@ -185,6 +185,20 @@ impl HoldMerges<'_> {
 }
 
 impl GitHub for HoldMerges<'_> {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        self.code_host.main_state_cache()
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        self.code_host.base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         self.code_host.main_run_cache()
     }
@@ -221,6 +235,10 @@ impl GitHub for HoldMerges<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.code_host.post_status(repo, commit, status)
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.code_host.pr_body(repo, pr)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -407,6 +425,14 @@ impl GitHub for HoldMerges<'_> {
         since: crate::types::Timestamp,
     ) -> Result<u32, PortError> {
         self.code_host.base_runs_since(repo, since)
+    }
+
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.code_host.set_milestones_closed(repo, closed)
     }
 
     fn upsert_comment(

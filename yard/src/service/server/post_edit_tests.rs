@@ -98,6 +98,37 @@ fn edits_refuse_reserved_authors_and_local_paths_on_the_socket() {
         "notes.md",
     ]);
     assert_eq!(names_a_path(&edit), Some("text_file"));
+    let page = command(&["page", "check", "page.json"]);
+    let config = crate::config::Config::parse(
+        include_str!("../../../yard.example.toml"),
+        std::path::Path::new(""),
+    )
+    .unwrap();
+    let server = Server {
+        config: config.into(),
+        clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(0),
+        )),
+        lanes: Arc::new(NoLanes),
+        shared: Arc::new(Shared::new(1)),
+        request_timeout: Duration::from_secs(1),
+        response_timeout: Duration::from_secs(1),
+    };
+    let request = Request {
+        command: page,
+        stdin: "{}".into(),
+        token: None,
+    };
+    let caller = Caller {
+        actor: actor::Actor::Admin,
+        token: Presented::None,
+    };
+    let error = server
+        .execute(&request, &caller, None, &mut || false)
+        .unwrap_err();
+    assert!(error.to_string().contains("file names a path"), "{error}");
+    let page = command(&["page", "check", "-"]);
+    assert_eq!(names_a_path(&page), None);
     let edit = command(&["edit", "1", "--at", "1", "--text-file", "-"]);
     assert_eq!(names_a_path(&edit), None);
 }

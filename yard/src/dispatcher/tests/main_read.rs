@@ -222,7 +222,7 @@ fn answer(repo: &str, phase: Phase, line: &str) -> Reply {
 
 /// Whether a merge into `repo` is held, as the merge step's port reads the
 /// dispatcher's state.
-fn merge_held(shared: &Shared, repo: &str) -> bool {
+pub(super) fn merge_held(shared: &Shared, repo: &str) -> bool {
     let fake = FakeCodeHost::new();
     let hold = HoldMerges {
         code_host: &fake,
@@ -465,6 +465,7 @@ fn a_failed_run_on_mains_head_makes_main_red_and_holds_merges_once_it_ends() {
     *phase.lock().unwrap() = Phase::Failed;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(shared.lock().red.contains(&repo));
     assert_eq!(changes(&store), [true]);
     assert_eq!(
@@ -478,6 +479,7 @@ fn a_failed_run_on_mains_head_makes_main_red_and_holds_merges_once_it_ends() {
     *phase.lock().unwrap() = Phase::Queued;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(shared.lock().red.contains(&repo));
     assert_eq!(changes(&store), [true]);
 
@@ -485,6 +487,7 @@ fn a_failed_run_on_mains_head_makes_main_red_and_holds_merges_once_it_ends() {
     *phase.lock().unwrap() = Phase::Passed;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(shared.lock().red.is_empty());
     assert_eq!(changes(&store), [true, false]);
     assert_eq!(heads(), 4);

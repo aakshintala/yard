@@ -354,6 +354,74 @@ fn a_save_that_conflicts_in_a_binary_file_keeps_its_bytes_beside_main() {
 }
 
 #[test]
+fn workflow_sidecar_survives_saves_and_a_later_merge_without_workflow_access() {
+    let sandbox = Sandbox::new();
+    let workflow = ".github/workflows/app.yml";
+    sandbox.push_to_main("first", workflow, "\0base");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "committed", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, workflow, "\0saved bytes");
+    sandbox.write(
+        &worktree.path,
+        ".github/yard-saved-workflows",
+        "other work\n",
+    );
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", workflow, "\0main");
+    let worktree = locate_wip(&sandbox);
+    assert!(matches!(
+        sandbox.git.merge_main(&worktree),
+        Ok(MergeMain::Merged(_))
+    ));
+    sandbox.git.restore_saved(&worktree).unwrap();
+    let copy = ".github/yard-saved-workflows.1/app.yml.yard-saved";
+    assert_eq!(
+        fs::read(worktree.path.join(".github/yard-saved-workflows")).unwrap(),
+        b"other work\n"
+    );
+    assert_eq!(
+        fs::read(worktree.path.join(copy)).unwrap(),
+        b"\0saved bytes"
+    );
+    assert!(
+        !worktree
+            .path
+            .join(format!("{workflow}.yard-saved"))
+            .exists()
+    );
+
+    // Model a remote that refuses saves containing a workflow edit.
+    let hook = sandbox.root.join("remote.git/hooks/pre-receive");
+    fs::write(&hook, "#!/bin/sh\nwhile read old new ref; do\n  case $ref in refs/yard/wip/*)\n    test -z \"$(git diff-tree --no-commit-id --name-only -r \"$new^\" \"$new\" -- .github/workflows/)\" || exit 1;;\n  esac\ndone\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let save = sandbox.git.save_wip(&worktree).unwrap();
+    assert_eq!(
+        sandbox
+            .run(&worktree.path, &["show", &format!("{}:{copy}", save.0)])
+            .as_bytes(),
+        b"\0saved bytes"
+    );
+    sandbox.push_to_main("third", "upstream", "new main\n");
+    assert!(matches!(
+        sandbox.git.merge_main(&worktree),
+        Ok(MergeMain::Merged(_))
+    ));
+    let save = sandbox.git.save_wip(&worktree).unwrap();
+    assert_eq!(
+        sandbox
+            .run(&worktree.path, &["show", &format!("{}:{copy}", save.0)])
+            .as_bytes(),
+        b"\0saved bytes"
+    );
+}
+
+#[test]
 fn a_worktree_with_no_kept_save_restores_nothing() {
     let sandbox = Sandbox::new();
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
@@ -489,6 +557,45 @@ fn a_saved_deletion_of_a_file_main_changed_is_kept_beside_main() {
         b"main change\n"
     );
     assert!(worktree.path.join("gone.yard-saved-deleted").exists());
+}
+
+#[test]
+fn workflow_sidecar_during_merge_repair_stays_outside_workflows() {
+    let sandbox = Sandbox::new();
+    let workflow = ".github/workflows/app.yml";
+    sandbox.push_to_main("first", workflow, "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, workflow, "branch\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, workflow, "saved\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", workflow, "main\n");
+    let worktree = locate_wip(&sandbox);
+    assert!(matches!(
+        sandbox.git.merge_main(&worktree),
+        Ok(MergeMain::Conflict { .. })
+    ));
+    sandbox.git.restore_saved(&worktree).unwrap();
+    assert_eq!(
+        fs::read(
+            worktree
+                .path
+                .join(".github/yard-saved-workflows/app.yml.yard-saved")
+        )
+        .unwrap(),
+        b"saved\n"
+    );
+    assert!(
+        !worktree
+            .path
+            .join(format!("{workflow}.yard-saved"))
+            .exists()
+    );
 }
 
 #[test]
