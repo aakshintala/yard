@@ -55,7 +55,7 @@ pub(crate) fn open(st: &mut State) {
     );
 }
 
-pub(crate) fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(h: &Hidden, k: &Kit, back: bool, device: &Device) -> El {
     let mut rows = col().w_full().pb(16.0);
     let works: &[Work] = match &h.read {
         Read::Loading => {
@@ -101,7 +101,7 @@ pub(crate) fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(rows),
+                .child(super::settings::column(rows, k, device)),
         )
 }
 

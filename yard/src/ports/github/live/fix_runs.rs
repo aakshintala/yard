@@ -13,13 +13,8 @@ use crate::ports::github::{ActiveRun, RunAttempt};
 const MEDIAN_OF: usize = 20;
 
 /// What a failed cancel's message starts with when the cancel was accepted
-/// but its attempt not read back (see [`is_cancel_unconfirmed`]).
+/// but its attempt was not read back.
 const CANCEL_UNCONFIRMED: &str = "cancel unconfirmed";
-
-/// Whether `error` is a cancel that took effect, its attempt unknown.
-pub(crate) fn is_cancel_unconfirmed(error: &PortError) -> bool {
-    matches!(error, PortError::Failed { message, .. } if message.contains(CANCEL_UNCONFIRMED))
-}
 
 #[derive(Deserialize)]
 struct Listed {
@@ -180,15 +175,22 @@ impl LiveGitHub {
             _ => return Err(failed(format!("no run action {action}"))),
         };
         let id = run.run;
-        self.call(
+        let answer = self.call(
             App::Agents,
             repo,
             "POST",
             route,
             &format!("/repos/{repo}/actions/runs/{id}/{action}"),
             Some(&json!({})),
-        )?
-        .expect_ok(&format!("{action} CI run {id}"))?;
+        )?;
+        if action == "cancel" && (400..500).contains(&answer.status) {
+            return Err(crate::ports::github::cancel_refused(&format!(
+                "GitHub answered {}: {}",
+                answer.status,
+                answer.message()
+            )));
+        }
+        answer.expect_ok(&format!("{action} CI run {id}"))?;
         Ok(())
     }
 }
