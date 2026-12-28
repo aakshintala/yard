@@ -65,6 +65,40 @@ impl LiveGitHub {
     }
 }
 
+/// A workflow run as GitHub lists or reads it.
+#[derive(Deserialize)]
+struct ListedRun {
+    id: i64,
+    #[serde(default)]
+    run_attempt: Option<u32>,
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    head_branch: Option<String>,
+    status: String,
+    conclusion: Option<String>,
+    created_at: String,
+    #[serde(default)]
+    html_url: String,
+}
+
+impl ListedRun {
+    fn read(self, what: &str) -> Result<super::super::WorkflowRun, PortError> {
+        let created_at = crate::store::parse_stamp(&self.created_at)
+            .ok_or_else(|| failed(format!("{what}: run {} has no creation time", self.id)))?;
+        Ok(super::super::WorkflowRun {
+            id: self.id,
+            attempt: self.run_attempt.unwrap_or(1),
+            event: self.event,
+            branch: self.head_branch.unwrap_or_default(),
+            status: self.status,
+            conclusion: self.conclusion,
+            created_at,
+            url: self.html_url,
+        })
+    }
+}
+
 impl GitHub for LiveGitHub {
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         Some(&self.cache.0.main_verdict_runs)
@@ -1088,6 +1122,10 @@ impl GitHub for LiveGitHub {
         self.read_commit_main_state(repo, commit, counted)
     }
 
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.read_commit_check_passed(repo, commit, name)
+    }
+
     fn commit_passed(
         &self,
         repo: &str,
@@ -1230,23 +1268,8 @@ impl GitHub for LiveGitHub {
         branch: &str,
     ) -> Result<Vec<super::super::WorkflowRun>, PortError> {
         #[derive(Deserialize)]
-        struct Listed {
-            id: i64,
-            #[serde(default)]
-            run_attempt: Option<u32>,
-            #[serde(default)]
-            event: String,
-            #[serde(default)]
-            head_branch: Option<String>,
-            status: String,
-            conclusion: Option<String>,
-            created_at: String,
-            #[serde(default)]
-            html_url: String,
-        }
-        #[derive(Deserialize)]
         struct Runs {
-            workflow_runs: Vec<Listed>,
+            workflow_runs: Vec<ListedRun>,
         }
         let what = format!("list the runs of {workflow} on {branch}");
         // One page: the hold goes back at most `WORKFLOW_RUNS` runs.
@@ -1270,22 +1293,29 @@ impl GitHub for LiveGitHub {
             .json(&what)?;
         runs.workflow_runs
             .into_iter()
-            .map(|run| {
-                let created_at = crate::store::parse_stamp(&run.created_at).ok_or_else(|| {
-                    failed(format!("{what}: run {} has no creation time", run.id))
-                })?;
-                Ok(super::super::WorkflowRun {
-                    id: run.id,
-                    attempt: run.run_attempt.unwrap_or(1),
-                    event: run.event,
-                    branch: run.head_branch.unwrap_or_default(),
-                    status: run.status,
-                    conclusion: run.conclusion,
-                    created_at,
-                    url: run.html_url,
-                })
-            })
+            .map(|run| run.read(&what))
             .collect()
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<super::super::WorkflowRun>, PortError> {
+        let what = format!("read run {run}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/actions/runs/{run_id}",
+            &format!("/repos/{repo}/actions/runs/{run}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let listed: ListedRun = answer.expect_ok(&what)?.json(&what)?;
+        listed.read(&what).map(Some)
     }
 
     fn run_jobs(
