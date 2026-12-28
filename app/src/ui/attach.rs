@@ -7,7 +7,7 @@
 //! The copies are kept in `attached/` beside the settings, with the draft. Where a drop goes is
 //! here too. An image's chip is its thumbnail (`thumb`); any other file's is its name.
 
-pub mod thumb;
+pub(crate) mod thumb;
 
 use super::icons::{CLOSE, PLUS, RETRY, glyph};
 use crate::ui::Fit as _;
@@ -27,7 +27,7 @@ use crate::platform::{self, From, PickedFiles};
 
 /// The box files go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
+pub(crate) enum Target {
     /// The reply box of thread `id`.
     Reply(u64),
     /// The open channel's new-thread box.
@@ -35,12 +35,12 @@ pub enum Target {
 }
 
 /// The notice a drop with no box to take it shows, for [`NOTICE_SECS`].
-pub const NO_BOX: &str = "Open a thread or a channel to attach files.";
-pub const NOTICE_SECS: f64 = 4.0;
+pub(crate) const NO_BOX: &str = "Open a thread or a channel to attach files.";
+pub(crate) const NOTICE_SECS: f64 = 4.0;
 
 /// Where an upload stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Up {
+pub(crate) enum Up {
     #[default]
     Waiting,
     /// This many bytes have gone.
@@ -51,9 +51,9 @@ pub enum Up {
 
 /// A file attached to a draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Attached {
-    pub name: String,
-    pub size: u64,
+pub(crate) struct Attached {
+    pub(crate) name: String,
+    pub(crate) size: u64,
     /// The owner gave it no name: `name` is the app's, as for a pasted image.
     #[serde(default)]
     unnamed: bool,
@@ -61,7 +61,7 @@ pub struct Attached {
     kept: String,
     /// What Yard named it once uploaded: a retry does not upload it again while the id is fresh.
     #[serde(default)]
-    pub id: Option<u64>,
+    pub(crate) id: Option<u64>,
     /// When `id` was given, in milliseconds since 1970 UTC.
     #[serde(default)]
     at: i64,
@@ -70,7 +70,7 @@ pub struct Attached {
     #[serde(skip)]
     bytes: Option<Arc<Vec<u8>>>,
     #[serde(skip)]
-    pub up: Arc<Mutex<Up>>,
+    pub(crate) up: Arc<Mutex<Up>>,
 }
 
 /// How long an id Yard gave is reused. Yard drops an upload that no post has taken after an
@@ -98,7 +98,7 @@ impl Attached {
         self.id.filter(|_| (0..FRESH_MS).contains(&(now - self.at)))
     }
 
-    pub fn up(&self) -> Up {
+    pub(crate) fn up(&self) -> Up {
         self.up.lock().map(|u| u.clone()).unwrap_or_default()
     }
 
@@ -121,7 +121,7 @@ impl Attached {
 
 /// Where attached files are copied: a folder beside the settings file. `None` when the settings
 /// are kept nowhere.
-pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn dir(settings: Option<&Path>) -> Option<PathBuf> {
     Some(settings?.parent()?.join("attached"))
 }
 
@@ -147,7 +147,7 @@ fn stamp() -> u128 {
 }
 
 /// Where the files of the draft kept under `draft` are kept.
-pub fn key(draft: &str) -> String {
+pub(crate) fn key(draft: &str) -> String {
     format!("files:{draft}")
 }
 
@@ -181,12 +181,12 @@ fn keep(st: &mut State, to: Target) {
 }
 
 /// The files kept under `draft`.
-pub fn restored(st: &State, draft: &str) -> Vec<Attached> {
+pub(crate) fn restored(st: &State, draft: &str) -> Vec<Attached> {
     crate::prefs::get(&st.prefs, &key(draft)).unwrap_or_default()
 }
 
 /// Shows `line` over the window for [`NOTICE_SECS`].
-pub fn notice(st: &mut State, line: impl Into<String>, tx: &mut Tx) {
+pub(crate) fn notice(st: &mut State, line: impl Into<String>, tx: &mut Tx) {
     let until = st.clock + NOTICE_SECS;
     st.notice = Some((line.into(), until));
     tx.wake_at(until);
@@ -198,7 +198,7 @@ fn editing(st: &mut State, to: Target) -> bool {
 }
 
 /// Attaches `picked` to `to`, as many as the limit leaves room for, each copied onto the device.
-pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut Tx) {
+pub(crate) fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut Tx) {
     attach(st, to, picked, 0, tx);
 }
 
@@ -258,7 +258,7 @@ fn picked(st: &mut State, to: Target, answer: PickedFiles, tx: &mut Tx) {
 }
 
 /// Opens a picker for files to attach to `to`.
-pub fn pick(st: &mut State, to: Target, from: From, tx: &mut Tx) {
+pub(crate) fn pick(st: &mut State, to: Target, from: From, tx: &mut Tx) {
     let room = match slot(st, to) {
         Some((_, list)) => MOST.saturating_sub(list.len()),
         None => return,
@@ -272,7 +272,7 @@ pub fn pick(st: &mut State, to: Target, from: From, tx: &mut Tx) {
 }
 
 /// Drops the file kept as `kept` from `to`, and its copy.
-pub fn remove(st: &mut State, to: Target, kept: &str) {
+pub(crate) fn remove(st: &mut State, to: Target, kept: &str) {
     if busy(st, to) {
         return;
     }
@@ -289,7 +289,7 @@ pub fn remove(st: &mut State, to: Target, kept: &str) {
 
 /// What was pasted into `to`'s box: an image is attached as `pasted-<n>.png`, copied files as
 /// themselves. Returns whether the paste was taken; plain text is left to the box.
-pub fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx) -> bool {
+pub(crate) fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx) -> bool {
     if editing(st, to) {
         return content.image().is_some() || !content.files().is_empty();
     }
@@ -337,7 +337,7 @@ fn pasted(name: &str) -> Option<u32> {
 
 /// Files dropped on the window: to `to`, or with no box on screen to take them, nothing
 /// attached and the notice.
-pub fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut Tx) {
+pub(crate) fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut Tx) {
     let Some(to) = to else {
         return notice(st, NO_BOX, tx);
     };
@@ -362,15 +362,15 @@ pub fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut T
 
 /// What the uploads of a send gave: Yard's id for each file that went, by its copy's name, and
 /// the first that failed.
-pub struct Uploads {
+pub(crate) struct Uploads {
     /// The time of the send, which stamps the ids that are new.
-    pub at: i64,
-    pub ids: Vec<(String, u64)>,
-    pub failed: Option<(String, WriteError)>,
+    pub(crate) at: i64,
+    pub(crate) ids: Vec<(String, u64)>,
+    pub(crate) failed: Option<(String, WriteError)>,
 }
 
 impl Uploads {
-    pub fn all(&self) -> Vec<u64> {
+    pub(crate) fn all(&self) -> Vec<u64> {
         self.ids.iter().map(|(_, id)| *id).collect()
     }
 }
@@ -378,7 +378,7 @@ impl Uploads {
 /// Uploads each of `files` not yet uploaded, or uploaded before [`FRESH_MS`] ago at `now`, in
 /// order, stopping at the first that fails. Each one's progress goes to its chip, and `wake`
 /// draws it.
-pub fn upload(
+pub(crate) fn upload(
     fetch: &dyn Fetch,
     origin: &str,
     dir: Option<&Path>,
@@ -430,7 +430,7 @@ pub fn upload(
 }
 
 /// A closure that draws the app again, from any thread.
-pub fn waker(handle: Option<AppHandle<State>>) -> impl Fn() + Sync + Send + 'static {
+pub(crate) fn waker(handle: Option<AppHandle<State>>) -> impl Fn() + Sync + Send + 'static {
     let handle = Mutex::new(handle);
     move || {
         if let Some(h) = handle.lock().ok().and_then(|h| h.clone()) {
@@ -440,7 +440,7 @@ pub fn waker(handle: Option<AppHandle<State>>) -> impl Fn() + Sync + Send + 'sta
 }
 
 /// Records the ids `got` gave the files of `to`.
-pub fn uploaded(st: &mut State, to: Target, got: &Uploads) {
+pub(crate) fn uploaded(st: &mut State, to: Target, got: &Uploads) {
     if let Some((_, list)) = slot(st, to) {
         list.iter_mut().for_each(|a| record(a, got));
     }
@@ -459,7 +459,7 @@ fn record(a: &mut Attached, got: &Uploads) {
 
 /// The console refused the post: the ids may be what it refused (used or unknown), so each file
 /// is uploaded again on the next send.
-pub fn forget_ids(st: &mut State, to: Target) {
+pub(crate) fn forget_ids(st: &mut State, to: Target) {
     if let Some((_, list)) = slot(st, to) {
         for a in list.iter_mut() {
             a.id = None;
@@ -469,7 +469,7 @@ pub fn forget_ids(st: &mut State, to: Target) {
 }
 
 /// [`forget_ids`] for the draft kept under `draft` when its box is not open.
-pub fn forget_ids_closed(st: &mut State, draft: &str) {
+pub(crate) fn forget_ids_closed(st: &mut State, draft: &str) {
     edit_closed(st, draft, |list, _| {
         for a in list.iter_mut() {
             a.id = None;
@@ -479,7 +479,7 @@ pub fn forget_ids_closed(st: &mut State, draft: &str) {
 
 /// The post carrying the files with `ids` was written: they leave the draft, and their copies
 /// the device.
-pub fn sent(st: &mut State, to: Target, ids: &[u64]) {
+pub(crate) fn sent(st: &mut State, to: Target, ids: &[u64]) {
     let folder = st.attached.clone();
     let Some((_, list)) = slot(st, to) else {
         return;
@@ -507,14 +507,14 @@ fn edit_closed(st: &mut State, draft: &str, f: impl FnOnce(&mut Vec<Attached>, O
 }
 
 /// [`uploaded`] for the draft kept under `draft` when its box is not open.
-pub fn uploaded_closed(st: &mut State, draft: &str, got: &Uploads) {
+pub(crate) fn uploaded_closed(st: &mut State, draft: &str, got: &Uploads) {
     edit_closed(st, draft, |list, _| {
         list.iter_mut().for_each(|a| record(a, got))
     });
 }
 
 /// [`sent`] for the draft kept under `draft` when its box is not open.
-pub fn sent_closed(st: &mut State, draft: &str, ids: &[u64]) {
+pub(crate) fn sent_closed(st: &mut State, draft: &str, ids: &[u64]) {
     edit_closed(st, draft, |list, folder| {
         list.retain(|a| {
             let gone = a.id.is_some_and(|id| ids.contains(&id));
@@ -527,7 +527,7 @@ pub fn sent_closed(st: &mut State, draft: &str, ids: &[u64]) {
 }
 
 /// "512 B", "3.6 KB", "1.2 MB".
-pub fn size(n: u64) -> String {
+pub(crate) fn size(n: u64) -> String {
     match n {
         0..1000 => format!("{n} B"),
         1000..1_000_000 => format!("{:.1} KB", n as f64 / 1000.0),
@@ -537,7 +537,7 @@ pub fn size(n: u64) -> String {
 
 /// The chips of the files attached to `to`: each its name and its size, or an image's thumbnail;
 /// its upload's progress, or the error with Retry; and a button that takes it off.
-pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El> {
+pub(crate) fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
@@ -656,7 +656,7 @@ pub(super) fn send(st: &mut State, to: Target) {
 }
 
 /// The Mac's button that attaches. iPhone's box has + and its menu instead (`phone_box`).
-pub fn button(to: Target, sending: bool, k: &Kit) -> El {
+pub(crate) fn button(to: Target, sending: bool, k: &Kit) -> El {
     let button = glyph(&PLUS, "Attach")
         .disabled(sending)
         .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, From::Files, tx))
@@ -666,7 +666,7 @@ pub fn button(to: Target, sending: bool, k: &Kit) -> El {
 }
 
 /// The notice over the window, while it lasts.
-pub fn notice_view(st: &State, k: &Kit) -> Option<El> {
+pub(crate) fn notice_view(st: &State, k: &Kit) -> Option<El> {
     let (line, _) = st.notice.as_ref()?;
     Some(
         row()

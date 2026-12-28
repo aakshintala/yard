@@ -17,7 +17,7 @@ use crate::types::Tier;
 /// entry may run, and nothing else takes its place. With no pin, the list
 /// of the job's tier, as it is. `None` when the step has no list at that
 /// tier.
-pub fn walked<'a>(
+pub(crate) fn walked<'a>(
     spec: &'a JobSpec,
     lists: impl Fn(Tier) -> Option<&'a [Model]>,
 ) -> Option<(Cow<'a, [Model]>, Cow<'a, JobSpec>)> {

@@ -65,8 +65,15 @@ fn removing_a_picture_asks_first_then_sends_one_delete_and_shows_it_removed() {
     right_click(&mut rt, "file-7");
     tap(&mut rt, "menu-remove-file");
     frames(&mut rt, 2);
-    assert!(shows(&rt, "Remove wide.png? It can't be put back."), "{:?}", texts(&rt));
-    assert!(deletes(&fake).is_empty(), "nothing is sent before the answer");
+    assert!(
+        shows(&rt, "Remove wide.png? It can't be put back."),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        deletes(&fake).is_empty(),
+        "nothing is sent before the answer"
+    );
     tap(&mut rt, "file-remove-confirm");
     until(&mut rt, |_| !deletes(&fake).is_empty());
     assert_eq!(deletes(&fake).len(), 1);
@@ -117,20 +124,33 @@ fn a_post_with_two_files_keeps_the_other_when_one_is_removed() {
     assert_eq!(deletes(&fake).len(), 1);
     assert!(deletes(&fake)[0].ends_with("/api/files/11"));
     right_click(&mut rt, "file-12");
-    assert!(has(&rt, "menu-remove-file"), "the other file still offers removal");
+    assert!(
+        has(&rt, "menu-remove-file"),
+        "the other file still offers removal"
+    );
 }
 
 #[test]
 fn a_refused_delete_keeps_the_file_and_shows_the_error() {
     let fake = Arc::new(Fake::console());
     let mut rt = post(&fake);
-    fake.answer_writes(500, r#"{"ok":false,"error":"nope","detail":"the console would not"}"#);
+    fake.answer_writes(
+        500,
+        r#"{"ok":false,"error":"nope","detail":"the console would not"}"#,
+    );
     remove_through_menu(&mut rt, "file-7");
     until(&mut rt, |_| !deletes(&fake).is_empty());
     frames(&mut rt, 2);
-    assert!(shows(&rt, "Not sent: the console would not"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: the console would not"),
+        "{:?}",
+        texts(&rt)
+    );
     right_click(&mut rt, "file-7");
-    assert!(has(&rt, "menu-remove-file"), "the file is still there to remove");
+    assert!(
+        has(&rt, "menu-remove-file"),
+        "the file is still there to remove"
+    );
 }
 
 #[test]
@@ -173,7 +193,10 @@ fn a_file_removed_elsewhere_is_read_again_and_offers_no_removal() {
                      "height": 100, "removed": false, "missing": false}]}]})
         .to_string(),
     );
-    fake.answer_writes(404, r#"{"ok":false,"error":"missing","detail":"no file 7"}"#);
+    fake.answer_writes(
+        404,
+        r#"{"ok":false,"error":"missing","detail":"no file 7"}"#,
+    );
     remove_through_menu(&mut rt, "file-7");
     until(&mut rt, |_| !deletes(&fake).is_empty());
     // The refused delete reads the post again: the file shows as removed, and its menu has no row.
@@ -185,7 +208,10 @@ fn a_file_removed_elsewhere_is_read_again_and_offers_no_removal() {
     });
     frames(&mut rt, 2);
     right_click(&mut rt, "file-7");
-    assert!(!has(&rt, "menu-remove-file"), "the post was read again: the file is removed");
+    assert!(
+        !has(&rt, "menu-remove-file"),
+        "the post was read again: the file is removed"
+    );
 }
 
 /// Only a channel is open, and the file is on an entry's root: the console's 404 for the removed
@@ -194,12 +220,18 @@ fn a_file_removed_elsewhere_is_read_again_and_offers_no_removal() {
 fn a_file_removed_elsewhere_on_an_entry_shows_as_removed_with_only_the_channel_open() {
     let fake = Arc::new(Fake::console());
     crate::ui::channel::files_tests::serve_root_files(&fake, |_| {});
-    fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+    fake.file(
+        5,
+        &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png),
+    );
     let mut rt = crate::ui::channel::files_tests::coordinator(&fake, PHONE);
     assert!(has(&rt, "file-5"), "{:?}", texts(&rt));
     right_click(&mut rt, "file-5");
     assert!(has(&rt, "menu-remove-file"), "{:?}", texts(&rt));
-    fake.answer_writes(404, r#"{"ok":false,"error":"missing","detail":"no file 5"}"#);
+    fake.answer_writes(
+        404,
+        r#"{"ok":false,"error":"missing","detail":"no file 5"}"#,
+    );
     tap(&mut rt, "menu-remove-file");
     frames(&mut rt, 2);
     tap(&mut rt, "file-remove-confirm");
@@ -208,7 +240,10 @@ fn a_file_removed_elsewhere_on_an_entry_shows_as_removed_with_only_the_channel_o
     assert!(shows(&rt, "Not sent: no file 5"), "{:?}", texts(&rt));
     right_click(&mut rt, "file-5");
     assert!(has(&rt, "menu-share"), "{:?}", texts(&rt));
-    assert!(!has(&rt, "menu-remove-file"), "the entry shows the file as removed");
+    assert!(
+        !has(&rt, "menu-remove-file"),
+        "the entry shows the file as removed"
+    );
 }
 
 #[test]
@@ -241,7 +276,10 @@ fn an_open_full_size_view_closes_when_its_file_is_removed() {
     fake.answer_writes(200, r#"{"ok":true,"text":"wide.png was removed"}"#);
     tap(&mut rt, "file-7");
     frames(&mut rt, 4);
-    assert!(matches!(rt.state.top(), Screen::Image(i) if i.id == 7), "the full-size view opened");
+    assert!(
+        matches!(rt.state.top(), Screen::Image(i) if i.id == 7),
+        "the full-size view opened"
+    );
     let origin = rt
         .state
         .screens
@@ -254,7 +292,10 @@ fn an_open_full_size_view_closes_when_its_file_is_removed() {
     send(&mut rt.state, wide(&origin));
     until(&mut rt, |_| !deletes(&fake).is_empty());
     frames(&mut rt, 2);
-    assert!(!matches!(rt.state.top(), Screen::Image(_)), "the full-size view closed");
+    assert!(
+        !matches!(rt.state.top(), Screen::Image(_)),
+        "the full-size view closed"
+    );
     assert!(shows(&rt, "wide.png was removed"), "{:?}", texts(&rt));
 }
 
@@ -293,7 +334,10 @@ fn a_full_size_view_opened_while_a_removal_is_in_flight_keeps_its_image() {
     // runs, the owner opens file 11 full size, so the delete is still in flight.
     send(&mut rt.state, wide(&origin));
     crate::ui::image::open(&mut rt.state, origin.clone(), &file);
-    assert!(matches!(rt.state.top(), Screen::Image(i) if i.id == 11), "file 11 is open");
+    assert!(
+        matches!(rt.state.top(), Screen::Image(i) if i.id == 11),
+        "file 11 is open"
+    );
     until(&mut rt, |_| !deletes(&fake).is_empty());
     frames(&mut rt, 2);
     assert!(shows(&rt, "wide.png was removed"), "{:?}", texts(&rt));
@@ -313,7 +357,9 @@ fn custom_action_id(rt: &Runtime<State>, key: &str, label: &str) -> i32 {
     }
     let dump = rt.accessibility_json();
     let found = node(&dump, key).unwrap_or_else(|| panic!("{key} is in the tree"));
-    let actions = found["customActions"].as_array().expect("custom actions on the node");
+    let actions = found["customActions"]
+        .as_array()
+        .expect("custom actions on the node");
     let action = actions
         .iter()
         .find(|a| a["description"] == label)
@@ -327,24 +373,42 @@ fn voiceover_removes_a_file_through_its_remove_file_action() {
     let mut rt = post(&fake);
     frames(&mut rt, 2);
     let id = custom_action_id(&rt, "file-7", "Remove file");
-    assert!(rt.accessibility_action("file-7", Action::CustomAction, Some(ActionData::CustomAction(id))));
+    assert!(rt.accessibility_action(
+        "file-7",
+        Action::CustomAction,
+        Some(ActionData::CustomAction(id))
+    ));
     frames(&mut rt, 2);
-    assert!(shows(&rt, "Remove wide.png? It can't be put back."), "{:?}", texts(&rt));
-    assert!(deletes(&fake).is_empty(), "nothing is sent before the answer");
+    assert!(
+        shows(&rt, "Remove wide.png? It can't be put back."),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        deletes(&fake).is_empty(),
+        "nothing is sent before the answer"
+    );
 }
 
 #[test]
 fn the_menu_key_with_a_file_focused_offers_its_removal() {
     let fake = Arc::new(Fake::console());
     let mut rt = post(&fake);
-    assert!(rt.accessibility_action("file-8", Action::Focus, None), "the file takes focus");
+    assert!(
+        rt.accessibility_action("file-8", Action::Focus, None),
+        "the file takes focus"
+    );
     frames(&mut rt, 2);
     press(&mut rt, Key::ContextMenu);
     frames(&mut rt, 2);
     assert!(has(&rt, "menu-remove-file"), "{:?}", texts(&rt));
     tap(&mut rt, "menu-remove-file");
     frames(&mut rt, 2);
-    assert!(shows(&rt, "Remove plan.pdf? It can't be put back."), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Remove plan.pdf? It can't be put back."),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 /// Thread 500 with one short post that holds only the document, so its menu opens under the post

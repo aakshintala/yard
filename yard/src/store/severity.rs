@@ -11,7 +11,7 @@ use super::Cause;
 /// [`Severity::Blocks`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Severity {
+pub(crate) enum Severity {
     /// The change breaks something it claims or touches, loses data, opens
     /// a security hole, or has no test for a claim: it goes to a fix and
     /// holds the merge.
@@ -25,13 +25,13 @@ pub enum Severity {
 /// What [`Store::record_review_marked`] records beside a review's blocking
 /// findings.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Marks<'a> {
+pub(crate) struct Marks<'a> {
     /// The places in the blocking findings of those marked `blocks_main`.
-    pub blocks_main: &'a [usize],
+    pub(crate) blocks_main: &'a [usize],
     /// The review's brief did not ask about red main.
-    pub unasked: bool,
+    pub(crate) unasked: bool,
     /// The review's notes, each with its cause.
-    pub notes: &'a [(String, Cause)],
+    pub(crate) notes: &'a [(String, Cause)],
 }
 
 #[cfg(test)]

@@ -25,15 +25,11 @@ fn status(config: &Config, fake: &Arc<FakeClock>, shared: &Shared) -> Status {
     crate::service::server::status(config, &clock, shared).unwrap()
 }
 
-impl Lanes for SlowMain {
-    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
-        unreachable!("no ticket in this test")
-    }
-
-    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+impl SlowMain {
+    fn observe(&self) {
         let mut seen = self.seen.lock().unwrap();
         if !seen.is_empty() {
-            return Ok(BaseCi::Green);
+            return;
         }
         for secs in [LONG_TICK_MINUTES * 60 - 1, 1] {
             self.fake.advance(Duration::from_secs(secs));
@@ -41,7 +37,30 @@ impl Lanes for SlowMain {
         }
         drop(seen);
         assert!(!self.panics, "a step that panics");
+    }
+}
+
+impl Lanes for SlowMain {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket in this test")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        if self.panics {
+            return Ok(BaseCi::Red);
+        }
+        self.observe();
         Ok(BaseCi::Green)
+    }
+
+    fn main_run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &crate::dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        self.observe();
+        Ok(None)
     }
 
     fn adopt(
@@ -137,7 +156,9 @@ fn status_names_the_step_of_a_tick_at_5_minutes_until_the_tick_ends() {
         assert!(std::time::Instant::now() < limit, "the backup never ended");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Its 5 minutes count from its own start, not the first tick's.
+    // Its 5 minutes count from its own start, not the first tick's. A
+    // first read is still waited for, unlike later refreshes.
+    rig.dispatcher.force_first_main_reads();
     assert!(rig.dispatcher.tick().is_err());
     rig.assert_seen();
     rig.assert_no_line();

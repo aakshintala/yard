@@ -26,10 +26,10 @@ use crate::types::JobId;
 /// What `yard job run --edit` asks: the repo, the base its branch starts
 /// from (the repo's base branch when not given) and the gate run after.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditAsk {
-    pub repo: String,
-    pub base: Option<String>,
-    pub gate: Option<String>,
+pub(crate) struct EditAsk {
+    pub(crate) repo: String,
+    pub(crate) base: Option<String>,
+    pub(crate) gate: Option<String>,
 }
 
 /// Start an edit job `caller` runs (the chief or `owner`; `yard job run
@@ -42,7 +42,7 @@ pub struct EditAsk {
 /// A repo the config does not name is refused; a worktree that cannot be
 /// made ends the job failed.
 #[allow(clippy::too_many_arguments)]
-pub fn run_edit_helper(
+pub(crate) fn run_edit_helper(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
@@ -106,7 +106,7 @@ pub fn run_edit_helper(
 /// forced, never main; nothing when it changed nothing); remove the
 /// worktree, keeping the branch; record the result. A step that fails is
 /// in the result's `error`, and the steps after it still run.
-pub fn finish_edit(
+pub(crate) fn finish_edit(
     store: &Store,
     config: &Config,
     git: &dyn Git,
@@ -168,7 +168,7 @@ pub fn finish_edit(
 /// is gone. A removal that fails is recorded in the result's `error` and
 /// tried again when yardd next claims the job
 /// ([`Store::claim_unremoved_edits`]), as is one a restart cut short.
-pub fn remove_edit_worktree(store: &Store, git: &dyn Git, id: JobId, edit: &EditJob) {
+pub(crate) fn remove_edit_worktree(store: &Store, git: &dyn Git, id: JobId, edit: &EditJob) {
     let failure = match git.remove_job_worktree(&edit.repo, id.0) {
         Ok(()) => None,
         Err(error) => {
@@ -312,7 +312,7 @@ fn read_tail(mut file: std::fs::File) -> Result<String, String> {
 /// Wait for yardd to finish edit job `id` after it ended (the gate, the
 /// push), and return what it did. Stops early, with an error, when `gone`
 /// says the waiter left.
-pub fn wait_edit(
+pub(crate) fn wait_edit(
     store: &Store,
     id: JobId,
     gone: &mut dyn FnMut() -> bool,
@@ -335,7 +335,10 @@ pub fn wait_edit(
 /// helper's own end says ([`super::helper_output`]), then the branch, the
 /// diff stat and the gate. Exit 1 when the job failed, the gate failed or a
 /// step went wrong.
-pub fn edit_output(helper: &Helper, result: &EditResult) -> Result<crate::cli::Output, String> {
+pub(crate) fn edit_output(
+    helper: &Helper,
+    result: &EditResult,
+) -> Result<crate::cli::Output, String> {
     let mut output = super::helper_output(helper)?;
     let mut lines = Vec::new();
     match &result.branch {

@@ -7,13 +7,14 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// `at` (milliseconds since 1970 UTC) in the device's time zone: "2 Dec 12:10".
-pub fn stamp(at: i64) -> String {
+#[cfg(test)]
+pub(crate) fn stamp(at: i64) -> String {
     format_local(LocalTime::at(at))
 }
 
 /// How long before `now` (both milliseconds since 1970 UTC) `at` was: "just now" under a
 /// minute or when `at` is ahead of `now`, then whole minutes, hours and days: "2 hours ago".
-pub fn ago(at: i64, now: i64) -> String {
+pub(crate) fn ago(at: i64, now: i64) -> String {
     let minutes = (now - at).max(0) / 60_000;
     let (n, unit) = match minutes {
         0 => return "just now".to_owned(),
@@ -26,7 +27,7 @@ pub fn ago(at: i64, now: i64) -> String {
 
 /// How long from `at` to `now`, rounded down, in one unit, as ("4 min", "4 minutes"): the
 /// words shown and the words read aloud (D-1425-1).
-pub fn span(at: i64, now: i64) -> (String, String) {
+pub(crate) fn span(at: i64, now: i64) -> (String, String) {
     let minutes = (now - at).max(0) / 60_000;
     let (n, short, unit) = match minutes {
         0 => return ("under a minute".to_owned(), "under a minute".to_owned()),
@@ -39,7 +40,7 @@ pub fn span(at: i64, now: i64) -> (String, String) {
 }
 
 /// One reading of a clock: "2 Dec 12:10".
-pub fn format_local(t: LocalTime) -> String {
+pub(crate) fn format_local(t: LocalTime) -> String {
     format!(
         "{} {} {:02}:{:02}",
         t.day,
@@ -50,7 +51,7 @@ pub fn format_local(t: LocalTime) -> String {
 }
 
 /// The day of a clock reading: "2 Dec".
-pub fn date(t: LocalTime) -> String {
+pub(crate) fn date(t: LocalTime) -> String {
     format!("{} {}", t.day, MONTHS[(t.month - 1) as usize])
 }
 

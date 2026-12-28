@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt repo policy design is not planned.
+
 Yard carries out the rules a repo has and assumes none. This page says where those rules live, who may change them, how the owner approves a merge from a card, and which tickets build it. How a repo is added is its own page: [repo-add.md](repo-add.md).
 
 ## 1. The three questions

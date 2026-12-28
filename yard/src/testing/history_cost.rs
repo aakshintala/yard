@@ -80,13 +80,6 @@ macro_rules! exception {
 pub(crate) const EXCEPTIONS: &[Exception] = &[
     exception!(
         TICK,
-        ClosedTickets,
-        Steps,
-        "t-2434",
-        "`list_tickets` reads every ticket, closed too, many times a tick"
-    ),
-    exception!(
-        TICK,
         TicketEvents,
         Steps,
         "t-2435",
@@ -175,62 +168,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         EventRows,
         "t-2613",
         "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
     ),
     exception!(
         "/api/rounds",
