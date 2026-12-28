@@ -12,6 +12,9 @@ use super::{Answer, Request, State, git, not_found, now};
 /// `main_checks` name it.
 const CI: &str = "ci";
 
+/// The file of the workflow every run is of.
+const WORKFLOW: &str = ".github/workflows/yard.yml";
+
 pub fn route(state: &mut State, request: &Request, rest: &[&str]) -> Answer {
     match (request.method.as_str(), rest) {
         ("GET", ["git", "ref", "heads", branch @ ..]) => match state.resolve(&branch.join("/")) {
@@ -47,6 +50,8 @@ pub fn route(state: &mut State, request: &Request, rest: &[&str]) -> Answer {
         ("GET", ["actions", "runs"]) | ("GET", ["actions", "workflows", _, "runs"]) => {
             (200, runs(state, request))
         }
+        ("GET", ["actions", "workflows", _]) => (200, json!({ "name": "yard", "path": WORKFLOW })),
+        ("GET", ["actions", "runs", run, "artifacts"]) => (200, artifacts(state, run)),
         _ => not_found(&request.path),
     }
 }
@@ -113,7 +118,7 @@ fn combined(state: &State, sha: &str, request: &Request) -> Value {
         true => "success",
         false => "pending",
     };
-    json!({ "sha": sha, "state": overall, "statuses": statuses })
+    json!({ "sha": sha, "state": overall, "statuses": statuses, "total_count": statuses.len() })
 }
 
 /// `?head_sha=<sha>` or `?branch=<b>`: the one passing run on that commit.
@@ -133,6 +138,10 @@ fn runs(state: &State, request: &Request) -> Value {
                 "id": run_id(state, &sha),
                 "name": "yard",
                 "head_sha": sha,
+                "head_branch": "main",
+                "path": WORKFLOW,
+                "workflow_id": 1,
+                "repository": { "id": 1 },
                 "event": "push",
                 "status": "completed",
                 "conclusion": "success",
@@ -143,6 +152,31 @@ fn runs(state: &State, request: &Request) -> Value {
         .into_iter()
         .collect();
     json!({ "total_count": runs.len(), "workflow_runs": runs })
+}
+
+/// The Linux release artifact of `run`, when a case gave its commit one.
+fn artifacts(state: &State, run: &str) -> Value {
+    let listed: Vec<Value> = state
+        .release
+        .iter()
+        .filter(|(commit, ..)| run_id(state, commit).to_string() == run)
+        .map(|(commit, _, digest)| {
+            json!({
+                "id": 1,
+                "name": "yard-release-linux",
+                "expired": false,
+                "digest": digest,
+                "workflow_run": {
+                    "id": run_id(state, commit),
+                    "head_sha": commit,
+                    "head_branch": "main",
+                    "repository_id": 1,
+                    "head_repository_id": 1,
+                },
+            })
+        })
+        .collect();
+    json!({ "total_count": listed.len(), "artifacts": listed })
 }
 
 /// A run id that is the same for a commit at every read: its sha's first
