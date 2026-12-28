@@ -2,8 +2,9 @@
 //! picture in a message, in the role list under Direct or at the head of the role's sheet opens
 //! the stored picture, up to 1024 pixels a side, on the post images' own screen (`image.rs`),
 //! titled with the role's display name. It is read as the mark's small picture is (kept on disk,
-//! else from the console) and the small one shows enlarged until it arrives. A role with no
-//! picture drawn has no control here, and neither has the owner.
+//! else from the console) and the small one, the close-up when the role has one (t-2741), shows
+//! enlarged until it arrives. A role with no picture drawn has no control here, and neither has
+//! the owner.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -14,11 +15,13 @@ use super::{Bytes, CACHE, FULL_SIDE, Image};
 use crate::pictures;
 use crate::ui::{Screen, State, home, mark};
 
-/// The picture a viewer shows: whose it is, and the content hash the nav gave.
+/// The picture a viewer shows: whose it is, its content hash, and the hash of what is drawn small
+/// for it, which differs when the role has a close-up.
 #[derive(Clone)]
 pub struct Face {
     pub role: String,
     pub hash: String,
+    pub drawn: String,
 }
 
 /// The console and hash of a picture, its image and its original bytes.
@@ -72,7 +75,7 @@ pub(super) fn want(st: &mut State, origin: &str, face: &Face) {
         }
         Some(
             cache.fetch_keyed_scaled(key, FULL_SIDE as f32, 1.0, move |_| {
-                pictures::load(&*fetch, &origin, dir.as_deref(), &role, &hash)
+                pictures::load(&*fetch, &origin, dir.as_deref(), &role, &hash, false)
                     .map(|b| {
                         let b: Arc<[u8]> = Arc::from(b);
                         if let Ok(mut slot) = slot.lock() {
@@ -110,14 +113,16 @@ pub(super) fn bytes(origin: &str, face: &Face) -> Option<Arc<[u8]>> {
     })
 }
 
-/// Opens the picture of `role` at full size.
-pub fn open(st: &mut State, role: &str, hash: &str) {
+/// Opens the picture of `role` at full size, from the control drawn with the picture at `drawn`.
+pub fn open(st: &mut State, role: &str, drawn: &str) {
     let Some(origin) = st.kept() else {
         return;
     };
+    let full = home::nav(st).and_then(|n| n.picture(role));
     let face = Face {
         role: role.to_owned(),
-        hash: hash.to_owned(),
+        hash: full.unwrap_or(drawn).to_owned(),
+        drawn: drawn.to_owned(),
     };
     want(st, &origin, &face);
     crate::ui::places::cover(st);
@@ -127,13 +132,13 @@ pub fn open(st: &mut State, role: &str, hash: &str) {
     );
 }
 
-/// The hash of `role`'s picture when there is one to open: it has one and it is drawn.
+/// The drawn hash of `role`'s picture when there is one to open: it has one and it is drawn.
 pub fn opens<'a>(role: &str, hash: Option<&'a str>) -> Option<&'a str> {
     hash.filter(|h| role != "owner" && mark::landed(h))
 }
 
-/// `drawn`, `role`'s mark or picture at `size` points, as the control that opens the picture at
-/// `hash`.
+/// `drawn`, `role`'s mark or picture at `size` points and hash `hash`, as the control that opens
+/// its picture at full size.
 fn control(drawn: El, role: &str, hash: &str, size: f32) -> El {
     let key = format!("face-{role}");
     let (role, hash) = (role.to_owned(), hash.to_owned());

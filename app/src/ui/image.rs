@@ -656,7 +656,7 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         .face
         .as_ref()
         .filter(|_| pixels.is_none())
-        .and_then(|f| mark::picture(&f.hash));
+        .and_then(|f| mark::picture(&f.drawn));
     if back {
         bar = bar.child(super::icons::back(k));
     }
