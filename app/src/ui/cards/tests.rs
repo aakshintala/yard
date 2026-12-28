@@ -461,6 +461,53 @@ fn a_refused_answer_says_why_under_the_card() {
 }
 
 #[test]
+fn an_option_answers_files_remain_visible_when_folded_and_shown() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, 30, |t| {
+        post(t, 35)["files"] = json!([
+            {"id": 7, "name": "picture.png", "kind": "png", "size": 300, "width": 100, "height": 100, "removed": false, "missing": false},
+            {"id": 8, "name": "plan.pdf", "kind": "pdf", "size": 300, "width": null, "height": null, "removed": false, "missing": false}
+        ]);
+    });
+    let mut rt = opened(&fake, TALL, 30);
+    assert!(
+        read(
+            &mut rt,
+            |st| matches!(&shown(st).unwrap().read, Read::Ready(t) if t.posts.iter().any(|p| p.id == 35 && p.files.len() == 2))
+        ),
+        "both files were read on the answer"
+    );
+    let folded = (has(&rt, "file-7"), has(&rt, "file-8"));
+    if folded == (true, true) {
+        crate::ui_tests::tap(&mut rt, "file-8");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+        crate::ui_tests::tap(&mut rt, "file-7");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Image(_))),
+            "the folded answer's image opens"
+        );
+        rt.update(|st, _| crate::ui::nav::back(st));
+        until(&mut rt, settled);
+    }
+    click(&mut rt, "unfold-34");
+    let shown = (has(&rt, "file-7"), has(&rt, "file-8"));
+    assert_eq!(
+        (folded, shown),
+        ((true, true), (true, true)),
+        "answer attachments must remain visible before and after Show"
+    );
+    crate::ui_tests::tap(&mut rt, "file-8");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+    crate::ui_tests::tap(&mut rt, "file-7");
+    assert!(
+        read(&mut rt, |st| matches!(st.top(), Screen::Image(_))),
+        "the answer's image opens"
+    );
+}
+
+#[test]
 fn an_answered_question_folds_to_one_row_and_show_unfolds_it() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL, 30);

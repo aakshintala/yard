@@ -1746,7 +1746,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
 }
 
 /// Post `p` of thread `t`, for its actions.
-fn at(t: &Thread, p: &Post) -> post_actions::At {
+pub(super) fn at(t: &Thread, p: &Post) -> post_actions::At {
     post_actions::At {
         thread: t.id,
         post: p.id,
