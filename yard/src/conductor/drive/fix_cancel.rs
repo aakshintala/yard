@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::conductor::{CI_CANCELLED_FOR_FIX, CI_REQUEUED};
+use crate::ports::github::reader::reading;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -131,7 +132,7 @@ impl Conductor<'_> {
         for chosen in choose_cancels(&candidates, needed, limits.max_fraction.0) {
             // The record comes first, so a stop between it and GitHub's
             // answer leaves the run owed its requeue, never a cancelled run
-            // judged as a failure. A cancel that fails ends the debt.
+            // judged as a failure. Only a definite refusal ends the debt.
             let payload = json!({
                 "run": chosen.run.run,
                 "attempt": chosen.run.attempt,
@@ -142,17 +143,14 @@ impl Conductor<'_> {
                 .append_event(chosen.ticket, CI_CANCELLED_FOR_FIX, &payload)?;
             let cancelled = match github.cancel_run(&fix.repo, chosen.run) {
                 Ok(cancelled) => cancelled,
-                // Cancelled, attempt unknown: the record stays owed.
-                Err(error) if crate::ports::github::live::is_cancel_unconfirmed(&error) => {
-                    return Err(error.into());
-                }
-                Err(error) => {
+                Err(error) if crate::ports::github::is_cancel_refused(&error) => {
                     let mut refused = payload.clone();
                     refused["reason"] = json!("cancel refused");
                     self.store
                         .append_event(chosen.ticket, CI_REQUEUED, &refused)?;
                     return Err(error.into());
                 }
+                Err(error) => return Err(error.into()),
             };
             if cancelled != chosen.run {
                 // Rerun since it was listed: the attempt GitHub cancelled is
@@ -231,12 +229,20 @@ impl Conductor<'_> {
             let Some(pr) = facts.pr else {
                 continue;
             };
+            let _reading = reading("conductor::requeue_for_fix");
             let head = github.fetch_pr(&ticket.repo, pr)?.head;
             let runs = github.commit_runs(&ticket.repo, &head.0)?;
-            if !runs.iter().any(|candidate| candidate.run.run == run.run) {
+            let Some(current) = runs.iter().find(|candidate| candidate.run.run == run.run) else {
                 let mut ended = payload.clone();
                 ended["reason"] = json!("run is not on the PR head");
                 self.store.append_event(ticket.id, CI_REQUEUED, &ended)?;
+                continue;
+            };
+            if current.run.attempt > run.attempt
+                || (current.status == "completed"
+                    && current.conclusion.as_deref() == Some("success"))
+            {
+                self.store.append_event(ticket.id, CI_REQUEUED, payload)?;
                 continue;
             }
             if let Some(cache) = github.main_run_cache() {

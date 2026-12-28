@@ -31,7 +31,6 @@ mod head;
 mod send;
 mod unread;
 pub(super) mod visit;
-pub(in crate::ui) use direct::add_quote;
 pub(in crate::ui) use entry::mark_of;
 pub(super) use head::head;
 #[cfg(test)]

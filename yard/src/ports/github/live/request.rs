@@ -2,9 +2,12 @@
 //! retries, the call log, and the review gate's time bound.
 
 use super::*;
+use crate::ports::github::reader::reader;
 
 /// The route of the merge request, the one call whose lost answer matters
 /// after the call: see [`PortError::Unknown`].
+/// The route one pull request is read by.
+const PR_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}";
 pub(super) const MERGE_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}/merge";
 
 /// Only installation core responses describe the installation's allowance.
@@ -249,7 +252,10 @@ impl LiveGitHub {
                 )));
             }
             let sent = self.send_once(bearer, method, &url, body);
+            // Only a read of one pull request is counted by caller.
+            let reads_pr = method == "GET" && route == PR_ROUTE;
             self.log_call(GithubCall {
+                caller: reader().filter(|_| reads_pr).map(str::to_string),
                 app: app.name().to_string(),
                 method: method.to_string(),
                 route: route.to_string(),
@@ -347,13 +353,29 @@ impl LiveGitHub {
                 .user_agent("yard")
                 .build()
                 .into();
-            return attempt(&bounded, &*self.clock, bearer, method, url, body);
+            return attempt(
+                &bounded,
+                &*self.clock,
+                bearer,
+                method,
+                url,
+                body,
+                Some(&self.cache),
+            );
         }
         let http = match self.gated.get() {
             Some(_) => &self.gated_http,
             None => &self.http,
         };
-        attempt(http, &*self.clock, bearer, method, url, body)
+        attempt(
+            http,
+            &*self.clock,
+            bearer,
+            method,
+            url,
+            body,
+            Some(&self.cache),
+        )
     }
 
     /// What is left of the time a bounded read was given; `None` for any
@@ -391,9 +413,30 @@ pub(super) fn attempt(
     method: &str,
     url: &str,
     body: Option<&Value>,
+    cache: Option<&TokenCache>,
 ) -> Attempt {
+    let eligible = method == "GET"
+        && !url.contains("/logs")
+        && !url.contains("/artifacts")
+        && !url.contains("/installation")
+        && !url.ends_with("/graphql");
+    let cache = cache.filter(|_| eligible);
+    let kept = cache.and_then(|c| {
+        c.0.caches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .responses
+            .get(bearer, url)
+    });
     let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
-    let mut response = match exchange(http, bearer, method, url, body) {
+    let mut response = match exchange_conditional(
+        http,
+        bearer,
+        method,
+        url,
+        body,
+        kept.as_ref().map(|(etag, _)| etag.as_str()),
+    ) {
         Ok(response) => response,
         Err(error) => {
             return Attempt {
@@ -414,6 +457,7 @@ pub(super) fn attempt(
     let wait = rate_limit_wait(clock, &response);
     let header_wait = header_wait(clock, &response);
     let last_page = header::<String>(&response, "link").and_then(|link| last_page(&link));
+    let etag = header::<String>(&response, "etag");
     let result = match response.body_mut().read_to_string() {
         Ok(body) => {
             let answer = Answer {
@@ -421,6 +465,27 @@ pub(super) fn attempt(
                 body,
                 last_page,
             };
+            if status == 304 {
+                return Attempt {
+                    status: Some(status),
+                    remaining,
+                    rate_limit,
+                    rate_reset,
+                    rate_resource,
+                    result: kept.map(|(_, answer)| (answer, None)).ok_or_else(|| {
+                        failed("GitHub returned 304 without a kept answer".to_string())
+                    }),
+                };
+            }
+            if let Some(cache) = cache {
+                cache
+                    .0
+                    .caches
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .responses
+                    .put(bearer, url, etag, &answer);
+            }
             // GitHub answers a GraphQL rate limit with 200 and an `errors`
             // list: the headers give the wait, and a minute stands in when
             // they give none.
@@ -478,6 +543,17 @@ pub(super) fn exchange(
     url: &str,
     body: Option<&Value>,
 ) -> Result<Response<ureq::Body>, PortError> {
+    exchange_conditional(http, bearer, method, url, body, None)
+}
+
+fn exchange_conditional(
+    http: &ureq::Agent,
+    bearer: &str,
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+    etag: Option<&str>,
+) -> Result<Response<ureq::Body>, PortError> {
     let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
     let request = Request::builder()
         .method(method)
@@ -485,6 +561,10 @@ pub(super) fn exchange(
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
         .header("authorization", format!("Bearer {bearer}"));
+    let request = match etag {
+        Some(etag) => request.header("if-none-match", etag),
+        None => request,
+    };
     match body {
         Some(body) => {
             let request = request
