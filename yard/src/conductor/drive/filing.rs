@@ -6,7 +6,7 @@ use super::*;
 /// triage like any other.
 /// Every this many repaired merges of main on a ticket, a `report` names it
 /// to the role that takes `merge_conflict` parks.
-pub const REPAIRS_REPORTED: usize = 3;
+pub(crate) const REPAIRS_REPORTED: usize = 3;
 
 /// The sender of the posts the conductor writes.
 pub(super) const REPORT_SENDER: &str = "yardd";

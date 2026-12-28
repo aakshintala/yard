@@ -19,11 +19,11 @@ const REMOTE: &str = "origin";
 /// ran, when given with `--ran-as`. Appended just before `unparked` in one
 /// transaction (identities.md, "A false refusal is overridden by a ratified
 /// decision").
-pub const OVERRIDE_RAN: &str = "override.ran";
+pub(crate) const OVERRIDE_RAN: &str = "override.ran";
 
 /// The refused command a `denied` park's `seen` records, when the job gave
 /// one.
-pub fn denied_command(seen: &str) -> Option<&str> {
+pub(crate) fn denied_command(seen: &str) -> Option<&str> {
     seen.lines()
         .find_map(|line| line.strip_prefix("command: "))
         .filter(|command| !command.is_empty() && *command != "not given")
@@ -42,7 +42,7 @@ fn open_park(rows: &[EventRow]) -> Option<&EventRow> {
 /// The `denied` park the record ends in, as its `seq` and refused command.
 /// The `seq` is the park's identity: a released park followed by a new
 /// denial of the same command is another park.
-pub fn open_denied_park(rows: &[EventRow]) -> Option<(i64, &str)> {
+pub(crate) fn open_denied_park(rows: &[EventRow]) -> Option<(i64, &str)> {
     let park = open_park(rows).filter(|park| park.payload["reason"] == json!("denied"))?;
     let command = denied_command(park.payload["seen"].as_str().unwrap_or_default())?;
     Some((park.seq, command))
@@ -52,7 +52,7 @@ pub fn open_denied_park(rows: &[EventRow]) -> Option<(i64, &str)> {
 /// the second refusal in a row of one job's command: the last release is
 /// an override's `unparked` for the same command, no park came after it,
 /// and the one job started since is the job the override's brief went to.
-pub fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
+pub(crate) fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
     let Some(command) = denied_command(seen) else {
         return false;
     };
@@ -95,7 +95,7 @@ fn started_jobs(rows: &[EventRow]) -> usize {
 /// running (`handed` holds the ids of jobs with a handle). A job that
 /// recorded its start and died before its process ran is started again by
 /// the next pass, and its brief still carries the override.
-pub fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Value> {
+pub(crate) fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Value> {
     let at = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))?;
@@ -113,7 +113,7 @@ pub fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a 
 /// The refused command of the `denied` park the record ends in, when its one
 /// retry is spent: it parked `denied` again with `refused_twice`. Only
 /// `--override --ran` releases it.
-pub fn spent_retry(rows: &[EventRow]) -> Option<&str> {
+pub(crate) fn spent_retry(rows: &[EventRow]) -> Option<&str> {
     let park = open_park(rows).filter(|park| {
         park.payload["reason"] == json!("denied") && park.payload["refused_twice"] == json!(true)
     })?;
@@ -121,35 +121,35 @@ pub fn spent_retry(rows: &[EventRow]) -> Option<&str> {
 }
 
 /// What yardd knows of a ticket for a `--ran` check.
-pub struct RanScope<'a> {
+pub(crate) struct RanScope<'a> {
     /// The ticket's repo, `owner/name`.
-    pub repo: String,
+    pub(crate) repo: String,
     /// The branches the ticket's work is on: yard's own and an imported one.
-    pub branches: Vec<String>,
+    pub(crate) branches: Vec<String>,
     /// The ticket's pull request, once opened.
-    pub pr: Option<i64>,
+    pub(crate) pr: Option<i64>,
     /// The paths the commits to be pushed change, or why they could not be
     /// read.
-    pub pushed: &'a Result<Vec<String>, String>,
+    pub(crate) pushed: &'a Result<Vec<String>, String>,
 }
 
 /// An `--override` request: who, under which decision, and whether the
 /// role ran the command itself.
-pub struct OverrideRequest<'a> {
-    pub by: &'a str,
-    pub decision: &'a str,
-    pub ran: bool,
+pub(crate) struct OverrideRequest<'a> {
+    pub(crate) by: &'a str,
+    pub(crate) decision: &'a str,
+    pub(crate) ran: bool,
     /// What the role actually ran, when it differs from the park's recorded
     /// command (a push from its own clone names a commit by its hash). Kept
     /// as given: yardd checks the recorded command, never this.
-    pub ran_as: Option<&'a str>,
+    pub(crate) ran_as: Option<&'a str>,
     /// The `seq` of the `parked` event whose command and pushed paths were
     /// read, before the transaction. `--ran` is refused unless the ticket's
     /// open park is still that event: a release and a new denial of the same
     /// command in between is another park.
-    pub read_park: Option<i64>,
+    pub(crate) read_park: Option<i64>,
     /// The configured roles: a ratifier must be one.
-    pub roles: &'a [&'a str],
+    pub(crate) roles: &'a [&'a str],
 }
 
 impl Store {
@@ -159,7 +159,7 @@ impl Store {
     /// job's brief tells the job to run the command once. With `ran`,
     /// `override.ran` records that the role ran it, and the job goes on.
     /// `check` runs inside the transaction; any refusal writes nothing.
-    pub fn unpark_override(
+    pub(crate) fn unpark_override(
         &self,
         ticket: TicketId,
         request: &OverrideRequest<'_>,
@@ -329,7 +329,7 @@ impl Store {
 /// ticket's branch or wip ref that is not forced and changes no workflow
 /// file, or `gh pr create|ready|comment` on the ticket's own branch or pull
 /// request in its repo. Everything else is refused.
-pub fn ran_allowed(command: &str, scope: &RanScope<'_>) -> Result<(), String> {
+pub(crate) fn ran_allowed(command: &str, scope: &RanScope<'_>) -> Result<(), String> {
     const COMPOUND: [&str; 11] = ["&&", "||", ";", "|", "&", "`", "$(", ">", "<", "\n", "\r"];
     if let Some(found) = COMPOUND.iter().find(|mark| command.contains(*mark)) {
         return Err(format!(
@@ -407,7 +407,7 @@ fn push_parts<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str), String> {
 /// The source of the refspec of a `git push` `command` that [`ran_allowed`]
 /// would read the commits of, with the words it checks: `None` for anything
 /// else, which that check refuses or has no commits to read.
-pub fn pushed_source(command: &str) -> Option<String> {
+pub(crate) fn pushed_source(command: &str) -> Option<String> {
     let words = split_words(command).ok()?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let ["git", "push", rest @ ..] = words.as_slice() else {

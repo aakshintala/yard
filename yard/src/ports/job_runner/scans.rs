@@ -9,11 +9,11 @@
 //! Edit it for: how a check's log names a failed scan or shows its output.
 
 /// What starts a failed scan's name.
-pub const SCAN: &str = "scan:";
+pub(crate) const SCAN: &str = "scan:";
 
 /// Each `scan:<name>` on a `<script>: failed: scan:<name> ...` line of `log`,
 /// once. A line with anything else after `failed:` names none.
-pub fn failed_scans(log: &str) -> Vec<String> {
+pub(crate) fn failed_scans(log: &str) -> Vec<String> {
     let mut scans: Vec<String> = Vec::new();
     for line in log.lines() {
         let Some((script, names)) = line.trim_end().split_once(": failed: ") else {
@@ -37,7 +37,7 @@ pub fn failed_scans(log: &str) -> Vec<String> {
 /// (`<script>.sh: <name>: FAILED ...`), the lines since the result before it,
 /// that result included; else the lines `<name>.sh: ...` starts. Every line is
 /// given, however many: a finding cut here may be in no other part of a brief.
-pub fn scan_output<'a>(log: &'a str, scan: &str) -> Vec<&'a str> {
+pub(crate) fn scan_output<'a>(log: &'a str, scan: &str) -> Vec<&'a str> {
     let name = scan.strip_prefix(SCAN).unwrap_or(scan);
     let lines: Vec<&str> = log.lines().collect();
     let failed = format!(".sh: {name}: FAILED");

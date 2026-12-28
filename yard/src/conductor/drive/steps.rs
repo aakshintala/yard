@@ -95,7 +95,7 @@ impl Conductor<'_> {
             brief,
             facts,
             self.diagnosis_report(ticket.id)?,
-            ticket.kind == TicketKind::Bug,
+            bug_ticket(ticket),
         );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
@@ -626,11 +626,18 @@ impl Conductor<'_> {
             .filter(|failure| !build_failed.contains(failure))
             .cloned()
             .collect();
-        let lacks = self.lacks_fix(
+        let mut lacks = self.lacks_fix(
             ticket,
             need(&facts.pushed, "a pushed commit")?,
             &flake_failures,
         )?;
+        // A gate's failure or a cancelled run's is no sighting here either
+        // (D-2569-1).
+        if !lacks.is_empty() {
+            let pushed = need(&facts.pushed, "a pushed commit")?;
+            let sightable = self.sightable(ticket, pushed, &flake_failures)?;
+            lacks = self.lacks_fix(ticket, pushed, &sightable)?;
+        }
         if !lacks.is_empty() {
             self.store.reopen_failed_flakes_with_lacks(
                 ticket.id,
@@ -656,14 +663,10 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(
-            ticket.id,
-            step,
-            worktree,
-            need(&facts.head, "a commit")?,
-            failures,
-            Vec::new(),
-        )? {
+        let head = need(&facts.head, "a commit")?;
+        let carry = !failures.is_empty() && self.ci_covers_merge(facts, head, true);
+        let failures = (failures, Vec::new());
+        if self.merge_main_recording(ticket.id, step, worktree, head, failures, None, carry)? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
@@ -825,8 +828,10 @@ impl Conductor<'_> {
         let lacks = self.lacks_fix(ticket, &commit, &failed)?;
         // A branch's own repeated failure is only noted there (D-1520-1).
         let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
+        // A gate's failure and a cancelled run's reopen no flake ticket.
+        let flaked = self.sightable(ticket, &commit, &failed)?;
         self.store
-            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks, &excepted)?;
+            .reopen_failed_flakes_with_lacks(ticket.id, &flaked, &commit, &lacks, &excepted)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {
@@ -905,6 +910,7 @@ impl Conductor<'_> {
                 true => {
                     let event = Event::MainMerged {
                         commit: head.clone(),
+                        carried: false,
                     };
                     self.append_merge(ticket.id, worktree, event, &head)?;
                 }
@@ -920,8 +926,18 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, recorded, &commit, |commit| {
-                    Event::MainMerged { commit }
+                // CI failing on the pushed head, or its failed jobs rerun
+                // with no pass since, is a merge after a CI failure.
+                let ci_failed = matches!(pr, Some(PrRead::Ready(read))
+                    if read.checks.iter().any(|check| check.state == CheckState::Failed))
+                    || facts.ci_failed_on(facts.pushed.as_ref())
+                    || (facts.rerun == facts.pushed && facts.ci_passed != facts.pushed);
+                let carry = self.ci_covers_merge(facts, recorded, ci_failed);
+                self.append_new_merge(ticket.id, worktree, recorded, &commit, |head| {
+                    Event::MainMerged {
+                        carried: carry && head == commit,
+                        commit: head,
+                    }
                 })?;
                 return Ok(());
             }
@@ -1438,6 +1454,25 @@ impl Conductor<'_> {
             return self.fix_ci_step(at, brief, failure);
         }
         let worktree = need(&facts.worktree, "a worktree")?;
+        // An existing first commit cannot be changed. Ask only while the
+        // author can still save the test first; CI judges the commit itself.
+        let brief = if bug_ticket(ticket)
+            && !matches!(
+                &facts.verdict,
+                Some(Diagnosis::Confirmed { test: Some(_), .. })
+                    | Some(Diagnosis::Confirmed {
+                        test_patch: Some(_),
+                        ..
+                    })
+            )
+            && {
+                let head = self.git.current_head(worktree)?;
+                self.git.merge_base(worktree, &head)?.as_ref() == Some(&head)
+            } {
+            with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?, true)
+        } else {
+            brief
+        };
         // A red main's fix sends only what leaves main red to a fix: a
         // pass that stopped after a review, or a mark set since, defers the
         // rest here. With nothing left, the next pass moves on.

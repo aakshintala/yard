@@ -24,12 +24,12 @@ pub(super) const OWNER_THREAD: &str = "owner.";
 
 /// The model a run starts on and the key its session holds from then on.
 pub(super) struct Choice<'a> {
-    pub model: &'a Model,
-    pub key: String,
+    pub(crate) model: &'a Model,
+    pub(crate) key: String,
     /// The root of the owner's thread, when its rules picked the model.
-    pub thread: Option<i64>,
+    pub(crate) thread: Option<i64>,
     /// Those rules picked the normal model for work that needs it.
-    pub required: bool,
+    pub(crate) required: bool,
 }
 
 /// The choice for `row`. Its session's key is that of the first of
@@ -49,7 +49,7 @@ pub(super) fn choose<'a>(
         thread: None,
         required: false,
     };
-    let session_key = session_key(store, sessions)?;
+    let session_key = session_key(store, sessions).map_err(|error| error.to_string())?;
     let session_key = session_key.as_deref();
     // A run that takes over from a cheaper one is the normal model's.
     let handed = store
@@ -63,7 +63,11 @@ pub(super) fn choose<'a>(
         let required = handed.is_none() && needs_normal(store, row, subject)?;
         let entry = match handed.is_some() || required {
             true => None,
-            false => thread_entry(store, role, row, root, session_key, normal)?,
+            false => {
+                let session = (row.session_id, row.id);
+                thread_entry(store, role, &row.role, session, root, session_key, normal)
+                    .map_err(|error| error.to_string())?
+            }
         };
         let choice = match entry {
             Some((model, key)) => Choice {
@@ -147,25 +151,24 @@ fn needs_normal(store: &Store, row: &Activation, subject: Subject) -> Result<boo
 fn thread_entry<'a>(
     store: &Store,
     role: &'a Role,
-    row: &Activation,
+    name: &str,
+    // The run's session, and the run's own id.
+    (session, run): (Option<i64>, i64),
     root: i64,
     session_key: Option<&str>,
     normal: &Model,
-) -> Result<Option<(&'a Model, String)>, String> {
-    let failed = |error: StoreError| error.to_string();
+) -> Result<Option<(&'a Model, String)>, StoreError> {
     let Some(setting) = &role.owner_threads else {
         return Ok(None);
     };
-    if store.thread_moved(&row.role, root).map_err(failed)? {
+    if store.thread_moved(name, root)? {
         return Ok(None);
     }
     let entry = match session_key {
         Some(key) => key.strip_prefix(OWNER_THREAD),
         None => {
-            let existing = match row.session_id {
-                Some(session) => store
-                    .session_predates_owner_threads(session, row.id)
-                    .map_err(failed)?,
+            let existing = match session {
+                Some(session) => store.session_predates_owner_threads(session, run)?,
                 None => false,
             };
             (!existing).then_some(setting.start.as_str())
@@ -180,6 +183,31 @@ fn thread_entry<'a>(
             .filter(|model| model.recorded() != normal.recorded())
             .map(|model| (model, format!("{OWNER_THREAD}{name}")))
     }))
+}
+
+/// The model the next run of `name` in the owner's thread of `root` takes,
+/// when it needs no more than the thread does. `session` is the one `name`
+/// has for the thread.
+pub(crate) fn next_thread_model<'a>(
+    store: &Store,
+    role: &'a Role,
+    name: &str,
+    root: i64,
+    session: Option<i64>,
+    normal: &'a Model,
+) -> Result<&'a Model, StoreError> {
+    let key = session_key(store, [session, None])?;
+    // No run has id 0: every run of the session counts as an earlier one.
+    let entry = thread_entry(
+        store,
+        role,
+        name,
+        (session, 0),
+        root,
+        key.as_deref(),
+        normal,
+    )?;
+    Ok(entry.map_or(normal, |(model, _)| model))
 }
 
 /// The model of the entry `key`, when it is set and is not `normal`.
@@ -405,11 +433,9 @@ pub(super) fn gives_new_owner_words(
 }
 
 /// The key the first of `sessions` that holds one holds.
-fn session_key(store: &Store, sessions: [Option<i64>; 2]) -> Result<Option<String>, String> {
+fn session_key(store: &Store, sessions: [Option<i64>; 2]) -> Result<Option<String>, StoreError> {
     for id in sessions.into_iter().flatten() {
-        let key = store
-            .session_wake_key(id)
-            .map_err(|error| error.to_string())?;
+        let key = store.session_wake_key(id)?;
         if key.is_some() {
             return Ok(key);
         }

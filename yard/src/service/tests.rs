@@ -620,3 +620,25 @@ fn a_registration_whose_lost_jobs_cannot_be_ended_fails() {
     assert!(error.is_err(), "{error:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two syncs of a repo can run at once; the one that read the tickets first
+/// must not tell GitHub last.
+#[test]
+fn one_sync_at_a_time_tells_github_of_a_repos_milestones() {
+    let shared = std::sync::Arc::new(Shared::new(1));
+    let (done, told) = std::sync::mpsc::channel();
+    let second = shared.retiring("example/widgets", |first| {
+        let shared = shared.clone();
+        let second = std::thread::spawn(move || {
+            shared.retiring("example/widgets", |seen| {
+                done.send(seen.contains_key("v1")).unwrap();
+            });
+        });
+        let wait = std::time::Duration::from_millis(200);
+        assert!(told.recv_timeout(wait).is_err());
+        first.insert("v1".to_string(), (true, true));
+        second
+    });
+    second.join().unwrap();
+    assert!(told.recv().unwrap());
+}

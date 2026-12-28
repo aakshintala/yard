@@ -17,10 +17,10 @@ use crate::ports::git::WorkflowFile;
 /// The workflow paths a push changes, and those needing an owner answer,
 /// with the two sides each path was compared on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkflowEdits {
-    pub paths: Vec<String>,
-    pub permissions: Vec<String>,
-    pub changes: Vec<WorkflowChange>,
+pub(crate) struct WorkflowEdits {
+    pub(crate) paths: Vec<String>,
+    pub(crate) permissions: Vec<String>,
+    pub(crate) changes: Vec<WorkflowChange>,
 }
 
 /// A workflow file a push changes: its text on the side the push is measured
@@ -28,18 +28,18 @@ pub struct WorkflowEdits {
 /// be pushed, and whether it needs an owner answer. `None` is a side with
 /// no file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowChange {
-    pub path: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub permissions: bool,
+pub(crate) struct WorkflowChange {
+    pub(crate) path: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: Option<String>,
+    pub(crate) permissions: bool,
     /// Reasons the owner must review this file.
-    pub reasons: Vec<WorkflowRisk>,
+    pub(crate) reasons: Vec<WorkflowRisk>,
 }
 
 /// A risk identified during the workflow comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkflowRisk {
+pub(crate) enum WorkflowRisk {
     Write { job: String, scope: String },
     Secret { job: String, name: String },
     Environment { job: String, name: String },
@@ -50,7 +50,7 @@ pub enum WorkflowRisk {
 
 /// Compare workflow changes for new risks or uncertain access. Deleted files
 /// and read-only or narrowed changes do not require an owner answer.
-pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
+pub(crate) fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
     let mut edits = WorkflowEdits::default();
     for file in files {
         if file.head == file.remote || file.head == file.base {
@@ -84,7 +84,7 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
 /// `None` when `message` is another failure. The case the blob compare lets
 /// through: a branch that put a workflow back to the base branch's content
 /// is not held, and its push can still be refused.
-pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
+pub(crate) fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     if !message.contains("refusing to allow") || !message.contains("create or update workflow") {
         return None;
     }

@@ -3,7 +3,7 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen(start)]
-pub fn start() {
+pub(crate) fn start() {
     crate::sample::app().run();
 }
 
