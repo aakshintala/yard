@@ -1327,6 +1327,17 @@ fn thread_list_reads_running_activations_once() {
         store
             .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
             .unwrap();
+        store
+            .new_post(&post("flywheel", OWNER, PostKind::Question, "Question"))
+            .unwrap();
+        store
+            .new_post(&post(
+                "flywheel",
+                "switchyard",
+                PostKind::Post,
+                "Between roles",
+            ))
+            .unwrap();
     }
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = reads.clone();
@@ -1346,14 +1357,39 @@ fn thread_list_reads_running_activations_once() {
     store.running_activations().unwrap();
     let one_read = reads.swap(0, Ordering::SeqCst);
     assert!(one_read > 0);
-    let page = crate::service::console::topics::list(
-        &store,
-        &["flywheel"],
-        &crate::service::console::topics::Query::parse("").unwrap(),
-    )
-    .unwrap();
-    assert_eq!(page["topics"].as_array().unwrap().len(), 3);
-    assert_eq!(reads.load(Ordering::SeqCst), one_read);
+    use crate::service::console::topics::{self, Query};
+    let roles = &["flywheel", "switchyard"];
+    let requests: [(&str, Box<dyn Fn() -> serde_json::Value>); 5] = [
+        (
+            "topics",
+            Box::new(|| topics::list(&store, roles, &Query::parse("").unwrap()).unwrap()),
+        ),
+        (
+            "between",
+            Box::new(|| {
+                topics::list(&store, roles, &Query::parse("between=roles").unwrap()).unwrap()
+            }),
+        ),
+        (
+            "inbox",
+            Box::new(|| topics::inbox::inbox(&store, roles).unwrap()),
+        ),
+        (
+            "recent",
+            Box::new(|| topics::recent::recent(&store, roles, None).unwrap()),
+        ),
+        ("needs-you", Box::new(|| topics::needs_you(&store).unwrap())),
+    ];
+    for (name, request) in requests {
+        let page = request();
+        let rows = if name == "inbox" {
+            &page["needs"]
+        } else {
+            &page["topics"]
+        };
+        assert!(rows.as_array().unwrap().len() >= 3, "{name}: {page}");
+        assert_eq!(reads.swap(0, Ordering::SeqCst), one_read, "{name}");
+    }
 }
 
 #[test]
