@@ -1403,6 +1403,7 @@ mod backup_push;
 mod between;
 mod close;
 mod command;
+mod comments;
 mod cost;
 mod direct_threads;
 mod dismiss;

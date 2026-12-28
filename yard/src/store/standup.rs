@@ -1315,6 +1315,7 @@ impl Store {
             "\n## Figures, the last 24 hours\n{}",
             self.day_figures(now)?
         );
+        body += &format!("\n{}", self.standup_empty_figures(now)?);
         body += &format!(
             "\n## Figures a measure may use\nPer role (`--role`, default the entry's): {}.\n\
              Per repo (`--repo`): {} (`--reason <park reason>`, default every reason).\n",
@@ -1970,7 +1971,7 @@ impl Store {
 
     /// The cost recorded by the nearest run from `run` back along its
     /// session's resumes, as `yard activation cost` reads it.
-    fn cost_before(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
+    pub(super) fn cost_before(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
         while let Some(id) = run {
             let (cost, resumed, earlier): (Option<f64>, bool, Option<i64>) = self.conn.query_row(
                 "SELECT cost_usd, resumed, resumes FROM activations WHERE id = ?1",

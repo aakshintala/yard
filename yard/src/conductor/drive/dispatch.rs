@@ -334,6 +334,15 @@ impl Conductor<'_> {
                 if self.check_second_review(ticket.id, facts)? {
                     return Ok(());
                 }
+                // Settle an existing overlap wait before asking for the
+                // merge turn: the store excludes an open wait, so checking
+                // only inside merge_check would leave a self-lock deadlock.
+                // Once settled, this step's merge check merges main itself.
+                if let Some(Position::Wait { on, .. }) =
+                    self.overlap_holds(ticket.id, Step::Merge)?
+                {
+                    return Err(Halt::Wait(Step::Merge, on));
+                }
                 // A host check the head's diff calls for has passed on its
                 // host before the merge (repos.md section 2, t-917).
                 self.host_checks(ticket, run, facts, Step::Merge)?;
