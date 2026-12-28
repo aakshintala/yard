@@ -322,6 +322,7 @@ When the job's turn ends, the supervisor reads the result:
 | The turn ended and | The node's outcome |
 |---|---|
 | `yard job end` was recorded | The outcome it named |
+| No form was recorded, and Fiber's reviewer denied the last `yard job end` call | Park `denied` without a retry. `seen` gives the command's first line, not the form, and the reviewer's reason verbatim; another command's refusal does not count |
 | It was not, and the harness reports no error | The supervisor gives the session one more turn: "End with `yard job end`: no result is recorded." If that turn also records none, the ticket parks `job_failed` with "no result recorded" |
 | The harness failed | As today: `job.retried` by its rule, or `job_failed` |
 | Its job dir or `exit` file is missing when `yardd` reads it, and no supervisor runs it | Lost (D-883-1): it counts toward no failure limit, the pass ends, and the node runs again with a new job (worker.md section 5) |
