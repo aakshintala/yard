@@ -21,7 +21,7 @@ use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Target {
+pub(crate) enum Target {
     /// `POST /api/app-reports`: the app's report of how it ended.
     AppReport,
     /// `POST /api/topics`: start a thread.
@@ -110,7 +110,7 @@ pub enum Target {
 
 impl Target {
     /// The write a path names, or `None` for a path that is not a write.
-    pub fn of(path: &str) -> Option<Target> {
+    pub(crate) fn of(path: &str) -> Option<Target> {
         let rest = path.strip_prefix("/api/")?;
         match rest {
             "topics" => return Some(Target::Open),
@@ -170,17 +170,17 @@ impl Target {
 /// `error` and the reason in `detail`: a string, or for `confirm` one
 /// string per reason.
 #[derive(Debug)]
-pub struct Refusal {
-    pub status: u16,
-    pub error: String,
-    pub detail: Option<Value>,
+pub(crate) struct Refusal {
+    pub(crate) status: u16,
+    pub(crate) error: String,
+    pub(crate) detail: Option<Value>,
     /// Fields the body carries beside `error`: `newer` and `seen` of a
     /// stale reply.
-    pub fields: serde_json::Map<String, Value>,
+    pub(crate) fields: serde_json::Map<String, Value>,
 }
 
 impl Refusal {
-    pub fn new(status: u16, error: impl Into<String>) -> Refusal {
+    pub(crate) fn new(status: u16, error: impl Into<String>) -> Refusal {
         Refusal {
             status,
             error: error.into(),
@@ -190,7 +190,7 @@ impl Refusal {
     }
 
     /// A refusal the app acts on by its code.
-    pub fn coded(status: u16, code: &str, detail: &str) -> Refusal {
+    pub(crate) fn coded(status: u16, code: &str, detail: &str) -> Refusal {
         Refusal {
             status,
             error: code.to_string(),
@@ -201,7 +201,7 @@ impl Refusal {
 
     /// 409 `confirm`: the write runs only when sent again with
     /// `"confirm": true`. It still consumes its challenge.
-    pub fn confirm(reasons: Vec<String>) -> Refusal {
+    pub(crate) fn confirm(reasons: Vec<String>) -> Refusal {
         Refusal {
             status: 409,
             error: "confirm".to_string(),
@@ -214,11 +214,11 @@ impl Refusal {
     /// `confirm`, which consumes the challenge so the retry takes a new one,
     /// and a 409 `answered`, whose refusal of a late answer keeps the
     /// request's expiry (an answer already given changed nothing to keep).
-    pub fn commits(&self) -> bool {
+    pub(crate) fn commits(&self) -> bool {
         matches!(self.error.as_str(), "confirm" | "answered")
     }
 
-    pub fn answer(&self) -> super::Answer {
+    pub(crate) fn answer(&self) -> super::Answer {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
             value["detail"] = detail.clone();
@@ -575,7 +575,7 @@ struct Choice {
 
 /// A slug made from a name: lower case, each run of other characters a
 /// `-`, none at either end.
-pub fn slug_of(name: &str) -> String {
+pub(crate) fn slug_of(name: &str) -> String {
     let mut slug = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
         match c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -744,19 +744,19 @@ pub(super) fn post_id(id: &str) -> Result<i64, Refusal> {
 
 /// How the owner makes a write.
 #[derive(Debug, Clone, Copy)]
-pub struct By<'a> {
+pub(crate) struct By<'a> {
     /// The label of the passkey the session signed in with.
-    pub label: &'a str,
+    pub(crate) label: &'a str,
     /// Whether the write itself is signed.
-    pub signed: bool,
+    pub(crate) signed: bool,
     /// `[console] signed_writes`: with it on, a keep-list approval needs a
     /// signature, so a typed one is only a reply.
-    pub signed_writes: bool,
+    pub(crate) signed_writes: bool,
 }
 
 /// Make the write `target` names with `body`: the reply, and the post it
 /// wrote.
-pub fn run(
+pub(crate) fn run(
     store: &Store,
     roles: &[&str],
     triage: &str,

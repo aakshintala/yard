@@ -6,7 +6,7 @@
 
 /// What a workflow does with a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     /// It may run: a trigger has no path filter, one lets a path through, or
     /// the file is not understood.
     May,
@@ -21,7 +21,7 @@ pub enum Verdict {
 const EVENTS: [&str; 3] = ["push", "pull_request", "pull_request_target"];
 
 /// What `workflow` does with a change that touches `changed`.
-pub fn verdict(workflow: &str, changed: &[String]) -> Verdict {
+pub(crate) fn verdict(workflow: &str, changed: &[String]) -> Verdict {
     if changed.is_empty() {
         return Verdict::May;
     }

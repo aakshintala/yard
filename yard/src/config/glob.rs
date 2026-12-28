@@ -86,7 +86,7 @@ impl Glob {
     }
 
     /// Whether `path`, relative to the repo root, matches.
-    pub fn matches(&self, path: &str) -> bool {
+    pub(crate) fn matches(&self, path: &str) -> bool {
         let subject = match self.name_only {
             true => path.rsplit('/').next().unwrap_or(path),
             false => path,
@@ -95,13 +95,13 @@ impl Glob {
         matches(&self.parts, &subject)
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
 }
 
 /// Whether any of `globs` matches `path`.
-pub fn any_matches(globs: &[Glob], path: &str) -> bool {
+pub(crate) fn any_matches(globs: &[Glob], path: &str) -> bool {
     globs.iter().any(|glob| glob.matches(path))
 }
 

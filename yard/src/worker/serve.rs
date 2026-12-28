@@ -16,7 +16,7 @@ use tools::Tools;
 use super::*;
 
 impl Worker {
-    pub fn new(config: WorkerConfig) -> Result<Worker, WorkerError> {
+    pub(crate) fn new(config: WorkerConfig) -> Result<Worker, WorkerError> {
         bare_root(&config.bare())?;
         let token =
             fs::read_to_string(&config.token_file).map_err(|source| WorkerError::Token {
@@ -91,7 +91,7 @@ impl Worker {
     }
 
     /// Connect, register and serve until the connection drops or is refused.
-    pub fn connect_once(self: &Arc<Worker>) -> Result<(), WorkerError> {
+    pub(crate) fn connect_once(self: &Arc<Worker>) -> Result<(), WorkerError> {
         let addr = self.config.yardd.clone();
         let stream = TcpStream::connect(&addr).map_err(|source| WorkerError::Connect {
             addr: addr.clone(),
@@ -104,12 +104,12 @@ impl Worker {
     /// pausing `backoff_min` and doubling to `backoff_max` while
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
-    pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+    pub(crate) fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
         self.run_logging(&mut std::io::stderr())
     }
 
     /// [`Worker::run`], its `yard worker:` lines written to `log`.
-    pub fn run_logging(self: &Arc<Worker>, log: &mut impl Write) -> Result<(), WorkerError> {
+    pub(crate) fn run_logging(self: &Arc<Worker>, log: &mut impl Write) -> Result<(), WorkerError> {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
             let _ = writeln!(log, "yard worker: {note}");
         }
@@ -216,7 +216,7 @@ impl Worker {
     /// Register on `stream` and answer its calls until it drops. The calls
     /// go to the runner on a connection of their own, closed when this one
     /// ends.
-    pub fn serve(self: &Arc<Worker>, stream: TcpStream) -> Result<(), WorkerError> {
+    pub(crate) fn serve(self: &Arc<Worker>, stream: TcpStream) -> Result<(), WorkerError> {
         let link = self.link()?;
         *self
             .current_link
@@ -481,7 +481,7 @@ impl Worker {
     }
 
     /// The token the worker's pushes and the processes it starts use.
-    pub fn token(&self) -> String {
+    pub(crate) fn token(&self) -> String {
         self.token
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -689,7 +689,7 @@ impl Worker {
     }
 
     /// Whether yardd sent `restart`.
-    pub fn restarting(&self) -> bool {
+    pub(crate) fn restarting(&self) -> bool {
         self.restart.load(Ordering::SeqCst)
     }
 

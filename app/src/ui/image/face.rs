@@ -18,10 +18,10 @@ use crate::ui::{Screen, State, home, mark};
 /// The picture a viewer shows: whose it is, its content hash, and the hash of what is drawn small
 /// for it, which differs when the role has a close-up.
 #[derive(Clone)]
-pub struct Face {
-    pub role: String,
-    pub hash: String,
-    pub drawn: String,
+pub(crate) struct Face {
+    pub(crate) role: String,
+    pub(crate) hash: String,
+    pub(crate) drawn: String,
 }
 
 /// The console and hash of a picture, its image and its original bytes.
@@ -114,7 +114,7 @@ pub(super) fn bytes(origin: &str, face: &Face) -> Option<Arc<[u8]>> {
 }
 
 /// Opens the picture of `role` at full size, from the control drawn with the picture at `drawn`.
-pub fn open(st: &mut State, role: &str, drawn: &str) {
+pub(crate) fn open(st: &mut State, role: &str, drawn: &str) {
     let Some(origin) = st.kept() else {
         return;
     };
@@ -133,7 +133,7 @@ pub fn open(st: &mut State, role: &str, drawn: &str) {
 }
 
 /// The drawn hash of `role`'s picture when there is one to open: it has one and it is drawn.
-pub fn opens<'a>(role: &str, hash: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn opens<'a>(role: &str, hash: Option<&'a str>) -> Option<&'a str> {
     hash.filter(|h| role != "owner" && mark::landed(h))
 }
 
@@ -151,7 +151,7 @@ fn control(drawn: El, role: &str, hash: &str, size: f32) -> El {
 }
 
 /// The picture in a message or at the head of a sheet: a button of its own.
-pub fn button(drawn: El, role: &str, hash: Option<&str>, size: f32) -> El {
+pub(crate) fn button(drawn: El, role: &str, hash: Option<&str>, size: f32) -> El {
     match opens(role, hash) {
         Some(hash) => control(drawn, role, hash, size)
             .role("button")
@@ -163,7 +163,7 @@ pub fn button(drawn: El, role: &str, hash: Option<&str>, size: f32) -> El {
 
 /// The picture inside a list row, which stays one stop for VoiceOver: the row offers the picture
 /// as an action of its own ([`action`]).
-pub fn in_row(drawn: El, role: &str, hash: Option<&str>, size: f32) -> El {
+pub(crate) fn in_row(drawn: El, role: &str, hash: Option<&str>, size: f32) -> El {
     match opens(role, hash) {
         Some(hash) => control(drawn, role, hash, size).a11y_hidden(),
         None => drawn,
@@ -171,7 +171,7 @@ pub fn in_row(drawn: El, role: &str, hash: Option<&str>, size: f32) -> El {
 }
 
 /// Adds "View picture" to the row of `role`, when it has one to open.
-pub fn action(row: El, role: &str, hash: Option<&str>) -> El {
+pub(crate) fn action(row: El, role: &str, hash: Option<&str>) -> El {
     let Some(hash) = opens(role, hash) else {
         return row;
     };

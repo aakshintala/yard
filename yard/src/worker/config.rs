@@ -23,21 +23,21 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
     /// `yardd`'s `[service] worker_listen` address, as `host:port`.
-    pub yardd: String,
+    pub(crate) yardd: String,
     /// This host's name in `yard.toml`'s `[hosts]`.
     pub host: String,
     /// The file holding this host's token.
     pub token_file: PathBuf,
     /// The `yard` binary, run as `yard supervise` to launch each job.
-    pub yard: PathBuf,
+    pub(crate) yard: PathBuf,
     /// Where the worker keeps one dir per job.
-    pub state: PathBuf,
+    pub(crate) state: PathBuf,
     /// The root of the per-lane temp dirs the check runs with.
-    pub check_tmp: PathBuf,
+    pub(crate) check_tmp: PathBuf,
     /// The roots of this host's clones (`<clones>/owner/name`) and lane
     /// worktrees, where its `git` calls run.
     pub clones: PathBuf,
-    pub worktrees: PathBuf,
+    pub(crate) worktrees: PathBuf,
     /// The `PATH` every job and check on this host runs with, and a bare
     /// harness program is looked up on. Required and not empty: nothing of
     /// the worker's or the runner's own `PATH` reaches a job (settings.md,
@@ -47,14 +47,14 @@ pub struct WorkerConfig {
     /// Optional: this host's own ceiling on lanes and on builds. Absent is
     /// no ceiling; `yardd` takes the lower of this and its own cap.
     #[serde(default)]
-    pub lanes: Option<u32>,
+    pub(crate) lanes: Option<u32>,
     #[serde(default)]
-    pub builds: Option<u32>,
+    pub(crate) builds: Option<u32>,
     /// Optional: this host's own ceiling on model jobs at once (worker.md
     /// section 6a). Absent, `yardd` takes `lanes` as the ceiling; on the
     /// review worker, absent is no job cap.
     #[serde(default)]
-    pub jobs: Option<u32>,
+    pub(crate) jobs: Option<u32>,
     /// Optional: this host takes only tickets marked `host:<host>` whose
     /// text came from inside the team (identities.md section 3). Default
     /// false.
@@ -73,21 +73,21 @@ pub struct WorkerConfig {
     /// file: always [`LEASE_CHECK`] but in tests, which shorten it to see
     /// a lease end in milliseconds.
     #[serde(skip, default = "lease_check")]
-    pub lease_check: Duration,
+    pub(crate) lease_check: Duration,
     /// This host's update helper. Not a key of the file: always the default
     /// but in tests, whose fake helper has a folder of its own.
     #[serde(skip)]
-    pub helper: crate::update_helper::Helper,
+    pub(crate) helper: crate::update_helper::Helper,
     /// Optional: where this host keeps its tools' versions, one dir each,
     /// written by the worker (`docs/design/worker.md`, section 9). Absent,
     /// or with no `[tools]` in yard.toml, each job starts unpinned.
     #[serde(default)]
-    pub tools: Option<PathBuf>,
+    pub(crate) tools: Option<PathBuf>,
     /// Optional: by harness, the environment variable that harness reads
     /// its skills dir from. Each job's is set to `<its tools>/skills`. An
     /// empty name says the harness has none: its jobs' skills are unpinned.
     #[serde(default)]
-    pub skills: std::collections::BTreeMap<String, String>,
+    pub(crate) skills: std::collections::BTreeMap<String, String>,
     /// Optional: harness names this host runs no job on
     /// (`docs/design/harness.md`, section 1). Default none.
     #[serde(default)]
@@ -96,39 +96,39 @@ pub struct WorkerConfig {
     /// with its floor (`docs/design/repos.md`, section 5). The lanes disk,
     /// `worktrees`, is guarded at 20 GB unless an entry names it.
     #[serde(default)]
-    pub disks: Vec<crate::gauges::DiskFloor>,
+    pub(crate) disks: Vec<crate::gauges::DiskFloor>,
     /// Optional: the floor on available memory, in percent. Default 10.
     #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
-    pub min_avail_mem_pct: u32,
+    pub(crate) min_avail_mem_pct: u32,
     /// Optional: the ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
-    pub max_mem_pressure: Option<u32>,
+    pub(crate) max_mem_pressure: Option<u32>,
     /// Optional: the ceiling on the 10-second CPU pressure, Linux only
     /// (repos.md, Amendment 2026-12-12). Reread on `SIGHUP`. Default none.
     #[serde(default)]
-    pub max_cpu_pressure: Option<u32>,
+    pub(crate) max_cpu_pressure: Option<u32>,
     /// Optional: the `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` each check
     /// on this host gets unless its `check_env` names them; none divides
     /// the cores by the `builds` cap (repos.md section 5). Reread on
     /// `SIGHUP`. Default none.
     #[serde(default)]
-    pub build_threads: Option<u32>,
+    pub(crate) build_threads: Option<u32>,
     /// Optional: free space on the lanes disk, in GB, under which `yardd`
     /// clears idle worktrees' build output before a launch (repos.md
     /// section 5). Default 30.
     #[serde(default = "crate::gauges::default_clear_below_gb")]
-    pub clear_below_gb: u64,
+    pub(crate) clear_below_gb: u64,
     /// Optional: environment entries a check on this host gets, appended
     /// after the ones the repo's order brings: a name the check inherits, or
     /// `NAME=value`, which sets it and so overrides the repo's.
     #[serde(default)]
-    pub check_env: Vec<String>,
+    pub(crate) check_env: Vec<String>,
     /// Optional: the `RUST_TEST_THREADS` each model job this worker
     /// launches gets, over any the order or the worker's own environment
     /// gives (worker.md section 6c). A check gets none. 0 sets nothing.
     /// Default 4.
     #[serde(default = "crate::config::default_test_threads")]
-    pub test_threads: u32,
+    pub(crate) test_threads: u32,
     /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
     /// a loopback address. Set on a host other than `yardd`'s: each job and
     /// each git command runs with it as `YARD_URL`, the lane's token as
@@ -140,27 +140,27 @@ pub struct WorkerConfig {
     /// `url`, or else `socket`, for each review's fetch token, and its runner fetches each
     /// review's head into a checkout under `worktrees`.
     #[serde(default)]
-    pub review: bool,
+    pub(crate) review: bool,
     /// Optional, review worker only: `yardd`'s socket, which the worker asks
     /// for each fetch token when `url` is unset. The worker's user is in the
     /// socket's group; its runner's is not.
     #[serde(default)]
-    pub socket: Option<PathBuf>,
+    pub(crate) socket: Option<PathBuf>,
     /// Optional: where a review runner fetches a repo from, as
     /// `<remote>/<owner>/<name>`. Default `https://github.com`.
     #[serde(default)]
-    pub remote: Option<String>,
+    pub(crate) remote: Option<String>,
     /// Optional: the directory of the worker's own bare repositories, one
     /// per repo, which every push and remote delete goes from; `bare` in the
     /// lease's directory (`<state>/bare` when `lease` is unset) when absent.
     /// The worker makes it at start, mode 0700, and refuses to start when it
     /// is another user's or open to others (identities.md, ticket 16).
     #[serde(default)]
-    pub bare: Option<PathBuf>,
+    pub(crate) bare: Option<PathBuf>,
     /// Optional: this is a role's runner config, and no worker's
     /// (`docs/design/worker.md` section 7).
     #[serde(default)]
-    pub role: Option<crate::worker::runner::RoleRunner>,
+    pub(crate) role: Option<crate::worker::runner::RoleRunner>,
 }
 
 pub(super) fn api_url<'de, D: serde::Deserializer<'de>>(
@@ -288,7 +288,7 @@ impl WorkerConfig {
     }
 
     /// What this host reads of its disks and memory now.
-    pub fn gauges(&self) -> crate::gauges::Gauges {
+    pub(crate) fn gauges(&self) -> crate::gauges::Gauges {
         crate::gauges::Guards {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
@@ -373,7 +373,7 @@ impl WorkerConfig {
     /// The host's lease: the time, in ms since the epoch, after which no
     /// job of this worker may run. Written on `registered` and on each
     /// `heartbeat_ack`; read by `launch` and by each `yard supervise`.
-    pub fn lease(&self) -> PathBuf {
+    pub(crate) fn lease(&self) -> PathBuf {
         self.lease
             .clone()
             .unwrap_or_else(|| self.state.join("lease"))
@@ -384,7 +384,7 @@ impl WorkerConfig {
     /// The lease's directory is one the worker writes, so an existing
     /// `worker.toml` whose `state` is the runner's, and that sets `lease` as
     /// INSTALL.md says, starts unchanged.
-    pub fn bare(&self) -> PathBuf {
+    pub(crate) fn bare(&self) -> PathBuf {
         self.bare.clone().unwrap_or_else(|| {
             let lease = self.lease();
             lease

@@ -82,9 +82,9 @@ fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
 
 /// What a machine's Disk or Memory reading comes to against its floor.
 pub(super) struct Level {
-    pub mark: Mark,
-    pub free_gb: f64,
-    pub floor_gb: f64,
+    pub(crate) mark: Mark,
+    pub(crate) free_gb: f64,
+    pub(crate) floor_gb: f64,
 }
 
 /// Disk or Memory against the host's floor, bad past it and watch within twice it; none when not

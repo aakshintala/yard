@@ -16,13 +16,13 @@ use super::posts::OWNER;
 use super::{ActivationState, Store, StoreError};
 
 /// The longest `--why` taken, in bytes after trimming.
-pub const PASS_WHY_MAX_BYTES: usize = 200;
+pub(crate) const PASS_WHY_MAX_BYTES: usize = 200;
 
 /// A pass: the post read, and why the role has nothing to add.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Pass {
-    pub post: i64,
-    pub why: String,
+pub(crate) struct Pass {
+    pub(crate) post: i64,
+    pub(crate) why: String,
 }
 
 impl Store {
@@ -33,7 +33,7 @@ impl Store {
     /// addressed to the role by name, or wrote in the role's standing
     /// topic: those need a reply (D-1142-1, 2). A second pass
     /// replaces the first.
-    pub fn pass_post(&self, post: i64, why: &str) -> Result<Pass, StoreError> {
+    pub(crate) fn pass_post(&self, post: i64, why: &str) -> Result<Pass, StoreError> {
         let refuse = |text: String| Err(StoreError::Activation(text));
         let why = why.trim();
         if why.is_empty() || why.contains('\n') || why.len() > PASS_WHY_MAX_BYTES {

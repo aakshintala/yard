@@ -9,46 +9,46 @@ use crate::templates::{Part, PrTemplate};
 use crate::types::{FindingId, JobId};
 
 /// The most lines a `CHANGED:` or `CHECK:` block shows.
-pub const BLOCK_LINES: usize = 5;
+pub(crate) const BLOCK_LINES: usize = 5;
 
 /// How a build's `left_out` line that says why it wrote no test starts.
-pub const WHY_NO_TEST: &str = "Why no test:";
+pub(crate) const WHY_NO_TEST: &str = "Why no test:";
 
 /// What a PR body is made of.
 #[derive(Debug, Default)]
-pub struct Parts<'a> {
+pub(crate) struct Parts<'a> {
     /// `Closes #N`; `Refs #N` for a capture ticket, which closes its
     /// parent's issue never; or nothing for a ticket with no issue.
-    pub link: Option<String>,
-    pub ticket_body: &'a str,
+    pub(crate) link: Option<String>,
+    pub(crate) ticket_body: &'a str,
     /// The `CHANGED:` and `CHECK:` blocks, each from the latest job that gave one.
-    pub changed: Option<Vec<String>>,
-    pub check: Option<Vec<String>>,
+    pub(crate) changed: Option<Vec<String>>,
+    pub(crate) check: Option<Vec<String>>,
     /// Each block as it was edited on the pull request, shown as it is in
     /// place of the handoff's.
-    pub changed_edit: Option<String>,
-    pub check_edit: Option<String>,
+    pub(crate) changed_edit: Option<String>,
+    pub(crate) check_edit: Option<String>,
     /// The newest author handoff's `left_out` and `weakened`: `None` when
     /// it left nothing out or weakened no test (`none`).
-    pub left_out: Option<Vec<String>>,
-    pub weakened: Option<Vec<String>>,
+    pub(crate) left_out: Option<Vec<String>>,
+    pub(crate) weakened: Option<Vec<String>>,
     /// Why a bug's build made no failing test, from its handoff's
     /// `Why no test:` line.
-    pub why_no_test: Option<String>,
+    pub(crate) why_no_test: Option<String>,
     /// Each role decision as its list line.
-    pub decisions: Vec<String>,
+    pub(crate) decisions: Vec<String>,
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
     /// that gave it and its text.
-    pub evidence: Vec<(FindingId, JobId, String)>,
+    pub(crate) evidence: Vec<(FindingId, JobId, String)>,
     /// The latest free evidence a fix gave, keyed by no finding (t-1237):
     /// the fix job that gave it and its text.
-    pub free_evidence: Option<(JobId, String)>,
+    pub(crate) free_evidence: Option<(JobId, String)>,
     /// Each merge of main that conflicted and a fix job repaired: the main
     /// commit, the files, the repair commit and its review.
-    pub repairs: Option<&'a str>,
+    pub(crate) repairs: Option<&'a str>,
     /// The tests the `yard/ci` verdict forgave as failing on main now.
-    pub forgiven: Option<&'a str>,
-    pub note: Option<&'a str>,
+    pub(crate) forgiven: Option<&'a str>,
+    pub(crate) note: Option<&'a str>,
 }
 
 impl Parts<'_> {
@@ -75,14 +75,14 @@ fn edited(edit: &Option<String>) -> Option<String> {
 const EMPTIED: &str = "<!-- emptied on the pull request -->";
 
 /// A handoff's block as the body shows it; "" with none.
-pub fn block(lines: &Option<Vec<String>>) -> String {
+pub(crate) fn block(lines: &Option<Vec<String>>) -> String {
     lines.as_deref().map(list).unwrap_or_default()
 }
 
 /// The body, `template` filled with the parts (descriptions.md, sections 4
 /// and 7). Everything but the link line has its closing keywords made
 /// plain text, so only the link line closes an issue.
-pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
+pub(crate) fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     let headed =
         has_heading(parts.ticket_body, "Problem") || has_heading(parts.ticket_body, "After this");
     let headed_part = |name: &str| Part {
@@ -172,7 +172,7 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
 /// cut with that part. Closing keywords in the blocks are made plain
 /// as in the body, so only the link line closes an issue, and no branch
 /// commit's message reaches main's log.
-pub fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
+pub(crate) fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
     // An emptied section has nothing for main's log.
     let text = |text: String| Part {
         text: match text == EMPTIED {
@@ -273,7 +273,7 @@ const CLOSING: [&str; 9] = [
 /// `text` with every issue reference after a closing keyword ("fixes #12",
 /// "Closes: owner/repo#3", "resolves https://github.com/o/r/issues/4") put
 /// in a code span, which GitHub neither links nor closes.
-pub fn unlink_closing(text: &str) -> String {
+pub(crate) fn unlink_closing(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut prev: Option<char> = None;
