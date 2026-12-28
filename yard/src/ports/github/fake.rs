@@ -107,6 +107,9 @@ pub struct FakeCodeHost {
     comment_reads: RefCell<Vec<IssueNumber>>,
     failing_comments: Cell<Option<IssueNumber>>,
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
+    /// Each milestone's title and whether it is closed.
+    milestones: RefCell<std::collections::BTreeMap<String, bool>>,
+    milestone_writes: RefCell<Vec<(String, bool)>>,
     /// What [`GitHub::held_tokens`] answers.
     held: RefCell<Vec<String>>,
     /// The repos that allow auto-merge, as [`GitHub::allows_auto_merge`]
@@ -231,6 +234,8 @@ impl FakeCodeHost {
             comment_reads: RefCell::new(Vec::new()),
             failing_comments: Cell::new(None),
             issue_writes: RefCell::new(Vec::new()),
+            milestones: Default::default(),
+            milestone_writes: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
             auto_merge: RefCell::new(Vec::new()),
             reopened: RefCell::new(Vec::new()),
@@ -469,6 +474,17 @@ impl FakeCodeHost {
     /// Every change yard wrote to an issue, oldest first.
     pub fn issue_writes(&self) -> Vec<(IssueNumber, IssueWrite)> {
         self.issue_writes.borrow().clone()
+    }
+
+    /// Whether the milestone titled `title` is closed; `None` when the fake
+    /// has none. Filing or writing an issue with a milestone makes it.
+    pub fn milestone_closed(&self, title: &str) -> Option<bool> {
+        self.milestones.borrow().get(title).copied()
+    }
+
+    /// Every milestone yard closed (`true`) or opened, oldest first.
+    pub fn milestone_writes(&self) -> Vec<(String, bool)> {
+        self.milestone_writes.borrow().clone()
     }
 
     /// An issue `open_issues` lists, in the order added; once set closed,
@@ -1916,6 +1932,12 @@ impl GitHub for FakeCodeHost {
                 .unwrap_or(0)
                 + 1,
         );
+        if let Some(title) = &new.milestone {
+            self.milestones
+                .borrow_mut()
+                .entry(title.clone())
+                .or_insert(false);
+        }
         self.add_issue(Issue {
             number,
             title: new.title.clone(),
@@ -1940,6 +1962,12 @@ impl GitHub for FakeCodeHost {
             return Err(failed(format!("#{issue}: GitHub answered 404")));
         }
         self.issue_writes.borrow_mut().push((issue, write.clone()));
+        if let Some(Some(title)) = &write.milestone {
+            self.milestones
+                .borrow_mut()
+                .entry(title.clone())
+                .or_insert(false);
+        }
         self.edit_issue(issue, |found| {
             if let Some(title) = &write.title {
                 found.title = title.clone();
@@ -1959,6 +1987,24 @@ impl GitHub for FakeCodeHost {
                 found.milestone = milestone.clone();
             }
         });
+        Ok(())
+    }
+
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<(), PortError> {
+        for (title, is_closed) in self.milestones.borrow_mut().iter_mut() {
+            if let Some(&want) = closed.get(title)
+                && want != *is_closed
+            {
+                *is_closed = want;
+                self.milestone_writes
+                    .borrow_mut()
+                    .push((title.clone(), want));
+            }
+        }
         Ok(())
     }
 

@@ -81,6 +81,11 @@ pub fn holder(host: &str) -> String {
 
 /// What the dispatcher, the server and the passes share in memory.
 pub struct Shared {
+    /// Each repo's milestones as GitHub was last told of them: title to
+    /// whether it is finished. Empty at a start, so the first sync tells it.
+    pub(crate) milestones_told: std::sync::Mutex<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>>,
+    >,
     state: Mutex<State>,
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
@@ -477,6 +482,7 @@ impl Shared {
 
     pub fn new(build_cap: u32) -> Shared {
         Shared {
+            milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
             accounts: RwLock::new(()),
