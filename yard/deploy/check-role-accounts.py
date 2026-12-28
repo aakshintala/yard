@@ -6,7 +6,9 @@ deploy/INSTALL.md, "Checking the role accounts").
   sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
 
 Without flags it starts throwaway role sessions, so it refuses to run where
-the store holds any ticket. One line per check: `ok` or `FAIL`; exit 1 on any
+the store holds any ticket, and first checks that both role accounts are
+logged in to the harness (yardd's user too with --moved-conversation). One
+line per check: `ok` or `FAIL`; exit 1 on any
 FAIL. Each forbidden action must be refused: one that succeeds is a FAIL, and
 so is a probe that could not run. A read probe only opens, a change probe
 writes nothing, and a session's token is passed in the environment and never
@@ -455,10 +457,14 @@ class Run:
             self.check(f"{role} cannot ratify its own decision",
                        code != 0 and "never ratifies" in error)
 
-    # Conversations.
+    # Logins, then conversations.
 
-    def logins(self):
-        missing = [user for user in ["yard", *map(self.user, self.roles)]
+    def logins(self, moved):
+        """Every role's sessions run under its own login; yardd's user needs one
+        only for --moved-conversation, which tells its session a word."""
+        users = ["yard"] if moved else []
+        users += map(self.user, self.roles)
+        missing = [user for user in users
                    if self.host.run(user, ["claude", "auth", "status"])[0] != 0]
         for user in missing:
             self.check(f"{user} has a harness login (missing: ask the owner before "
@@ -572,9 +578,9 @@ class Run:
 
     def all_checks(self, args):
         self.load()
-        if args.moved_conversation or args.lost_conversation:
-            self.logins()
         if not args.read_only:
+            # Before anything posts or starts: a missing login stops the run here.
+            self.logins(args.moved_conversation)
             self.ticket_guard()
         self.account_checks()
         try:

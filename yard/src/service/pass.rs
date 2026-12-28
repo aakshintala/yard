@@ -182,6 +182,7 @@ pub fn run_pass_reaching(
     let fresh = || now.get();
     let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
+        told_main_red: Default::default(),
         store: ports.store,
         code_host: &github,
         jobs: &jobs,

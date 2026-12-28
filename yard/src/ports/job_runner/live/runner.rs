@@ -28,7 +28,8 @@ impl LiveJobRunner {
         git.url = config.url.clone();
         git.token = config.token.clone();
         LiveJobRunner {
-            config,
+            test_threads: config.test_threads,
+            config: Arc::new(config),
             git,
             tokens: Tokens::default(),
             base_runs: BaseRuns::default(),
@@ -85,7 +86,7 @@ impl LiveJobRunner {
     /// This runner with `[hosts.<name>] test_threads` as given, for a host
     /// that runs in `yardd` (worker.md section 6c).
     pub(crate) fn with_test_threads(mut self, test_threads: u32) -> LiveJobRunner {
-        self.config.test_threads = test_threads;
+        self.test_threads = test_threads;
         self
     }
 
@@ -428,8 +429,8 @@ impl LiveJobRunner {
                 {
                     command.env(name, value);
                 }
-            } else if self.config.test_threads > 0 {
-                command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+            } else if self.test_threads > 0 {
+                command.env("RUST_TEST_THREADS", self.test_threads.to_string());
             }
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
@@ -1311,7 +1312,8 @@ impl LiveJobRunner {
     pub(super) fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
         let setup = Arc::new(Setup::default());
         #[allow(unused_mut)]
-        let mut runner = LiveJobRunner::new(self.config.clone())
+        let mut runner = LiveJobRunner::new((*self.config).clone())
+            .with_test_threads(self.test_threads)
             .with_tokens(self.tokens.clone())
             .with_base_runs(self.base_runs.clone());
         #[cfg(test)]

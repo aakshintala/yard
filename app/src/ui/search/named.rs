@@ -123,7 +123,7 @@ fn matches(nav: &Nav, typed: &str) -> Vec<Named> {
                     w.name.clone(),
                 ),
                 name: w.name.clone(),
-                face: Face::Sign(Drawn(home::sign(&w.kind))),
+                face: Face::Sign(Drawn(home::channel_sign())),
                 hidden: w.hidden,
             },
         );

@@ -327,6 +327,14 @@ impl<'a> Settings<'a> {
         self.repo().is_none_or(|repo| repo.file_flake_tickets)
     }
 
+    /// The repo's `gate_jobs`: the CI jobs no flake is sighted for. A repo
+    /// the config does not name has none.
+    pub fn gate_jobs(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.gate_jobs.clone())
+            .unwrap_or_default()
+    }
+
     /// The repo's `ci_verdict` and `ci_test_jobs`: set, yardd decides the
     /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
     pub(crate) fn ci_verdict(&self) -> Option<CiVerdictGate> {

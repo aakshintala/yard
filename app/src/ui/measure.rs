@@ -291,8 +291,6 @@ mod tests {
             slug: slug.into(),
             name: slug.into(),
             scope: String::new(),
-            keeper: None,
-            kind: "work".into(),
             open,
             needs_you: 0,
             unread: 0,

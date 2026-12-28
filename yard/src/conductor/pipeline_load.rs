@@ -436,7 +436,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         "job" => &[
             "type", "brief", "models", "form", "session", "limit", "when",
         ],
-        "review" => &["type", "kind", "brief", "limit"],
+        "review" => &["type", "kind", "brief", "limit", "when"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
         "park" => &["type", "reason", "when"],
         "group" => &["type", "members"],
@@ -576,6 +576,14 @@ fn node(
         Some(toml::Value::String(word)) => match word.as_str() {
             "bug" => node.when = Some(When::Bug),
             "diagnose_first" => node.when = Some(When::Diagnoses),
+            "second_review"
+                if name == "second_review" && kind == NodeType::Review(ReviewKind::Code) =>
+            {
+                node.when = Some(When::SecondReview);
+            }
+            "second_review" => faults.push(format!(
+                "{at} when \"second_review\": only a code review named second_review may use it"
+            )),
             other => faults.push(format!(
                 "{at} when {other:?}: bug, diagnose_first or {{ label = \"<label>\" }}"
             )),
@@ -584,6 +592,12 @@ fn node(
             Ok(label) => node.when = Some(When::Label(label)),
             Err(why) => faults.push(format!("{at} when: {why}")),
         },
+    }
+    if matches!(kind, NodeType::Review(_))
+        && node.when.is_some()
+        && node.when != Some(When::SecondReview)
+    {
+        faults.push(format!("{at} when: a review only takes second_review"));
     }
     if let Some(value) = table.remove("limit") {
         match limit(value) {
@@ -1015,6 +1029,15 @@ pub(crate) fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) 
             "{at}: no review node; a pipeline merges only after a review, unless the owner \
              sets unreviewed = true"
         ));
+    } else if !pipeline.unreviewed
+        && !pipeline.nodes.iter().any(|node| {
+            matches!(node.kind, NodeType::Review(_)) && node.when != Some(When::SecondReview)
+        })
+    {
+        faults.push(format!(
+            "{at}: no review node that always runs; a pipeline merges only after a review, unless the owner \
+             sets unreviewed = true"
+        ));
     }
     // The first node is entered with nothing passed.
     if let Some(first) = pipeline.nodes.first()
@@ -1105,6 +1128,11 @@ fn group_refusals(pipeline: &Pipeline, faults: &mut Vec<String>) {
                     node.kind.name()
                 ));
                 continue;
+            }
+            if node.when == Some(When::SecondReview) {
+                faults.push(format!(
+                    "{at} {name}: path-gated second_review cannot be a group member"
+                ));
             }
             for (outcome, to) in &node.edges {
                 faults.push(format!(
@@ -1317,6 +1345,8 @@ mod group;
 mod limits;
 #[cfg(test)]
 pub(crate) mod plan;
+#[cfg(test)]
+mod yard;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1444,25 +1474,24 @@ type = "merge"
 
     #[test]
     fn the_default_written_as_config_loads_as_the_built_in_order() {
-        let loaded = load(DEFAULT).unwrap();
-        let pipeline = loaded.get("p").unwrap();
         let default = Pipeline::default_pipeline();
-        // The built-in's second review for named paths is the repo's own
-        // gate (move.md), not a node config writes: leave it out, and the
-        // edge into it.
-        let built: Vec<&Node> = default
-            .nodes
-            .iter()
-            .filter(|node| node.when != Some(When::SecondReview))
-            .collect();
+        // The built-in's path-gated second review can also be written in config.
+        let text = DEFAULT.replace(
+            "[pipeline.p.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"\napproved = \"publish\"",
+            "[pipeline.p.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"\napproved = \"second_review\"",
+        ).replace(
+            "[pipeline.p.fix]",
+            "[pipeline.p.second_review]\ntype = \"review\"\nkind = \"code\"\nwhen = \"second_review\"\napproved = \"publish\"\nfindings = \"fix\"\n\n[pipeline.p.fix]",
+        );
+        let loaded = load(&text).unwrap();
+        let pipeline = loaded.get("p").unwrap();
+        let built: Vec<&Node> = default.nodes.iter().collect();
         let names: Vec<&str> = built.iter().map(|n| n.name.as_str()).collect();
         let ours_names: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(ours_names, names);
         for (ours, built) in pipeline.nodes.iter().zip(built) {
             assert_eq!(ours.kind, built.kind, "{}", ours.name);
-            if ours.name != "behaviour_review" {
-                assert_eq!(ours.edges, built.edges, "{}", ours.name);
-            }
+            assert_eq!(ours.edges, built.edges, "{}", ours.name);
             assert_eq!(ours.limit, built.limit, "{}", ours.name);
             assert_eq!(ours.when, built.when, "{}", ours.name);
         }

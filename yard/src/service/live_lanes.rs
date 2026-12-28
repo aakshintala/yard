@@ -25,6 +25,8 @@ use tokens::LaneTokens;
 
 use super::*;
 
+mod pick_policy;
+
 /// The real adapters, built per pass for the ticket's repo.
 pub(crate) struct LiveLanes {
     pub(crate) config: crate::config::Live,
@@ -806,12 +808,12 @@ impl LiveLanes {
         // The lists in force, stored values over the file: a `yard set`
         // that frees a host-fit or quota wait is seen by this pick.
         let config = crate::settings::in_force_shared(&self.config.get(), store).ok()?;
-        let runner = live_job_runner(&config, &self.yard, Some(&ticket.repo)).through_tool();
-        let jobs = self.jobs(host, runner).ok()?;
+        let runner = pick_policy::runner(&config, &self.yard, &ticket.repo);
+        let jobs = self.jobs(host, runner.clone()).ok()?;
         let routed = match by_trust {
             true => Some(ReviewRouter {
                 lanes: &*jobs,
-                review: self.review_jobs(&config, &ticket.repo).ok()?,
+                review: self.review_policy(&ticket.repo, runner),
                 store,
             }),
             false => None,
@@ -1022,17 +1024,25 @@ impl LiveLanes {
         config: &Config,
         repo: &str,
     ) -> Result<RemoteJobRunner, StoreError> {
-        Ok(RemoteJobRunner {
+        Ok(self.review_policy(
+            repo,
+            live_job_runner(config, &self.yard, Some(repo)).through_tool(),
+        ))
+    }
+
+    /// Route a shared pick policy using the review worker's current connection.
+    fn review_policy(&self, repo: &str, policy: LiveJobRunner) -> RemoteJobRunner {
+        RemoteJobRunner {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
-            policy: live_job_runner(config, &self.yard, Some(repo)).through_tool(),
+            policy,
             review: Some(repo.to_string()),
             order_review: Some(crate::ports::job_runner::remote::order_review_in(
                 &self.config.get(),
             )),
             send_mid_run: true,
-        })
+        }
     }
 
     /// `host`'s git: its worker's when it has a `worker_token`, since its

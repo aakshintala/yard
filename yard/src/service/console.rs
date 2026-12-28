@@ -923,6 +923,7 @@ pub(super) mod heavy;
 mod http;
 mod passkey;
 mod phases;
+mod picks;
 pub(super) mod places;
 mod post_edits;
 mod push;

@@ -35,6 +35,7 @@ pub(crate) use helpers::slot_checkout;
 mod start_failure;
 mod wake_model;
 mod warm;
+pub(crate) use wake_model::next_thread_model;
 #[cfg(test)]
 pub(crate) use warm::deny_every_tool;
 

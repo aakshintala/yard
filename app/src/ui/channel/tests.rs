@@ -1171,13 +1171,13 @@ fn general_and_no_tagged_role_sends_only_cc() {
 }
 
 #[test]
-fn general_and_one_tagged_role_sends_to_that_role() {
+fn general_and_one_tagged_role_stays_in_general() {
     let body = sends("channel-general", |rt| pick_role(rt, "sur", "surveyor"));
     assert_eq!(
         body,
         json!({
             "text": "@surveyor look",
-            "work": null, "to": "surveyor", "tags": [], "files": [],
+            "work": null, "to": null, "tags": ["surveyor"], "files": [],
         })
     );
 }
@@ -1562,6 +1562,78 @@ fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id()
     assert_eq!(all.len(), 1);
     assert_eq!(all[0]["files"], json!([101]));
     assert_eq!(held(&mut rt), (0, 0), "the file leaves the draft once sent");
+}
+
+#[test]
+fn an_upload_refused_for_sign_in_retries_the_send_after_sign_in() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_auth("/auth/login/options", 200, r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#);
+    fake.answer_auth("/auth/login", 200, r#"{"ok":true,"text":"Signed in","token":"tok-1","expires_at":1}"#);
+    fake.answer_uploads(Some((401, r#"{"ok":false,"error":"sign_in"}"#)));
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, _| st.passkey = Arc::new(crate::fixtures::Passkeys::signing()));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    let image = rune::ClipboardImage::from_png(png()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "look");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| st.signin.open);
+    assert!(sent(&fake).is_empty());
+    fake.answer_uploads(None);
+    crate::ui_tests::tap(&mut rt, "signin-go");
+    until(&mut rt, |_| sent(&fake).len() == 1);
+    assert_eq!(fake.uploads().len(), 2);
+    assert_eq!(sent(&fake)[0]["files"], json!([102]));
+}
+
+#[test]
+fn renaming_a_channel_while_uploading_does_not_leave_the_composer_sending() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, MAC, "channel-identities");
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    let image = rune::ClipboardImage::from_png(png()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "look");
+    fake.hold_uploads();
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))));
+    crate::ui_tests::tap(&mut rt, "channel-more");
+    crate::ui_tests::tap(&mut rt, "channel-settings");
+    rt.update(|st, _| if let Screen::NewChannel(s) = st.top_mut() { s.name.text = "New identities".into(); });
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, "channel-save");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), name) if slug == "identities" && name == "New identities"))));
+    fake.release_uploads();
+    until(&mut rt, |_| sent(&fake).len() == 1);
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), _) if slug == "identities") && !c.sending && c.draft.text().is_empty())));
+}
+
+#[test]
+fn a_send_finishing_under_a_direct_page_leaves_its_channel_editable() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    let image = rune::ClipboardImage::from_png(png()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "look");
+    fake.hold_uploads();
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))));
+    open_thread_10(&mut rt);
+    rt.update(|st, _| super::super::sheet::open_from_thread(st, "flywheel"));
+    rt.update(|st, _| super::open_over(st, Place::Role("flywheel".into())));
+    fake.release_uploads();
+    until(&mut rt, |_| sent(&fake).len() == 1);
+    for _ in 0..3 { rt.update(|st, _| super::super::back(st)); rt.frame(1.0 / 60.0); }
+    until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty()));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    typed(&mut rt, "again");
+    assert!(has(&rt, "compose-send"));
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |_| sent(&fake).len() == 2);
 }
 
 #[test]

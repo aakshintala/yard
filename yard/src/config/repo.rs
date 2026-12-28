@@ -267,6 +267,11 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// CI jobs that fail on purpose, each as `<workflow>/<job>`, the name
+    /// after `job:` in a flake's: a failed one is never sighted and never
+    /// files or reopens a flake ticket. It fails CI all the same.
+    #[serde(default)]
+    pub gate_jobs: Vec<String>,
     /// The window, in hours, in which one test failing on two or more of
     /// the repo's tickets raises one alert to the repo's role, and within
     /// which that group alerts no more (pipeline.md, "One failure on many

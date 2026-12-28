@@ -646,11 +646,11 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 Sign::Channel(&super::icons::HASH),
             ),
             Of::Channel(Channel::Work(slug)) => {
-                let (name, kind) = works
+                let name = works
                     .iter()
                     .find(|w| w.slug == *slug)
-                    .map_or((slug.as_str(), "work"), |w| (&w.name, &w.kind));
-                let sign = Sign::Channel(home::sign(kind));
+                    .map_or(slug.as_str(), |w| w.name.as_str());
+                let sign = Sign::Channel(home::channel_sign());
                 ("Channels", format!("shelf-to-{slug}"), name.to_owned(), sign)
             }
             // No slug holds an "@", so a role's key is never a channel's.

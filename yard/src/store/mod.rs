@@ -189,6 +189,7 @@ pub(crate) use standup::{
 };
 mod hand_verdicts;
 mod thread_moves;
+mod thread_picks;
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 mod tickets;

@@ -9,8 +9,8 @@ use std::cell::{Cell, RefCell};
 use super::{
     ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, ExternalIssue,
     FailedLog, FailedRuns, FinishedMainRun, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    IssueWrite, Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun,
-    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
+    IssueWrite, JobFailure, Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot,
+    PrState, Rerun, Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -31,6 +31,7 @@ type RunActs = Vec<(&'static str, RunAttempt)>;
 /// unmergeable PR are different errors.
 pub struct FakeCodeHost {
     main_verdict_runs: super::main_run_cache::MainRunCache,
+    main_state: super::main_state_cache::MainStateCache,
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
@@ -38,6 +39,9 @@ pub struct FakeCodeHost {
     /// `"write"` for each PR title or body set and `"base"` for each base
     /// read, in call order.
     order: RefCell<Vec<&'static str>>,
+    /// The name of each read a brief's texts can be written from, in call
+    /// order.
+    brief_reads: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
     pr_created: RefCell<Vec<Option<Timestamp>>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
@@ -77,6 +81,7 @@ pub struct FakeCodeHost {
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
+    job_failures: RefCell<Vec<(CommitSha, JobFailure)>>,
     reruns: RefCell<Vec<CommitSha>>,
     /// The runs still going, for [`GitHub::ended_runs`].
     going_runs: RefCell<Vec<(CommitSha, i64)>>,
@@ -187,11 +192,13 @@ impl FakeCodeHost {
     pub fn new() -> FakeCodeHost {
         FakeCodeHost {
             main_verdict_runs: Default::default(),
+            main_state: Default::default(),
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
             squashes: RefCell::new(Vec::new()),
             order: RefCell::new(Vec::new()),
+            brief_reads: Default::default(),
             prs: RefCell::new(Vec::new()),
             pr_created: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
@@ -221,6 +228,7 @@ impl FakeCodeHost {
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
+            job_failures: RefCell::new(Vec::new()),
             going_runs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
@@ -799,6 +807,12 @@ impl FakeCodeHost {
         self.read_limits.borrow().clone()
     }
 
+    /// Every call so far that looks up or reads a PR, or asks for main's
+    /// head, checks or finished runs, by method name.
+    pub fn brief_reads(&self) -> Vec<&'static str> {
+        self.brief_reads.borrow().clone()
+    }
+
     /// How many PR reads were asked so far, answered or not.
     pub fn pr_reads(&self) -> u32 {
         self.pr_reads.get()
@@ -890,6 +904,18 @@ impl FakeCodeHost {
         self.failed_tests.borrow_mut().push((commit.clone(), tests));
     }
 
+    /// A failed job on `commit`, for [`GitHub::job_failures`].
+    pub fn add_job_failure(&self, commit: &CommitSha, job: &str, names: &[&str], cancelled: bool) {
+        let failure = JobFailure {
+            job: job.to_string(),
+            names: names.iter().map(|name| name.to_string()).collect(),
+            cancelled,
+        };
+        self.job_failures
+            .borrow_mut()
+            .push((commit.clone(), failure));
+    }
+
     /// A failed job's log on `commit`, for [`GitHub::failed_logs`].
     pub fn add_failed_log(&self, commit: &CommitSha, job: &str, log: &str) {
         self.add_failed_log_in(commit, "", 0, job, log);
@@ -969,6 +995,8 @@ impl FakeCodeHost {
 
     /// Set what [`GitHub::base_ci`] answers. Green at first.
     pub fn set_base(&self, ci: BaseCi) {
+        // A test changing main stands for a reading that has since aged.
+        self.main_state.forget_all();
         self.base.set(ci);
     }
 
@@ -988,6 +1016,8 @@ impl FakeCodeHost {
 
     /// [`FakeCodeHost::set_main_red`] on attempt `attempt` of run 9.
     pub(crate) fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
+        // A test changing main stands for a reading that has since aged.
+        self.main_state.forget_all();
         self.base.set(BaseCi::Red);
         let failed = failed.iter().map(|name| Check {
             name: name.to_string(),
@@ -1103,6 +1133,10 @@ impl Default for FakeCodeHost {
 }
 
 impl GitHub for FakeCodeHost {
+    fn main_state_cache(&self) -> Option<(&super::main_state_cache::MainStateCache, &str)> {
+        // The fake holds one base per repo, so any one key will do.
+        Some((&self.main_state, "the fake's base"))
+    }
     fn main_run_cache(&self) -> Option<&super::main_run_cache::MainRunCache> {
         Some(&self.main_verdict_runs)
     }
@@ -1139,6 +1173,7 @@ impl GitHub for FakeCodeHost {
         branch: &str,
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError> {
+        self.brief_reads.borrow_mut().push("find_pr");
         let opened = self.opened.borrow();
         let prs = self.prs.borrow();
         let created = self.pr_created.borrow();
@@ -1183,6 +1218,7 @@ impl GitHub for FakeCodeHost {
     }
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.brief_reads.borrow_mut().push("fetch_pr");
         self.pr_reads.set(self.pr_reads.get() + 1);
         if let Some(act) = self.on_read.borrow_mut().as_mut() {
             act();
@@ -1285,11 +1321,12 @@ impl GitHub for FakeCodeHost {
 
     fn merge(
         &self,
-        _repo: &str,
+        repo: &str,
         pr: PrNumber,
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         if let Some(act) = self.before_merge.take() {
             act();
         }
@@ -1432,7 +1469,8 @@ impl GitHub for FakeCodeHost {
     /// Reruns once per commit, as the live port does: the failed checks on
     /// PRs at `commit` still on their run's first attempt go back to pending
     /// on its next. Every call reports the runs rerun on `commit`.
-    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         if let Some(answer) = self.next_rerun.take() {
             return Ok(answer);
         }
@@ -1516,10 +1554,11 @@ impl GitHub for FakeCodeHost {
     /// `commit` is listed in [`FakeCodeHost::reruns`] once per call.
     fn rerun_failed_jobs(
         &self,
-        _repo: &str,
+        repo: &str,
         commit: &CommitSha,
         runs: &[RunAttempt],
     ) -> Result<Rerun, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         // A run past the attempt asked of took a rerun already: it is
         // reported at its attempt, as the live port does, and not rerun.
         let asked = |run: &RunAttempt| {
@@ -1617,6 +1656,12 @@ impl GitHub for FakeCodeHost {
         let found = tests.iter().find(|(on, _)| on == commit);
         let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
         Ok(Reruns { runs, tests })
+    }
+
+    fn job_failures(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        let failures = self.job_failures.borrow();
+        let on = failures.iter().filter(|(on, _)| on == commit);
+        Ok(on.map(|(_, failure)| failure.clone()).collect())
     }
 
     /// The logs added for `commit`.
@@ -1722,7 +1767,8 @@ impl GitHub for FakeCodeHost {
         Ok(current)
     }
 
-    fn rerun_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        let _moved = self.main_state.forget_after(repo);
         self.fix_runs.borrow_mut().1.push(("rerun", run));
         Ok(())
     }
@@ -1806,6 +1852,7 @@ impl GitHub for FakeCodeHost {
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
+        self.brief_reads.borrow_mut().push("base_ci");
         Ok(self.base.get())
     }
 
@@ -1898,11 +1945,13 @@ impl GitHub for FakeCodeHost {
     }
 
     fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.brief_reads.borrow_mut().push("last_finished_run");
         Ok(self.last_finished.borrow().clone())
     }
 
     /// The failed checks [`FakeCodeHost::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        self.brief_reads.borrow_mut().push("base_failed");
         Ok(self.base_failed.borrow().1.clone())
     }
 
@@ -1916,6 +1965,7 @@ impl GitHub for FakeCodeHost {
 
     /// The head [`FakeCodeHost::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.brief_reads.borrow_mut().push("base_head");
         self.order.borrow_mut().push("base");
         if let Some(head) = self.base_heads.borrow_mut().pop_front() {
             return Ok(head);
