@@ -73,6 +73,8 @@ impl Conductor<'_> {
         if let Some(job) = &running
             && job.handle.is_some()
             && job.commit.as_ref() == Some(pushed)
+            // A local merge check is not a remote host check to adopt or stop.
+            && self.store.job_host(&job.key)?.as_deref() != Some(self.host.as_str())
         {
             let host = self.store.job_host(&job.key)?;
             let producer = self.store.job_producer(job.id)?;
