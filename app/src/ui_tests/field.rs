@@ -125,6 +125,9 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     compare(&mut rt, "home-failed-phone");
 
     fake.come_back();
+    // Force a scheduled retry to land before the tap, as it can on a busy host.
+    rt.frame(20.0);
+    until(&mut rt, |st| ui::home::settled(st) && st.landed >= 2);
     tap(&mut rt, "try-again");
     until(&mut rt, home_settled);
     assert!(has(&rt, "channel-general"));
