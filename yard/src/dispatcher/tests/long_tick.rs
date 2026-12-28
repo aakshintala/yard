@@ -144,6 +144,15 @@ fn status_names_the_step_of_a_tick_at_5_minutes_until_the_tick_ends() {
 }
 
 #[test]
+fn status_warns_when_no_tick_has_finished_for_five_minutes() {
+    let mut rig = rig("stopped-dispatcher", false);
+    rig.dispatcher.tick().unwrap();
+    rig.fake.advance(Duration::from_secs(300));
+    let (_, text) = status(&rig.config, &rig.fake, &rig.shared);
+    assert!(text.contains("dispatcher:") && text.contains("stopped"), "{text}");
+}
+
+#[test]
 fn the_line_goes_when_the_tick_panics() {
     let mut rig = rig("long-tick-panic", true);
     let ended = std::panic::catch_unwind(AssertUnwindSafe(|| rig.dispatcher.tick()));
