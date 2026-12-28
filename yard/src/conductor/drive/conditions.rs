@@ -583,26 +583,45 @@ impl Conductor<'_> {
     /// unpark either is in that read or lands after the park.
     /// `seen` starts with why no check exists, read from the workflows before
     /// the transaction, once the window has run out. A PR whose mergeable
-    /// state GitHub has still not worked out says so at the end (D-596-1): a
-    /// conflict would have gone to a merge of main instead.
+    /// state GitHub has still not worked out says so at the end (D-596-1).
+    /// Return a conflict separately so it can take the merge-of-main path.
     pub(super) fn park_ci_missing(
         &self,
-        ticket: TicketId,
+        ticket: &Ticket,
         facts: &Facts,
         mergeable: Mergeable,
-    ) -> Result<Option<ParkReport>, ConductorError> {
+        located: &mut bool,
+    ) -> Result<(Option<ParkReport>, bool), Halt> {
+        let id = ticket.id;
         let Some(commit) = facts.pushed.as_ref() else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let now = self.store.now();
         let window = self.settings().ci_start();
-        if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
-            return Ok(None);
+        if ci_missing_report(&self.store.events(id)?, now, commit, window).is_none() {
+            return Ok((None, false));
         }
-        let repo = self.store.ticket(ticket)?.repo;
+        if mergeable == Mergeable::Unknown {
+            self.needs_yardd(Step::WaitCi, ticket)?;
+            if self.relocate(located, Step::WaitCi, ticket, facts)? {
+                return Err(Halt::Superseded);
+            }
+            let worktree = facts
+                .worktree
+                .as_ref()
+                .ok_or(ConductorError::Missing("a worktree"))?;
+            if self.git.conflicts_with_main(worktree, commit)? {
+                // An unpark while Git was reading main starts the window again.
+                let expired =
+                    ci_missing_report(&self.store.events(id)?, self.store.now(), commit, window)
+                        .is_some();
+                return Ok((None, expired));
+            }
+        }
+        let repo = self.store.ticket(id)?.repo;
         let runs = self
             .code_host
-            .for_ticket(ticket)
+            .for_ticket(id)
             .commit_runs(&repo, &commit.0)?;
         if runs.iter().any(|run| {
             matches!(
@@ -610,7 +629,7 @@ impl Conductor<'_> {
                 "pending" | "queued" | "waiting" | "requested"
             )
         }) {
-            return Ok(None);
+            return Ok((None, false));
         }
         let workflows = match &facts.worktree {
             Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
@@ -622,7 +641,7 @@ impl Conductor<'_> {
         };
         let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
-        self.store.append_held_if(self.held(ticket), |rows| {
+        self.store.append_held_if(self.held(id), |rows| {
             let Some(mut report) = ci_missing_report(rows, now, commit, window) else {
                 return Ok(None);
             };
@@ -634,7 +653,7 @@ impl Conductor<'_> {
             parked = Some(report);
             Ok(Some((name, payload)))
         })?;
-        Ok(parked)
+        Ok((parked, false))
     }
 
     /// Renew this conductor's claim, or take the ticket when nobody holds it.
