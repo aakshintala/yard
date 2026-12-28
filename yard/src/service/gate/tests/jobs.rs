@@ -89,6 +89,30 @@ fn a_model_job_over_the_job_cap_is_held_and_a_check_takes_no_job_slot() {
 }
 
 #[test]
+fn a_start_refused_a_slot_reads_nothing_for_its_brief_and_the_one_let_in_reads_once() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(1);
+    let gate = gate(&jobs, &slots, &store, FOREVER);
+    slots.reserve_job("x", None, other_job());
+    let reads = std::cell::Cell::new(0);
+    let fill = |_: &mut JobSpec| {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    let start = || gate.start_filled("b1", &model_job(ids[0]), None, &fill);
+
+    for _ in 0..3 {
+        assert!(matches!(start(), Err(PortError::RateLimited { .. })));
+    }
+    assert_eq!(reads.get(), 0);
+    slots.free_key("x");
+    start().unwrap();
+    assert_eq!(reads.get(), 1);
+}
+
+#[test]
 fn a_free_job_slot_goes_by_effective_priority_then_the_earlier_claim() {
     let jobs = Held::default();
     let slots = BuildSlots::new(9);
@@ -265,33 +289,6 @@ fn a_roles_activation_starts_with_the_job_cap_full_and_takes_no_slot() {
     assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
     assert_eq!(slots.jobs_in_use(), 1);
     assert_eq!(slots.in_use(), 0);
-}
-
-/// D-340-1: the console's summary is outside the job cap, as a role's
-/// activation is. It starts with the cap full and takes no slot of any
-/// kind, and the ticket jobs' count does not move.
-#[test]
-fn a_summarise_job_starts_with_the_job_cap_full_and_takes_no_slot() {
-    let jobs = Held::default();
-    let slots = BuildSlots::new(1);
-    slots.set_job_caps(Some(1), Some(1));
-    slots.reserve_job("x", None, other_job());
-    let (store, ids) = claimed(1);
-    let gate = gate(&jobs, &slots, &store, FOREVER);
-    let summary = JobSpec {
-        models: None,
-        ticket: ids[0],
-        ..spec(JobKind::Summarise)
-    };
-    gate.start("s1", &summary).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
-    assert_eq!(slots.jobs_in_use(), 1, "the one held by x, unchanged");
-    assert_eq!(slots.in_use(), 0);
-    // And it is not held behind a ticket's job that waits for the slot.
-    assert!(!try_job(&gate, ids[0]));
-    gate.start("s2", &summary).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
-    assert_eq!(slots.jobs_in_use(), 1);
 }
 
 /// A launch whose call failed with the connection may have reached the
@@ -1015,6 +1012,7 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
         | HeldBack::MainFix { .. }
+        | HeldBack::Urgent { .. }
         | HeldBack::Queued { .. }
         | HeldBack::Marked { .. }
         | HeldBack::Stopped => held.cause(),
@@ -1274,10 +1272,10 @@ fn a_marked_build_or_check_goes_before_an_unmarked_check_for_a_slot() {
 /// with the mark, so a level that changes follows the same path.
 #[test]
 fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
-    use crate::types::Priority::Normal;
+    use crate::types::Priority::{Normal, Urgent};
     type State = (bool, crate::types::Priority);
     // (state of ticket 1 and 2 at first, and as the slot frees, the winner)
-    let cases: [([State; 2], [State; 2], i64); 2] = [
+    let cases: [([State; 2], [State; 2], i64); 3] = [
         (
             [(false, Normal), (false, Normal)],
             [(false, Normal), (true, Normal)],
@@ -1286,6 +1284,11 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
         (
             [(true, Normal), (false, Normal)],
             [(false, Normal), (true, Normal)],
+            2,
+        ),
+        (
+            [(false, Normal), (false, Normal)],
+            [(false, Normal), (false, Urgent)],
             2,
         ),
     ];

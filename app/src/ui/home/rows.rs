@@ -151,7 +151,7 @@ pub(in crate::ui) fn owed_parts(
     [
         mark::view(
             nav.mark(&t.asked_by),
-            nav.picture(&t.asked_by),
+            nav.drawn(&t.asked_by),
             &t.asked_by,
             24.0,
             false,

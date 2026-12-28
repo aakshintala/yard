@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-25. Nothing here is built, but for starting without GitHub (section 8, its last part) and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, all without the chief's parts. Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt setup design is not planned.
+
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
 What is settled:
@@ -26,7 +28,7 @@ Words used here:
 | The script | `install.sh`, the one command. It runs once, and again for a repair |
 | `yard-setup` | A small program root owns, which the person runs with `sudo` (section 5). It does every step that needs admin rights, for the script and later |
 | `yard-chief` | The command that opens the chief's chat. Also the name of the chief's account |
-| The tool | The agent tool the person picked, one of seven (section 3) |
+| The tool | The agent tool the person picked, one of six (section 3) |
 | The second terminal | Another terminal window, logged in as the person. Commands and hidden prompts go there, never in the chat |
 
 ## 1. The script
@@ -287,12 +289,11 @@ Three things, and one that follows from the account:
 | Fiber (1.0.0) | `fiber login <name> --device`. Check: `fiber doctor`. Help | None: `fiber` takes no prompt. `fiber ask "<prompt>"`, then `fiber resume <id>`. Help | `fiber resume <id>`, `fiber continue`. Help | Linux, Mac |
 | Pi (1.11.0) | `pi auth login <provider>`; kept in `~/.pi/agent/auth.json`. Check: none found. UNVERIFIED | `pi --session-id <id> "<prompt>"`. UNVERIFIED | The same `--session-id`. UNVERIFIED | Linux, Mac. It has no permission questions at all, so only the account limits it. The person is told before picking it |
 | Grok Build (2.0.25) | `grok login --device-auth`. Check: `grok whoami`. An `XAI_API_KEY` may bill at API prices, and yard's jobs run without it. Help; a job on a login made this way was tested | `grok "<prompt>"`. Help | `grok --resume <id>`, `--continue`. Help | Linux; Mac UNVERIFIED |
-| Muse | A device code, by a third party's page only; Meta's pages we read do not give it. UNVERIFIED | None documented: `muse` opens its screen. `muse exec` with the prompt, then a resume. UNVERIFIED | `muse resume <id>`. UNVERIFIED | Linux, Mac. No login without a Keychain is known on a Mac |
 | Antigravity | First run, or `agy login --no-browser`; kept in the system's keyring. An API key works from the environment. UNVERIFIED | `agy -i "<prompt>"`, from a third party's page. UNVERIFIED | `agy --conversation <id>`. UNVERIFIED | Linux, Mac. A service account has no keyring, so a subscription login may not hold |
 
 What the script offers is this table with two filters: the tool runs on this machine, and its login works in a service account here. A tool that fails the second is shown with the reason and cannot be picked. Until a tool's own ticket (section 8) has tried it on that system, the script does not list it. So the first release offers Claude Code, and says the others are coming.
 
-The pages read are listed in harness.md section 4, "The seven tools".
+The pages read are listed in harness.md section 4, "The six tools".
 
 ## 4. The interview
 
@@ -640,10 +641,9 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 10 | Fiber | The same | 8 |
 | 11 | Pi | The same | 8 |
 | 12 | Grok Build | The same | 8 |
-| 13 | Muse | The same | 8 |
-| 14 | Antigravity | The same | 8 |
+| 13 | Antigravity | The same | 8 |
 
-Rows 9 to 14 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
+Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
 
 ### What stops `yardd` from starting without GitHub
 
@@ -668,7 +668,7 @@ A `key_credential` that is configured and missing, unreadable or malformed (no P
 - **The chief as `yard`, or with `sudo` by default.** Either makes a session that reads tickets and web pages root, or as good as root, on the home.
 - **A list of commands the chief queues and a root program runs after a yes.** Fewer pastes, but it is a root service that takes free text from an agent. `yard-setup`'s fixed subcommands give most of it without that. It can be looked at again after 1.0.
 - **`sudo` rules for a few service commands** (`systemctl restart yardd`). Useful, but each rule is a thing to get wrong, and the three failures need none.
-- **Asking for keys inside the chat with the tool's own hidden input.** Not every tool has one, and what the tool keeps of it would have to be trusted seven times over.
+- **Asking for keys inside the chat with the tool's own hidden input.** Not every tool has one, and what the tool keeps of it would have to be trusted six times over.
 - **The chief as a role `yardd` starts.** It would be down exactly when it is needed.
 - **`yard setup` as a subcommand of `yard`.** It must work when `yard` is missing or broken.
 - **Turning `enforce` on at the end of setup.** It works from the first start, so a later step would only be one to miss.

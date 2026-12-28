@@ -142,8 +142,6 @@ pub struct Channel {
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
-    /// A line that says no failure, drawn quiet while `line` still holds it (`quiet`).
-    quiet: Option<String>,
     /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
     pub(super) hiding: bool,
     /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
@@ -158,6 +156,11 @@ pub struct Channel {
     fresh: Option<u64>,
     /// Where the list's viewport and each entry are, in window points, as last laid out.
     view: Option<[f32; 4]>,
+    /// The top of the rows as last laid out, in window points.
+    start: f32,
+    /// The blank over a short list's rows, held once a post is opened so it grows downwards
+    /// (console-api.md, "Text cut short"). `None` keeps the rows at the foot.
+    blank: Option<f32>,
     rects: HashMap<u64, [f32; 4]>,
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
@@ -230,7 +233,6 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
-            quiet: None,
             hiding: false,
             shelf_open: false,
             about_open: false,
@@ -238,6 +240,8 @@ impl Channel {
             round: 0,
             fresh: None,
             view: None,
+            start: 0.0,
+            blank: None,
             rects: HashMap::new(),
             feet: HashMap::new(),
             whole: HashMap::new(),
@@ -344,22 +348,6 @@ pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
             c.names = names_of(&c.place, Some(nav));
         }
     }
-}
-
-/// Puts `words`, which report no failure, on the line of the page `id`, if it is open and is a
-/// channel's or a role's; true when it is.
-pub(super) fn quiet(st: &mut State, id: u64, words: &str) -> bool {
-    if !st.nav.entries().contains(&id) {
-        return false;
-    }
-    let page = st.screens.iter_mut().find_map(|(i, s)| match s {
-        Screen::Channel(c) if *i == id => Some(c),
-        _ => None,
-    });
-    let Some(c) = page else { return false };
-    c.line = Some(words.to_owned());
-    c.quiet = Some(words.to_owned());
-    true
 }
 
 /// Where the open channel's list is, when it has been laid out.
@@ -576,6 +564,15 @@ fn load(st: &mut State, before: Option<i64>) {
             (Ok(page), Some(u)) => prove(&*fetch, &origin, page, u),
             _ => Proof::default(),
         };
+        if let Some(u) = &probe
+            && let Some(slug) = &u.destination
+            && !matches!(&asked, Place::Channel(channel, _) if *channel == if slug.is_empty() { topics::Channel::General } else { topics::Channel::Work(slug.clone()) })
+        {
+            let target = if slug.is_empty() { topics::Channel::General } else { topics::Channel::Work(slug.clone()) };
+            let result = topics::get(&*fetch, &origin, &target, None);
+            let destination_proof = result.as_ref().map(|page| prove(&*fetch, &origin, page, u)).unwrap_or_default();
+            proof.destination = Some((result, destination_proof.full, destination_proof.failed));
+        }
         if let (Ok(page), None) = (&answer, before) {
             proof.standing = direct::read(&*fetch, &origin, page);
         }
@@ -631,17 +628,18 @@ fn landed(
         c.pull_busy = false;
         if let Some(u) = c.unsure.as_mut().filter(|u| u.read == Some(round)) {
             u.read = None;
-            match &answer {
+            let (checked, full, failed, standing) = match &proof.destination {
+                Some((result, full, failed)) => (result, full, *failed, None),
+                None => (&answer, &proof.full, proof.failed, proof.standing.as_ref()),
+            };
+            match checked {
                 Err(_) => u.check = Check::Failed,
-                Ok(page) if page.topics.iter().any(|r| u.sent(r, &proof.full)) => sent = true,
+                Ok(page) if page.topics.iter().any(|r| u.sent(r, full)) => sent = true,
                 // On a role's page the send is a reply in the standing topic.
-                Ok(_) if proof.standing.as_ref().is_some_and(|s| u.said(&s.posts)) => sent = true,
+                Ok(_) if standing.is_some_and(|s| u.said(&s.posts)) => sent = true,
                 // A thread that may be it, or the standing topic, could not be read: the answer
                 // is not known, so the send is not offered again.
-                Ok(_)
-                    if proof.failed
-                        || proof.standing.as_ref().is_some_and(|s| s.posts.is_err()) =>
-                {
+                Ok(_) if failed || standing.is_some_and(|s| s.posts.is_err()) => {
                     u.check = Check::Failed
                 }
                 Ok(_) => u.check = Check::Missing,
@@ -650,7 +648,12 @@ fn landed(
     }
     if sent && let Some(u) = c.unsure.take() {
         // The thread is there: the draft that sent it is done with, unless it was edited since.
-        if c.draft.sending(&c.names).text == u.text {
+        let current = c.draft.sending(&c.names);
+        if current.text == u.text
+            && u.destination.as_ref().is_none_or(|dest| {
+                if dest.is_empty() { c.draft.named().contains(&Named::Channel(None)) } else { current.work.as_ref() == Some(dest) }
+            })
+        {
             c.draft = c.blank();
         }
         keep(st);
@@ -862,12 +865,14 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
         .w_full()
         .max_w(CHAT)
         .grow(1.0)
-        .justify_end()
         .pb(8.0)
         .child(
             // The top of the list: once it is on screen, the page of older threads is read.
             el().key("channel-top").w_full().h(1.0).on_layout(
                 |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                    if let Some(c) = find(st) {
+                        c.start = y;
+                    }
                     let shown = find(st)
                         .filter(|c| c.laid >= 2)
                         .and_then(|c| c.view)
@@ -886,6 +891,10 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 },
             ),
         );
+    rows = match c.blank {
+        Some(blank) => rows.pt(blank),
+        None => rows.justify_end(),
+    };
     if c.pull_busy {
         rows = rows.child(
             row().w_full().justify_center().py(8.0).child(
@@ -1007,7 +1016,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         .on_drop_files(|st: &mut State, paths, tx| {
             attach::dropped(st, Some(Target::NewThread), paths, tx)
         });
-    if let Some(line) = c.said().filter(|line| c.quiet.as_ref() != Some(line)) {
+    if let Some(line) = c.said() {
         out = out.child(
             text(line)
                 .font(k.ty.small)
@@ -1062,24 +1071,12 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
-    // The line that says no failure is read under the header; a failure is said at the foot. A
-    // send that may not have gone is said there too, and does not hide this one.
-    let quiet = c.line.clone().filter(|line| c.quiet.as_ref() == Some(line));
     col()
         .key("channel")
         .w_full()
         .h_full()
         .child(super::hide::head(c, back, k, device))
         .child(card::rule(device, k))
-        .children(quiet.map(|line| {
-            text(line)
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap()
-                .px(16.0)
-                .pt(8.0)
-                .key("channel-line")
-        }))
         .child(
             // The pill floats over the top of the list.
             col()

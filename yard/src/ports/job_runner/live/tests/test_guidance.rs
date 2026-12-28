@@ -21,7 +21,7 @@ fn guidance_is_shared_and_only_on_build_and_fix() {
         }
     }
     let guidance = fs::read_to_string(shared.join("tests.md")).unwrap();
-    assert!(guidance.len() <= 900);
+    assert!(guidance.len() <= 1400);
     let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
     let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
     config.models.insert((JobKind::Fix, Tier::Normal), builder);

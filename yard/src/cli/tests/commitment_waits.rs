@@ -1,7 +1,7 @@
 //! `main:` waits at add time, and `--no-event` on timed reminders.
 
 use super::*;
-use crate::ports::github::CommitCi;
+use crate::ports::github::{CommitCi, WorkflowRun};
 use crate::types::CommitSha;
 
 fn add(world: &World, when: &str, more: &[&str]) -> Result<Output, CliError> {
@@ -56,6 +56,70 @@ fn a_wait_on_main_is_added_until_main_has_passed_there() {
         .set_history(vec![(sha("c"), CommitCi::Green), (sha("b"), ended())]);
     refused(on("b"), "main has passed there already, at ccccccc");
     assert_eq!(open(&world), held);
+}
+
+#[test]
+fn a_wait_on_a_run_is_refused_once_it_ended_or_cannot_be_read_and_never_holds_a_merge() {
+    let world = World::new("run-add");
+    let put = |id: i64, conclusion: Option<&str>| {
+        let run = WorkflowRun {
+            id,
+            attempt: 1,
+            event: "workflow_dispatch".to_string(),
+            branch: "main".to_string(),
+            status: conclusion.map_or("queued", |_| "completed").to_string(),
+            conclusion: conclusion.map(str::to_string),
+            created_at: crate::types::Timestamp(0),
+            url: format!("https://example.test/runs/{id}"),
+        };
+        world.code_host.put_workflow_run("load.yml", run);
+    };
+    put(1, None);
+    put(2, Some("failure"));
+    add(&world, "run:example/widgets:1:ended", &[]).unwrap();
+    let refused = |when: &str, why: &str| {
+        let error = add(&world, when, &[]).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    refused(
+        "run:example/widgets:2:ended",
+        "run 2 ended: failure, https://example.test/runs/2",
+    );
+    refused("run:example/widgets:3:ended", "can't be read");
+    refused("run:example/other:1:ended", "the config names no repo");
+    world.code_host.fail_workflow_reads(true);
+    refused("run:example/widgets:1:ended", "can't be read");
+    assert_eq!(open(&world), 1);
+
+    world.value(&[
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ]);
+    let error = world
+        .yard(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--merge-only",
+            "--why",
+            "load runs",
+            "--until",
+            "run:example/widgets:1:ended",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("only a commitment waits for a run"),
+        "{error}"
+    );
 }
 
 #[test]
