@@ -20,7 +20,7 @@ pub enum Ending {
 
 impl Ending {
     /// The choice's name in the store.
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Ending::Keep => "keep",
             Ending::Undo => "undo",
@@ -54,7 +54,11 @@ impl Store {
     /// set none, since the drain leaves the lanes. A review worker the deploy
     /// began with stays in its caps: it has none of its own to drain. `false`,
     /// and nothing changed, when it is not in its fetch.
-    pub fn begin_drain(&self, id: i64, hosts: &[(String, Caps)]) -> Result<bool, StoreError> {
+    pub(crate) fn begin_drain(
+        &self,
+        id: i64,
+        hosts: &[(String, Caps)],
+    ) -> Result<bool, StoreError> {
         self.atomically(|| {
             let mut names: Vec<String> = hosts.iter().map(|(host, _)| host.clone()).collect();
             if self
@@ -86,7 +90,7 @@ impl Store {
     /// it also takes the id of the install request, so no restart can ask for
     /// it under a second id. `false`, and nothing changed, when it is not in
     /// `from`.
-    pub fn next_deploy_step(
+    pub(crate) fn next_deploy_step(
         &self,
         id: i64,
         from: DeployStep,
@@ -103,7 +107,7 @@ impl Store {
     /// Record that deploy `id`'s new build is to be kept or undone, and take
     /// the id of that request. `false`, and nothing changed, when it is not
     /// unconfirmed in its workers step, or a choice is recorded already.
-    pub fn choose_ending(&self, id: i64, ending: Ending) -> Result<bool, StoreError> {
+    pub(crate) fn choose_ending(&self, id: i64, ending: Ending) -> Result<bool, StoreError> {
         Ok(self.conn.execute(
             "UPDATE deploys SET ending = ?2, request = request + 1
              WHERE id = ?1 AND ended_at IS NULL AND confirmed_at IS NULL
@@ -115,7 +119,7 @@ impl Store {
     /// Stop the deploy that runs, in the caller's transaction if there is
     /// one: before any host changes build, or once the chief was told that
     /// the new build is still not confirmed, which nothing else would end.
-    pub fn stop_deploy(&self) -> Result<Stop, StoreError> {
+    pub(crate) fn stop_deploy(&self) -> Result<Stop, StoreError> {
         self.joined(|| {
             let Some(deploy) = self.deploy()? else {
                 return Ok(Stop::NoneRuns);
@@ -132,14 +136,16 @@ impl Store {
     }
 
     /// The newest deploy, running or ended, with its outcome.
-    pub fn newest_deploy(&self) -> Result<Option<(Deploy, Option<String>)>, StoreError> {
+    pub(crate) fn newest_deploy(&self) -> Result<Option<(Deploy, Option<String>)>, StoreError> {
         self.last_deploy("TRUE")
     }
 
     /// The newest ended deploy that changed the hosts' build, with its
     /// outcome: `done` or `rolled back`. One that failed or was stopped
     /// before that says nothing about the build they should run.
-    pub fn deploy_that_changed_builds(&self) -> Result<Option<(Deploy, String)>, StoreError> {
+    pub(crate) fn deploy_that_changed_builds(
+        &self,
+    ) -> Result<Option<(Deploy, String)>, StoreError> {
         let last = self.last_deploy("outcome IN ('done', 'rolled back')")?;
         Ok(last.and_then(|(deploy, outcome)| Some((deploy, outcome?))))
     }

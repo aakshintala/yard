@@ -15,11 +15,11 @@ use std::io;
 use std::path::Path;
 
 /// The copy of a run's report in its job dir.
-pub const FILE: &str = "test-report.xml";
+pub(crate) const FILE: &str = "test-report.xml";
 
 /// What a run's report says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Report {
+pub(crate) enum Report {
     /// The tests it records as failed (a `<failure>` or `<error>`) and as
     /// passed (neither, nor `<skipped>`), each once, in report order.
     Read {
@@ -35,7 +35,7 @@ pub enum Report {
 
 impl Report {
     /// The report the run whose job dir is `dir` left.
-    pub fn of_dir(dir: &Path) -> Report {
+    pub(crate) fn of_dir(dir: &Path) -> Report {
         let text = match fs::read(dir.join(FILE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Report::Missing,
             Err(error) => return Report::Unreadable(error.to_string()),
@@ -55,7 +55,7 @@ impl Report {
     }
 
     /// The tests it records as failed; none when it could not be read.
-    pub fn failed(&self) -> Vec<String> {
+    pub(crate) fn failed(&self) -> Vec<String> {
         match self {
             Report::Read { failed, .. } => failed.clone(),
             _ => Vec::new(),
@@ -63,7 +63,7 @@ impl Report {
     }
 
     /// Failed cases whose own output reports that their build failed.
-    pub fn build_failed(&self) -> Vec<String> {
+    pub(crate) fn build_failed(&self) -> Vec<String> {
         match self {
             Report::Read { build_failed, .. } => build_failed.clone(),
             _ => Vec::new(),
@@ -71,7 +71,7 @@ impl Report {
     }
 
     /// Whether it records `test` as passed; never when it could not be read.
-    pub fn passes(&self, test: &str) -> bool {
+    pub(crate) fn passes(&self, test: &str) -> bool {
         match self {
             Report::Read { failed, passed, .. } => {
                 passed.iter().any(|t| t == test) && !failed.iter().any(|t| t == test)
@@ -81,7 +81,7 @@ impl Report {
     }
 
     /// What the check's result records when it could not be read.
-    pub fn problem(&self) -> Option<String> {
+    pub(crate) fn problem(&self) -> Option<String> {
         match self {
             Report::Read { .. } => None,
             Report::Missing => Some("test report missing".to_string()),
@@ -92,7 +92,7 @@ impl Report {
 
 /// Remove a report left at `cwd/path` before a run, so the run's own is the
 /// only one read. A directory there is left alone.
-pub fn clear(cwd: &Path, path: &str) -> io::Result<()> {
+pub(crate) fn clear(cwd: &Path, path: &str) -> io::Result<()> {
     let report = cwd.join(path);
     if !inside(cwd, report.parent().unwrap_or(cwd))? {
         return Err(outside());
@@ -123,7 +123,7 @@ fn outside() -> io::Error {
 
 /// Copy the report a run left at `cwd/path` into its job dir `dir`; nothing
 /// when it left none.
-pub fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
+pub(crate) fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
     let report = cwd.join(path);
     if !inside(cwd, &report)? {
         return Err(outside());
@@ -141,7 +141,8 @@ pub fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
 /// looks like a result is never read as one. Err when the text is not
 /// well-formed XML, its root is not `<testsuites>` or `<testsuite>`, or a
 /// testcase has no name.
-pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
+#[cfg(test)]
+pub(crate) fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
     parse_with_build_failures(xml).map(|(failed, passed, _)| (failed, passed))
 }
 

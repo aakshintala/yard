@@ -16,20 +16,20 @@ pub const BETWEEN_PAGE: usize = 50;
 pub struct BetweenPage {
     /// Each thread's root and the id of its latest post that is not an
     /// `event`.
-    pub threads: Vec<(i64, i64)>,
+    pub(crate) threads: Vec<(i64, i64)>,
     /// The latest post's id of the page's last thread; `None` at the end.
-    pub next_before: Option<i64>,
+    pub(crate) next_before: Option<i64>,
 }
 
 /// Filters applied before reading topic payloads.
 #[derive(Default)]
 pub(crate) struct BetweenFilter<'a> {
-    pub before: Option<i64>,
-    pub work: Option<&'a str>,
-    pub role: Option<&'a str>,
-    pub ticket: Option<i64>,
-    pub general: bool,
-    pub needs: bool,
+    pub(crate) before: Option<i64>,
+    pub(crate) work: Option<&'a str>,
+    pub(crate) role: Option<&'a str>,
+    pub(crate) ticket: Option<i64>,
+    pub(crate) general: bool,
+    pub(crate) needs: bool,
 }
 
 impl Store {
@@ -39,7 +39,7 @@ impl Store {
     /// to a page. `before` gives those whose latest post is lower. Post ids
     /// only grow, so no two threads tie, and a thread that gets a post
     /// between two pages moves above the cursor: it is not given twice.
-    pub fn between_roles(
+    pub(crate) fn between_roles(
         &self,
         roles: &[&str],
         before: Option<i64>,

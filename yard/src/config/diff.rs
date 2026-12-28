@@ -22,15 +22,15 @@ const NAMING_KEYS: [&str; 7] = [
 
 /// One changed key. Values are TOML written inline from the parsed value.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Change {
-    pub key: String,
+pub(crate) struct Change {
+    pub(crate) key: String,
     #[serde(flatten)]
-    pub what: What,
+    pub(crate) what: What,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
-pub enum What {
+pub(crate) enum What {
     /// The whole value on each side: `None` where the file has no such key.
     Value {
         old: Option<String>,
@@ -50,14 +50,14 @@ pub enum What {
 
 /// An entry that is in both lists and differs.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Entry {
-    pub old: String,
-    pub new: String,
+pub(crate) struct Entry {
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 /// The live file's keys, joined with the role files beside it as a load joins
 /// them. Only TOML is read: the live file need not pass this build's checks.
-pub fn read_live(path: &Path) -> Result<Table, ConfigError> {
+pub(crate) fn read_live(path: &Path) -> Result<Table, ConfigError> {
     let read = |path: &Path| -> Result<Table, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
@@ -85,7 +85,7 @@ pub fn read_live(path: &Path) -> Result<Table, ConfigError> {
 }
 
 /// Each key that differs between the two readings, as a reload names them.
-pub fn changes(old: &Table, new: &Table) -> Vec<Change> {
+pub(crate) fn changes(old: &Table, new: &Table) -> Vec<Change> {
     changed_keys(old, new)
         .into_iter()
         .map(|key| {
@@ -197,7 +197,7 @@ fn entries(old: &[&Value], new: &[&Value], old_set: bool, new_set: bool) -> What
 }
 
 /// The changes as `yard config check` prints them: one block per key.
-pub fn text(changes: &[Change]) -> String {
+pub(crate) fn text(changes: &[Change]) -> String {
     if changes.is_empty() {
         return "no change".to_string();
     }

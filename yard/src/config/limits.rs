@@ -16,23 +16,23 @@ pub struct Limits {
     /// Equal events in a row, or check results in a row on one head with
     /// nothing between but wip saves, before the ticket parks with
     /// `no_progress`.
-    pub no_progress: u32,
+    pub(crate) no_progress: u32,
     /// Merges GitHub refuses before the ticket parks with `merge_refused`.
-    pub merge_refusals: u32,
+    pub(crate) merge_refusals: u32,
     /// The spend brake stops a ticket past this many times the median.
     pub spend_factor: u32,
     /// Days saved work is kept before it is deleted (settings.md). A role may
     /// only raise it.
-    pub saved_work_days: u32,
+    pub(crate) saved_work_days: u32,
     /// Seconds a `git` call may run before it is stopped.
-    pub git_timeout_secs: u32,
+    pub(crate) git_timeout_secs: u32,
     /// Seconds a call to GitHub may take before it is given up.
-    pub github_timeout_secs: u32,
+    pub(crate) github_timeout_secs: u32,
 }
 
 /// Which way a role may move a one-way key from the file's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OneWay {
+pub(crate) enum OneWay {
     /// Only to the file's value or below.
     Lower,
     /// Only to the file's value or above.
@@ -52,7 +52,7 @@ impl Limits {
     };
 
     /// Each key with its bound, as `yard set` and a load hold it.
-    pub const BOUNDS: [(&'static str, u32, u32); 6] = [
+    pub(crate) const BOUNDS: [(&'static str, u32, u32); 6] = [
         ("pass_errors", 1, 20),
         ("no_progress", 2, 20),
         ("merge_refusals", 1, 50),
@@ -62,10 +62,10 @@ impl Limits {
     ];
 
     /// The least `limits.saved_work_days`, which has no upper bound.
-    pub const MIN_SAVED_WORK_DAYS: u32 = 1;
+    pub(crate) const MIN_SAVED_WORK_DAYS: u32 = 1;
 
     /// The keys a role may move one way only, and which way.
-    pub const ONE_WAY: [(&'static str, OneWay); 5] = [
+    pub(crate) const ONE_WAY: [(&'static str, OneWay); 5] = [
         ("limits.pass_errors", OneWay::Lower),
         ("limits.no_progress", OneWay::Lower),
         ("limits.merge_refusals", OneWay::Lower),
@@ -74,7 +74,7 @@ impl Limits {
     ];
 
     /// The value of `key`: a name of [`Limits::BOUNDS`], or `saved_work_days`.
-    pub fn get(&self, key: &str) -> Option<u32> {
+    pub(crate) fn get(&self, key: &str) -> Option<u32> {
         Some(match key {
             "pass_errors" => self.pass_errors,
             "no_progress" => self.no_progress,
@@ -89,7 +89,7 @@ impl Limits {
 
     /// Each value inside its bound, or the load error naming the first that
     /// is not.
-    pub fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         for (name, low, high) in Limits::BOUNDS {
             let value = self.get(name).unwrap_or_default();
             if !(low..=high).contains(&value) {
@@ -118,7 +118,7 @@ impl Default for Limits {
 pub const DEFAULT_STUCK_MINUTES: u32 = 60;
 
 /// The least `[console] stuck_minutes`.
-pub const MIN_STUCK_MINUTES: u32 = 5;
+pub(crate) const MIN_STUCK_MINUTES: u32 = 5;
 
 #[cfg(test)]
 mod tests {

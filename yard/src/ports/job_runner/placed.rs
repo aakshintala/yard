@@ -15,9 +15,9 @@ use crate::ports::PortError;
 /// The activations' runner, `home`, with the runners of the hosts helper
 /// jobs were placed on, by key. Read once when it is made: a helper placed
 /// later is reached through a router made later.
-pub struct PlacedRouter {
-    pub home: Box<dyn JobRunner>,
-    pub placed: Vec<(String, Box<dyn JobRunner>)>,
+pub(crate) struct PlacedRouter {
+    pub(crate) home: Box<dyn JobRunner>,
+    pub(crate) placed: Vec<(String, Box<dyn JobRunner>)>,
 }
 
 impl PlacedRouter {

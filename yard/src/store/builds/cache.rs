@@ -17,7 +17,7 @@ use crate::types::TicketId;
 /// the CI failures no flake record named when it was written. Appended by the
 /// CI wait before it parks with `ci_failed` or sends yardd's own CI fix round,
 /// once per commit (repos.md section 6, `cache_suspect`).
-pub const CACHE_SUSPECT: &str = "cache.suspect";
+pub(crate) const CACHE_SUSPECT: &str = "cache.suspect";
 
 impl Store {
     /// CI failed the tests `failed` (named by the failing attempt's logs) on
@@ -27,7 +27,7 @@ impl Store {
     /// say so. With no test named nothing is recorded: a failed check is not
     /// a failed test. The host is the one whose check passed the commit,
     /// else `fallback_host`.
-    pub fn note_ci_failed(
+    pub(crate) fn note_ci_failed(
         &self,
         ticket: TicketId,
         commit: &str,

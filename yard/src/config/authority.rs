@@ -10,18 +10,19 @@ use std::path::{Path, PathBuf};
 use super::{CHARTER_WRAP_BYTES, PREAMBLE_MAX_BYTES, Role};
 
 /// The keys of `[roles]` this module reads out of it.
-pub const AUTHORITY_KEYS: [&str; 3] = ["authority", "authority_max_bytes", "auto_mode_rules"];
+pub(crate) const AUTHORITY_KEYS: [&str; 3] =
+    ["authority", "authority_max_bytes", "auto_mode_rules"];
 
 /// The default `[roles] authority_max_bytes`.
-pub const DEFAULT_AUTHORITY_MAX_BYTES: usize = 6000;
+pub(crate) const DEFAULT_AUTHORITY_MAX_BYTES: usize = 6000;
 
 /// The most characters the part of a brief every session of a role shares
 /// may have: `briefs/activation.md`, the authority file and the charter.
-pub const FIXED_PART_MAX_CHARS: usize = 10_000;
+pub(crate) const FIXED_PART_MAX_CHARS: usize = 10_000;
 
 /// The fixed part's size for these two files, `briefs/activation.md` counted
 /// at its own limit.
-pub fn fixed_part_chars(authority: &str, charter: &str) -> usize {
+pub(crate) fn fixed_part_chars(authority: &str, charter: &str) -> usize {
     PREAMBLE_MAX_BYTES
         + authority.chars().count()
         + AUTHORITY_WRAP_BYTES
@@ -30,7 +31,7 @@ pub fn fixed_part_chars(authority: &str, charter: &str) -> usize {
 }
 
 /// Why `charter` is too long beside `authority` for role `name`, if it is.
-pub fn fixed_part_fault(name: &str, authority: &str, charter: &str) -> Option<String> {
+pub(crate) fn fixed_part_fault(name: &str, authority: &str, charter: &str) -> Option<String> {
     let chars = fixed_part_chars(authority, charter);
     (chars > FIXED_PART_MAX_CHARS).then(|| {
         format!(
@@ -55,32 +56,32 @@ pub(super) fn is_key(name: &str) -> bool {
 }
 
 /// The authority part's heading, as a brief renders it.
-pub const AUTHORITY_TITLE: &str = "Authority";
+pub(crate) const AUTHORITY_TITLE: &str = "Authority";
 
 /// The bytes a brief wraps the authority file in: its heading and the
 /// blank line after it.
-pub const AUTHORITY_WRAP_BYTES: usize = "## Authority\n\n".len() + "\n\n".len();
+pub(crate) const AUTHORITY_WRAP_BYTES: usize = "## Authority\n\n".len() + "\n\n".len();
 
 /// The heading of the charter's section only the owner changes.
-pub const MAY_DECIDE: &str = "## May decide";
+pub(crate) const MAY_DECIDE: &str = "## May decide";
 
 /// Whether `charter` holds the `## May decide` section's heading.
-pub fn has_may_decide(charter: &str) -> bool {
+pub(crate) fn has_may_decide(charter: &str) -> bool {
     charter.lines().any(|line| line.trim_end() == MAY_DECIDE)
 }
 
 /// `[roles] authority` and `authority_max_bytes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Authority {
+pub(crate) struct Authority {
     /// The file, resolved against the config file's directory. Required
     /// once a role has a charter.
-    pub path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     /// Config load fails when the file with its heading is larger.
-    pub max_bytes: usize,
+    pub(crate) max_bytes: usize,
     /// `[roles] auto_mode_rules`: the owner's Claude Code `autoMode` rules
     /// every activation's reviewer gets (`auto_mode.rs`), resolved against
     /// the config file's directory. Required once a role can activate.
-    pub auto_mode_rules: Option<PathBuf>,
+    pub(crate) auto_mode_rules: Option<PathBuf>,
 }
 
 impl Default for Authority {
@@ -163,14 +164,14 @@ impl Authority {
     }
 
     /// The file's text, read now, so an owner's edit is in the next brief.
-    pub fn read(&self) -> Result<String, String> {
+    pub(crate) fn read(&self) -> Result<String, String> {
         let path = self.path.as_deref().ok_or("[roles] authority is not set")?;
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     }
 
     /// Whether `path` is the authority file: the same path, or another name
     /// of the same file (a link).
-    pub fn is(&self, path: &Path) -> bool {
+    pub(crate) fn is(&self, path: &Path) -> bool {
         self.path.as_deref().is_some_and(|own| same_file(own, path))
     }
 

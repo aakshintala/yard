@@ -25,21 +25,21 @@ use crate::types::Timestamp;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// A push that worked everywhere is due again this long after.
-pub const EVERY_MS: i64 = 24 * HOUR_MS;
+pub(crate) const EVERY_MS: i64 = 24 * HOUR_MS;
 /// No push that worked anywhere for this long is trouble.
-pub const STALE_MS: i64 = 25 * HOUR_MS;
+pub(crate) const STALE_MS: i64 = 25 * HOUR_MS;
 
 /// What one push keeps and how long it may take: `[service]
 /// backup_push_days`, `backup_push_weeks` and `backup_push_secs`.
 #[derive(Debug, Clone, Copy)]
-pub struct Limits {
-    pub days: usize,
-    pub weeks: usize,
-    pub each: Duration,
+pub(crate) struct Limits {
+    pub(crate) days: usize,
+    pub(crate) weeks: usize,
+    pub(crate) each: Duration,
 }
 
 impl Limits {
-    pub fn of(service: &crate::config::Service) -> Limits {
+    pub(crate) fn of(service: &crate::config::Service) -> Limits {
         Limits {
             days: service.backup_push_days,
             weeks: service.backup_push_weeks,
@@ -50,7 +50,7 @@ impl Limits {
 
 /// Where a `backup_push` entry sends the copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Destination {
+pub(crate) enum Destination {
     /// `rclone:<remote>:<dir>`: `<remote>:<dir>`, through `rclone`.
     Rclone(String),
     /// `<host>:<dir>`: `rsync` over SSH, the rest through `ssh`.
@@ -60,7 +60,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    pub fn parse(entry: &str) -> Destination {
+    pub(crate) fn parse(entry: &str) -> Destination {
         if let Some(rest) = entry.strip_prefix("rclone:") {
             return Destination::Rclone(rest.trim_end_matches('/').to_string());
         }
@@ -77,7 +77,7 @@ impl Destination {
 /// The destinations due a push at `now`, in config order: one with no
 /// push or whose last push failed, and one whose last push worked 24 hours
 /// ago or more. A destination that stays down never holds back another.
-pub fn due(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Vec<String> {
+pub(crate) fn due(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Vec<String> {
     let last = |destination: &String| pushes.iter().rev().find(|p| p.destination == *destination);
     destinations
         .iter()
@@ -90,7 +90,7 @@ pub fn due(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> 
 }
 
 /// Whether `at` falls on a Sunday, UTC. 1970-01-01 was a Thursday.
-pub fn sunday(at: Timestamp) -> bool {
+pub(crate) fn sunday(at: Timestamp) -> bool {
     (at.0.div_euclid(24 * HOUR_MS) + 4).rem_euclid(7) == 0
 }
 
@@ -99,7 +99,7 @@ pub fn sunday(at: Timestamp) -> bool {
 /// as its time, and return those rows. A destination that errs or runs past
 /// `limits.each` counts as failed and does not stop the others; so does one
 /// whose push cannot be recorded, since it will not count for the day.
-pub fn push(
+pub(crate) fn push(
     store: &Store,
     destinations: &[String],
     copy: &Path,
@@ -124,7 +124,7 @@ pub fn push(
 
 /// Record a failed push of `copy` to each of `destinations`, none of which
 /// was sent anything, for the reason `why`; the rows, as [`push`] returns them.
-pub fn not_sent(
+pub(crate) fn not_sent(
     store: &Store,
     destinations: &[String],
     copy: &Path,
@@ -268,6 +268,77 @@ impl Remote {
         Ok(())
     }
 
+    /// Check source paths at an rsync destination before and after copying.
+    /// A directory must not replace an existing file, and every source file
+    /// must be present as a regular file before the database is published.
+    fn check_files(&self, files: &Path, after: bool) -> Result<(), String> {
+        let mut pending = vec![PathBuf::new()];
+        let mut checks = Vec::new();
+        while let Some(relative) = pending.pop() {
+            if Instant::now() >= self.deadline {
+                return Err(format!("checking files: stopped past {} s", self.seconds));
+            }
+            let entries = std::fs::read_dir(files.join(&relative))
+                .map_err(|e| format!("checking files: {e}"))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("checking files: {e}"))?;
+                let path = relative.join(entry.file_name());
+                let kind = entry
+                    .file_type()
+                    .map_err(|e| format!("checking files: {e}"))?;
+                if kind.is_dir() {
+                    pending.push(path.clone());
+                } else if !kind.is_file() {
+                    return Err(format!("unsupported attachment: {}", path.display()));
+                }
+                checks.push((path, kind.is_dir()));
+            }
+        }
+        for chunk in checks.chunks(64) {
+            match &self.destination {
+                Destination::Local(dir) => {
+                    for (path, is_dir) in chunk {
+                        let target = dir.join("files").join(path);
+                        match std::fs::symlink_metadata(&target) {
+                            Ok(meta)
+                                if !meta.file_type().is_symlink()
+                                    && (if *is_dir {
+                                        meta.is_dir()
+                                    } else {
+                                        meta.is_file()
+                                    }) => {}
+                            Err(e) if !after && e.kind() == std::io::ErrorKind::NotFound => {}
+                            _ => {
+                                return Err(format!(
+                                    "attachment missing or conflicting: {}",
+                                    target.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+                Destination::Ssh { host, dir } => {
+                    let mut line = String::new();
+                    for (path, is_dir) in chunk {
+                        let path = path.to_str().ok_or("attachment path is not UTF-8")?;
+                        let target = Self::remote_path(dir, &format!("files/{path}"));
+                        let valid = if *is_dir { "-d" } else { "-f" };
+                        if after {
+                            line.push_str(&format!(
+                                "test ! -L {target} && test {valid} {target} || exit 1; "
+                            ));
+                        } else {
+                            line.push_str(&format!("test ! -L {target} && {{ test ! -e {target} || test {valid} {target}; }} || exit 1; "));
+                        }
+                    }
+                    self.run(ssh(host).arg(line))?;
+                }
+                Destination::Rclone(_) => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
     /// Copy the post files `files/` lacks; none is replaced or deleted.
     /// The tools write each under a temporary name and rename it whole.
     fn add_files(&self, files: &Path) -> Result<(), String> {
@@ -280,12 +351,25 @@ impl Remote {
                     .arg(&from)
                     .arg(&to),
             ),
-            Destination::Ssh { .. } | Destination::Local(_) => self.run(
-                Command::new("rsync")
-                    .args(["-rt", "--ignore-existing"])
-                    .arg(&from)
-                    .arg(&to),
-            ),
+            Destination::Ssh { .. } | Destination::Local(_) => {
+                self.check_files(files, false)?;
+                #[cfg(test)]
+                let program = if tests::OMIT_FILE_COPY.with(|omit| omit.get()) {
+                    "true"
+                } else {
+                    "rsync"
+                };
+                #[cfg(not(test))]
+                let program = "rsync";
+                self.run(
+                    Command::new(program)
+                        .args(["-rt", "--ignore-existing"])
+                        .arg(&from)
+                        .arg(&to),
+                )?;
+                self.check_files(files, true)?;
+                Ok(String::new())
+            }
         }
         .map(drop)
     }
@@ -467,15 +551,15 @@ fn drain(child: &mut Child, stdout: bool) -> std::thread::JoinHandle<String> {
 
 /// `backup.nightly_at` and `backup.nightly_ok` of `GET /api/system`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Nightly {
+pub(crate) struct Nightly {
     /// The oldest of each destination's last push that worked; `None`
     /// while a destination has none.
-    pub at: Option<Timestamp>,
+    pub(crate) at: Option<Timestamp>,
     /// Whether every destination's last push worked; `None` before any.
-    pub ok: Option<bool>,
+    pub(crate) ok: Option<bool>,
 }
 
-pub fn nightly(pushes: &[BackupPushed], destinations: &[String]) -> Nightly {
+pub(crate) fn nightly(pushes: &[BackupPushed], destinations: &[String]) -> Nightly {
     if destinations.is_empty() || pushes.is_empty() {
         return Nightly::default();
     }
@@ -503,16 +587,16 @@ pub fn nightly(pushes: &[BackupPushed], destinations: &[String]) -> Nightly {
 
 /// The push's trouble on Home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Trouble {
+pub(crate) struct Trouble {
     /// Destinations whose last push failed, and the earliest failure
     /// since each one's last push that worked.
-    pub failing: Option<(usize, Timestamp)>,
+    pub(crate) failing: Option<(usize, Timestamp)>,
     /// Since when no push has worked anywhere, once that is 25 hours: the
     /// newest that worked, or the first push when none ever has.
-    pub stale: Option<Timestamp>,
+    pub(crate) stale: Option<Timestamp>,
 }
 
-pub fn trouble(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Trouble {
+pub(crate) fn trouble(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Trouble {
     let mut failing = 0;
     let mut since: Option<Timestamp> = None;
     for destination in destinations {
