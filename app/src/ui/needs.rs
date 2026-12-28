@@ -832,7 +832,7 @@ pub(super) fn latest_entry(
         .child(
             super::mark::view(
                 nav.and_then(|n| n.mark(&u.last.by)),
-                nav.and_then(|n| n.picture(&u.last.by)),
+                nav.and_then(|n| n.drawn(&u.last.by)),
                 &u.last.by,
                 36.0,
                 false,

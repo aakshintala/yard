@@ -470,6 +470,7 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Wait(_)
         | Command::Waits(_)
         | Command::Query(_)
+        | Command::Page { .. }
         | Command::Search { .. }
         | Command::Pipeline { .. }
         | Command::Stats { .. }
@@ -692,6 +693,11 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         && args.asks()
     {
         return find::ask(cli, args, env);
+    }
+    if cli.direct && matches!(cli.command, Command::Page { .. }) {
+        return Err(CliError::Usage(
+            "page check requires yardd authorization".into(),
+        ));
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
@@ -1032,6 +1038,23 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
 fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
+    if let Command::Page {
+        command: PageCommand::Check { file },
+    } = &mut command
+    {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&*file)
+            .map_err(CliError::Body)?
+            .take(512 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(CliError::Body)?;
+        if bytes.len() > 512 * 1024 {
+            return Err(CliError::Usage("$: file exceeds 512 KiB".into()));
+        }
+        stdin = String::from_utf8(bytes)
+            .map_err(|e| CliError::Usage(format!("$: invalid UTF-8: {e}")))?;
+        *file = PathBuf::from("-");
+    }
     // A park directory's files go as JSON `[[name, text], ...]`.
     if let Command::Import {
         command: ImportCommand::Github { parks, .. },
@@ -1509,6 +1532,22 @@ pub(crate) fn execute_store_guarded(
 /// --not-a-gap` asks of the document it names.
 pub(crate) type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 
+fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
+    let mut text = String::new();
+    stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+    let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
+        CliError::Usage(
+            errors
+                .iter()
+                .map(|e| format!("{}: {}", e.path, e.reason))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    let text = crate::pages::plain_text(&page)?;
+    Output::new(json!({"text": text}), text)
+}
+
 /// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
 /// --not-a-gap` needs.
 pub(crate) fn execute_store_on(
@@ -1521,6 +1560,7 @@ pub(crate) fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
+        Command::Page { .. } => page_check(stdin),
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
@@ -1773,8 +1813,21 @@ pub(crate) fn execute_store_on(
             by.as_deref(),
         ),
         Command::Role {
-            command: RoleCommand::Picture { file, clear, by },
-        } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+            command:
+                RoleCommand::Picture {
+                    file,
+                    clear,
+                    small,
+                    by,
+                },
+        } => role_picture(
+            store,
+            config,
+            file.as_deref(),
+            (*clear, *small),
+            by.as_deref(),
+            stdin,
+        ),
         Command::Role {
             command: RoleCommand::Name { text, clear, by },
         } => roles::role_name(store, config, text.as_deref(), *clear, by.as_deref()),
@@ -2204,6 +2257,9 @@ fn approve(
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
 }
+
+#[cfg(test)]
+mod page_tests;
 
 #[cfg(test)]
 mod tests;

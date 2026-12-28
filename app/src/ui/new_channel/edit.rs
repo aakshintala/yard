@@ -38,7 +38,11 @@ pub(in crate::ui) fn open(st: &mut State, slug: &str) {
         busy: false,
         line: None,
         unanswered: None,
-        edit: Some(Edit { slug: work.slug, name: work.name, scope: work.scope }),
+        edit: Some(Edit {
+            slug: work.slug,
+            name: work.name,
+            scope: work.scope,
+        }),
     };
     crate::ui::push(st, Screen::NewChannel(sheet));
 }
@@ -49,7 +53,10 @@ pub(super) fn change(s: &NewChannel, of: &Edit) -> Change {
         let now = edit.text.trim();
         (now != was.trim()).then(|| now.to_owned())
     };
-    Change { name: typed(&s.name, &of.name), scope: typed(&s.scope, &of.scope) }
+    Change {
+        name: typed(&s.name, &of.name),
+        scope: typed(&s.scope, &of.scope),
+    }
 }
 
 /// What a save came to.

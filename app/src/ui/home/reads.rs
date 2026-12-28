@@ -2,9 +2,9 @@
 //! one that never lands, the pulls to refresh, and what each answer does as it lands.
 
 use super::{Early, Home, Lists, Read, TITLE_GONE, find, open_needs};
+use crate::client::ReadError;
 use crate::client::inbox::{self, Unread};
 use crate::client::nav;
-use crate::client::ReadError;
 use crate::client::needs_you::{self, NeedsYou};
 use crate::ui::{State, channel, mark, needs};
 

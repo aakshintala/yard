@@ -35,14 +35,22 @@ pub(crate) fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<E
         pictures = pictures.child(if f.removed || f.missing {
             // The sentence, as wide as its words need and at most the row's width. A file's name
             // may have nowhere to break.
-            file_row(origin, at, f, k).wrap_anywhere().min_w(0.0).shrink()
+            file_row(origin, at, f, k)
+                .wrap_anywhere()
+                .min_w(0.0)
+                .shrink()
         } else {
             square(origin, at, f, k)
         });
         drawn = true;
     }
     Some(match (drawn, others) {
-        (true, true) => col().w_full().min_w(0.0).gap(6.0).child(pictures).child(rows),
+        (true, true) => col()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(pictures)
+            .child(rows),
         (true, false) => pictures,
         _ => rows,
     })

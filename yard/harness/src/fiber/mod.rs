@@ -65,6 +65,8 @@ pub(crate) struct BackendResult {
     pub(crate) stderr: String,
     /// Tool calls a reviewer denied.
     pub(crate) permission_denials: Vec<Value>,
+    /// The last ending command denied by the reviewer, without its form.
+    pub(crate) denied_ending: Option<Box<(String, String)>>,
     /// HTTP status the provider reported with an error.
     pub(crate) provider_status: Option<u16>,
     /// Fiber's version, from `fiber_started` or the hub's hello.
@@ -511,6 +513,7 @@ pub(crate) fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> 
         clean_exit: r.clean_exit,
         stderr: r.stderr,
         ended,
+        denied_ending: r.denied_ending.map(|denial| *denial),
         ..Outcome::default()
     };
     if r.is_error == Some(false) {
@@ -674,6 +677,36 @@ impl FiberState {
             .values()
             .filter(|r| r.requested && r.completion.is_none())
             .count()
+    }
+
+    /// The last requested `yard job end`, only when the reviewer denied it.
+    fn denied_ending(&self) -> Option<(String, String)> {
+        let action = self
+            .action_order
+            .iter()
+            .rev()
+            .filter_map(|key| self.actions.get(key))
+            .find(|rec| {
+                rec.requested
+                    && rec.command.as_deref().is_some_and(|command| {
+                        let mut words = command.lines().next().unwrap_or("").split_whitespace();
+                        let Some(program) = words.next() else {
+                            return false;
+                        };
+                        let program = program.trim_matches(['\'', '"']);
+                        program.rsplit('/').next() == Some("yard")
+                            && words.next() == Some("job")
+                            && words.next() == Some("end")
+                    })
+            })?;
+        let resolution = action.resolution.as_ref()?;
+        if resolution.decision != "deny" || resolution.decided_by.as_deref() != Some("reviewer") {
+            return None;
+        }
+        Some((
+            action.command.as_ref()?.lines().next()?.to_string(),
+            resolution.reason.clone().unwrap_or_default(),
+        ))
     }
 
     /// The denial list, in the order each action first appeared. An action
@@ -1095,6 +1128,7 @@ fn finish(
     stderr: &str,
     _stdin_err: Option<String>,
 ) -> BackendResult {
+    let denied_ending = state.denied_ending().map(Box::new);
     let permission_denials = state.denial_list();
     let usage = state.observed_usage();
     let (version, model) = (state.version, state.model);
@@ -1115,6 +1149,7 @@ fn finish(
             clean_exit,
             stderr: stderr.to_string(),
             permission_denials,
+            denied_ending,
             usage,
             version,
             model,
@@ -1172,6 +1207,7 @@ fn finish(
         clean_exit,
         stderr: stderr.to_string(),
         permission_denials,
+        denied_ending,
         provider_status,
         version,
         model,
@@ -1310,6 +1346,33 @@ mod tests {
             handle_line(line.as_bytes(), &mut state);
         }
         finish(state, true, "", None)
+    }
+
+    #[test]
+    fn only_the_last_ending_denied_by_the_reviewer_is_reported() {
+        let call = |id: &str, command: &str| json!({"kind":"tool_call_requested","action_id":id,"payload":{"name":"shell","arguments":{"command":command}}});
+        let deny = |id| json!({"kind":"permission_resolved","action_id":id,"payload":{"decision":"deny","decided_by":"reviewer","reason":"not authorized"}});
+        let command =
+            "'/usr/local/bin/yard' job end question --job 't-3-build-1-1' --form - <<'EOF'";
+        let with_form = format!("{command}\n{{\"findings\":[\"private form\"]}}\nEOF");
+        let state = fold(&[call("a", &with_form), deny("a")]);
+        assert_eq!(
+            state.denied_ending(),
+            Some((command.into(), "not authorized".into()))
+        );
+        let actual = outcome(finish(state, true, "", None), None, Ended::Exited);
+        assert_eq!(
+            actual.denied_ending,
+            Some((command.into(), "not authorized".into()))
+        );
+        let other = fold(&[call("a", "git status"), deny("a")]);
+        assert_eq!(other.denied_ending(), None);
+        let later = fold(&[
+            call("a", &with_form),
+            deny("a"),
+            call("b", "yard job end done --form -"),
+        ]);
+        assert_eq!(later.denied_ending(), None);
     }
 
     #[test]

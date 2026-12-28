@@ -9,7 +9,10 @@ pub(crate) const TOPICS: &str = fixture!("topics.json");
 /// `?role=<name>`: the open threads the role is a member of, newest last post first, as the
 /// server filters (a role added by a tag is a member, whoever the root was from and to).
 fn subscribers(t: &Value) -> &[Value] {
-    t.get("subscribers").or_else(|| t.get("members")).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    t.get("subscribers")
+        .or_else(|| t.get("members"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 fn with_role(topics: &str, role: &str) -> String {
@@ -62,8 +65,14 @@ fn direct(t: &Value) -> bool {
 fn ended_notice(t: &Value) -> bool {
     let yardd = |v: &Value| v.as_str() == Some("yardd");
     let open = t["state"] == "open";
-    let waiting = open && matches!(t["kind"].as_str(), Some("alert" | "question" | "park" | "permission"));
-    let owed = t["owes"].as_array().is_some_and(|o| o.iter().any(|r| r == "owner"));
+    let waiting = open
+        && matches!(
+            t["kind"].as_str(),
+            Some("alert" | "question" | "park" | "permission")
+        );
+    let owed = t["owes"]
+        .as_array()
+        .is_some_and(|o| o.iter().any(|r| r == "owner"));
     yardd(&t["from"])
         && yardd(&t["last_from"])
         && t["repliers"].as_array().is_none_or(|r| r.iter().all(yardd))
@@ -144,7 +153,12 @@ mod tests {
         ]})
         .to_string();
         let got: Value = serde_json::from_str(&page(&all, "general=1&order=started")).unwrap();
-        let ids: Vec<i64> = got["topics"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
+        let ids: Vec<i64> = got["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_i64().unwrap())
+            .collect();
         assert_eq!(ids, [3, 4, 5]);
     }
 
@@ -158,7 +172,12 @@ mod tests {
         .to_string();
         let ids = |role| {
             let page: Value = serde_json::from_str(&with_role(&topics, role)).unwrap();
-            page["topics"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect::<Vec<_>>()
+            page["topics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
         };
         assert_eq!(ids("surveyor"), [1]);
         assert_eq!(ids("flywheel"), [2, 1]);

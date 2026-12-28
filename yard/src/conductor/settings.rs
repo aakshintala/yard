@@ -181,6 +181,20 @@ impl<'a> Settings<'a> {
             .unwrap_or_default()
     }
 
+    /// The repo's `ci_covers_check_on`: the hosts whose tickets' local
+    /// check CI covers whole. Empty: none.
+    pub fn ci_covers_check_on(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.ci_covers_check_on.clone())
+            .unwrap_or_default()
+    }
+
+    /// The repo's `skip_check_after_ci_failed`.
+    pub fn skip_check_after_ci_failed(&self) -> bool {
+        self.repo()
+            .is_some_and(|repo| repo.skip_check_after_ci_failed)
+    }
+
     /// The repo's `merge_method`: how the merge step merges the PR.
     pub(crate) fn merge_method(&self) -> MergeMethod {
         self.repo()

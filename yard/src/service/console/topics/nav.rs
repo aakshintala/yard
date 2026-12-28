@@ -90,10 +90,11 @@ pub(crate) fn nav(
     })?;
     let marks = store.marks(roles)?;
     let pictures = store.picture_hashes()?;
+    let smalls = store.small_picture_hashes()?;
     let names = store.role_names()?;
     let entry = |role: &String, mark: &RoleMark| {
-        let entry =
-            json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role)});
+        let entry = json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role),
+            "small": smalls.get(role)});
         (role.clone(), entry)
     };
     let role_marks: serde_json::Map<String, Value> =

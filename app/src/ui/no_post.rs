@@ -44,5 +44,10 @@ pub(crate) fn view(p: &NoPost, k: &Kit, back: bool, _device: &Device) -> El {
         .min_w(0.0)
         .fit(k)
         .key("post-missing");
-    col().key("no-post").w_full().h_full().child(bar).child(col().w_full().px(16.0).pt(8.0).child(line))
+    col()
+        .key("no-post")
+        .w_full()
+        .h_full()
+        .child(bar)
+        .child(col().w_full().px(16.0).pt(8.0).child(line))
 }

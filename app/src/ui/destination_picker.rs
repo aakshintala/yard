@@ -192,7 +192,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &mut Cx<State>, layer: &mut Vec<El>
                 }
                 Sign::Role(role) => line.child(mark::view(
                     nav.and_then(|n| n.mark(role)),
-                    nav.and_then(|n| n.picture(role)),
+                    nav.and_then(|n| n.drawn(role)),
                     role,
                     22.0,
                     nav.is_some_and(|n| n.direct.iter().any(|d| d.role == *role && d.reading)),

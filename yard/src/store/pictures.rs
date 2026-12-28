@@ -1,4 +1,5 @@
-//! Pictures: one per name, a role's or the owner's
+//! Pictures: one per name, a role's or the owner's, and a role's close-up of
+//! it, drawn at small sizes (t-2741)
 //! (`docs/design/console-api.md`, Amendment 2026-12-05 (6), ticket 32).
 //!
 //! A picture is a PNG, JPEG or WebP, told by its leading bytes whatever its
@@ -71,7 +72,15 @@ pub(crate) struct PictureSet {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) hash: String,
+    /// Whether setting it cleared a close-up of the picture before.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) small_cleared: bool,
 }
+
+/// The table of full pictures.
+const FULL: &str = "pictures";
+/// The table of close-ups.
+const SMALL: &str = "small_pictures";
 
 fn refused(code: &'static str, reason: impl Into<String>) -> StoreError {
     StoreError::Picture {
@@ -231,76 +240,127 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 impl Store {
-    /// Set `name`'s picture to `bytes`, as `by`, replacing any it had.
-    /// Refused, storing nothing, for bytes [`check_picture`] refuses.
-    /// Writes `picture.set` to the audit.
+    /// Set `name`'s picture to `bytes`, as `by`, replacing any it had, and
+    /// clearing its close-up, which shows the old one. Refused, storing
+    /// nothing, for bytes [`check_picture`] refuses. Writes `picture.set`
+    /// to the audit, and `picture.cleared` for a close-up cleared.
     pub(crate) fn set_picture(
         &self,
         name: &str,
         bytes: &[u8],
         by: &str,
     ) -> Result<PictureSet, StoreError> {
-        let (kind, width, height) = check_picture(bytes)?;
-        let set = PictureSet {
-            name: name.to_string(),
-            mime: kind.mime(),
-            size: bytes.len(),
-            width,
-            height,
-            hash: sha256_hex(bytes),
-        };
-        let at = self.now();
+        let mut set = checked(name, bytes)?;
         self.joined(|| {
-            self.conn.execute(
-                "INSERT INTO pictures (name, type, bytes, size, hash, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (name) DO UPDATE SET
-                   type = ?2, bytes = ?3, size = ?4, hash = ?5, at = ?6",
-                params![name, set.mime, bytes, set.size as i64, set.hash, at.0],
-            )?;
-            self.conn.execute(
-                "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    by,
-                    PICTURE_SET,
-                    json!({ "name": name, "type": set.mime, "size": set.size, "hash": set.hash })
-                        .to_string(),
-                    at.0
-                ],
-            )?;
+            self.put_picture(FULL, &set, bytes, by)?;
+            set.small_cleared = self.drop_picture(SMALL, name, by)?;
             Ok::<_, StoreError>(())
         })?;
         Ok(set)
     }
 
-    /// Clear `name`'s picture, as `by`. Whether it had one: with none,
-    /// nothing is written.
+    /// Set the close-up of `name`'s picture, replacing any it had. Refused,
+    /// storing nothing, as [`Store::set_picture`] refuses, and when `name`
+    /// has no picture.
+    pub(crate) fn set_small_picture(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        by: &str,
+    ) -> Result<PictureSet, StoreError> {
+        let set = checked(name, bytes)?;
+        self.joined(|| {
+            if self.picture(name)?.is_none() {
+                return Err(refused(
+                    "no_picture",
+                    format!("{name} has no picture: set the picture first, then its close-up"),
+                ));
+            }
+            self.put_picture(SMALL, &set, bytes, by)
+        })?;
+        Ok(set)
+    }
+
+    /// Clear `name`'s picture and its close-up, as `by`. Whether it had a
+    /// picture: with none, nothing is written.
     pub(crate) fn clear_picture(&self, name: &str, by: &str) -> Result<bool, StoreError> {
         self.joined(|| {
-            let gone = self
-                .conn
-                .execute("DELETE FROM pictures WHERE name = ?1", [name])?;
-            if gone > 0 {
-                self.conn.execute(
-                    "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
-                    params![
-                        by,
-                        PICTURE_CLEARED,
-                        json!({ "name": name }).to_string(),
-                        self.now().0
-                    ],
-                )?;
-            }
-            Ok(gone > 0)
+            let had = self.drop_picture(FULL, name, by)?;
+            self.drop_picture(SMALL, name, by)?;
+            Ok(had)
         })
+    }
+
+    /// Clear only the close-up of `name`'s picture, as `by`. Whether it had
+    /// one: with none, nothing is written.
+    pub fn clear_small_picture(&self, name: &str, by: &str) -> Result<bool, StoreError> {
+        self.joined(|| self.drop_picture(SMALL, name, by))
+    }
+
+    fn put_picture(
+        &self,
+        table: &str,
+        set: &PictureSet,
+        bytes: &[u8],
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let at = self.now();
+        self.conn.execute(
+            &format!(
+                "INSERT INTO {table} (name, type, bytes, size, hash, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (name) DO UPDATE SET
+                   type = ?2, bytes = ?3, size = ?4, hash = ?5, at = ?6"
+            ),
+            params![set.name, set.mime, bytes, set.size as i64, set.hash, at.0],
+        )?;
+        let subject =
+            json!({ "name": set.name, "type": set.mime, "size": set.size, "hash": set.hash });
+        self.audit_picture(table, PICTURE_SET, subject, by)
+    }
+
+    fn drop_picture(&self, table: &str, name: &str, by: &str) -> Result<bool, StoreError> {
+        let gone = self
+            .conn
+            .execute(&format!("DELETE FROM {table} WHERE name = ?1"), [name])?;
+        if gone > 0 {
+            self.audit_picture(table, PICTURE_CLEARED, json!({ "name": name }), by)?;
+        }
+        Ok(gone > 0)
+    }
+
+    fn audit_picture(
+        &self,
+        table: &str,
+        action: &str,
+        mut subject: serde_json::Value,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        if table == SMALL {
+            subject["small"] = true.into();
+        }
+        self.conn.execute(
+            "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+            params![by, action, subject.to_string(), self.now().0],
+        )?;
+        Ok(())
     }
 
     /// `name`'s picture, `None` when it has none.
     pub(crate) fn picture(&self, name: &str) -> Result<Option<Picture>, StoreError> {
+        self.picture_in(FULL, name)
+    }
+
+    /// The close-up of `name`'s picture, `None` when it has none.
+    pub(crate) fn small_picture(&self, name: &str) -> Result<Option<Picture>, StoreError> {
+        self.picture_in(SMALL, name)
+    }
+
+    fn picture_in(&self, table: &str, name: &str) -> Result<Option<Picture>, StoreError> {
         let row = self
             .conn
             .query_row(
-                "SELECT type, bytes, hash FROM pictures WHERE name = ?1",
+                &format!("SELECT type, bytes, hash FROM {table} WHERE name = ?1"),
                 [name],
                 |row| {
                     Ok((
@@ -318,10 +378,35 @@ impl Store {
 
     /// The content hash of every name's picture.
     pub(crate) fn picture_hashes(&self) -> Result<BTreeMap<String, String>, StoreError> {
-        let mut statement = self.conn.prepare("SELECT name, hash FROM pictures")?;
+        self.hashes_in(FULL)
+    }
+
+    /// The content hash of every close-up.
+    pub(crate) fn small_picture_hashes(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.hashes_in(SMALL)
+    }
+
+    fn hashes_in(&self, table: &str) -> Result<BTreeMap<String, String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT name, hash FROM {table}"))?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// What storing `bytes` as `name`'s picture would set, or the refusal.
+fn checked(name: &str, bytes: &[u8]) -> Result<PictureSet, StoreError> {
+    let (kind, width, height) = check_picture(bytes)?;
+    Ok(PictureSet {
+        name: name.to_string(),
+        mime: kind.mime(),
+        size: bytes.len(),
+        width,
+        height,
+        hash: sha256_hex(bytes),
+        small_cleared: false,
+    })
 }
 
 /// Headers of each accepted type, with no image data after them: enough
@@ -487,5 +572,62 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(audited, [PICTURE_SET, PICTURE_SET, PICTURE_CLEARED]);
+    }
+
+    #[test]
+    fn a_close_up_needs_a_picture_and_goes_when_the_picture_changes_or_is_cleared() {
+        let (store, _clock) = store();
+        let close = png(64, 64);
+        let set_small = |bytes: &[u8]| store.set_small_picture("flywheel", bytes, "flywheel");
+        let set = |bytes: &[u8]| store.set_picture("flywheel", bytes, "flywheel").unwrap();
+        assert_eq!(code(set_small(&close)), "no_picture");
+        assert_eq!(store.small_picture("flywheel").unwrap(), None);
+        set(&png(100, 100));
+        set_small(&png(65, 65)).unwrap();
+        let second = set_small(&close).unwrap();
+        assert_eq!(
+            store.small_picture_hashes().unwrap()["flywheel"],
+            second.hash
+        );
+        assert!(store.clear_small_picture("flywheel", "flywheel").unwrap());
+        assert!(!store.clear_small_picture("flywheel", "flywheel").unwrap());
+        assert!(store.picture("flywheel").unwrap().is_some());
+
+        set_small(&close).unwrap();
+        assert!(set(&jpeg(100, 100)).small_cleared);
+        assert_eq!(store.small_picture("flywheel").unwrap(), None);
+        set_small(&close).unwrap();
+        assert!(store.clear_picture("flywheel", "flywheel").unwrap());
+        assert_eq!(store.small_picture("flywheel").unwrap(), None);
+        assert_eq!(store.picture("flywheel").unwrap(), None);
+
+        let audited: Vec<(String, bool)> = store
+            .conn
+            .prepare("SELECT action, subject FROM audit ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| {
+                let subject: String = row.get(1)?;
+                Ok((row.get(0)?, subject.contains("\"small\":true")))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let was_set = |small| (PICTURE_SET.to_string(), small);
+        let cleared = |small| (PICTURE_CLEARED.to_string(), small);
+        assert_eq!(
+            audited,
+            [
+                was_set(false),
+                was_set(true),
+                was_set(true),
+                cleared(true),
+                was_set(true),
+                was_set(false),
+                cleared(true),
+                was_set(true),
+                cleared(false),
+                cleared(true),
+            ]
+        );
     }
 }

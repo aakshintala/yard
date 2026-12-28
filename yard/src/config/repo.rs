@@ -108,6 +108,15 @@ pub struct Repo {
     /// 2). Empty: none.
     #[serde(default)]
     pub host_checks: Vec<crate::config::HostCheck>,
+    /// Hosts where CI covers every part of the local check: a ticket placed
+    /// on one runs no local check after a clean merge of main while it waits
+    /// for CI (repos.md section 2). Empty: the check runs.
+    #[serde(default)]
+    pub ci_covers_check_on: Vec<String>,
+    /// Also run none when CI's failure is why main was merged. Needs
+    /// `ci_covers_check_on`.
+    #[serde(default)]
+    pub skip_check_after_ci_failed: bool,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]

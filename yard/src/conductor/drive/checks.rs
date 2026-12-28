@@ -953,6 +953,7 @@ impl Conductor<'_> {
                 &commit,
                 (Vec::new(), failures),
                 Some(recorded.clone()),
+                false,
             )?
         {
             return Ok(());

@@ -352,7 +352,7 @@ fn alone(
         .child(crate::ui::image::face::button(
             mark_of(nav, &p.sender, 28.0, k),
             &p.sender,
-            nav.and_then(|n| n.picture(&p.sender)),
+            nav.and_then(|n| n.drawn(&p.sender)),
             28.0,
         ))
         .child(body);

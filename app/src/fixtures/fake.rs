@@ -251,6 +251,14 @@ impl Fake {
             .insert(format!("/api/pictures/{name}?v={hash}"), bytes.to_vec());
     }
 
+    /// Serves `bytes` as the close-up of `name` at `hash`.
+    pub fn small_picture(&self, name: &str, hash: &str, bytes: &[u8]) {
+        self.pictures.lock().unwrap().insert(
+            format!("/api/pictures/{name}?small=1&v={hash}"),
+            bytes.to_vec(),
+        );
+    }
+
     /// From now on, answer every write with `status` and `body`.
     pub(crate) fn answer_writes(&self, status: u16, body: &str) {
         *self.lost.lock().unwrap() = None;

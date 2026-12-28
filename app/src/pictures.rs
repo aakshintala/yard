@@ -47,7 +47,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The bytes of the picture of `name` at `hash`: those kept in `dir` when there are some, else
+/// The bytes of the picture of `name` at `hash`, its close-up's with `small`: those kept in `dir` when there are some, else
 /// the console's, which are then kept. Bytes whose hash is not `hash` are the console's answer
 /// for another picture (it changed after the nav was read, and the answer is not cached): they
 /// are neither kept nor drawn, and the next read of the nav names the new hash.
@@ -57,6 +57,7 @@ pub(crate) fn load(
     dir: Option<&Path>,
     name: &str,
     hash: &str,
+    small: bool,
 ) -> Result<Vec<u8>, ReadError> {
     // The hash names a file: anything but hex is not one of yardd's.
     if !picture::is_hash(hash) {
@@ -68,7 +69,7 @@ pub(crate) fn load(
     {
         return Ok(bytes);
     }
-    let bytes = picture::get(fetch, origin, name, hash)?;
+    let bytes = picture::get(fetch, origin, name, hash, small)?;
     if !sha256_hex(&bytes).eq_ignore_ascii_case(hash) {
         return Err(ReadError::NotYard);
     }
@@ -327,14 +328,14 @@ pub(crate) mod tests {
         let ab = sha256_hex(b"first");
         fake.picture("surveyor", &ab, b"first");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", &ab).unwrap(),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &ab, false).unwrap(),
             b"first"
         );
         assert_eq!(std::fs::read(dir.join(&ab)).unwrap(), b"first");
         // Another launch with a console that does not answer still has it.
         let silent = Fake::silent();
         assert_eq!(
-            load(&silent, ORIGIN, Some(&dir), "surveyor", &ab).unwrap(),
+            load(&silent, ORIGIN, Some(&dir), "surveyor", &ab, false).unwrap(),
             b"first"
         );
         assert!(silent.asked().is_empty());
@@ -342,7 +343,7 @@ pub(crate) mod tests {
         let cd = sha256_hex(b"second");
         fake.picture("surveyor", &cd, b"second");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", &cd).unwrap(),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &cd, false).unwrap(),
             b"second"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -357,7 +358,7 @@ pub(crate) mod tests {
         let old = sha256_hex(b"old");
         fake.picture("surveyor", &old, b"new");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", &old),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &old, false),
             Err(ReadError::NotYard)
         );
         assert!(!dir.exists(), "nothing is kept under the old hash");
@@ -369,7 +370,7 @@ pub(crate) mod tests {
         let fake = Fake::console();
         fake.picture("surveyor", "../x", b"bytes");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", "../x"),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", "../x", false),
             Err(ReadError::NotYard)
         );
         assert!(fake.asked().is_empty());
@@ -382,7 +383,10 @@ pub(crate) mod tests {
         let fake = Fake::console();
         let ef = sha256_hex(b"mine");
         fake.picture("owner", &ef, b"mine");
-        assert_eq!(load(&fake, ORIGIN, None, "owner", &ef).unwrap(), b"mine");
+        assert_eq!(
+            load(&fake, ORIGIN, None, "owner", &ef, false).unwrap(),
+            b"mine"
+        );
         assert_eq!(dir(None), None);
         assert_eq!(
             dir(Some(Path::new("/a/dev.yard.app/prefs.json"))),

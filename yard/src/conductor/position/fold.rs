@@ -847,7 +847,10 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                 }
-                Event::MainMerged { commit } => {
+                Event::MainMerged { commit, carried } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
@@ -966,7 +969,11 @@ impl Facts {
                     commit,
                     failed,
                     check_failed,
+                    carried,
                 } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,

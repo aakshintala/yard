@@ -797,11 +797,20 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
-    /// is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past; with `small=1`, its
+    /// close-up's. Cached a year when `v` is the hash of what is served, so
+    /// a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found = Store::open_configured(&self.config.get(), self.clock.clone())
-            .and_then(|store| store.picture(name));
+        let small = query_of(request.target)
+            .split('&')
+            .any(|pair| pair == "small=1");
+        let found =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
+                match small {
+                    true => store.small_picture(name),
+                    false => store.picture(name),
+                }
+            });
         match found {
             Ok(Some(picture)) => {
                 let current = query_of(request.target)

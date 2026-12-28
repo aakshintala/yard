@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, texts, until,
+};
 
 fn settled(st: &State) -> bool {
     !matches!(st.top(), Screen::NewChannel(s) if s.busy)
@@ -53,7 +55,8 @@ fn sent(fake: &Fake) -> Vec<Value> {
 
 /// The nav fixture with `slug` added, as the console's read gives it once the channel is open.
 fn nav_with(slug: &str, name: &str) -> String {
-    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+    let mut nav: Value =
+        serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
     nav["works"].as_array_mut().unwrap().push(json!({
         "slug": slug, "name": name, "scope": "Notes for release 2.", "keeper": null, "kind": "work",
         "open": 0, "needs_you": 0, "unread": 0, "last_at": null, "hidden": false
@@ -76,8 +79,15 @@ fn open_channel(rt: &mut Runtime<State>) -> Option<String> {
 #[test]
 fn the_plus_beside_channels_opens_the_sheet_and_a_channel_it_opens_is_listed_and_selected() {
     let fake = Arc::new(Fake::console());
-    fake.answer_writes(200, r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#);
-    fake.after_write("POST /api/works", "/api/nav", nav_with("release-2", "Release 2"));
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#,
+    );
+    fake.after_write(
+        "POST /api/works",
+        "/api/nav",
+        nav_with("release-2", "Release 2"),
+    );
     let mut rt = home(&fake, MAC);
     assert!(!has(&rt, "channel-release-2"));
     click(&mut rt, "channels-new");
@@ -85,13 +95,27 @@ fn the_plus_beside_channels_opens_the_sheet_and_a_channel_it_opens_is_listed_and
     compare(&mut rt, "new-channel-mac");
     type_in(&mut rt, "Release 2", "Notes for release 2.");
     click(&mut rt, "new-channel-open");
-    assert_eq!(sent(&fake), [json!({"name": "Release 2", "scope": "Notes for release 2."})]);
-    assert!(fake.challenges().is_empty(), "with no keeper it is a session write");
+    assert_eq!(
+        sent(&fake),
+        [json!({"name": "Release 2", "scope": "Notes for release 2."})]
+    );
+    assert!(
+        fake.challenges().is_empty(),
+        "with no keeper it is a session write"
+    );
     until(&mut rt, |st| !matches!(st.top(), Screen::NewChannel(_)));
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "new-channel"), "the sheet closes");
-    assert!(has(&rt, "channel-release-2"), "the channel is in the list: {:?}", texts(&rt));
-    assert_eq!(open_channel(&mut rt).as_deref(), Some("release-2"), "and it is selected");
+    assert!(
+        has(&rt, "channel-release-2"),
+        "the channel is in the list: {:?}",
+        texts(&rt)
+    );
+    assert_eq!(
+        open_channel(&mut rt).as_deref(),
+        Some("release-2"),
+        "and it is selected"
+    );
 }
 
 #[test]
@@ -99,7 +123,10 @@ fn t1957_channel_sheets_offer_only_name_and_purpose() {
     let mut exposed = Vec::new();
     for (device, size) in [("Mac", MAC), ("phone", PHONE)] {
         let fake = Arc::new(Fake::console());
-        fake.answer_writes(200, r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#,
+        );
         let mut rt = home(&fake, size);
         click(&mut rt, "channels-new");
         if has(&rt, "keeper-none") || shows(&rt, "Keeper") {
@@ -153,7 +180,10 @@ fn new_channel_fields_do_not_edit_settings_underneath() {
 #[test]
 fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_saves_a_session_write() {
     let fake = Arc::new(Fake::console());
-    fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#);
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#,
+    );
     let mut rt = home(&fake, PHONE);
     click(&mut rt, "channels-new");
     type_in(&mut rt, "Flakes", "Flaky tests.");
@@ -173,8 +203,14 @@ fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_saves_a
     let written = fake.written();
     let (_, url, body) = written.last().unwrap();
     assert!(url.ends_with("/api/works/flakes"), "{url}");
-    assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"scope": "Flakes, one each."}));
-    assert!(fake.challenges().is_empty(), "a session write asks for no passkey");
+    assert_eq!(
+        serde_json::from_slice::<Value>(body).unwrap(),
+        json!({"scope": "Flakes, one each."})
+    );
+    assert!(
+        fake.challenges().is_empty(),
+        "a session write asks for no passkey"
+    );
 }
 
 #[test]
@@ -194,7 +230,10 @@ fn settings_after_a_retry_holds_what_the_send_that_made_the_channel_sent() {
             fake.fail_reads("/api/works/", None);
             fake.serve("/api/works/second-cutover/shelf", "{}");
         } else {
-            fake.answer_writes(200, r#"{"ok":true,"text":"Opened","slug":"second-cutover"}"#);
+            fake.answer_writes(
+                200,
+                r#"{"ok":true,"text":"Opened","slug":"second-cutover"}"#,
+            );
         }
         fake.hold_reads("/api/nav");
         click(&mut rt, "new-channel-open");
@@ -212,13 +251,20 @@ fn settings_after_a_retry_holds_what_the_send_that_made_the_channel_sent() {
 #[test]
 fn a_refused_name_shows_the_consoles_words_in_the_sheet() {
     let fake = Arc::new(Fake::console());
-    fake.answer_writes(409, r#"{"ok":false,"error":"slug eval is taken: a channel has it"}"#);
+    fake.answer_writes(
+        409,
+        r#"{"ok":false,"error":"slug eval is taken: a channel has it"}"#,
+    );
     let mut rt = home(&fake, PHONE);
     click(&mut rt, "channels-new");
     type_in(&mut rt, "Eval", "Measuring.");
     click(&mut rt, "new-channel-open");
     assert!(has(&rt, "new-channel"), "the sheet stays open");
-    assert!(shows(&rt, "Not sent: slug eval is taken: a channel has it"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: slug eval is taken: a channel has it"),
+        "{:?}",
+        texts(&rt)
+    );
     compare(&mut rt, "new-channel-refused-phone");
 }
 
@@ -248,7 +294,11 @@ fn a_name_or_scope_over_140_bytes_is_refused_by_its_own_words_as_the_console_doe
     assert!(shows(&rt, "Give it a name of one line"), "{:?}", texts(&rt));
     type_in(&mut rt, "Eval", &long);
     click(&mut rt, "new-channel-open");
-    assert!(shows(&rt, "Say in one line what belongs in it"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Say in one line what belongs in it"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(sent(&fake).is_empty());
     type_in(&mut rt, &ok, &ok);
     click(&mut rt, "new-channel-open");
@@ -259,7 +309,10 @@ fn a_name_or_scope_over_140_bytes_is_refused_by_its_own_words_as_the_console_doe
 fn on_the_mac_the_plus_shows_while_the_channels_are_hovered_and_the_phone_always_draws_it() {
     let fake = Arc::new(Fake::console());
     let opacity = |rt: &Runtime<State>| {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("channels-new")).map(|e| e.opacity)
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("channels-new"))
+            .map(|e| e.opacity)
     };
     let mut rt = home(&fake, MAC);
     rt.pointer_move(1.0, 1.0);
@@ -269,14 +322,22 @@ fn on_the_mac_the_plus_shows_while_the_channels_are_hovered_and_the_phone_always
     }
     assert_eq!(opacity(&rt), Some(0.0), "not drawn at rest");
     let [x, y, w, h] = {
-        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("channel-general")).unwrap();
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("channel-general"))
+            .unwrap();
         e.rect
     };
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(opacity(&rt), Some(1.0), "drawn while a channel row is hovered");
+    assert_eq!(
+        opacity(&rt),
+        Some(1.0),
+        "drawn while a channel row is hovered"
+    );
     let phone = home(&fake, PHONE);
     assert_eq!(opacity(&phone), Some(1.0));
     // A Mac window under 900 points draws the phone's layout but has a pointer: still hover-only.
@@ -285,7 +346,11 @@ fn on_the_mac_the_plus_shows_while_the_channels_are_hovered_and_the_phone_always
     for _ in 0..30 {
         narrow.frame(1.0 / 60.0);
     }
-    assert_eq!(opacity(&narrow), Some(0.0), "a narrow Mac window hides it at rest");
+    assert_eq!(
+        opacity(&narrow),
+        Some(0.0),
+        "a narrow Mac window hides it at rest"
+    );
 }
 
 /// The sheet open over Home with its fields filled.
@@ -297,11 +362,17 @@ fn sheet_ready(fake: &Arc<Fake>) -> Runtime<State> {
 }
 
 fn posts(fake: &Fake) -> usize {
-    fake.written().iter().filter(|(_, u, _)| u.ends_with("/api/works")).count()
+    fake.written()
+        .iter()
+        .filter(|(_, u, _)| u.ends_with("/api/works"))
+        .count()
 }
 
 fn on_the_sheet(rt: &mut Runtime<State>) {
-    until(rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.busy));
+    until(
+        rt,
+        |st| matches!(st.top(), Screen::NewChannel(s) if !s.busy),
+    );
 }
 
 fn on_a_channel(rt: &mut Runtime<State>) {
@@ -313,7 +384,10 @@ fn until_landed(rt: &mut Runtime<State>, before: u32) {
     let start = std::time::Instant::now();
     while DONE.with(|n| n.get()) == before {
         rt.frame(1.0 / 60.0);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10), "the answer never landed");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the answer never landed"
+        );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     rt.frame(1.0 / 60.0);
@@ -338,8 +412,18 @@ fn no_answer_and_no_such_channel_keeps_the_form_with_not_sent() {
     let mut rt = sheet_ready(&fake);
     click(&mut rt, "new-channel-open");
     on_the_sheet(&mut rt);
-    assert!(shows(&rt, "Not sent: Yard did not answer"), "{:?}", texts(&rt));
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Fiber cutover")), "the form is kept");
+    assert!(
+        shows(&rt, "Not sent: Yard did not answer"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Fiber cutover")
+        ),
+        "the form is kept"
+    );
 }
 
 #[test]
@@ -350,7 +434,11 @@ fn no_answer_and_no_read_back_says_it_may_have_been_made_and_retry_reads_back_fi
     let mut rt = sheet_ready(&fake);
     click(&mut rt, "new-channel-open");
     on_the_sheet(&mut rt);
-    assert!(shows(&rt, "Yard did not answer; the channel may have been made"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Yard did not answer; the channel may have been made"),
+        "{:?}",
+        texts(&rt)
+    );
     assert_eq!(posts(&fake), 1);
     // The console is back, and the channel was made: Retry finds it and posts nothing.
     fake.fail_reads("/api/works/", None);
@@ -369,10 +457,17 @@ fn a_slug_conflict_after_no_answer_opens_the_existing_channel() {
     click(&mut rt, "new-channel-open");
     on_the_sheet(&mut rt);
     // It was made after all, and the retry's read-back is told so only by the conflict.
-    fake.answer_writes(409, r#"{"ok": false, "error": "slug fiber-cutover is taken"}"#);
+    fake.answer_writes(
+        409,
+        r#"{"ok": false, "error": "slug fiber-cutover is taken"}"#,
+    );
     click(&mut rt, "new-channel-open");
     on_a_channel(&mut rt);
-    assert_eq!(posts(&fake), 1, "the first post never arrived; the retry posted and got the conflict");
+    assert_eq!(
+        posts(&fake),
+        1,
+        "the first post never arrived; the retry posted and got the conflict"
+    );
 }
 
 #[test]
@@ -385,20 +480,34 @@ fn a_retry_whose_read_back_gets_no_answer_still_posts_and_a_conflict_opens_the_c
     on_the_sheet(&mut rt);
     // The read-back stays down; the post is answered with the conflict.
     fake.lose_writes(false);
-    fake.answer_writes(409, r#"{"ok": false, "error": "slug fiber-cutover is taken"}"#);
+    fake.answer_writes(
+        409,
+        r#"{"ok": false, "error": "slug fiber-cutover is taken"}"#,
+    );
     click(&mut rt, "new-channel-open");
     on_a_channel(&mut rt);
-    assert_eq!(posts(&fake), 2, "the retry posted despite the failed read-back");
+    assert_eq!(
+        posts(&fake),
+        2,
+        "the retry posted despite the failed read-back"
+    );
 }
 
 #[test]
 fn a_slug_conflict_on_a_first_send_is_a_refusal() {
     let fake = Arc::new(Fake::console());
-    fake.answer_writes(409, r#"{"ok": false, "error": "slug fiber-cutover is taken"}"#);
+    fake.answer_writes(
+        409,
+        r#"{"ok": false, "error": "slug fiber-cutover is taken"}"#,
+    );
     let mut rt = sheet_ready(&fake);
     click(&mut rt, "new-channel-open");
     on_the_sheet(&mut rt);
-    assert!(shows(&rt, "Not sent: slug fiber-cutover is taken"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: slug fiber-cutover is taken"),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -424,17 +533,28 @@ fn a_channel_made_under_another_screen_is_opened_by_open_after_back() {
     let mut rt = sheet_ready(&fake);
     fake.hold_writes();
     rt.click("new-channel-open");
-    until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u.ends_with("/api/works")));
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/works"))
+    });
     // Search is opened over the sheet before the answer comes.
     rt.update(|st, _| crate::ui::search::open(st));
     rt.frame(1.0 / 60.0);
     let before = DONE.with(|n| n.get());
     fake.release_writes();
     until_landed(&mut rt, before);
-    assert!(matches!(rt.state.top(), Screen::Search(_)), "nothing opens over Search");
+    assert!(
+        matches!(rt.state.top(), Screen::Search(_)),
+        "nothing opens over Search"
+    );
     rt.update(|st, _| crate::ui::back(st));
     rt.frame(1.0 / 60.0);
-    assert!(shows(&rt, "The channel was made. Open opens it."), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "The channel was made. Open opens it."),
+        "{:?}",
+        texts(&rt)
+    );
     // Open reads the channel back by its slug and opens it, posting nothing more.
     fake.serve("/api/works/fiber-cutover/shelf", "{}");
     click(&mut rt, "new-channel-open");
@@ -460,7 +580,13 @@ fn a_channel_found_after_a_retry_with_the_name_edited_keeps_the_name_first_sent(
         Screen::Channel(c) => c.place.clone(),
         _ => unreachable!(),
     });
-    assert_eq!(place, Place::Channel(Channel::Work("fiber-cutover".into()), "Fiber cutover".into()));
+    assert_eq!(
+        place,
+        Place::Channel(
+            Channel::Work("fiber-cutover".into()),
+            "Fiber cutover".into()
+        )
+    );
 }
 
 #[test]
@@ -478,9 +604,17 @@ fn a_sign_in_answer_for_a_closed_sheet_prompts_nothing_and_sends_nothing_again()
     let before = DONE.with(|n| n.get());
     fake.release_writes();
     until_landed(&mut rt, before);
-    assert!(read(&mut rt, |st| !st.signin.open), "no sign-in prompt over the screen now on top");
+    assert!(
+        read(&mut rt, |st| !st.signin.open),
+        "no sign-in prompt over the screen now on top"
+    );
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(_))));
-    let handled = |f: &Fake| f.handled().iter().filter(|u| u.ends_with("/api/works")).count();
+    let handled = |f: &Fake| {
+        f.handled()
+            .iter()
+            .filter(|u| u.ends_with("/api/works"))
+            .count()
+    };
     assert_eq!(handled(&fake), 1, "nothing is sent again");
 }
 
@@ -499,14 +633,25 @@ fn a_sign_in_answer_for_a_covered_sheet_prompts_nothing_and_leaves_the_sheet_rea
     let before = DONE.with(|n| n.get());
     fake.release_writes();
     until_landed(&mut rt, before);
-    assert!(read(&mut rt, |st| !st.signin.open), "no sign-in prompt over the covering screen");
+    assert!(
+        read(&mut rt, |st| !st.signin.open),
+        "no sign-in prompt over the covering screen"
+    );
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Search(_))));
-    let handled = |f: &Fake| f.handled().iter().filter(|u| u.ends_with("/api/works")).count();
+    let handled = |f: &Fake| {
+        f.handled()
+            .iter()
+            .filter(|u| u.ends_with("/api/works"))
+            .count()
+    };
     assert_eq!(handled(&fake), 1, "nothing is sent again");
     // The sheet under it is not left sending, so Open works once it is on top again.
     rt.update(|st, _| crate::ui::back(st));
     rt.frame(1.0 / 60.0);
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.busy)));
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::NewChannel(s) if !s.busy)
+    ));
 }
 
 #[test]
@@ -521,7 +666,11 @@ fn two_unanswered_sends_keep_the_name_first_sent_for_the_channel_a_read_back_fin
     type_in(&mut rt, "FIBER CUTOVER", "Again.");
     click(&mut rt, "new-channel-open");
     on_the_sheet(&mut rt);
-    assert!(shows(&rt, "Not sent: Yard did not answer"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: Yard did not answer"),
+        "{:?}",
+        texts(&rt)
+    );
     // Now the read-back finds it: the channel opens under the first name.
     fake.fail_reads("/api/works/fiber-cutover/shelf", None);
     fake.serve("/api/works/fiber-cutover/shelf", "{}");
@@ -531,7 +680,13 @@ fn two_unanswered_sends_keep_the_name_first_sent_for_the_channel_a_read_back_fin
         Screen::Channel(c) => c.place.clone(),
         _ => unreachable!(),
     });
-    assert_eq!(place, Place::Channel(Channel::Work("fiber-cutover".into()), "Fiber cutover".into()));
+    assert_eq!(
+        place,
+        Place::Channel(
+            Channel::Work("fiber-cutover".into()),
+            "Fiber cutover".into()
+        )
+    );
 }
 
 #[test]
@@ -540,7 +695,11 @@ fn an_answer_for_a_closed_sheet_does_not_touch_the_screen_on_top() {
     let mut rt = sheet_ready(&fake);
     fake.hold_writes();
     rt.click("new-channel-open");
-    until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u.ends_with("/api/works")));
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/works"))
+    });
     // Back out of the sheet, and open a second one with a draft.
     rt.click("back");
     rt.frame(1.0 / 60.0);
@@ -552,7 +711,13 @@ fn an_answer_for_a_closed_sheet_does_not_touch_the_screen_on_top() {
     fake.release_writes();
     until_landed(&mut rt, before);
     assert_eq!(read(&mut rt, State::depth), depth);
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Second" && !s.busy)), "the second form keeps its draft");
+    assert!(
+        read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Second" && !s.busy)
+        ),
+        "the second form keeps its draft"
+    );
 }
 
 /// t-1255: a field's edit hook gives nothing, and does not panic, with no sheet open; it

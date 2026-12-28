@@ -199,10 +199,14 @@ pub(crate) fn take_run(
     };
     match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
-            host_slots.free_key_reason(&key, "caller gone");
+            let freed = host_slots.free_unclaimed(&key);
             Ok(output(
                 json!({ "held": "gone", "why": "the caller left" }),
-                format!("slot {slot} given back: the caller left"),
+                if freed {
+                    format!("slot {slot} given back: the caller left")
+                } else {
+                    format!("slot {slot} remains claimed: the caller left")
+                },
             ))
         }
         Ok(slot) => {
