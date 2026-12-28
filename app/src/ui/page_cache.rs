@@ -131,6 +131,7 @@ impl Cache {
         self.bytes = 0;
     }
 
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.bytes
     }
