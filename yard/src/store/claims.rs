@@ -48,7 +48,7 @@ pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<Merge
 }
 
 impl Store {
-    /// Whether an enqueued ticket still has a lane and the same merge visit.
+    /// Whether an enqueued ticket is still on the same merge visit.
     /// Claim generations change between passes; they do not define a turn.
     fn merge_waiter_eligible(
         &self,
@@ -57,16 +57,14 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let valid: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'open'
-                AND (NOT ?2 OR EXISTS (SELECT 1 FROM claims c
-                    WHERE c.ticket_id = t.id))
                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                    AND e.seq > ?3 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
+                    AND e.seq > ?2 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
                         'job.started', 'push.done', 'head.adopted', 'ticket.closed',
                         'ticket.placed', 'review.asked_again', 'wait_ci.rerun',
                         'wait_ci.merged_main', 'wait_ci.merged_main_before_rerun',
                         'second_review.due', 'close.requested', 'merge.repair_started',
                         'worktree.moved'))) ",
-            params![waiter.ticket.0, waiter.had_claim, waiter.event_seq],
+            params![waiter.ticket.0, waiter.event_seq],
             |row| row.get(0),
         )?;
         Ok(valid
@@ -79,16 +77,16 @@ impl Store {
     fn new_merge_waiter(
         &self,
         ticket: TicketId,
-        now: Timestamp,
+        _now: Timestamp,
     ) -> Result<MergeWaiter, StoreError> {
-        let claim_gen: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT gen FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
-                params![ticket.0, now.0],
-                |row| row.get(0),
-            )
-            .optional()?;
+        // A released claim leaves no row; a lane's run still distinguishes
+        // it from a caller which has never used claims at all.
+        let had_claim: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims WHERE ticket_id = ?1)
+                 OR EXISTS (SELECT 1 FROM runs WHERE ticket_id = ?1)",
+            [ticket.0],
+            |row| row.get(0),
+        )?;
         let event_seq = self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1",
             [ticket.0],
@@ -96,7 +94,7 @@ impl Store {
         )?;
         Ok(MergeWaiter {
             ticket,
-            had_claim: claim_gen.is_some(),
+            had_claim,
             event_seq,
         })
     }
@@ -577,7 +575,8 @@ impl Store {
         let queue = waiters.0.entry(repo.to_string()).or_default();
         // Retain order while dropping tickets which have left this merge visit.
         let mut kept = VecDeque::new();
-        while let Some(waiter) = queue.pop_front() {
+        while let Some(mut waiter) = queue.pop_front() {
+            waiter.had_claim |= self.new_merge_waiter(waiter.ticket, now)?.had_claim;
             if self.merge_waiter_eligible(&waiter, now)? {
                 kept.push_back(waiter);
             }
@@ -597,7 +596,7 @@ impl Store {
              WHERE l.repo = ?1 AND t.state = 'open' AND EXISTS (
                  SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
                  WHERE r.ticket_id = l.ticket_id AND j.kind = 'check'
-                   AND j.ended_at IS NULL
+                   AND j.ended_at IS NULL AND j.handle IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM events e
                      WHERE e.ticket_id = l.ticket_id AND e.seq > COALESCE(
                        (SELECT MAX(s.seq) FROM events s WHERE s.ticket_id = l.ticket_id
@@ -637,7 +636,14 @@ impl Store {
         // that cannot get a lane (or whose worker is disconnected).
         let mut first = None;
         for waiter in queue.iter() {
-            if !waiter.had_claim || self.is_claimed(waiter.ticket)? {
+            let unstarted_check: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
+                 WHERE r.ticket_id = ?1 AND j.kind = 'check'
+                   AND j.ended_at IS NULL AND j.handle IS NULL)",
+                [waiter.ticket.0],
+                |row| row.get(0),
+            )?;
+            if (!waiter.had_claim || self.is_claimed(waiter.ticket)?) && !unstarted_check {
                 first = Some(waiter.ticket);
                 break;
             }
@@ -650,6 +656,18 @@ impl Store {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
             return Ok(Some(first));
+        }
+        let caller = self.new_merge_waiter(ticket, now)?;
+        if (caller.had_claim
+            || queue
+                .iter()
+                .any(|waiter| waiter.ticket == ticket && waiter.had_claim))
+            && !self.is_claimed(ticket)?
+        {
+            if !queue.iter().any(|waiter| waiter.ticket == ticket) {
+                queue.push_back(caller);
+            }
+            return Ok(Some(ticket));
         }
         tx.execute(
             "INSERT OR REPLACE INTO merge_locks (repo, ticket_id, holder, expires_at)
@@ -853,12 +871,38 @@ mod tests {
         let next = ticket(&store, "next", &[]).id;
         let repo = "example/widgets";
         store.claim(lapsed, "old", Duration::from_secs(1)).unwrap();
-        assert_eq!(store.take_merge_lock(repo, holder, "holder", LEASE).unwrap(), None);
+        assert_eq!(
+            store
+                .take_merge_lock(repo, holder, "holder", LEASE)
+                .unwrap(),
+            None
+        );
         clock.advance(Duration::from_secs(2));
-        assert_eq!(store.take_merge_lock(repo, lapsed, "old", LEASE).unwrap(), Some(holder));
+        assert_eq!(
+            store.take_merge_lock(repo, lapsed, "old", LEASE).unwrap(),
+            Some(holder)
+        );
         store.claim(next, "next", LEASE).unwrap();
         store.release_merge_lock(repo, holder, "holder").unwrap();
-        assert_eq!(store.take_merge_lock(repo, next, "next", LEASE).unwrap(), None);
+        assert_eq!(
+            store.take_merge_lock(repo, next, "next", LEASE).unwrap(),
+            None
+        );
+        // A dormant caller cannot award itself the otherwise free turn.
+        store.release_merge_lock(repo, next, "next").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, lapsed, "old", LEASE).unwrap(),
+            Some(lapsed)
+        );
+        store.claim(lapsed, "new", LEASE).unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, next, "next", LEASE).unwrap(),
+            Some(lapsed)
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, lapsed, "new", LEASE).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -948,6 +992,19 @@ mod tests {
         store.block(blocked, blocker).unwrap();
         store.release_merge_lock(repo, holder, "a").unwrap();
         assert_eq!(store.take_merge_lock(repo, next, "d", LEASE).unwrap(), None);
+        // Losing the lane skips its turn, but does not erase its place.
+        store.claim(lost, "replacement", LEASE).unwrap();
+        store.release_merge_lock(repo, next, "d").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, next, "d", LEASE).unwrap(),
+            Some(lost)
+        );
+        assert_eq!(
+            store
+                .take_merge_lock(repo, lost, "replacement", LEASE)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]
