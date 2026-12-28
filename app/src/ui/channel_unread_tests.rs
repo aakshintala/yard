@@ -278,12 +278,14 @@ fn mark_all_read_clears_the_count_and_the_pill() {
         EVAL,
         crate::fixtures::topics::page(&read.to_string(), "work=eval"),
     );
+    fake.hold_before_write();
     crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |st| {
         st.screens
             .iter()
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen().is_empty()))
     });
+    assert!(seen_all_sent(&fake).is_empty(), "the write is held back");
     assert_eq!(
         seen_all_sent(&fake),
         vec![(format!("{KEPT}/api/seen?in=eval"), Vec::new())]
