@@ -122,6 +122,38 @@ fn simultaneous_operations_on_different_databases_are_isolated() {
 }
 
 #[test]
+fn registration_placement_scans_do_not_grow_with_closed_tickets() {
+    use crate::service::hosts::{forgotten_on, moved_from};
+    use crate::store::{NewTicket, TicketKind};
+    use crate::types::Tier;
+    let dir = TempDir::new("work", "registration-placement");
+    let mut store = Store::open(&dir.join("store.db"), Arc::new(FakeClock::new(Timestamp(0)))).unwrap();
+    let add = |store: &Store, count| {
+        for _ in 0..count {
+            let ticket = store.new_ticket(&NewTicket {
+                github_issue: None, repo: "example/yard".into(), title: "closed".into(),
+                body: String::new(), kind: TicketKind::Task, internal: false,
+                blocked_by: Vec::new(), tier: Tier::Normal,
+            }).unwrap();
+            store.append_event(ticket.id, "placed", &serde_json::json!({"host": "elsewhere"})).unwrap();
+            store.conn.execute("UPDATE tickets SET state = 'closed' WHERE id = ?1", [ticket.id.0]).unwrap();
+        }
+    };
+    let measure = |store: &mut Store| {
+        let work = count_operation(store);
+        assert!(forgotten_on(store, "target").unwrap().is_empty());
+        assert!(moved_from(store, "target").unwrap().is_empty());
+        work.taken()
+    };
+    add(&store, 10);
+    let baseline = measure(&mut store);
+    add(&store, 90);
+    let larger = measure(&mut store);
+    assert_eq!(larger.selects, baseline.selects, "baseline={baseline:?}, larger={larger:?}");
+    assert!(larger.steps * 5 <= baseline.steps * 6, "baseline={baseline:?}, larger={larger:?}");
+}
+
+#[test]
 fn short_statements_accumulate_exact_steps_and_scopes_reset() {
     let mut store = open(Path::new(":memory:"));
     // A connection's first prepare initializes SQLite's schema machinery too.
