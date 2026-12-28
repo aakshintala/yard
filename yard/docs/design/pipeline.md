@@ -48,7 +48,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 
 The claim before the first node and the after-merge work after a `merge` node are not nodes. Every pipeline has them, and they are not configured.
 
-A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run`, an optional `timeout_secs` and an optional `receipt`; one without `receipt = true` runs each time the walk reaches it, on a head it has passed too. A `park` node names its `reason` (one of the park reasons) and its `released` edge. A `group` node names its `members`. A job's `models` names the `[models]` step whose list the job walks (`diagnose`, `build`, `review`, `behaviour`, `questions`, `fix`, `verify`); load refuses any other name. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters), and the node runs the formatter's check mode.
+A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief and its kind (`code`, `behaviour`); verification uses the shipped `verify` brief. A `command` node names its `run`, an optional `timeout_secs` and an optional `receipt`; one without `receipt = true` runs each time the walk reaches it, on a head it has passed too. A `park` node names its `reason` (one of the park reasons) and its `released` edge. A `group` node names its `members`. A job's `models` names the `[models]` step whose list the job walks (`diagnose`, `build`, `review`, `behaviour`, `questions`, `fix`, `verify`); load refuses any other name. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters), and the node runs the formatter's check mode.
 
 ### What stays the engine's
 
@@ -425,7 +425,7 @@ Session files. A lane's session file must outlast the waits between its jobs, so
 One function, `session_age::decide` (`src/session_age.rs`), decides resume or fresh for every session yard resumes: a lane's author session here and a role's session (roles.md section 10). It is given the session's last turn (its model, harness, when it ended and its transcript size) and the next turn's model and harness, and checks in this order:
 
 1. A different model or harness from the last turn: fresh.
-2. Inside the harness's cache TTL, measured from the end of the session's last turn: resume, whatever the size. The TTL is `[harness.<name>] cache_ttl_minutes`; unset, claude is 60; fiber, muse and grok 30; antigravity and any unknown harness 5. For a role's session whose last activation recorded `prompt_cache` `5m` (roles.md section 1) the TTL is 5 minutes, not the harness's, whatever the role sets now; one that recorded `1h`, as every Claude Code activation of a role without the key does, keeps the harness's.
+2. Inside the harness's cache TTL, measured from the end of the session's last turn: resume, whatever the size. The TTL is `[harness.<name>] cache_ttl_minutes`; unset, claude is 60; fiber and grok 30; antigravity and any unknown harness 5. For a role's session whose last activation recorded `prompt_cache` `5m` (roles.md section 1) the TTL is 5 minutes, not the harness's, whatever the role sets now; one that recorded `1h`, as every Claude Code activation of a role without the key does, keeps the harness's.
 3. Past the TTL: resume when the transcript is under the session's limit: `[jobs] resume_max_tokens` (default 100,000) for a lane's author session, `[jobs] role_resume_max_tokens` (default 40,000) for a role's session (roles.md section 10). A lane between the two limits resumes; a role between them starts fresh.
 4. Past the TTL and over the limit: a fresh session sent a handoff, the session's own final text whole and the PR's unsettled findings (the ticket's open findings), in place of the 1,500-byte tail an earlier activation's final text is otherwise cut to. A role's brief leaves that tail out when the handoff carries the same text whole, so it is not sent twice (roles.md section 3, "A returning subject"). A lane's new session already carries the newest form of each earlier author node whole and adds the findings.
 
@@ -590,7 +590,7 @@ A wake signal ends the pause early (t-1101). It is raised by:
 - a socket command, once it succeeds, that changes what a tick acts on: `claim`, `unpark`, `answer`, `settle`, `approve`, `ticket new`, `ticket close`, `ticket block`, `ticket unblock`, `park move`, `pause` and `resume`;
 - `yard config reload`, once the new config is in force.
 
-A woken pause returns once `[service] wake_floor_secs` (default 2, never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
+A woken pause returns once 2 seconds (never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
 
 A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `yard status` with how long it has run and the step it is in, until it ends (D-1694-1). The figure is a constant, not a key: a wrong one costs one line of output. Nothing alerts. The line and its JSON field: `yard/docs/contracts.md`.
 
@@ -649,7 +649,7 @@ One alert per condition until it clears. A condition holds no ticket, so a park 
 - descriptions.md: the PR's description is built from `changed`, `check`, `left_out` and `weakened` of the newest author handoff.
 - review-rounds.md sections 1c and 3: the claim lines and `EVIDENCE` blocks become form fields; the limits are unchanged.
 - roles.md section 10: the sessions table gains the `lane` row.
-- `yard.example.toml`: `[pipeline]`, `[forms]`; `[service] wake_floor_secs` beside `tick_secs` (section 7).
+- `yard.example.toml`: `[pipeline]`, `[forms]`; `[service] tick_secs` (section 7).
 - Splitting a big ticket (t-955): repos.md `split_lines`; parks.md reason `too_big`; contracts.md `ticket.split`, `ticket.whole` and the git port's `branch_lines`.
 - A verify resuming its reviewer (t-1086): the git port's `lines_between`.
 - A decision post minting a `D-` id (t-1231): contracts.md, Migrations: `decisions.post` (migration `202612201200_decision_posts`).

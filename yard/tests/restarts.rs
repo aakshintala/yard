@@ -45,6 +45,8 @@ mod github;
 #[path = "restarts/harness.rs"]
 pub(crate) mod harness;
 use crate::hermetic;
+#[path = "restarts/job_refused.rs"]
+mod job_refused;
 #[path = "restarts/pass.rs"]
 mod pass;
 #[path = "restarts/pass_ends.rs"]
