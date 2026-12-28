@@ -1699,7 +1699,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.picture(&p.sender));
+            let picture = nav.and_then(|n| n.drawn(&p.sender));
             let drawn = mark::view(
                 nav.and_then(|n| n.mark(&p.sender)),
                 picture,
