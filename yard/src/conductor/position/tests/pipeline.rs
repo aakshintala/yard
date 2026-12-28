@@ -1244,6 +1244,30 @@ fn an_unchanged_placed_repair_runs_a_fresh_check() {
     assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Check);
 }
 
+#[test]
+fn a_later_ruling_reaches_the_repair_of_a_placed_check_failure() {
+    let mut events = built_to("c1");
+    events.extend([
+        Event::WorktreeMoved { commit: sha("c2") },
+        Event::CheckFailed {
+            job: JobId(3),
+            commit: sha("c2"),
+            tests: vec![],
+            running: None,
+            log: "check.log".into(),
+            named: true,
+        },
+        parked(Step::Check, ParkReason::JobFailed),
+        unparked(Some("D-1-1")),
+        parked(Step::Check, ParkReason::Stopped),
+        placed_at("check"),
+        unparked(Some("D-1-2")),
+    ]);
+    let facts = Facts::fold(&events);
+    assert!(facts.check_failed.is_some());
+    assert_eq!(facts.answering.as_deref(), Some("D-1-2"));
+}
+
 /// t-1037: a placement at the fix is honoured while an earlier fix's claims
 /// are still to be verified: the placed fix runs, not the verify.
 #[test]
