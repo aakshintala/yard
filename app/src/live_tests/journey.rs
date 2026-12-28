@@ -52,16 +52,17 @@ impl Rig {
         }
     }
 
-    /// The words of the rig's next line; its failure is on stderr.
+    /// The words of the rig's next line. If it ends instead, the panic holds how it ended and what
+    /// it printed; its failure is also on stderr.
     fn line(&mut self) -> Vec<String> {
-        let mut line = String::new();
+        let mut read = String::new();
         loop {
-            line.clear();
-            assert!(
-                self.out.read_line(&mut line).unwrap() > 0,
-                "the rig ended early"
-            );
-            if let Some(words) = line.strip_prefix("RIG ") {
+            let start = read.len();
+            if self.out.read_line(&mut read).unwrap() == 0 {
+                let status = self.child.wait();
+                panic!("the rig ended early ({status:?}); it printed:\n{read}");
+            }
+            if let Some(words) = read[start..].strip_prefix("RIG ") {
                 return words.split_whitespace().map(str::to_owned).collect();
             }
         }

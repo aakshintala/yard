@@ -25,9 +25,10 @@ def build(target):
         cwd=app / "../yard", env=env, check=True,
     )
     # The journey test runs one test of yard's suite as a program. The last
-    # line written is where it is.
+    # line written is where it is. The package is named because the harness
+    # has a `suite` too.
     built = subprocess.run(
-        [cargo, "test", "--locked", "--test", "suite", "--no-run", "--message-format", "json"],
+        [cargo, "test", "--locked", "--package", "yard", "--test", "suite", "--no-run", "--message-format", "json"],
         cwd=app / "../yard", env=env, check=True, stdout=subprocess.PIPE,
     )
     for line in built.stdout.splitlines():
