@@ -1029,6 +1029,15 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
             "{at}: no review node; a pipeline merges only after a review, unless the owner \
              sets unreviewed = true"
         ));
+    } else if !pipeline.unreviewed
+        && !pipeline.nodes.iter().any(|node| {
+            matches!(node.kind, NodeType::Review(_)) && node.when != Some(When::SecondReview)
+        })
+    {
+        faults.push(format!(
+            "{at}: no review node that always runs; a pipeline merges only after a review, unless the owner \
+             sets unreviewed = true"
+        ));
     }
     // The first node is entered with nothing passed.
     if let Some(first) = pipeline.nodes.first()
@@ -1119,6 +1128,11 @@ fn group_refusals(pipeline: &Pipeline, faults: &mut Vec<String>) {
                     node.kind.name()
                 ));
                 continue;
+            }
+            if node.when == Some(When::SecondReview) {
+                faults.push(format!(
+                    "{at} {name}: path-gated second_review cannot be a group member"
+                ));
             }
             for (outcome, to) in &node.edges {
                 faults.push(format!(

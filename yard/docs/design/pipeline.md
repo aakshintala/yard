@@ -196,7 +196,7 @@ pass = "publish"
 fail = "fix"
 ```
 
-Members are `check` and `review` nodes of the same pipeline, written as their own tables with no edges. Edges lead to the group, never to a member. The built-in pipeline has no group.
+Members are `check` and `review` nodes of the same pipeline, written as their own tables with no edges. Edges lead to the group, never to a member. A path-gated `second_review` cannot be a group member: it uses the separate second-review dispatch. A pipeline without `unreviewed = true` must have a review that always runs; the path-gated second review alone does not meet that requirement. The built-in pipeline has no group.
 
 Yard's own pipeline is `yard/deploy/pipelines/yard.toml` (t-2309). Its `verdicts` group runs the check, code review and behaviour review together; its pass leads to the path-gated second review and its fail to the shared fix. It takes effect only when the live settings contain the pipeline and select it for Yard's repo. The chief makes that switch after deployment at yard's role's request. An unneeded review when the check fails costs about 3–7 cents and is accepted.
 
