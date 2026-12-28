@@ -456,6 +456,17 @@ pub struct Reruns {
     pub tests: Vec<String>,
 }
 
+/// One failed job of one attempt of a CI run, for the flake policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    /// `<workflow>/<job>`, the name after `job:`.
+    pub job: String,
+    /// The failed tests its log names, or `job:<workflow>/<job>`.
+    pub names: Vec<String>,
+    /// That attempt of the run was cancelled.
+    pub cancelled: bool,
+}
+
 /// A failed CI job and its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedLog {
@@ -785,6 +796,13 @@ pub trait GitHub {
         })
     }
 
+    /// Every failed job of every attempt of each Actions run on `commit`,
+    /// with what it names and whether that attempt was cancelled. Only a
+    /// read. A host that cannot say answers none.
+    fn job_failures(&self, _repo: &str, _commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        Ok(Vec::new())
+    }
+
     /// Rerun the failed jobs of each of `runs` on `commit` at whatever
     /// attempt it is on: a `fix_ci` flake rerun, outside
     /// [`GitHub::rerun_failed`]'s once per commit, so a run on attempt 2
@@ -1069,6 +1087,16 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "workflow_runs",
+        })
+    }
+
+    /// The run with id `run`, of any workflow and branch, at its newest
+    /// attempt; `None` when GitHub has no such run, as after it was deleted.
+    /// An adapter that cannot read it fails.
+    fn workflow_run(&self, _repo: &str, _run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
         })
     }
 
@@ -1402,6 +1430,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.past_reruns(repo, commit))
     }
 
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.scoped(|github| github.job_failures(repo, commit))
+    }
+
     fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
         self.scoped(|github| github.failed_runs(repo, commit))
     }
@@ -1594,6 +1626,10 @@ impl GitHub for ForTicket<'_> {
         branch: &str,
     ) -> Result<Vec<WorkflowRun>, PortError> {
         self.scoped(|github| github.workflow_runs(repo, workflow, branch))
+    }
+
+    fn workflow_run(&self, repo: &str, run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_run(repo, run))
     }
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {

@@ -1030,6 +1030,36 @@ fn a_revoke_closes_the_link_at_once() {
     gone(&shared);
 }
 
+/// A revoke that lands while a registration is past its token's first use
+/// closes the link before it returns, and the worker is never registered.
+#[test]
+fn a_revoke_during_a_registration_closes_the_link_at_once() {
+    let (_dir, addr, shared, config) = issued_listener("revoke-mid-register", true);
+    issue(&config, "worker:lane-host", ISSUED, None);
+    let (paused, pausing) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    *shared.workers.after_token_use.lock().unwrap() = Some(Box::new(move || {
+        paused.send(()).unwrap();
+        released.recv().unwrap();
+    }));
+    let mut stream = connect(&addr);
+    let line = register_line("lane-host", ISSUED, VERSION, BUILD);
+    stream.write_all(line.as_bytes()).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    pausing.recv_timeout(wait::bound()).unwrap();
+
+    let revoke = request(&["yard", "token", "revoke", "--identity", "worker:lane-host"]);
+    let answer = server(&config, &shared).answer_from(&revoke, crate::service::actor::own_uid());
+
+    assert!(
+        matches!(answer, crate::service::server::Response::Ok(_)),
+        "{answer:?}"
+    );
+    // Read while the registration is still paused.
+    refused_and_closed(&mut reader, "refusal at the revoke");
+    release.send(()).unwrap();
+}
+
 /// A worker's `finished` raises the dispatcher's wake, so the next tick
 /// need not wait out `tick_secs` (pipeline.md, "Tick cadence").
 #[test]
