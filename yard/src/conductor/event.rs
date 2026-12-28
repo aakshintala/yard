@@ -613,8 +613,18 @@ pub enum Event {
     },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
+    ///
+    /// `carried`: the merge was clean, git made it onto the pushed head the
+    /// local check passed on, and the repo's `ci_covers_check_on` names the
+    /// ticket's host, so that pass stands for `commit` and no local check
+    /// runs; CI still checks it (pipeline.md, `wait_ci`). False in records
+    /// from before it.
     #[serde(rename = "wait_ci.merged_main")]
-    MainMerged { commit: CommitSha },
+    MainMerged {
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        carried: bool,
+    },
     /// A clean first-push workflow merge carries a passed local check from
     /// `before` to `commit`; CI still checks the resulting PR head.
     #[serde(rename = "workflow_merge.check_carried")]
@@ -758,6 +768,8 @@ pub enum Event {
     /// test, `format:<file>` or `lint:<lint>`, else `check` or `timeout`. A
     /// local check on `commit` that fails on one of them again goes to the
     /// repair, with no second merge of main (t-1226).
+    /// `carried` is as [`Event::MainMerged`]'s; here CI had failed, so it
+    /// also needs `skip_check_after_ci_failed`.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun {
         commit: CommitSha,
@@ -765,6 +777,8 @@ pub enum Event {
         failed: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         check_failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        carried: bool,
     },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
