@@ -528,7 +528,7 @@ Size is an architecture signal, never a gate (owner ruling 12-19): a daily revie
 
 ### A check that could not run
 
-A `check` or `command` that exits 75 with its own recorded build-slot timeout for a full-slot cause waits on `build_slot`, releases its lane and retries without recording `check.lost` (parks.md section 1). This also applies to merge and host checks. An exit 75 without matching evidence, or a signal other than yard's own timeout, is recorded as `check.lost` for a local check or command: the node runs again and no repair starts. Three such losses in a row on one head park the ticket `environment`; merge and host checks retain their existing treatment for unmatched exits.
+A `check` or `command` that exits 75 with its own recorded build-slot timeout for a full-slot cause waits on `build_slot`, releases its lane and retries without recording `check.lost` (parks.md section 1). This also applies to merge and host checks. Otherwise, when exit 75 has an output line starting `not started: ` or containing `: not started: `, the last such line is a refusal. A local check or command records `check.lost` once and parks `environment` immediately, quoting up to 500 characters of the line; no repair starts, and unpark retries the step. A merge or host check retains its existing park reason and quotes the line too. An exit 75 without matching slot evidence or a refusal, or a signal other than yard's own timeout, is recorded as `check.lost` for a local check or command: the node runs again and no repair starts. Three such losses in a row on one head park the ticket `environment`; merge and host checks retain their existing treatment for unmatched exits.
 
 ### Narrow locally, full in CI
 
@@ -679,5 +679,5 @@ One alert per condition until it clears. A condition holds no ticket, so a park 
 4. The handoff form is written at every job end. Reviewers read the fields a PR description would hold and no others.
 5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers are always fresh; a verify resumes its reviewer for a fix of no more than 200 lines in the files that reviewer's findings name, never for `second_review`.
 6. After a compaction the brief is put back, not a handoff.
-7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 with matching slot evidence waits, and an unmatched exit 75 is a lost-check rerun.
+7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 with matching slot evidence waits, a refusal parks, and another unmatched exit 75 is a lost-check rerun.
 8. What no event reports, `yardd` watches with no model session (D-1148-1): a stall, churn and idle lanes, each raised as a condition alert only while it holds. No timer wakes a role. Rejected: a coordinator activation every 30 minutes; a watch of quota pacing.
