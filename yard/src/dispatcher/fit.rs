@@ -217,10 +217,8 @@ impl Dispatcher {
         host: &str,
     ) -> Fit {
         let diagnoses = Shape::from(ticket).diagnoses();
-        // Dispatch stops are read for the step the ticket is at, under the
-        // node its pipeline runs it as; the others do not hold it.
-        // A row that does not parse is the ticket's own error: it is
-        // returned before the shared cache is read or written (t-1090).
+        // A malformed row is the ticket's own error, returned before the
+        // shared fit cache is read or written (t-1090).
         let target = match self.stop_target(ticket) {
             Ok(target) => target,
             Err(error) => {
@@ -270,6 +268,24 @@ impl Dispatcher {
         &self,
         ticket: &Ticket,
     ) -> Result<Option<(JobKind, String)>, StoreError> {
+        if let Some(target) = self
+            .stop_targets
+            .borrow()
+            .as_ref()
+            .and_then(|targets| targets.get(&ticket.id))
+        {
+            return Ok(target.clone());
+        }
+        #[cfg(test)]
+        self.stop_target_reads.set(self.stop_target_reads.get() + 1);
+        let target = self.read_stop_target(ticket)?;
+        if let Some(targets) = self.stop_targets.borrow_mut().as_mut() {
+            targets.insert(ticket.id, target.clone());
+        }
+        Ok(target)
+    }
+
+    fn read_stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
         let events = crate::conductor::event_read::strict(&self.store.history(ticket.id)?)?;
         let facts = Facts::fold(&events);
         let shape = self.config.shape(ticket);

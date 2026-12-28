@@ -225,6 +225,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `direct[].unread` | integer | The owner's open Direct threads with the role that hold unread posts. Each thread marked unread inside the conversation counts as one, and any unread post outside those counts the conversation once more; a marked thread counts closed too (The board, Unread) | topics, reads |
 | `direct[].last_at` | ms or null | The newest post in any Direct thread with the role; `null` when the owner has no Direct thread with it. Those rows are listed last | topics |
+| `direct[].models`, `direct[].efforts` | string[] | The models and efforts a pick can offer for the role's threads (Model picks) | config |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; role_names; pictures |
@@ -350,6 +351,8 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
+The read also gives `model_pick`, `effort_pick`, `model_now` and each post's `model` (Model picks).
+
 `posts` is the root and then every post in the thread, oldest first. The question body's `topic`, `keep_list` and `title` are the summary's `label`, `keep_list` and `title`.
 
 ### GET /api/direct/{role}
@@ -362,6 +365,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; always `null` since t-1974, and kept for the installed app (Direct) | posts |
 | `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].root_edited`, `topics[].root_files`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
 | `topics[].ticket`, `topics[].ticket_title` | string or null | As in the thread list. A thread's entry names its ticket with them (app.md, The ticket a thread is about) | posts.ticket, tickets.title |
+| `topics[].model_pick`, `topics[].effort_pick`, `topics[].model_now` | string or null | As in the thread read (Model picks) | thread_picks, activations |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since`, so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
@@ -372,6 +376,17 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `threads[].unread` | integer | The thread's posts newer than the owner's seen mark for that thread, the owner's own not counted. An unread mark adds nothing to it | reads |
 | `threads[].marked` | bool | The owner marked this thread unread (The board, Unread) | reads |
 | `marked` | integer[] | The messages whose thread the owner marked unread, those with no reply too, which `threads[]` does not list | reads |
+
+### Model picks
+
+The owner's model and effort preference for one owner thread (roles.md section 10, "Owner threads"). It is stored and reported only: no pick changes how a run is chosen yet.
+
+- A model pick is `auto`, `haiku`, `sonnet` or `opus`; an effort pick is `auto`, `low`, `medium` or `high`. Both are `auto` until set, are kept per thread root, apart from each other, in `thread_picks`, and so survive a restart. In Direct the thread is the message's, so each message's pick is its own. A thread that continues another has its own pick, `auto` until set.
+- `POST /api/topics` and `POST /api/topics/{id}/reply` take `model` and `effort`, both optional; one left out keeps what is stored. `POST /api/topics/{id}/model` changes them without a post and takes one or both; `{id}` is any post in the thread. Its auth is a reply's.
+- 400, with nothing written, for an unknown value, for `/model` with neither field, and for a pick on a thread the owner did not start or on a standing topic itself.
+- `posts[].model`, in the thread read, is `Haiku`, `Sonnet` or `Opus` for a role's post, from the model recorded for the activation that wrote it; a model of none of these names is given by its id. Null when none is stored.
+- `model_pick`, `effort_pick` and `model_now` are in the thread read and in Direct's `topics[]` rows. All three are null unless the thread is an owner thread of a role with `owner_threads`: the role the root is addressed to, else its first subscriber with the setting. `model_now` is shown as `posts[].model` is: what a next run that needs no more would take by the rules that start it (roles.md section 10, "Owner threads"): the role's `model` once the thread has moved or when its session is from before the setting, else the entry its session took, else the entry `start` names.
+- Nav's `direct[].models` is the role's `owner_threads` entries and `opus`, empty when the setting is off. `direct[].efforts` is `low`, `medium`, `high`, and empty when the setting is off or none of its entries has an `effort`.
 
 ### GET /api/tickets
 
@@ -821,11 +836,12 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 
 | Endpoint | Body | Effect |
 |---|---|---|
-| `POST /api/topics/{id}/reply` | `{"text": "..."}` | Writes a `post` from `owner` in the thread of post `{id}`. The app sends it without a confirm sheet; an answer asks first. With `signed_writes` off, a reply of only yes or no also answers the open keep-list question it replies to, in the same transaction (identities.md section 4); `text` then says so. Replies `{"ok": true, "text": ..., "post": <id>}` |
+| `POST /api/topics/{id}/reply` | `{"text": "..."}` | Writes a `post` from `owner` in the thread of post `{id}`. The app sends it without a confirm sheet; an answer asks first. With `signed_writes` off, a reply of only yes or no also answers the open keep-list question it replies to, in the same transaction (identities.md section 4); `text` then says so. Takes optional `model` and `effort` (Model picks). Replies `{"ok": true, "text": ..., "post": <id>}` |
+| `POST /api/topics/{id}/model` | `{"model": "...", "effort": "..."}`, either or both | Changes the thread's pick with no post (Model picks). A session write |
 | `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a post in the thread, and only a typed yes or no is recorded as an answer (the reply row above) |
 | `POST /api/questions/{id}/close` | `{"text": "...", "files": [<id>, ...]}` | A session write, never a signed one: it cannot approve anything. Closes a question to the owner with only a note, any that a dismiss takes: with options, with a form card, with `keep_list` or without, on a ticket or not; a recorded answer's confirm card is not one and keeps its own buttons. `text` is required and not blank, `files` optional, both under a reply's limits. One transaction writes, in this order, `yardd`'s card-resolved event "Closed by the owner with a note" and the owner's `post`, a reply to the question addressed to its asker; if either fails neither is written. What it does to the thread and whom it starts: Kinds, `question`. Replies `{"ok": true, "text": "Closed with a note", "post": <post id>}`; 400 for a blank note, 404 for no such post or one that is not a question to the owner, 409 for a question already answered, dismissed, withdrawn or closed, and then nothing is written, so the same write sent twice writes one post |
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `post` from `owner` to `{name}`, which opens a thread; an alias of `POST /api/topics` with `to`. Replies `{"ok": true, "text": ..., "topic": <id>}` |
-| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>", a list of roles, or null, "tags": [], "continues": <topic id> or null}` | Starts a thread (The board, The owner as a participant). `to` with `work` is refused with 400, and an unknown role is 400 with nothing written. `continues` names a thread the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may carry, and an `event` in the old thread says where it continues |
+| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>", a list of roles, or null, "tags": [], "continues": <topic id> or null}` | Starts a thread (The board, The owner as a participant). `to` with `work` is refused with 400, and an unknown role is 400 with nothing written. Takes optional `model` and `effort` (Model picks). `continues` names a thread the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may carry, and an `event` in the old thread says where it continues |
 | `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "seen": <post id>, "to": <role> or null}` | `reply_to` names the post the reply quotes, a post in the same thread, else 400. `to` is sent only inside a Direct conversation, as the thread's `direct_role`; `yardd` stores any post in a standing topic as addressed to its role whatever `to` says, so an old client's reply with no `to` is narrowed too (t-1147), and a `to` on a reply in any other thread is refused. `seen` is the newest post of the thread the owner had read, as `yard post --seen` (contracts.md, Board). While the thread holds a later post that is not an `event` and not the owner's own, 409 `{"error": "stale", "newer": [...], "seen": <newest id>}`, `newer` the posts after `seen` in the JSON shape of `yard read --topic`, and nothing is written. A `seen` that names no post or one in another thread is 400. The console does not send `seen` yet |
 | `POST /api/app-reports` | `{"id": "...", "text": "..."}` | The app's report of how it ended: a thread from `yardd`, not from the owner (The app's reports). A session write. Replies `{"ok": true, "text": "Report taken", "topic": <id>}`; 400 for an empty `id` or one over 64 bytes, an empty `text` or any other field; 409 while `[console] app_reports` is not set |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
@@ -872,7 +888,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/works/{slug}` whose body names no `keeper`, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/seen`, `POST /api/topics/{id}/unread`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/questions/{id}/close`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/works/{slug}` whose body names no `keeper`, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/model`, `POST /api/topics/{id}/seen`, `POST /api/topics/{id}/unread`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/questions/{id}/close`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper, `POST /api/works/{slug}` whose body names `keeper` | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -1566,14 +1582,17 @@ Yard keeps state itself, so labels never carry it, and a field the dispatcher re
 
 ### Milestones
 
-A milestone is what the work is for, and it finishes when its last ticket merges. For Fiber it is a release (`v0.0.2`); for yard a milestone such as one design change's tickets, or `health`. The store, the CLI, the API and the page all call it `milestone`: the ticket's `milestone`, `--milestone`, `yard ticket milestone`, the API's `milestone`, the "Milestone" menu and "By milestone".
+A milestone is what the work is for, and it is finished when its tickets are all closed. For Fiber it is a release (`v0.0.2`); for yard a milestone such as one design change's tickets, or `health`. The store, the CLI, the API and the page all call it `milestone`: the ticket's `milestone`, `--milestone`, `yard ticket milestone`, the API's `milestone`, the "Milestone" menu and "By milestone".
 
 | Item | Rule |
 |---|---|
 | The table | `milestones` (`repo`, `name`, `rank`). The migration creates it from the names in use, ranked in the order each was first used; no migration renames the column. A repo's `[repos."<owner>/<name>"] milestones` list is read once, at the first start after the migration: its names rank first, in its order, then the other names by first use. After that only the table orders; the config still loads with the key, and `yard doctor` says it is not read |
 | A new milestone | Created the first time a ticket names it, ranked last |
 | Changing the order | `yard milestone rank <name> <n> --why <text>` moves the milestone to place `n`, counted from 1, and the ones between move by one place, so ranks stay 1 to the count with no gap and no tie. An `n` past the end is the end. Any role or admin; a lane is refused. Ranks are per repo; `--repo <owner>/<name>` is needed only when more than one repo has a milestone of that name, and is refused without it |
-| Reading the order | `yard milestone list` prints each milestone in order with its rank and its open and done ticket counts, grouped by repo; `--repo` lists one |
+| Reading the order | `yard milestone list` prints each unfinished milestone in order with its rank and its open and done ticket counts, grouped by repo, and ends with one line saying how many finished ones it left out; `--all` prints them all; `--repo` lists one |
+| Finished | A milestone with no open ticket (its tickets are all closed, or none holds it). Worked out from the tickets: no command and nothing stored. It keeps its rank, and past tickets keep their milestone. An open ticket that takes it makes it unfinished again |
+| Finished, in the menus | The Milestone menu offers no finished milestone unless the list is showing done tickets (the Done tab, or the State menu on Done) |
+| Finished, on GitHub | `yardd`'s issue sync closes the GitHub milestone of a finished one and opens it again when it is unfinished. It tells GitHub only when this changes, and once after each start, which closes those already finished. It makes no milestone to close it; one GitHub did not have is looked for again at each issue poll, since a later issue may make it there |
 | When it takes effect | At the dispatcher's next tick. A ticket already running is not stopped for one that now ranks ahead of it, as with priority (order.md section 3) |
 | The record | `milestone.ranked` {`repo`, `name`, `from`, `to`, `by`, `why`} |
 | What the order does | Urgent tickets first, by the time `urgent` was set, with a red main's marked fix ahead of them (order.md section 3); then milestone rank, no milestone last; then normal before low; then id. A ticket's milestone is the earliest-ranked among its own and those of every open ticket it blocks. No code orders by a label |

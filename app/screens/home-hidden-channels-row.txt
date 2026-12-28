@@ -7,9 +7,9 @@ home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 54 390 32 bg=#e0e0e0 ink=#202020
 - "General" 48 94 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 98 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 130 311 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 130 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 134 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 166 311 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 166 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 170 5 12 bg=#e0e0e0 ink=#202020
 - "Fiber cutover" 48 202 326 20 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 238 326 20 bg=#e0e0e0 ink=#202020

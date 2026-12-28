@@ -56,13 +56,12 @@ impl Conductor<'_> {
             Step::MergeMain => facts.merge_repair.is_some(),
             _ => false,
         };
-        let existing = match writes {
-            true => self.existing_work(ticket)?,
-            false => None,
-        };
-        let mut brief = self.brief(ticket, existing.as_deref())?;
+        // Both texts take GitHub reads, so they are slots here, filled when
+        // a job starts: a pass that starts none asks nothing for them.
+        let existing = (writes && ticket.branch.is_some()).then_some(pr::EXISTING_WORK_SLOT);
+        let mut brief = self.brief(ticket, existing)?;
         if writes {
-            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+            brief.push_str(pr::KNOWN_FAILURES_SLOT);
         }
         // A placement at this job's node: the job answers its decision.
         let shape = self.shape(ticket);

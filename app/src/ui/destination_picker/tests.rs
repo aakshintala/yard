@@ -205,8 +205,8 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
         .filter(|e| e.role == "icon")
         .map(|e| e.rect)
         .collect();
-    // Points of the sign's 24-unit view with ink and without: General's hash, a piece of work's
-    // diamond and a stream's two waves.
+    // Points of the sign's 24-unit view with ink and without: General's hash, then the one
+    // diamond every other channel shows, work or stream alike.
     type Points = [(f32, f32)];
     let hash: (&Points, &Points) = (
         &[(12.0, 9.0), (12.0, 15.0), (9.0, 12.0), (15.0, 12.0)],
@@ -216,15 +216,11 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
         &[(7.5, 7.5), (16.5, 7.5), (16.5, 16.5), (7.5, 16.5)],
         &[(12.0, 12.0), (12.0, 9.0), (12.0, 15.0)],
     );
-    let waves: (&Points, &Points) = (
-        &[(7.5, 6.75), (16.5, 11.25), (7.5, 13.75), (16.5, 18.25)],
-        &[(12.0, 12.5), (12.0, 3.0), (12.0, 21.0)],
-    );
     let mut signs = Vec::new();
     for (name, shape) in [
         ("General", hash),
         ("Identities", diamond),
-        ("Flaky tests", waves),
+        ("Flaky tests", diamond),
     ] {
         let (_, _, [x, y, _, h]) = rows.iter().find(|r| r.1 == name).expect(name);
         let at = |words: &str| {

@@ -9,6 +9,7 @@
   "direct_in": null,
   "direct_role": "flywheel",
   "direct_split": true,
+  "effort_pick": null,
   "from": "flywheel",
   "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "id": 215,
@@ -21,6 +22,8 @@
   "last_id": 215,
   "mark": 0,
   "marked": false,
+  "model_now": null,
+  "model_pick": null,
   "owes": [
     "owner"
   ],
@@ -41,6 +44,7 @@
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "id": 215,
       "kind": "alert",
+      "model": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,

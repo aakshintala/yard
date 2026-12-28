@@ -70,7 +70,7 @@ pub fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
     };
     for w in works {
         let place = Place::Channel(Channel::Work(w.slug.clone()), w.name.clone());
-        let sign = home::sign(&w.kind);
+        let sign = home::channel_sign();
         rows = rows.child(
             home::press_row(format!("hidden-{}", w.slug), w.name.clone(), move |st| {
                 channel::open(st, place.clone())

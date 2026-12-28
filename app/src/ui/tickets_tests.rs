@@ -950,3 +950,34 @@ fn done_loads_next_page_when_first_page_finishes_after_footer_is_visible() {
 
 #[path = "tickets_beside_tests.rs"]
 mod beside;
+
+#[test]
+fn a_finished_milestone_is_offered_only_while_done_tickets_show() {
+    let ticket = |id: &str, state: &str, milestone: &str| -> Ticket {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "state": state, "milestone": milestone,
+        }))
+        .unwrap()
+    };
+    let mut t = Tickets::new(String::new(), 1);
+    t.read = Read::Ready(vec![
+        ticket("t-1", "ready", "live"),
+        ticket("t-2", "done", "finished"),
+    ]);
+    let offered = |t: &Tickets| -> Vec<String> {
+        entries(t, Pick::Milestone)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Choice { label, .. } => Some(label),
+                Entry::Group(_) => None,
+            })
+            .collect()
+    };
+    assert_eq!(offered(&t), ["All milestones", "live", "No milestone"]);
+    let both = ["All milestones", "finished", "live", "No milestone"];
+    t.tab = Tab::Done;
+    assert_eq!(offered(&t), both);
+    t.tab = Tab::Open;
+    t.state = Some(Kind::Done);
+    assert_eq!(offered(&t), both);
+}
