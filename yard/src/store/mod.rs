@@ -1,7 +1,7 @@
 //! The store: the SQLite database and the only code that touches SQL.
 //!
 //! Each table group has its own file with its row types and its `impl Store`
-//! block. Shared test helpers live here and in `testing.rs`; edit them for
+//! block. Shared test helpers live in `testing.rs`; edit that file for
 //! store test support. The schema lives in `migrations/`, applied in name order at open.
 //!
 //! Edit it for: A schema change: add one file to `migrations/` and nothing
@@ -10,7 +10,7 @@
 
 mod activation_host;
 mod activations;
-pub mod alerts;
+pub(crate) mod alerts;
 mod app_reports;
 mod archive;
 mod asked;
@@ -19,7 +19,7 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
-pub use board_search::{
+pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
 pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
@@ -31,7 +31,8 @@ mod check_sightings;
 mod claims;
 mod close_note;
 mod close_now;
-pub use close_now::{CloseDone, withdrawn_line};
+mod comments;
+pub(crate) use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
 mod cpu_readings;
@@ -47,9 +48,8 @@ mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
 mod descriptions;
 mod edit_jobs;
-pub use edit_jobs::{EditJob, EditResult, GateResult};
+pub(crate) use edit_jobs::{EditJob, EditResult, GateResult};
 mod dispatch_stops;
-pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, stopped_why};
 mod events;
 mod experiment;
 mod fact_triggers;
@@ -60,9 +60,12 @@ mod finds;
 pub use finding_causes::{CauseReason, CauseSet};
 pub use finds::{Find, FindSource, NewFind};
 mod failure_groups;
-pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
+#[cfg(test)]
+pub(crate) use failure_groups::FAILURE_GROUPED;
 mod filings;
-pub use filings::{FLAKY_TITLE, FlakeLine, Quarantine, TRIAGE_ASKED};
+#[cfg(test)]
+pub(crate) use filings::TRIAGE_ASKED;
+pub(crate) use filings::{FLAKY_TITLE, Quarantine};
 mod flakes;
 mod github_calls;
 mod guard;
@@ -70,48 +73,44 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
-pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
+pub(crate) use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;
 mod improve;
 mod main_fixes;
-pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
-pub mod reviewer_forms;
-pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
+pub(crate) use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
+pub(crate) mod reviewer_forms;
+pub(crate) use improve::{IMPROVE_LABEL, ImprovePeriod};
 mod entries;
 mod error;
 pub use error::StoreError;
 mod issue_sync;
-pub use entries::{
-    ENTRY_NAME_MAX, ENTRY_TEXT_MAX, Entry, EntryRow, EntryRowKind, EntryScope, check_entry_name,
-    may_write_entry,
-};
+pub(crate) use entries::{Entry, EntryRow, EntryRowKind, EntryScope, may_write_entry};
 mod journal;
 mod lessons;
 mod local_time;
-pub mod major;
+pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
 #[cfg(test)]
 use migrate::back_up_before_folding;
-pub use migrate::check_backup;
+pub(crate) use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub(crate) mod pace;
-pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
-pub use model_pins::ModelPin;
-mod milestones;
-pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
+pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
+pub(crate) use model_pins::ModelPin;
 mod fuel;
 #[cfg(test)]
 mod migration_checks;
+mod milestones;
 mod overrides;
 mod owner;
 mod owner_rulings;
 #[cfg(test)]
 mod unread_marks_tests;
-pub use owner_rulings::OwnerRuling;
+pub(crate) use owner_rulings::OwnerRuling;
 #[cfg(test)]
 mod board_memory_tests;
 mod owner_said;
@@ -123,7 +122,7 @@ mod passes;
 mod pause;
 mod pickups;
 mod pictures;
-pub mod pipeline_stats;
+pub(crate) mod pipeline_stats;
 mod posts;
 mod role_names;
 #[cfg(test)]
@@ -142,72 +141,73 @@ mod receipts;
 mod reloads;
 mod report_figures;
 mod review_trust;
-pub use report_figures::{DayFigures, LeadTime, ReportFigures};
 mod reviews;
 mod role_sheet;
-pub use role_sheet::{RoleJobs, SheetJob, StuckCause};
 mod roles;
 mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
-pub mod second_review;
+pub(crate) mod second_review;
 mod sends;
 mod service;
 mod session_log;
 mod session_read;
 mod shelf;
 mod stale_quarantine;
-pub use shelf::{ShelfItem, ShelfKind, ShelfPlace, ShelfPut};
+pub(crate) use shelf::{ShelfItem, ShelfKind, ShelfPlace, ShelfPut};
 mod severity;
 mod supersede;
 #[cfg(test)]
 mod template;
-pub use session_log::{SessionEvent, SessionRun};
-pub use session_read::{RunFilter, SessionHit, SessionReader};
+pub(crate) use session_log::{SessionEvent, SessionRun};
+pub(crate) use session_read::RunFilter;
 mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod role_sweeps;
-pub use role_sweeps::{SweepCost, SweepItem, SweepWait};
+pub(crate) use role_sweeps::SweepItem;
 mod sessions;
 mod settings;
-pub use headline_writes::{Write, WriteKind};
-pub use sessions::{Compaction, Correction, RoleSession};
-pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
+pub(crate) use headline_writes::{Write, WriteKind};
+pub(crate) use sessions::{Compaction, RoleSession};
+pub(crate) use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod split;
-pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
+pub(crate) use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
 mod status_notes;
-pub use status_notes::{StatusNote, StatusPrep, status_slug};
+pub(crate) use status_notes::{StatusNote, status_slug};
 mod standing;
 #[cfg(test)]
 #[cfg(test)]
 pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
+mod standup_empty;
 mod stop_notice;
-pub use standing::{STANDING_RESTORE_LINE, direct_by_subscribers};
-pub use standup::{
-    ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
-    ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
+#[cfg(test)]
+pub(crate) use standing::STANDING_RESTORE_LINE;
+pub(crate) use standing::direct_by_subscribers;
+pub(crate) use standup::{
+    FigureOf, LedgerEntry, Outcome, ProposedLesson, StandupState, number, standup_name,
 };
 mod hand_verdicts;
 mod thread_moves;
 mod thread_picks;
-pub use thread_moves::ThreadMove;
+#[cfg(test)]
+pub(crate) use thread_moves::ThreadMove;
 mod tickets;
 mod tokens;
 mod tools;
-pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
+pub(crate) use tools::{ToolsMove, ToolsWanted};
 mod triage;
 mod typed_answer;
 mod verdicts;
 mod wake_models;
 mod warmups;
 pub(crate) use parks::stop_reason;
-pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
-pub use warmups::{OpenWarmup, RecentSession, WarmupDay, WarmupEnd};
+pub(crate) use verdicts::VERDICT_POSTED;
+pub(crate) use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
 mod waits;
 mod wal;
 mod work_edit;
@@ -215,7 +215,9 @@ mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 mod yardd_samples;
-pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};
+#[cfg(test)]
+pub(crate) use work_edit::WORK_EDITED;
+pub(crate) use work_edit::WorkEdit;
 mod works;
 
 use std::path::Path;
@@ -235,7 +237,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
     Declared, EndReason, Ended, Exit, PostReach, Started, WAKE_ON_FORMS, WakeOn,
 };
-pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub(crate) use archive::ArchiveRow;
 #[cfg(test)]
 pub(crate) use backup_copy::gzip_copy;
 pub use backup_copy::{
@@ -243,51 +245,50 @@ pub use backup_copy::{
     compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
 };
 pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
-pub use backup_events::BackupPushed;
-pub use blocks::{BlockedReport, BlockedStat};
-pub use brief_facts::EarlierActivation;
-pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
-pub use check_sightings::CheckSighting;
+pub(crate) use backup_events::BackupPushed;
+pub(crate) use brief_facts::EarlierActivation;
+pub(crate) use builds::{Pair, RepoHostBuilds};
 pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{
-    OpenCondition, WaitStat, harness_condition, harness_host, release_cleared, release_condition,
-    release_headline,
-};
-pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
-pub use days::{Day, hold_end};
-pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, past_max_round_refusal,
-    round_limit_acknowledgement,
-};
+#[cfg(test)]
+pub(crate) use conditions::WaitStat;
+#[cfg(test)]
+pub(crate) use conditions::harness_condition;
+pub(crate) use conditions::{OpenCondition, harness_host, release_condition};
+pub(crate) use cpu_readings::CPU_READING_DAYS;
+pub use decisions::{Decision, DecisionKind, Proof, RoleDecision, Ruled, past_max_round_refusal};
 pub use events::EventRow;
-pub use experiment::{
-    CACHE_LIFETIME_MS, CostDay, LateWake, Miss, MissDay, MissKind, QualityDay, RulingRounds,
-    SessionCompactions, SessionDay, SpecGapMiss,
-};
+pub(crate) use experiment::{CostDay, QualityDay, SessionDay};
+#[cfg(test)]
+pub(crate) use experiment::{LateWake, SessionCompactions};
 pub use files::{
     BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
     FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
     clean_name, files_report, kind_of, sync_files, used_hashes,
 };
-pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
-pub use fuel::{Fuel, reset_words};
-pub use github_calls::{GithubAllowance, GithubCall, GithubRouteCount};
-pub use handoffs::{
-    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
-    SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
+#[cfg(test)]
+pub(crate) use flakes::QUIET;
+pub(crate) use flakes::{ISSUE_REOPENED, TICKET_REOPENED};
+pub(crate) use fuel::reset_words;
+pub(crate) use github_calls::GithubCall;
+pub(crate) use handoffs::{
+    CONFIGURED_FORM, Handoff, QUESTION_KINDS, REVIEWER_CLAIMS, earlier_handoffs_section,
+    finding_key, form, reviewer_claims,
 };
-pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
-pub use host_workers::HostWorker;
-pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
-pub use issue_sync::{IssueImport, Published, github_time};
+#[cfg(test)]
+pub(crate) use handoffs::{node_of, validate};
+pub(crate) use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED};
+#[cfg(test)]
+pub(crate) use import::GATE_BODY;
+pub(crate) use import::{FromLabels, ImportedText, ImportedTicket};
+pub(crate) use issue_sync::{IssueImport, Published, github_time};
 #[cfg(test)]
 pub(crate) use journal::tests as journal_tests;
-pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
+pub(crate) use journal::{JournalFilter, JournalLine, session_of};
 pub(crate) use lessons::whole_word;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
@@ -295,34 +296,29 @@ pub use lessons::{
 };
 pub(crate) use local_time::instant_of;
 pub use local_time::{shown_at, shown_trigger};
-pub use major::{
-    DecisionRef, DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line,
+pub(crate) use major::DecisionStanding;
+pub(crate) use marks::{RoleMark, mark_set};
+pub(crate) use overrides::{
+    OVERRIDE_RAN, OverrideRequest, open_denied_park, pending_override, pushed_source,
 };
-pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
-pub use overrides::{
-    OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
-    pushed_source, ran_allowed, refused_twice,
-};
-pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
+#[cfg(test)]
+pub(crate) use owner::MAX_CHALLENGES;
+pub(crate) use owner::{Consumed, OwnerAnswer, OwnerCredential};
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
-pub use park_until::Until;
-pub use park_waits::TicketWait;
+pub(crate) use park_until::Until;
+pub(crate) use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
     ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
     open_stop,
 };
-pub use passes::Pass;
-pub use pause::Pause;
-pub use pickups::Pickup;
+pub(crate) use pause::Pause;
+pub(crate) use pickups::Pickup;
 #[cfg(test)]
 pub use pictures::samples as picture_samples;
-pub use pictures::{
-    PICTURE_CLEARED, PICTURE_MAX_BYTES, PICTURE_SET, Picture, PictureSet, PictureType,
-    check_picture, too_large as picture_too_large,
-};
+pub(crate) use pictures::{PICTURE_MAX_BYTES, check_picture, too_large as picture_too_large};
 pub use posts::{
     BETWEEN_PAGE, BetweenPage, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost,
     OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
@@ -331,11 +327,12 @@ pub use posts::{
     check_question_title, check_title, first_line, fit_headline, fit_template, fit_text, headed,
     outside_comments_headline, post_activations, red_main_title, replaced_text_headline, resolves,
 };
-pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
-pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
+#[cfg(test)]
+pub(crate) use push::{PUSH_FAILED, PUSH_REMOVED};
+pub(crate) use push::{PushDevice, PushSwitches};
+pub(crate) use question_card::{ANSWER_MAX_BYTES, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
-pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,
@@ -345,23 +342,17 @@ pub use review_trust::{
 pub use reviews::{
     Cause, Causes, FINDING_DEFERRED, Finding, FindingState, NewFindings, ReviewKind, Verdict,
 };
-pub use role_names::{Labels, ROLE_NAME_CLEARED, ROLE_NAME_MAX, ROLE_NAME_SET};
-pub use roles::{RoleState, RoleStatus};
-pub use rounds::{ParkStat, RoundsReport};
-pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};
-pub use search::{
-    IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
-    SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
-};
-pub use sends::{
-    LANE, MESSAGE_DELIVERED, QueuedSend, RunningJob, author_side, frame, takes_decisions,
-};
-pub use service::{
-    BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
-};
-pub use severity::{Marks, Severity};
+pub(crate) use role_names::Labels;
+pub(crate) use roles::{RoleState, RoleStatus};
+pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Spent};
+pub(crate) use search::{QUERY_ROWS, QueryTable, SearchFilter};
+#[cfg(test)]
+pub(crate) use sends::MESSAGE_DELIVERED;
+pub(crate) use sends::{LANE, author_side, frame, takes_decisions};
+pub(crate) use service::{BrakeSpend, RepoSpends, UnfinishedJob};
+pub(crate) use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
-pub use stale_quarantine::{StaleQuarantine, entry_ticket};
+pub(crate) use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
     NewTicket, PRIORITY_WHY_MAX, RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
@@ -370,11 +361,14 @@ pub use tickets::{
     mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
-pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
-pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
-pub use works::{NewWork, Work};
-pub use yardd_samples::{YARDD_SAMPLE_DAYS, YarddSample};
+#[cfg(test)]
+pub(crate) use waits::WaitRow;
+pub use waits::{OpenWait, Reason, Waiting};
+pub(crate) use workflow_edits::{BranchHeads, PUSH_HELD};
+#[cfg(test)]
+pub(crate) use workflow_edits::{CLOSE_HELD, ParkCommit};
+pub(crate) use works::{NewWork, Work};
+pub(crate) use yardd_samples::YarddSample;
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
@@ -547,7 +541,8 @@ impl Store {
     /// put back. A
     /// fresh store has nothing to copy. Fails, leaving the store as it was,
     /// when the copy cannot be written.
-    pub fn open_backed_up(
+    #[cfg(test)]
+    pub(crate) fn open_backed_up(
         path: &Path,
         clock: Arc<dyn Clock>,
         backup_dir: &Path,
@@ -742,7 +737,7 @@ impl Store {
 
     /// What the stores sharing one review gate share: the file, or, for a
     /// store in memory, which has no other opener, the store itself.
-    pub fn gate_key(&self) -> String {
+    pub(crate) fn gate_key(&self) -> String {
         match self.conn.path() {
             Some(path) if !path.is_empty() => path.to_string(),
             _ => format!("memory:{}", self.instance),
@@ -782,7 +777,10 @@ impl Store {
 
     /// [`Store::atomically`], or inside the caller's transaction when one is
     /// open, which then commits or rolls back `f`'s work with its own.
-    pub fn joined<T, E: From<StoreError>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    pub(crate) fn joined<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         let tx = self.join()?;
         let value = f()?;
         if let Some(tx) = tx {
@@ -818,23 +816,23 @@ impl Store {
     }
 
     /// Time on the store's clock that never steps back: for a wait's length.
-    pub fn monotonic(&self) -> Duration {
+    pub(crate) fn monotonic(&self) -> Duration {
         self.clock.monotonic()
     }
 
     /// Let `duration` pass on the store's clock (a fake one moves on).
-    pub fn sleep(&self, duration: Duration) {
+    pub(crate) fn sleep(&self, duration: Duration) {
         self.clock.sleep(duration);
     }
 
     /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
-    pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
+    pub(crate) fn utc_offset_ms(&self, at: Timestamp) -> i64 {
         self.clock.utc_offset_ms(at)
     }
 
     /// The database's size in bytes, its pages times their size: `db_bytes`
     /// on `GET /api/system`.
-    pub fn db_bytes(&self) -> Result<i64, StoreError> {
+    pub(crate) fn db_bytes(&self) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
             [],
@@ -872,304 +870,7 @@ fn parsed<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<
 mod work;
 
 #[cfg(test)]
-#[path = "testing.rs"]
-mod testing_helpers;
-
-#[cfg(test)]
-pub(crate) mod testing {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::Store;
-    use crate::ports::clock::fake::FakeClock;
-    use crate::store::{NewTicket, Ticket, TicketKind};
-    use crate::types::{TicketId, Timestamp};
-
-    /// Seed unrelated posts for a test of an activation's write list. The
-    /// posts trigger records each write just as it does for a normal post.
-    pub(crate) fn seed_activation_posts(store: &Store, activation: i64, count: i64) {
-        store.conn.execute(
-            "WITH RECURSIVE n(x) AS (SELECT 1 WHERE ?2 > 0 UNION ALL SELECT x + 1 FROM n WHERE x < ?2)
-             INSERT INTO posts (at, sender, addressee, kind, body, activation)
-             SELECT ?1, 'flywheel', 'surveyor', 'post', 'hello', ?3 FROM n",
-            rusqlite::params![store.now().0, count, activation],
-        ).unwrap();
-    }
-
-    pub(crate) use super::work::{Taken, count_operation};
-
-    /// Replace the clock on an in-memory fixture.
-    pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
-        store.clock = clock;
-    }
-
-    /// The work a store does from now on, as [`count_work`] counts it.
-    #[derive(Clone, Default)]
-    pub(crate) struct Work {
-        /// Each `SELECT` the store prepares, subqueries counted: its
-        /// statements.
-        pub selects: Arc<AtomicUsize>,
-        /// Its SQL steps, in thousands.
-        pub steps: Arc<AtomicUsize>,
-    }
-
-    impl Work {
-        /// `(selects, steps in thousands)` so far.
-        pub(crate) fn taken(&self) -> (usize, usize) {
-            (
-                self.selects.load(Ordering::SeqCst),
-                self.steps.load(Ordering::SeqCst),
-            )
-        }
-    }
-
-    /// Count the statements `store` prepares and the SQL steps it runs from
-    /// now on: the cost of a read, without timing it.
-    pub(crate) fn count_work(store: &mut Store) -> Work {
-        use rusqlite::hooks::{AuthAction, Authorization};
-        let work = Work::default();
-        let selects = work.selects.clone();
-        store
-            .conn
-            .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
-                if matches!(context.action, AuthAction::Select) {
-                    selects.fetch_add(1, Ordering::SeqCst);
-                }
-                Authorization::Allow
-            }))
-            .unwrap();
-        let steps = work.steps.clone();
-        store
-            .conn
-            .progress_handler(
-                1000,
-                Some(move || {
-                    steps.fetch_add(1, Ordering::SeqCst);
-                    false
-                }),
-            )
-            .unwrap();
-        work
-    }
-
-    /// Merges the search index into one segment. How many segments the last
-    /// writes left varies with their number, and SQLite's own lookups in
-    /// each are counted by [`count_work`]: call it first to compare searches.
-    pub(crate) fn merge_search_index(store: &Store) {
-        store
-            .conn
-            .execute_batch("INSERT INTO board_text (board_text) VALUES ('optimize')")
-            .unwrap();
-    }
-
-    /// Makes every later read of the stored settings fail.
-    pub(crate) fn break_settings(store: &Store) {
-        store.conn.execute_batch("DROP TABLE settings").unwrap();
-    }
-
-    /// Makes every later read of a piece of work fail with a database error.
-    pub(crate) fn break_works(store: &Store) {
-        store.conn.execute_batch("DROP TABLE works").unwrap();
-    }
-
-    /// Make post `post` name `replaces` as the post it replaces, past the
-    /// store's refusal of a second replacement: data from before it.
-    pub(crate) fn set_replaces(store: &Store, post: i64, replaces: i64) {
-        store
-            .conn
-            .execute(
-                "UPDATE posts SET replaces = ?2 WHERE id = ?1",
-                [post, replaces],
-            )
-            .unwrap();
-    }
-
-    /// A `yardd` card in the thread of `topic`, with its headline and
-    /// detail stored apart from its body, as a park's notice is.
-    pub(crate) fn yardd_reply(
-        store: &Store,
-        topic: i64,
-        to: &str,
-        (headline, body, detail): (&str, &str, &str),
-    ) -> super::Post {
-        store
-            .insert_post(super::Post {
-                id: 0,
-                at: store.now(),
-                sender: super::YARDD.to_string(),
-                addressee: to.to_string(),
-                kind: super::PostKind::Post,
-                ticket: None,
-                reply_to: Some(topic),
-                body: super::headed(headline, body),
-                topic: Some(topic),
-                tags: Vec::new(),
-                fyi: Vec::new(),
-                decision: None,
-                detail: Some(detail.to_string()),
-                card: None,
-                card_text: None,
-                card_answer: None,
-                turn: false,
-                revision: 1,
-                edited: false,
-            })
-            .unwrap()
-    }
-
-    /// `store` with `role` activating, writing as a running activation of
-    /// it, and that activation's id.
-    pub(crate) fn as_running_activation(store: Store, role: &str) -> (Store, i64) {
-        let mut routing = store.routing.clone();
-        routing.activating.insert(
-            role.to_string(),
-            super::Activating {
-                wake_on: Vec::new(),
-                max_parallel: 3,
-                max_minutes: 30,
-                max_tokens_per_day: None,
-                improve_every_hours: 0,
-                always_max_bytes: 8000,
-            },
-        );
-        let store = store.with_routing(routing);
-        let subject = super::Subject::parse("improve").unwrap();
-        let row = store.start_activation(role, subject, "owner").unwrap();
-        let started = super::Started {
-            key: row.job_key(),
-            ..super::Started::default()
-        };
-        store.mark_running(row.id, &started).unwrap();
-        (store.with_activation(row.id, role), row.id)
-    }
-
-    /// Copy a store built by [`store`] to an independent test connection.
-    /// Both use the same test routing and fixed initial clock.
-    pub(crate) fn copy_store(source: &Store) -> Store {
-        let (mut copy, _) = store();
-        let backup = rusqlite::backup::Backup::new(&source.conn, &mut copy.conn).unwrap();
-        backup
-            .run_to_completion(128, std::time::Duration::ZERO, None)
-            .unwrap();
-        drop(backup);
-        copy
-    }
-
-    pub(crate) fn store() -> (Store, Arc<FakeClock>) {
-        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let store = Store::in_memory(clock.clone())
-            .unwrap()
-            .with_routing(routing());
-        (store, clock)
-    }
-
-    /// The routing of `yard.example.toml`, its three roles and what each
-    /// takes, less its repo's role.
-    pub(crate) fn team() -> super::ParkRouting {
-        use crate::config::RoleList;
-        let switchyard = RoleList::of(&["switchyard"]);
-        let flywheel = RoleList::of(&["flywheel"]);
-        super::ParkRouting {
-            roles: ["surveyor", "flywheel", "switchyard"]
-                .map(String::from)
-                .to_vec(),
-            workflows: vec!["switchyard".to_string()],
-            unknown_filer: "surveyor".to_string(),
-            triage: "surveyor".to_string(),
-            ratifiers: [
-                ("surveyor", "flywheel"),
-                ("flywheel", "surveyor"),
-                ("switchyard", "surveyor"),
-            ]
-            .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
-            .into(),
-            alerts: crate::config::Alerts {
-                host: switchyard.clone(),
-                github_repo: switchyard.clone(),
-                ci_queued: switchyard.clone(),
-                activation_failed: switchyard.clone(),
-                token_cap: flywheel.clone(),
-                quota: flywheel.clone(),
-                idle: flywheel,
-                github: RoleList::of(&["switchyard", "flywheel"]),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
-    /// [`team`] with its set-up roles, so a card to the owner names them,
-    /// and with its one repo, `example/widgets`, as flywheel's: a park
-    /// on a [`new_ticket`] goes to flywheel.
-    pub(crate) fn routing() -> super::ParkRouting {
-        super::ParkRouting {
-            set_up: ["flywheel", "surveyor", "switchyard"]
-                .map(String::from)
-                .to_vec(),
-            repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
-            ..team()
-        }
-    }
-
-    pub(crate) fn new_ticket(title: &str, blocked_by: &[TicketId]) -> NewTicket {
-        NewTicket {
-            github_issue: None,
-            repo: "example/widgets".to_string(),
-            title: title.to_string(),
-            body: String::new(),
-            kind: TicketKind::Task,
-            internal: false,
-            tier: crate::types::Tier::Normal,
-            blocked_by: blocked_by.to_vec(),
-        }
-    }
-
-    pub(crate) fn ticket(store: &Store, title: &str, blocked_by: &[TicketId]) -> Ticket {
-        store.new_ticket(&new_ticket(title, blocked_by)).unwrap()
-    }
-
-    /// Every row of every table but `migrations`, in rowid order, as text:
-    /// two stores with equal dumps hold the same data.
-    pub(crate) fn dump(store: &Store) -> String {
-        dump_conn(&store.conn)
-    }
-
-    /// [`dump`] of a connection: a store file before `Store` opens it.
-    pub(crate) fn dump_conn(conn: &rusqlite::Connection) -> String {
-        let tables: Vec<String> = conn
-            .prepare(
-                "SELECT name FROM sqlite_schema WHERE type = 'table'
-                   AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
-            )
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        let mut out = String::new();
-        for table in tables {
-            let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
-            let columns = statement.column_count();
-            let mut rows: Vec<String> = statement
-                .query_map([], |row| {
-                    let mut line = String::new();
-                    for i in 0..columns {
-                        let value: rusqlite::types::Value = row.get(i)?;
-                        line += &format!("{value:?}|");
-                    }
-                    Ok(line)
-                })
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
-            rows.sort();
-            out += &format!("{table}:\n{}\n", rows.join("\n"));
-        }
-        out
-    }
-
-    pub(crate) use super::testing_helpers::*;
-}
+pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests;

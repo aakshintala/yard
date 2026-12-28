@@ -8,7 +8,7 @@ impl Store {
     /// Check an author's major decision for an exact whole line, ratified
     /// strictly after the previous change (including a clear). The caller
     /// runs this inside the transaction that applies the change.
-    pub fn check_setting_decision(
+    pub(crate) fn check_setting_decision(
         &self,
         decision: i64,
         by: &str,

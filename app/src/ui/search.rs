@@ -26,7 +26,7 @@ use crate::client::search::{self, Failed, Found, LONGEST, Page, Query};
 use crate::client::topics;
 
 /// How long after the last key the app asks, in seconds.
-pub const QUIET: f64 = 0.2;
+pub(crate) const QUIET: f64 = 0.2;
 /// The shortest words searched, in bytes: one letter finds too much to be of use.
 const SHORTEST: usize = 2;
 /// The longest a result's line is drawn, in bytes, cut around its first match.
@@ -36,7 +36,7 @@ const PANEL: f32 = 640.0;
 
 /// A chip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Chip {
+pub(crate) enum Chip {
     Kind,
     In,
     From,
@@ -60,7 +60,7 @@ impl Chip {
     }
 }
 
-pub enum Read {
+pub(crate) enum Read {
     /// No words yet, or too few to search.
     Idle,
     Loading,
@@ -74,7 +74,7 @@ pub enum Read {
 
 /// How the sessions' half of an All search went, beside the threads and tickets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Sessions {
+pub(crate) enum Sessions {
     /// Read, or not asked.
     Ok,
     /// It wanted a reader.
@@ -83,16 +83,16 @@ pub enum Sessions {
     Failed,
 }
 
-pub struct Search {
+pub(crate) struct Search {
     origin: String,
     /// Tells this screen from another Search opened before or after it: an answer to a read of
     /// another one changes nothing.
     uid: u64,
-    pub edit: TextEdit,
+    pub(crate) edit: TextEdit,
     /// Each chip's value as the query gives it, with its label; `None` is Any.
-    pub kind: Option<(String, String)>,
-    pub place: Option<(String, String)>,
-    pub from: Option<(String, String)>,
+    pub(crate) kind: Option<(String, String)>,
+    pub(crate) place: Option<(String, String)>,
+    pub(crate) from: Option<(String, String)>,
     /// The query the field and chips held at the last frame.
     seen: Query,
     /// The field's text at the last frame, untrimmed: a space is a key too.
@@ -103,17 +103,17 @@ pub struct Search {
     asked: Query,
     /// Bumped by each ask: an answer to an older one is dropped.
     seq: u64,
-    pub read: Read,
-    pub results: Vec<Found>,
+    pub(crate) read: Read,
+    pub(crate) results: Vec<Found>,
     /// How many of the last `results` are session hits: the next page goes before them.
     tail: usize,
     /// How the sessions' half of an All search went.
-    pub sessions: Sessions,
+    pub(crate) sessions: Sessions,
     next_before: Option<Value>,
     /// A read of the next page is out.
-    pub more: bool,
+    pub(crate) more: bool,
     /// The read of the next page failed: a row says so and offers to try again.
-    pub more_failed: bool,
+    pub(crate) more_failed: bool,
     /// The channels and roles whose names hold the field's words; `None` before Home's read is
     /// in, and with too few words.
     found: Option<Vec<named::Named>>,
@@ -122,13 +122,13 @@ pub struct Search {
     /// The owner has made a choice in In or From.
     chose_scope: bool,
     /// The row Up and Down stand on, the group's rows before the results; `None` is the field.
-    pub sel: Option<usize>,
+    pub(crate) sel: Option<usize>,
     /// The chip whose picker is open.
-    pub picker: Option<Chip>,
+    pub(crate) picker: Option<Chip>,
 }
 
 impl Search {
-    pub fn new(origin: String, uid: u64, place: Option<(String, String)>) -> Search {
+    pub(crate) fn new(origin: String, uid: u64, place: Option<(String, String)>) -> Search {
         let mut edit = TextEdit::default();
         edit.focused = true;
         Search {
@@ -158,7 +158,7 @@ impl Search {
         }
     }
 
-    pub fn query(&self) -> Query {
+    pub(crate) fn query(&self) -> Query {
         let value = |c: &Option<(String, String)>| c.as_ref().map(|(v, _)| v.clone());
         let kind = value(&self.kind);
         let posts = narrows_posts(kind.as_deref());
@@ -332,7 +332,7 @@ fn drawn(st: &State) -> Option<&Search> {
 /// channel or role's page it is opened from. Already open, it stays as it is, with the field in
 /// focus. A thread over it that would cover it, under 1100 points, is closed; from 1100 the
 /// thread stays in the rail.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let Some(origin) = st.kept() else {
         return;
     };
@@ -1083,7 +1083,7 @@ fn list(s: &Search, k: &Kit) -> El {
         .child(rows)
 }
 
-pub fn view(s: &Search, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(s: &Search, k: &Kit, back: bool, device: &Device) -> El {
     let panel = col()
         .w_full()
         .h_full()

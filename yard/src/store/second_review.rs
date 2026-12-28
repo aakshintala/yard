@@ -14,26 +14,26 @@ use crate::types::{PrNumber, TicketId};
 
 /// What a merge waiting on a role's second review is waiting on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecondReviewAsk<'a> {
-    pub ticket: TicketId,
-    pub title: &'a str,
-    pub pr: Option<PrNumber>,
-    pub head: &'a str,
+pub(crate) struct SecondReviewAsk<'a> {
+    pub(crate) ticket: TicketId,
+    pub(crate) title: &'a str,
+    pub(crate) pr: Option<PrNumber>,
+    pub(crate) head: &'a str,
     /// The named paths the head's diff touches.
-    pub paths: &'a [String],
+    pub(crate) paths: &'a [String],
     /// The files it changes that change what a required check does.
-    pub check: &'a [String],
-    pub role: &'a str,
+    pub(crate) check: &'a [String],
+    pub(crate) role: &'a str,
 }
 
 /// The key of the alert for `ticket` at `head`.
-pub fn second_review_key(ticket: TicketId, head: &str) -> String {
+pub(crate) fn second_review_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", second_review_prefix(ticket))
 }
 
 /// The key of the reminder for `ticket` at `head`: the second-review wait
 /// has stood [`LATE_HOURS`] with no approval (t-1227).
-pub fn second_review_late_key(ticket: TicketId, head: &str) -> String {
+pub(crate) fn second_review_late_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", late_prefix(ticket))
 }
 
@@ -42,10 +42,10 @@ fn late_prefix(ticket: TicketId) -> String {
 }
 
 /// Hours a head waits on its second review before the role is reminded.
-pub const LATE_HOURS: i64 = 12;
+pub(crate) const LATE_HOURS: i64 = 12;
 
 /// The reminder's card: the same ask, said as late.
-pub fn second_review_late_card(ask: &SecondReviewAsk<'_>) -> Card {
+pub(crate) fn second_review_late_card(ask: &SecondReviewAsk<'_>) -> Card {
     let mut card = second_review_card(ask);
     let short = &ask.head[..ask.head.len().min(12)];
     card.first = first_line(&[
@@ -64,7 +64,7 @@ fn second_review_prefix(ticket: TicketId) -> String {
 
 /// The alert's card: the ticket, PR and head, what the diff touches, and
 /// the `yard approve` line to run.
-pub fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
+pub(crate) fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
     let short = &ask.head[..ask.head.len().min(12)];
     let means = if ask.check.is_empty() {
         format!(
@@ -115,7 +115,7 @@ pub fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
 impl Store {
     /// Post the late reminder for `ask` to its role, once per ticket and
     /// head. Returns the post when it wrote.
-    pub fn second_review_late_alert(
+    pub(crate) fn second_review_late_alert(
         &self,
         ask: &SecondReviewAsk<'_>,
     ) -> Result<Option<Post>, StoreError> {
@@ -141,7 +141,7 @@ impl Store {
     /// posted already: the same head never posts twice. An open alert for
     /// another head of the ticket is resolved first, as the head changed.
     /// Returns the post when it wrote.
-    pub fn second_review_alert(
+    pub(crate) fn second_review_alert(
         &self,
         ask: &SecondReviewAsk<'_>,
     ) -> Result<Option<Post>, StoreError> {
@@ -170,7 +170,7 @@ impl Store {
     /// Resolve every open second-review alert of `ticket` but the one for
     /// the head `keep`, with `why` saying what ended it: its head approved
     /// or replaced. The resolution settles the activation it started.
-    pub fn resolve_second_reviews(
+    pub(crate) fn resolve_second_reviews(
         &self,
         ticket: TicketId,
         keep: Option<&str>,
@@ -195,7 +195,7 @@ impl Store {
 
     /// Resolve only the alert for `head` of `ticket`: an approval of one
     /// head must not close the alert a newer head posted meanwhile.
-    pub fn resolve_second_review_of(
+    pub(crate) fn resolve_second_review_of(
         &self,
         ticket: TicketId,
         head: &str,
@@ -232,7 +232,6 @@ mod tests {
             Activating {
                 wake_on: Vec::new(),
                 max_parallel: 3,
-                max_minutes: 30,
                 max_tokens_per_day: Some(1_000_000),
                 improve_every_hours: 0,
                 always_max_bytes: 8000,

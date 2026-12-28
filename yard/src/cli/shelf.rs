@@ -20,7 +20,7 @@ use crate::store::{ShelfPlace, ShelfPut, Store, StoreError};
 pub struct DirectShelf {
     /// A role's Direct shelf, by the role's name.
     #[arg(id = "shelf_direct", long = "direct", value_name = "ROLE")]
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     /// Takes the global `--direct`'s id, so clap does not add that flag here
     /// under the same name, and still hands this command its value.
     #[arg(id = "direct", long = "open-database", hide = true)]
@@ -106,7 +106,7 @@ pub enum ShelfCommand {
 impl ShelfCommand {
     /// The `by` the command's record carries, for `set_by` and the check
     /// against the caller's token.
-    pub fn by_mut(&mut self) -> Option<&mut Option<String>> {
+    pub(crate) fn by_mut(&mut self) -> Option<&mut Option<String>> {
         match self {
             Self::Ls { .. } => None,
             Self::Put { by, .. }
@@ -117,7 +117,7 @@ impl ShelfCommand {
     }
 
     /// The name the command claims with `--by`.
-    pub fn claimed(&self) -> Option<&str> {
+    pub(crate) fn claimed(&self) -> Option<&str> {
         match self {
             Self::Ls { .. } => None,
             Self::Put { by, .. }

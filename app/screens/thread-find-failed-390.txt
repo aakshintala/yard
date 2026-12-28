@@ -12,6 +12,7 @@ mark-owner "" 16 -107 28 28 empty
 - "You" 54 -107 24 20 empty
 - "10:00" 84 -103 28 12 empty
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -85 320 45 empty
+tick-30 "" 204 -54 8 8 empty label="Picked up by Surveyor, 10:00"
 - "Surveyor put this in Fiber cutover and added flywheel." 16 -34 358 12 empty
 - "Reply" 39 16 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 -6 56 20 cut by the top

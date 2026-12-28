@@ -12,7 +12,11 @@ use crate::types::FindingId;
 
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
-pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
+pub(crate) fn one(
+    store: &Store,
+    models: &Models,
+    id: TicketId,
+) -> Result<Option<Value>, StoreError> {
     let ticket = match store.ticket(id) {
         Ok(ticket) => ticket,
         Err(StoreError::NoTicket(_)) => return Ok(None),
@@ -97,6 +101,7 @@ fn detail(
         "question": question,
         "decisions": decisions,
         "threads": super::threads(store, ticket.id)?,
+        "comments": comments(store, ticket)?,
         // The shelves it is on (console-api.md, The channel's shelf).
         "shelves": super::super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
@@ -124,8 +129,23 @@ fn detail(
     Ok(value)
 }
 
+/// The ticket's comment thread: its root once a comment opened it, the role
+/// the next comment goes to, and how many posts it holds.
+fn comments(store: &Store, ticket: &Ticket) -> Result<Value, StoreError> {
+    let topic = store.comment_thread(ticket.id)?;
+    let count = match topic {
+        Some(root) => store.comment_count(root)?,
+        None => 0,
+    };
+    Ok(json!({
+        "topic": topic,
+        "to": store.comment_role(&ticket.repo),
+        "count": count,
+    }))
+}
+
 /// The threads with a post naming the ticket (console-api.md, Amendment
-/// 22, "Channels are not tied to tickets"), oldest first: each one's root,
+/// 22, "Channels are not tied to tickets"), with its comment thread, oldest first: each one's root,
 /// title and place, which is `#<slug>` for a channel, the role's name for a
 /// Direct thread, else `General` (the topic endpoints' rule, `Thread::place`).
 pub(in crate::service::console) fn threads(
@@ -133,7 +153,14 @@ pub(in crate::service::console) fn threads(
     ticket: TicketId,
 ) -> Result<Vec<Value>, StoreError> {
     let mut threads = Vec::new();
-    for root in store.topics_naming(ticket)? {
+    let mut roots = store.topics_naming(ticket)?;
+    // The comment thread is the ticket's whether or not a post in it names it.
+    if let Some(root) = store.comment_thread(ticket)?
+        && let Err(at) = roots.binary_search(&root)
+    {
+        roots.insert(at, root);
+    }
+    for root in roots {
         let (title, place) = super::super::topics::title_and_place(store, root)?;
         threads.push(json!({ "topic": root, "title": title, "place": place }));
     }

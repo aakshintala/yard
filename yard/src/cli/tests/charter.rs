@@ -216,6 +216,54 @@ fn a_result_that_takes_the_fixed_part_past_10_000_characters_is_refused() {
 }
 
 #[test]
+fn shared_charter_counts_for_apply_budget_and_fixed_part() {
+    let mut world = charted("shared-charter-cap");
+    let shared = world.dir.join("shared.md");
+    std::fs::write(&shared, "common rules").unwrap();
+    world.config.shared_charters.insert(
+        "team".into(),
+        crate::config::SharedCharter {
+            members: vec!["flywheel".into()],
+            charter: shared.clone(),
+        },
+    );
+    world
+        .config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("flywheel")
+        .unwrap()
+        .charter_max_bytes = 100;
+    let decision = propose(&world, ADD_RULE);
+    ratify(&world, &decision);
+    refused(
+        &world,
+        &decision,
+        "switchyard",
+        "more than charter_max_bytes",
+    );
+
+    world
+        .config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("flywheel")
+        .unwrap()
+        .charter_max_bytes = 12000;
+    std::fs::write(shared, "x".repeat(6500)).unwrap();
+    refused(&world, &decision, "switchyard", "more than 10000");
+    assert!(
+        world
+            .config
+            .warnings()
+            .iter()
+            .any(|warning| warning.contains("more than 10000"))
+    );
+}
+
+#[test]
 fn a_diff_touching_may_decide_or_its_heading_is_refused() {
     let added =
         "--- a/charter.md\n+++ b/charter.md\n@@ -7,1 +7,2 @@\n - Its own lane.\n+- Every merge.\n";
