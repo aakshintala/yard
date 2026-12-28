@@ -422,7 +422,38 @@ fn a_missing_program_is_an_error() {
     s.program = dir.join("no-such-harness").display().to_string();
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "ERROR");
-    assert!(done.last.error.unwrap().contains("no-such-harness"));
+    let error = done.last.error.unwrap();
+    let program = format!("the program {} was refused", s.program);
+    assert!(error.contains(&program), "{error}");
+    assert!(error.contains(&format!("as user {}", user())), "{error}");
+}
+
+#[test]
+fn a_start_folder_that_cannot_be_entered_is_named_with_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root enters any folder.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let _serial = serial();
+    let dir = fake();
+    let locked = dir.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let mode = std::fs::Permissions::from_mode;
+    std::fs::set_permissions(&locked, mode(0o000)).unwrap();
+    let mut s = spec(&dir);
+    s.cwd = locked.clone();
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    std::fs::set_permissions(&locked, mode(0o755)).unwrap();
+    let error = done.last.error.unwrap();
+    let folder = format!("the start folder {} was refused", locked.display());
+    assert!(error.contains(&folder), "{error}");
+    assert!(error.contains(&format!("as user {}", user())), "{error}");
+}
+
+fn user() -> String {
+    let id = hermetic::command("id").arg("-un").output().unwrap();
+    String::from_utf8(id.stdout).unwrap().trim().to_string()
 }
 
 /// A clock that counts its reads, so a test can tell the watchdog has read
