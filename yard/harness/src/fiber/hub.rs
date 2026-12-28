@@ -3092,7 +3092,7 @@ fn crash_result(
         is_error: Some(true),
         clean_exit: false,
         permission_denials: state.denial_list(),
-        denied_ending: state.denied_ending(),
+        denied_ending: state.denied_ending().map(Box::new),
         usage: state.observed_usage(),
         version: state.version.clone(),
         model: state.model.clone(),

@@ -66,7 +66,7 @@ pub struct BackendResult {
     /// Tool calls a reviewer denied.
     pub permission_denials: Vec<Value>,
     /// The last ending command denied by the reviewer, without its form.
-    pub denied_ending: Option<(String, String)>,
+    pub denied_ending: Option<Box<(String, String)>>,
     /// HTTP status the provider reported with an error.
     pub provider_status: Option<u16>,
     /// Fiber's version, from `fiber_started` or the hub's hello.
@@ -514,7 +514,7 @@ pub fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome
         clean_exit: r.clean_exit,
         stderr: r.stderr,
         ended,
-        denied_ending: r.denied_ending,
+        denied_ending: r.denied_ending.map(|denial| *denial),
         ..Outcome::default()
     };
     if r.is_error == Some(false) {
@@ -1206,7 +1206,7 @@ fn finish(
     stderr: &str,
     _stdin_err: Option<String>,
 ) -> BackendResult {
-    let denied_ending = state.denied_ending();
+    let denied_ending = state.denied_ending().map(Box::new);
     let permission_denials = state.denial_list();
     let usage = state.observed_usage();
     let (version, model) = (state.version, state.model);
