@@ -182,6 +182,7 @@ mod standing;
 pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
+mod standup_empty;
 mod stop_notice;
 #[cfg(test)]
 pub(crate) use standing::STANDING_RESTORE_LINE;
