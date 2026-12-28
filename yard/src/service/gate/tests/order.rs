@@ -6,6 +6,34 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::CheckCommand;
 use crate::types::Priority;
 
+#[test]
+fn waiting_builds_share_queue_refresh_reads() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    slots.set_refresh(Duration::from_millis(200));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::new();
+    for n in 0..8 {
+        let slots = slots.clone();
+        let reads = reads.clone();
+        threads.push(std::thread::spawn(move || {
+            slots.take_refreshing_marked(
+                &format!("waiter-{n}"),
+                Duration::from_millis(1100),
+                &need("small", 0, 0),
+                &|_| {},
+                &mut || false,
+                &mut |_| { reads.fetch_add(1, Ordering::SeqCst); false },
+                &mut |_| None,
+            )
+        }));
+    }
+    slots.until(|taken| taken.queued == 8);
+    for thread in threads { let _ = thread.join().unwrap(); }
+    let count = reads.load(Ordering::SeqCst);
+    assert!(count <= 64, "eight waiters made {count} refresh reads");
+}
+
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
     let slots = Arc::new(BuildSlots::new(count));
