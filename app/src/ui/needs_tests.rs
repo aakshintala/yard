@@ -706,7 +706,10 @@ fn select_two(rt: &mut Runtime<State>) {
 
 #[test]
 fn select_dismisses_the_chosen_rows_in_one_write() {
-    for (size, name) in [(PHONE, "needs-select"), (WIDE, "needs-select-mac")] {
+    // The Mac window is tall enough that no row runs on under Select's bar. A row there is
+    // drawn with the bar's button in its pixels, whose most common shade differs with the host.
+    let tall = (WIDE.0, 1100.0);
+    for (size, name) in [(PHONE, "needs-select"), (tall, "needs-select-mac")] {
         let fake = Arc::new(Fake::console());
         let mut rt = needs(&fake, size);
         click(&mut rt, "needs-select");

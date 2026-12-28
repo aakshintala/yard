@@ -746,18 +746,6 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("home-bar"))
         .map(|at| (at, all[at].rect));
-    // On the Mac, Select's bar along the column's foot covers the rows that run on under it. A
-    // text there has the pixels of the bar's button, whose gradient and label come near to a tie
-    // for the most common shade, and the host's rasteriser breaks it. The column and card that
-    // hold the bar are not under it.
-    let select_bar = all
-        .iter()
-        .position(|e| e.key.as_deref() == Some("select-bar") && screen[2] != PHONE.0)
-        .map(|at| {
-            let holders: Vec<usize> =
-                std::iter::successors(all[at].parent, |&p| all[p].parent).collect();
-            (at, all[at].rect, holders)
-        });
     let list = all
         .iter()
         .position(|e| e.key.as_deref() == Some("system-list"))
@@ -808,10 +796,6 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             let [x, y, w, h] = e.rect;
             i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
         });
-        let under_select = text.is_some()
-            && select_bar.as_ref().is_some_and(|(at, bar, holders)| {
-                i < *at && !holders.contains(&i) && overlap(e.rect, *bar).is_some()
-            });
         if key.is_none()
             && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
@@ -889,7 +873,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_header {
                 "under the header".to_owned()
-            } else if under_bar || under_select {
+            } else if under_bar {
                 "under the bar".to_owned()
             } else if top_sliver || sliver || under_shadow || picker_tips {
                 // The text's own colour stands for the ink that is not sampled.
