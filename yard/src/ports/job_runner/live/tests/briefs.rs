@@ -151,6 +151,9 @@ fn no_brief_says_once_about_yard_job_end() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for entry in fs::read_dir(&briefs).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let brief = fs::read_to_string(&path).unwrap();
         assert_eq!(
             sentence_with_once_about_job_end(&brief),
@@ -190,6 +193,9 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for entry in fs::read_dir(&briefs).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let brief = fs::read_to_string(&path).unwrap();
         if brief.contains("{{brief}}") {
             assert!(brief.contains("{{docs}}"), "{}", path.display());

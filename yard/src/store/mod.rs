@@ -23,6 +23,7 @@ pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
 pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
+pub use pr_written::PrWritten;
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -127,6 +128,7 @@ mod posts;
 mod role_names;
 #[cfg(test)]
 pub(crate) use posts::measured_post_reads;
+mod pr_written;
 mod push;
 mod question_card;
 mod quota;
