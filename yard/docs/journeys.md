@@ -21,6 +21,8 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 
 The real-daemon memory test keeps its concurrent-read and backup memory limits and checks the diagnostic routes once in CI. Its serial timing sweep at the original and doubled history sizes is an ignored, manually run diagnostic; timings are not assertions.
 
+A dispatcher restart test waits for its background backup to finish before restarting and before removing its temporary directory, so the red-main record test checks the record rather than racing two backup writers.
+
 ## The owner, in the app
 
 1. **Sign in, and stay signed in.** Thorough. If it broke: the owner is locked out, or someone else gets in.
