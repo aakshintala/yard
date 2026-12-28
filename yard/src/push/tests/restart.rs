@@ -120,6 +120,67 @@ fn restart_keeps_retry_deadlines_counts_and_drops_removed_devices() {
 }
 
 #[test]
+fn a_read_thread_keeps_a_pending_confirmation_and_its_retry() {
+    let mut bench = bench("read-confirmation");
+    let phone = bench.device(1);
+    let thread = bench.post(
+        "surveyor",
+        OWNER,
+        PostKind::Question,
+        None,
+        "Approve spending?",
+    );
+    assert_eq!(bench.tick().len(), 1);
+    bench.pass(Duration::from_secs(60));
+    // Reading at the exact creation time must not acknowledge the answer.
+    bench.store.mark_read(thread, thread).unwrap();
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: None,
+                topic: Some(thread),
+                text: "Spend up to the plan.",
+                recorded_by: "surveyor",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    bench.fake.answer(500, None);
+    let got = bench.tick();
+    assert_eq!(
+        got.len(),
+        1,
+        "a same-millisecond read does not suppress the first send"
+    );
+    assert_eq!(
+        phone.open(&got[0])["title"],
+        "Needs you to confirm an answer"
+    );
+    bench.pass(Duration::from_secs(1));
+    bench.store.mark_read(thread, thread).unwrap();
+    assert_eq!(bench.store.pending_answers().unwrap().len(), 1);
+    bench.pass(Duration::from_secs(29));
+    restart(&mut bench);
+    let got = bench.tick();
+    assert_eq!(
+        got.len(),
+        1,
+        "opening the thread without confirming does not cancel the retry"
+    );
+    assert_eq!(
+        phone.open(&got[0])["title"],
+        "Needs you to confirm an answer"
+    );
+    assert_eq!(bench.store.pending_answers().unwrap().len(), 1);
+}
+
+#[test]
 fn first_start_skips_existing_posts_and_preserves_nonempty_bad_keys() {
     let mut bench = bench("recover-first");
     bench.device(1);

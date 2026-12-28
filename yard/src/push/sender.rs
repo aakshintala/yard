@@ -152,11 +152,6 @@ impl Pusher {
             {
                 return Ok(false);
             }
-            if let Some(thread) = notice.thread
-                && store.read_of(thread)?.is_some_and(|(_, at)| at >= born.0)
-            {
-                return Ok(false);
-            }
         }
         Ok(true)
     }
