@@ -315,7 +315,7 @@ fn a_clear_below_gb_under_the_lanes_floor_is_a_note_not_a_refusal() {
         path: worktrees,
         min_free_gb: 50,
     }];
-    host.clear_below_gb = 30;
+    host.clear_below_gb = Some(30);
     // The config still loads: the setting is harmless, so refusing it
     // would stop a running install.
     let checks = all_checks(&config);
@@ -329,7 +329,7 @@ fn a_clear_below_gb_under_the_lanes_floor_is_a_note_not_a_refusal() {
     assert!(note.contains("30"), "{note}");
     assert!(note.contains("50"), "{note}");
     // At or above the floor there is nothing to say.
-    config.hosts.get_mut("lane-host").unwrap().clear_below_gb = 50;
+    config.hosts.get_mut("lane-host").unwrap().clear_below_gb = Some(50);
     let checks = all_checks(&config);
     let check = checks
         .iter()

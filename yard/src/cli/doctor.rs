@@ -242,20 +242,25 @@ fn clear_below_check(
     }
 }
 
-/// [`clear_below_check`] for each host that runs in process, from its
-/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
-/// which `yard doctor --worker` reads ([`worker_checks`]).
+/// [`clear_below_check`] for each host whose value is in effect here: a
+/// host that runs in process, from its `[hosts.<name>]`, and a worker's host
+/// whose `[hosts.<name>]` sets `clear_below_gb`, which wins over the
+/// worker's. A worker's host that sets none takes its value from
+/// `worker.toml`, which `yard doctor --worker` reads ([`worker_checks`]).
+/// The floor a worker's host is checked against is its `[[hosts.<name>.disks]]`
+/// lanes entry, else the default, since yardd does not read the worker's.
 fn clear_below_checks(config: &Config) -> Vec<Check> {
     config
         .hosts
         .iter()
-        .filter(|(name, _)| !config.remote(name))
+        .filter(|(name, host)| !config.remote(name) || host.clear_below_gb.is_some())
         .map(|(name, host)| {
             clear_below_check(
                 format!("[hosts.{name}] clear_below_gb"),
                 &host.disks,
                 &config.worktrees,
-                host.clear_below_gb,
+                host.clear_below_gb
+                    .unwrap_or_else(crate::gauges::default_clear_below_gb),
             )
         })
         .collect()
