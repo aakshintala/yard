@@ -19,14 +19,14 @@ use super::{ActivationState, Store, StoreError, Subject, TicketState};
 use crate::types::TicketId;
 
 /// The longest `--why` taken, in bytes after trimming.
-pub const WAIT_WHY_MAX_BYTES: usize = 200;
+pub(crate) const WAIT_WHY_MAX_BYTES: usize = 200;
 
 /// A wait on a ticket: the ticket that must merge or close, and why the
 /// park waits on it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TicketWait {
-    pub ticket: TicketId,
-    pub why: String,
+pub(crate) struct TicketWait {
+    pub(crate) ticket: TicketId,
+    pub(crate) why: String,
 }
 
 impl Store {
@@ -36,7 +36,11 @@ impl Store {
     /// parked, for the parked ticket itself, and for a ticket already
     /// merged or closed: the park is the role's to act on now (D-1174-1,
     /// 2). A second wait replaces the first.
-    pub fn wait_on_ticket(&self, ticket: TicketId, why: &str) -> Result<TicketWait, StoreError> {
+    pub(crate) fn wait_on_ticket(
+        &self,
+        ticket: TicketId,
+        why: &str,
+    ) -> Result<TicketWait, StoreError> {
         let refuse = |text: String| Err(StoreError::Activation(text));
         let why = why.trim();
         if why.is_empty() || why.contains('\n') || why.len() > WAIT_WHY_MAX_BYTES {

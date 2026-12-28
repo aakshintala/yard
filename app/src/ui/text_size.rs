@@ -13,17 +13,17 @@ use rune_kit::{Kit, Type};
 use super::State;
 
 /// The steps, in percent of the device's own text size.
-pub const STEPS: [u32; 7] = [85, 100, 115, 130, 150, 175, 200];
+pub(crate) const STEPS: [u32; 7] = [85, 100, 115, 130, 150, 175, 200];
 /// Where the step is kept in the app's settings.
 const KEY: &str = "text-size";
 
 /// The step a device draws at until one is chosen: 115% on the Mac, 100% on iPhone.
-pub fn first(phone: bool) -> u32 {
+pub(crate) fn first(phone: bool) -> u32 {
     if phone { 100 } else { 115 }
 }
 
 /// The step kept in `prefs`, or the device's `first`.
-pub fn kept(prefs: &Prefs, first: u32) -> u32 {
+pub(crate) fn kept(prefs: &Prefs, first: u32) -> u32 {
     crate::prefs::get::<u32>(prefs, KEY)
         .filter(|s| STEPS.contains(s))
         .unwrap_or(first)
@@ -120,32 +120,32 @@ fn moved(now: u32, by: isize) -> Option<u32> {
 }
 
 /// Whether there is a step above `now`, and one below it: the Mac's Larger text and Smaller text.
-pub fn room(now: u32) -> (bool, bool) {
+pub(crate) fn room(now: u32) -> (bool, bool) {
     (moved(now, 1).is_some(), moved(now, -1).is_some())
 }
 
 /// Larger text: one step up; nothing at the top.
-pub fn larger(st: &mut State, _: &mut Tx) {
+pub(crate) fn larger(st: &mut State, _: &mut Tx) {
     if let Some(to) = moved(st.text_size, 1) {
         set(st, to);
     }
 }
 
 /// Smaller text: one step down; nothing at the bottom.
-pub fn smaller(st: &mut State, _: &mut Tx) {
+pub(crate) fn smaller(st: &mut State, _: &mut Tx) {
     if let Some(to) = moved(st.text_size, -1) {
         set(st, to);
     }
 }
 
 /// Actual size: the device's first step, which then follows any later change of it.
-pub fn actual(st: &mut State, _: &mut Tx) {
+pub(crate) fn actual(st: &mut State, _: &mut Tx) {
     st.text_size = st.device.text_size;
     st.unset(KEY);
 }
 
 /// The size in points of the app's row text at `step`, with the device's own size left out.
-pub fn points(step: u32) -> u32 {
+pub(crate) fn points(step: u32) -> u32 {
     (super::theme::kit(false).ty.ui.size * step as f32 / 100.0).round() as u32
 }
 

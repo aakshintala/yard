@@ -1,13 +1,13 @@
 //! `GET /api/reports?range=`, `GET /api/reports/standing` and its `?repo=`.
 
-pub const WEEK: &str = fixture!("reports/week.json");
-pub const DAYS_30: &str = fixture!("reports/30d.json");
-pub const DAYS_90: &str = fixture!("reports/90d.json");
-pub const STANDING: &str = fixture!("reports/standing.json");
-pub const YARD: &str = fixture!("reports/standing-yard.json");
-pub const FIBER: &str = fixture!("reports/standing-fiber.json");
+pub(crate) const WEEK: &str = fixture!("reports/week.json");
+pub(crate) const DAYS_30: &str = fixture!("reports/30d.json");
+pub(crate) const DAYS_90: &str = fixture!("reports/90d.json");
+pub(crate) const STANDING: &str = fixture!("reports/standing.json");
+pub(crate) const YARD: &str = fixture!("reports/standing-yard.json");
+pub(crate) const FIBER: &str = fixture!("reports/standing-fiber.json");
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     match path {
         "/api/reports?range=week" => Some(WEEK),
         "/api/reports?range=30d" => Some(DAYS_30),

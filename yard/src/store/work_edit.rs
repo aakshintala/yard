@@ -12,7 +12,7 @@ use super::{Store, StoreError};
 /// The event one change of a channel writes to `work_events`. Its payload is
 /// `{by}` and, for each field the change altered, `name`, `scope` or
 /// `keeper`: `{old, new}`. A keeper that is not there is `null`.
-pub const WORK_EDITED: &str = "work.edited";
+pub(crate) const WORK_EDITED: &str = "work.edited";
 
 /// The places that are no channel and show a name.
 const PLACES: [&str; 2] = ["General", "Inbox"];
@@ -20,23 +20,23 @@ const PLACES: [&str; 2] = ["General", "Inbox"];
 /// What to change of a channel. A `None` field stays as it is; a keeper of
 /// `Some(None)` removes the keeper.
 #[derive(Debug, Clone, Default)]
-pub struct WorkEdit {
-    pub name: Option<String>,
-    pub scope: Option<String>,
-    pub keeper: Option<Option<String>>,
+pub(crate) struct WorkEdit {
+    pub(crate) name: Option<String>,
+    pub(crate) scope: Option<String>,
+    pub(crate) keeper: Option<Option<String>>,
 }
 
 /// What [`Store::edit_work`] left.
 #[derive(Debug, Clone)]
-pub struct Edited {
-    pub work: Work,
+pub(crate) struct Edited {
+    pub(crate) work: Work,
     /// The tickets in a channel this edit gave its first keeper: they stay.
-    pub staying: u32,
+    pub(crate) staying: u32,
 }
 
 impl Edited {
     /// What the writer is told: how many tickets stay, when any do.
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self.staying {
             0 => format!("Channel {} saved", self.work.name),
             1 => "1 ticket stays in this channel; new ones can't be added".to_string(),
@@ -48,8 +48,8 @@ impl Edited {
 /// A row of `work_events`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkEvent {
-    pub slug: String,
-    pub name: String,
+    pub(crate) slug: String,
+    pub(crate) name: String,
     pub payload: Value,
 }
 
@@ -90,7 +90,12 @@ impl Store {
     /// changed, and posts nothing. Fails, writing nothing, for any other
     /// writer, on General, a slug no channel has, a bad name or scope, a
     /// keeper that is no configured role, and a name another place shows.
-    pub fn edit_work(&self, slug: &str, edit: &WorkEdit, by: &str) -> Result<Edited, StoreError> {
+    pub(crate) fn edit_work(
+        &self,
+        slug: &str,
+        edit: &WorkEdit,
+        by: &str,
+    ) -> Result<Edited, StoreError> {
         let owner = by == OWNER || by == super::ADMIN;
         if !owner && !self.is_role(by) {
             return Err(StoreError::Board(format!(

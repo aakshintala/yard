@@ -12,7 +12,7 @@ use super::{Device, Screen, State, home};
 use crate::client::nav::{self, Nav, Work};
 use crate::client::topics::Channel;
 
-pub struct Hidden {
+pub(crate) struct Hidden {
     read: Read,
 }
 
@@ -32,7 +32,7 @@ fn hidden(nav: &Nav) -> Vec<Work> {
 
 /// Opens the list. It starts from the nav Home has read; with none (Home's read is still out, or
 /// failed) it reads the nav itself, and the screen fills when that lands.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let known = home::nav(st).map(hidden);
     let read = known.map_or(Read::Loading, Read::Ready);
     let loading = matches!(read, Read::Loading);
@@ -55,7 +55,7 @@ pub fn open(st: &mut State) {
     );
 }
 
-pub fn view(h: &Hidden, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(h: &Hidden, k: &Kit, back: bool, device: &Device) -> El {
     let mut rows = col().w_full().pb(16.0);
     let works: &[Work] = match &h.read {
         Read::Loading => {

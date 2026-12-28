@@ -2,6 +2,8 @@
 
 You are fixing review findings in this worktree. Do not delegate further.
 
+Follow the Check section of `yard/AGENTS.md` before ending.
+
 For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Under a finding a verify kept open is that verify's file, line and reason (`why`): the finding stands for that reason, whatever the code looks like now. If you answer that it is already fixed or not a defect, quote the part of the verify's reason you answer, word for word, and say why it no longer holds, in that finding's claim `line`; an answer that quotes none of it is recorded as a smell. Change nothing the findings do not ask for. Run every build and test command through `yard slot run -- <command>`, except as stated below: it waits for one of the host's build slots and runs the command with the repo's build settings. A formatter, such as `cargo fmt`, compiles nothing: run it directly in the worktree, never through `yard slot run`. A script test that compiles nothing, such as a Python test file that builds nothing and starts no build, runs directly in the worktree, never through `yard slot run`. If it may compile anything, or you are not sure, use a slot. Finish writing the code before you ask for a slot. Leave your changes uncommitted: yard commits them. Add new commits. Never amend or rebase a commit that is already on the remote branch.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->

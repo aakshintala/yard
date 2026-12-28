@@ -11,17 +11,17 @@ use super::{Fetch, ReadError};
 
 /// The span The week covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Range {
+pub(crate) enum Range {
     Week,
     Days30,
     Days90,
 }
 
 impl Range {
-    pub const ALL: [Range; 3] = [Range::Week, Range::Days30, Range::Days90];
+    pub(crate) const ALL: [Range; 3] = [Range::Week, Range::Days30, Range::Days90];
 
     /// The value of `range=`.
-    pub fn query(self) -> &'static str {
+    pub(crate) fn query(self) -> &'static str {
         match self {
             Range::Week => "week",
             Range::Days30 => "30d",
@@ -30,7 +30,7 @@ impl Range {
     }
 
     /// Its name on the page.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Range::Week => "This week",
             Range::Days30 => "30 days",
@@ -40,7 +40,7 @@ impl Range {
 }
 
 /// `GET <origin>/api/reports?range=<range>`.
-pub fn week(
+pub(crate) fn week(
     fetch: &dyn Fetch,
     origin: &str,
     range: Range,
@@ -56,12 +56,12 @@ pub fn week(
 }
 
 /// `GET <origin>/api/reports/standing`: one line per repo with a report owner.
-pub fn standing(fetch: &dyn Fetch, origin: &str) -> Result<Vec<Listed>, ReadError> {
+pub(crate) fn standing(fetch: &dyn Fetch, origin: &str) -> Result<Vec<Listed>, ReadError> {
     super::read(fetch, &format!("{origin}/api/reports/standing"))
 }
 
 /// `GET <origin>/api/reports/standing?repo=<repo>`: `repo`'s latest report, whole.
-pub fn report(fetch: &dyn Fetch, origin: &str, repo: &str) -> Result<Standing, ReadError> {
+pub(crate) fn report(fetch: &dyn Fetch, origin: &str, repo: &str) -> Result<Standing, ReadError> {
     super::read(
         fetch,
         &format!("{origin}/api/reports/standing?repo={}", escape(repo)),
@@ -69,58 +69,58 @@ pub fn report(fetch: &dyn Fetch, origin: &str, repo: &str) -> Result<Standing, R
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Week {
-    pub range: String,
+pub(crate) struct Week {
+    pub(crate) range: String,
     #[serde(default)]
-    pub repos: Vec<String>,
+    pub(crate) repos: Vec<String>,
     #[serde(default)]
-    pub not_tied_usd: Option<f64>,
+    pub(crate) not_tied_usd: Option<f64>,
     /// Oldest first, in the owner's time zone.
     #[serde(default)]
-    pub days: Vec<Day>,
+    pub(crate) days: Vec<Day>,
     #[serde(default)]
-    pub lead_time: LeadTime,
+    pub(crate) lead_time: LeadTime,
     /// Review findings over the range, by cause.
     #[serde(default)]
-    pub findings: BTreeMap<String, u32>,
+    pub(crate) findings: BTreeMap<String, u32>,
     #[serde(default)]
-    pub jobs_without_cost: u32,
+    pub(crate) jobs_without_cost: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Day {
+pub(crate) struct Day {
     /// `YYYY-MM-DD`.
-    pub day: String,
+    pub(crate) day: String,
     #[serde(default)]
-    pub merged: u32,
+    pub(crate) merged: u32,
     #[serde(default)]
-    pub filed: u32,
+    pub(crate) filed: u32,
     #[serde(default)]
-    pub parks: BTreeMap<String, u32>,
+    pub(crate) parks: BTreeMap<String, u32>,
     #[serde(default)]
-    pub spend_usd: f64,
+    pub(crate) spend_usd: f64,
     #[serde(default)]
-    pub spend_by_kind: Option<KindSpend>,
+    pub(crate) spend_by_kind: Option<KindSpend>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct KindSpend {
+pub(crate) struct KindSpend {
     #[serde(default)]
-    pub build: f64,
+    pub(crate) build: f64,
     #[serde(default)]
-    pub fix: f64,
+    pub(crate) fix: f64,
     #[serde(default)]
-    pub review: f64,
+    pub(crate) review: f64,
     #[serde(default)]
-    pub prepare: f64,
+    pub(crate) prepare: f64,
     #[serde(default)]
-    pub roles: f64,
+    pub(crate) roles: f64,
     #[serde(default)]
-    pub other: f64,
+    pub(crate) other: f64,
 }
 
 impl KindSpend {
-    pub fn values(&self) -> [f64; 6] {
+    pub(crate) fn values(&self) -> [f64; 6] {
         [
             self.build,
             self.fix,
@@ -133,18 +133,18 @@ impl KindSpend {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct LeadTime {
+pub(crate) struct LeadTime {
     /// `None` when nothing merged in the range.
     #[serde(default)]
-    pub median_hours: Option<f64>,
+    pub(crate) median_hours: Option<f64>,
     #[serde(default)]
-    pub p90_hours: Option<f64>,
+    pub(crate) p90_hours: Option<f64>,
 }
 
 /// A status: `good`, `watch` or `bad`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum State {
+pub(crate) enum State {
     Good,
     Watch,
     Bad,
@@ -152,75 +152,75 @@ pub enum State {
 
 /// A standing report as the list shows it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Listed {
-    pub repo: String,
-    pub title: String,
+pub(crate) struct Listed {
+    pub(crate) repo: String,
+    pub(crate) title: String,
     /// The role that wrote it.
-    pub by: String,
-    pub at: i64,
-    pub state: State,
-    pub line: String,
+    pub(crate) by: String,
+    pub(crate) at: i64,
+    pub(crate) state: State,
+    pub(crate) line: String,
 }
 
 /// A standing report whole: the list's fields, then what the write's file held.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Standing {
-    pub repo: String,
-    pub title: String,
-    pub by: String,
-    pub at: i64,
-    pub verdict: Verdict,
+pub(crate) struct Standing {
+    pub(crate) repo: String,
+    pub(crate) title: String,
+    pub(crate) by: String,
+    pub(crate) at: i64,
+    pub(crate) verdict: Verdict,
     #[serde(default)]
-    pub path: Vec<Stage>,
+    pub(crate) path: Vec<Stage>,
     #[serde(default)]
-    pub findings: Vec<Finding>,
+    pub(crate) findings: Vec<Finding>,
     #[serde(default)]
-    pub detail: Vec<Detail>,
+    pub(crate) detail: Vec<Detail>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Verdict {
-    pub state: State,
-    pub line: String,
+pub(crate) struct Verdict {
+    pub(crate) state: State,
+    pub(crate) line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Stage {
-    pub name: String,
+pub(crate) struct Stage {
+    pub(crate) name: String,
     #[serde(default)]
-    pub note: Option<String>,
+    pub(crate) note: Option<String>,
     #[serde(default)]
-    pub here: bool,
+    pub(crate) here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Finding {
-    pub state: State,
-    pub claim: String,
+pub(crate) struct Finding {
+    pub(crate) state: State,
+    pub(crate) claim: String,
     /// What is being done, or `None`: "Nothing to change."
     #[serde(default)]
-    pub doing: Option<String>,
+    pub(crate) doing: Option<String>,
     #[serde(default)]
-    pub figure: Option<Figure>,
+    pub(crate) figure: Option<Figure>,
     /// The reasoning, in Markdown.
     #[serde(default)]
-    pub body: String,
+    pub(crate) body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Figure {
-    pub value: f64,
+pub(crate) struct Figure {
+    pub(crate) value: f64,
     #[serde(default)]
-    pub unit: String,
+    pub(crate) unit: String,
     /// Its history, oldest first, when given.
     #[serde(default)]
-    pub series: Vec<f64>,
+    pub(crate) series: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Detail {
-    pub name: String,
-    pub summary: String,
+pub(crate) struct Detail {
+    pub(crate) name: String,
+    pub(crate) summary: String,
     /// In Markdown.
-    pub body: String,
+    pub(crate) body: String,
 }

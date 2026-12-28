@@ -8,7 +8,7 @@ use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// Whether `hash` is a content hash as `yardd` gives it: hex, so it is safe as a file name and
 /// in an address.
-pub fn is_hash(hash: &str) -> bool {
+pub(crate) fn is_hash(hash: &str) -> bool {
     (1..=128).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -25,7 +25,7 @@ fn segment(name: &str) -> String {
 
 /// `GET <origin>/api/pictures/<name>?v=<hash>`: the picture's bytes, or with `small` its
 /// close-up's.
-pub fn get(
+pub(crate) fn get(
     fetch: &dyn Fetch,
     origin: &str,
     name: &str,
@@ -45,7 +45,7 @@ pub fn get(
 
 /// Why a write was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WriteError {
+pub(crate) enum WriteError {
     /// Nothing answered.
     NoAnswer,
     /// The console asks the owner to sign in first.
@@ -56,7 +56,7 @@ pub enum WriteError {
 
 impl WriteError {
     /// The line the owner reads.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             WriteError::NoAnswer => "Not sent: Yard did not answer".into(),
             WriteError::SignIn => "Not sent: sign in to Yard first".into(),
@@ -81,9 +81,9 @@ struct Reply {
 
 /// What a write did: the console's own words, and the owner's picture's hash after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Written {
-    pub text: String,
-    pub picture: Option<String>,
+pub(crate) struct Written {
+    pub(crate) text: String,
+    pub(crate) picture: Option<String>,
 }
 
 /// A write and its answer, read as every console write answers: `ok` and `text`, or `error`.
@@ -140,12 +140,12 @@ pub(crate) fn read_reply(answer: super::Answer) -> Result<Written, WriteError> {
 }
 
 /// `POST <origin>/api/picture` with the picture's bytes.
-pub fn set(fetch: &dyn Fetch, origin: &str, bytes: &[u8]) -> Result<Written, WriteError> {
+pub(crate) fn set(fetch: &dyn Fetch, origin: &str, bytes: &[u8]) -> Result<Written, WriteError> {
     write(fetch, Method::Post, &format!("{origin}/api/picture"), bytes)
 }
 
 /// `DELETE <origin>/api/picture`.
-pub fn clear(fetch: &dyn Fetch, origin: &str) -> Result<Written, WriteError> {
+pub(crate) fn clear(fetch: &dyn Fetch, origin: &str) -> Result<Written, WriteError> {
     write(fetch, Method::Delete, &format!("{origin}/api/picture"), &[])
 }
 

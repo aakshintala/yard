@@ -20,28 +20,28 @@ use super::State;
 
 /// A theme's colours as 0xRRGGBB in sRGB, named for what the kit uses each for.
 #[derive(Clone, Copy, Debug)]
-pub struct Theme {
+pub(crate) struct Theme {
     /// The page, and the colour the layers step from.
-    pub bg: u32,
+    pub(crate) bg: u32,
     /// Text and icons.
-    pub fg: u32,
+    pub(crate) fg: u32,
     /// Links, accented text, the default button and the focus ring.
-    pub accent: u32,
-    pub danger: u32,
-    pub success: u32,
-    pub warning: u32,
-    pub info: u32,
+    pub(crate) accent: u32,
+    pub(crate) danger: u32,
+    pub(crate) success: u32,
+    pub(crate) warning: u32,
+    pub(crate) info: u32,
     /// Ghostty's selection is #606060, darkened so white text over it reaches 7:1.
-    pub selection: u32,
+    pub(crate) selection: u32,
     /// The fill of a selected tab, a selected row and a field: `bg_deep` in the kit, which the
     /// palette sets to the page and so gives them no fill.
-    pub fill: u32,
+    pub(crate) fill: u32,
 }
 
 /// Ghostty's "12-bit Rainbow": background, foreground, bright cyan (12) for the accent, bright
 /// red (9) for danger, green (2) for success, yellow (3) for warning, cyan (6) for info, and the
 /// theme's selection.
-pub const RAINBOW_12BIT: Theme = Theme {
+pub(crate) const RAINBOW_12BIT: Theme = Theme {
     bg: 0x040404,
     fg: 0xfeffff,
     accent: 0x00b0c0,
@@ -54,14 +54,14 @@ pub const RAINBOW_12BIT: Theme = Theme {
 };
 
 /// The theme dark draws in.
-pub const DARK: Theme = RAINBOW_12BIT;
+pub(crate) const DARK: Theme = RAINBOW_12BIT;
 
 /// The contrast a state's text keeps on its own fill and on the surfaces it is drawn over.
 const STATE_TEXT: f32 = 4.5;
 
 /// The kit the app draws in: Rune's neutral light with a grey track under a switch that is off,
 /// or [`DARK`].
-pub fn kit(dark: bool) -> Kit {
+pub(crate) fn kit(dark: bool) -> Kit {
     if dark { DARK.kit() } else { light() }
 }
 
@@ -77,7 +77,7 @@ fn light() -> Kit {
 /// The highlight of selected text in a field or selectable text: dark's theme selection, light's
 /// own `Kit::selection`. Set on each field (`selection_color`) and on selectable Markdown
 /// ([`select_tree`]), as Rune's kit holds no token for it.
-pub fn selection(k: &Kit) -> Color {
+pub(crate) fn selection(k: &Kit) -> Color {
     if k.dark {
         rgb(DARK.selection)
     } else {
@@ -87,7 +87,7 @@ pub fn selection(k: &Kit) -> Color {
 
 /// `el` and everything under it with the selection highlight of [`selection`]: Rune's Markdown
 /// takes `Kit::selection` and offers no setter, so its text is set after it is built.
-pub fn select_tree(mut el: rune::El, k: &Kit) -> rune::El {
+pub(crate) fn select_tree(mut el: rune::El, k: &Kit) -> rune::El {
     let kids = std::mem::take(&mut el.children);
     let mut el = el.selection_color(selection(k));
     el.extend_children(kids.into_iter().map(|c| select_tree(c, k)));
@@ -95,7 +95,7 @@ pub fn select_tree(mut el: rune::El, k: &Kit) -> rune::El {
 }
 
 /// `0xRRGGBB` in sRGB as a colour.
-pub fn rgb(v: u32) -> Color {
+pub(crate) fn rgb(v: u32) -> Color {
     let [_, r, g, b] = v.to_be_bytes();
     Color::srgb_u8(r, g, b)
 }
@@ -161,7 +161,7 @@ impl Theme {
     /// with its four states in the theme's colours. A state's fill and border mix its colour
     /// into the surface as Rune's palette does; its text and icon are the colour, moved only as
     /// far as it must to read on its fill and on the page and first layer under it.
-    pub fn kit(&self) -> Kit {
+    pub(crate) fn kit(&self) -> Kit {
         let seed = PaletteSeed {
             bg: rgb(self.bg),
             fg: rgb(self.fg),
@@ -222,7 +222,7 @@ const CHOICES: [(ColorScheme, &str, &str); 3] = [
 ];
 
 /// The choice kept in `prefs`; "System" when none is kept or what is kept does not read.
-pub fn kept(prefs: &Prefs) -> ColorScheme {
+pub(crate) fn kept(prefs: &Prefs) -> ColorScheme {
     crate::prefs::get::<String>(prefs, KEY)
         .and_then(|kept| CHOICES.iter().find(|(_, word, _)| *word == kept))
         .map_or(ColorScheme::System, |(theme, ..)| *theme)

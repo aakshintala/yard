@@ -13,7 +13,7 @@ use super::super::{Store, StoreError};
 impl Store {
     /// At most `limit` threads of the owner's, as `(root, newest post)`,
     /// latest first, whose newest post is older than `before`.
-    pub fn recent_threads(
+    pub(crate) fn recent_threads(
         &self,
         before: Option<i64>,
         limit: usize,

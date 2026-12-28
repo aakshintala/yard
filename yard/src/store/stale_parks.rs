@@ -30,7 +30,7 @@ use super::{Park, Post, Store, StoreError, TicketState};
 
 /// The key of the owner's alert for the park whose topic is `topic`: one
 /// per topic, so one per taker.
-pub fn stale_park_key(topic: i64) -> String {
+pub(crate) fn stale_park_key(topic: i64) -> String {
     format!("{STALE_PARK_PREFIX}{topic}")
 }
 
@@ -85,7 +85,7 @@ impl Store {
     /// was unparked, moved or settled, its ticket closed, or its taker acted
     /// on it since the alert. It looks at open alerts, not at transitions,
     /// so alerts left open before this pass existed are resolved too.
-    pub fn alert_stale_parks(
+    pub(crate) fn alert_stale_parks(
         &self,
         stale_hours: u32,
         absent_minutes: u32,

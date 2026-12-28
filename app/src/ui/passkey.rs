@@ -10,17 +10,17 @@ use crate::client::picture::WriteError;
 use crate::client::settings as client;
 use crate::client::system;
 
-pub struct Passkey {
-    pub id: i64,
-    pub label: TextEdit,
+pub(crate) struct Passkey {
+    pub(crate) id: i64,
+    pub(crate) label: TextEdit,
     /// The owner's only passkey, which cannot be removed.
-    pub only: bool,
-    pub busy: bool,
-    pub line: Option<String>,
+    pub(crate) only: bool,
+    pub(crate) busy: bool,
+    pub(crate) line: Option<String>,
 }
 
 impl Passkey {
-    pub fn new(p: &system::Passkey, only: bool) -> Passkey {
+    pub(crate) fn new(p: &system::Passkey, only: bool) -> Passkey {
         Passkey {
             id: p.id,
             label: TextEdit::new(p.label.clone()),
@@ -63,7 +63,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
     let label = TextInput::new(&p.label).selection_color(crate::ui::theme::selection(k))
         .label("Name")
         .width(None)
