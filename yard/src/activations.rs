@@ -617,6 +617,19 @@ fn restarted_run(store: &Store, row: &Activation) -> Result<Option<Activation>, 
     }))
 }
 
+/// Add decision posts rendered without revision markers to the delivery ledger.
+fn record_decision_revisions(
+    store: &Store,
+    text: &str,
+    revisions: &mut Vec<(i64, i64)>,
+) -> Result<(), String> {
+    for id in crate::brief::shown_decision_posts(store, text).map_err(|error| error.to_string())? {
+        let post = store.post(id).map_err(|error| error.to_string())?;
+        revisions.push((id, post.revision));
+    }
+    Ok(())
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -1025,7 +1038,11 @@ fn start(
                     // not share, says what its conversation holds and what
                     // it did not take.
                     match before.session_id {
-                        Some(earlier) if informs => {
+                        Some(earlier)
+                            if informs
+                                || Owners::has_undelivered(store, subject, earlier)
+                                    .map_err(|error| error.to_string())? =>
+                        {
                             let held = store
                                 .role_session(earlier)
                                 .map_err(|error| error.to_string())?;
@@ -1067,6 +1084,8 @@ fn start(
                         .map(|reason| crate::brief::stopped_prompt(subject, row.ticket, reason));
                     let unseen = line.is_some()
                         && (before.again
+                            || Owners::has_undelivered(store, subject, session.id)
+                                .map_err(|error| error.to_string())?
                             || match (row.ticket, session.shown_event) {
                                 (Some(ticket), Some(shown)) => store
                                     .events(ticket)
@@ -1075,6 +1094,17 @@ fn start(
                                     .any(|event| event.seq > shown),
                                 _ => false,
                             }
+                            || (row.ticket.is_some()
+                                && !store
+                                    .role_actions(
+                                        &row.role,
+                                        Some(session.id),
+                                        row.ticket,
+                                        Some(last.shown_action),
+                                        None,
+                                    )
+                                    .map_err(|error| error.to_string())?
+                                    .is_empty())
                             || !store
                                 .edited_session_posts(session.id)
                                 .map_err(|error| error.to_string())?
@@ -1238,6 +1268,7 @@ fn start(
             shown.push(message.post);
         }
     }
+    record_decision_revisions(store, &given, &mut revisions)?;
     revisions.extend(owners.revisions());
     store
         .set_activation_handle(row.id, &handle.0)

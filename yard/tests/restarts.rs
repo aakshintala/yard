@@ -48,6 +48,10 @@ mod github;
 #[path = "restarts/harness.rs"]
 pub(crate) mod harness;
 use crate::hermetic;
+#[path = "restarts/job_refused.rs"]
+mod job_refused;
+#[path = "restarts/journeys.rs"]
+mod journeys;
 #[path = "restarts/pass.rs"]
 mod pass;
 #[path = "restarts/pass_ends.rs"]
@@ -59,6 +63,9 @@ mod passes;
 mod rollback;
 #[path = "restarts/signed_answer.rs"]
 mod signed_answer;
+#[cfg(debug_assertions)]
+#[path = "restarts/stopping.rs"]
+mod stopping;
 #[path = "restarts/worker.rs"]
 pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]

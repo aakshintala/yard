@@ -152,6 +152,12 @@ impl Conductor<'_> {
             Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
             Seen::Local(job) => (self.host.clone(), "local", "in the local check", Some(job)),
         };
+        // A gate's failure and a cancelled run's are no flake of CI's.
+        let tests = match seen {
+            Seen::Ci => self.sightable(ticket, commit, tests)?,
+            Seen::Local(_) => tests.to_vec(),
+        };
+        let tests = tests.as_slice();
         let mut file = Vec::new();
         let mut then = Vec::new();
         for test in tests {
@@ -196,6 +202,64 @@ impl Conductor<'_> {
             &lacks,
         )?;
         Ok(())
+    }
+
+    /// Of `names` that failed in CI on `commit`, those that may sight,
+    /// file or reopen a flake: not a job of the repo's `gate_jobs`, and not
+    /// a name that only gates and cancelled runs failed.
+    pub(super) fn sightable(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        names: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let gates = self.settings().gate_jobs();
+        // A gate by name: `job:<gate>`, or a verdict's `<gate>: <test>`.
+        let gate = |name: &str| {
+            gates.iter().any(|gate| {
+                name.strip_prefix("job:") == Some(gate)
+                    || name
+                        .strip_prefix(gate.as_str())
+                        .is_some_and(|rest| rest.starts_with(": "))
+            })
+        };
+        let jobs = self
+            .code_host
+            .for_ticket(ticket.id)
+            .job_failures(&ticket.repo, commit)?;
+        Ok(names
+            .iter()
+            .filter(|name| {
+                let identity = crate::conductor::test_identity(name);
+                let failed_in = jobs.iter().filter(|job| {
+                    job.names
+                        .iter()
+                        .any(|n| crate::conductor::test_identity(n) == identity)
+                });
+                let mut excluded = failed_in
+                    .map(|job| job.cancelled || gates.contains(&job.job))
+                    .peekable();
+                let only_excluded = excluded.peek().is_some() && excluded.all(|yes| yes);
+                !gate(name) && !only_excluded
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Whether every failure on `commit` was a cancelled run's.
+    pub(super) fn only_cancelled(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let jobs = self
+            .code_host
+            .for_ticket(ticket.id)
+            .job_failures(&ticket.repo, commit)?;
+        Ok(!jobs.is_empty() && jobs.iter().all(|job| job.cancelled))
     }
 
     /// Each test main's quarantine names, with its ticket, as main holds it

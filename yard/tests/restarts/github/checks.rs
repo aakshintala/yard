@@ -136,6 +136,7 @@ fn runs(state: &State, request: &Request) -> Value {
         .map(|sha| {
             json!({
                 "id": run_id(state, &sha),
+                "workflow_id": 1,
                 "name": "yard",
                 "head_sha": sha,
                 "head_branch": "main",
