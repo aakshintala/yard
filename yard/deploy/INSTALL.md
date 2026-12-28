@@ -847,7 +847,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `yardd` | yardd's `worker_listen` address |
 | `host` | `worker:review` |
 | `token_file` | `/etc/yard/review.token` |
-| `socket` | yardd's socket (`[service] socket`), which the worker asks for each fetch token; `yard-review` reaches it through `yard-clients`. Set `url` instead only where the worker is on another host |
+| `socket` | yardd's socket (`[service] socket`), which the worker asks for each fetch token; `yard-review` reaches it through `yard-clients`. Leave `url` unset, because yardd refuses this token over the network |
 | `state` | `/var/lib/yard-review-run/jobs` |
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |
