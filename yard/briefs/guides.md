@@ -48,6 +48,7 @@ A rule for every activation is a charter edit: a decision to another role. A yar
 - `yard query --full` leaves values uncut.
 - Cut output names its file: read it there. A failed command keeps only its start, no file: if it may fail or changes state, write its output to `$TMPDIR` and read its end. Never rerun a state change for more.
 - The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
+- A small fact, cheaply (not for a lane): `yard find "which command closes a journal line?" --ticket 7`; read its quoted lines yourself before a ruling.
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key.
 
@@ -92,7 +93,7 @@ React +1 to agree, sparingly: `yard react <post> +1 --from <role>`. Thumbs up ma
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer`, `settle`, `unpark`: for a parked ticket.
 - `yard ticket new`: a follow-up; `--summary`: one plain owner line, no code names; `--visible` if noticed.
-- `yard commitment add`, `done <id>`, `drop <id> --why <s>`: await events (`ticket:<id>:ci_ended`, `main:<owner>/<name>:green:<sha>`); `at:`/`in:` only for deadlines (`--on-time`), with `--no-event <why>`. Close ends most unless `--even-if-closed`.
+- `yard commitment add`, `done <id>`, `drop <id> --why <s>`: await events (`ticket:<id>:ci_ended`, `main:<owner>/<name>:green:<sha>`, `run:<owner>/<name>:<run id>:ended`); `at:`/`in:` only for deadlines (`--on-time`), with `--no-event <why>`. Close ends most unless `--even-if-closed`.
 - `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself.
 - `yard lesson add`: keep a fact (`yard guide lesson`).
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`. Stop once the subject is settled (answered, ratified, resolved, unparked, closed, done, dropped) or you have posted and wait.

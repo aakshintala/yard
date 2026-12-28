@@ -521,14 +521,27 @@ fn the_diagnose_brief_reads_local_as_reproduced_here() {
     assert!(!brief.contains("local check runs"));
 }
 
+/// t-2220: a diagnosis's reproduction runs the current code and can pass
+/// once the bug is fixed; a command that only reads stored history (a past
+/// ticket's events) is evidence, not a reproduction. The build is told to
+/// make the reproduction pass, so one that no code change can pass parks it.
+#[test]
+fn the_diagnose_brief_requires_a_reproduction_that_runs_current_code() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains(
+        "It runs the current code and can pass once the bug is fixed: a command that only reads stored history, such as a past ticket's events, is evidence, not a reproduction."
+    ));
+}
+
 /// t-553: the reviewer reads the tests the author's `check` names against
-/// the diff, and a missing or weak test for a claim is a finding.
+/// the diff, and a missing or weak test for a non-cosmetic claim is a finding.
 #[test]
 fn the_review_brief_checks_the_named_tests_against_the_diff() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "The author's `check` names the tests it ran: read each against the diff. A claim for which no test, at any layer, would fail if the claim were false is a `test_gap` finding."
+        "The author's `check` names the tests it ran: read each against the diff. A claim for which no test, at any layer, would fail if the claim were false is a `test_gap` finding, unless its failure would only be annoying or look slightly off; something untrue shown is never in that group."
     ));
 }
 

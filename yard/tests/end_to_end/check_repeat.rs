@@ -32,6 +32,10 @@ fn a_kept_drawing_goes_to_repair_without_another_merge() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
     super::ci_verdict::main_at(&world, "main", 9, &[]);
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "main", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     let log = "---- ui::drawing stdout ----\ncard differs from app/screens/card.txt; run with UPDATE_SCREENS=1\n";
     world.jobs.script_text(
         JobKind::Check,
@@ -51,6 +55,7 @@ fn a_kept_drawing_goes_to_repair_without_another_merge() {
     repo.ci_verdict = gate.0;
     repo.ci_test_jobs = gate.1;
     conductor.run(ticket).unwrap();
+    assert_eq!(world.code_host.commit_run_reads("main"), 1);
     let record = world.record(ticket);
     assert_eq!(merges(&record), 0, "{record:?}");
     assert_eq!(record.iter().filter(|n| *n == "check.failed").count(), 1);
@@ -186,6 +191,10 @@ fn a_drawing_on_a_wait_ci_merge_is_repaired() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     super::ci_verdict::main_at(&world, "main", 9, &[]);
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "main", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     world.jobs.script_text(
         JobKind::Check,
@@ -198,6 +207,7 @@ fn a_drawing_on_a_wait_ci_merge_is_repaired() {
         "(differs from)".into(),
     ));
     conductor.run(ticket).unwrap();
+    assert_eq!(world.code_host.commit_run_reads("main"), 1);
     let record = world.record(ticket);
     assert!(
         record.contains(&"wait_ci.merged_main".to_string()),
