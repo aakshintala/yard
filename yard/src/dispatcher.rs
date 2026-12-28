@@ -74,6 +74,7 @@ mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
+mod run_waits;
 pub use backup::{BackupRun, BackupRuns};
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
@@ -99,6 +100,7 @@ mod serving;
 mod share;
 pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
+mod urgent;
 mod watch;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
@@ -175,6 +177,11 @@ pub const PLACED: &str = "placed";
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
 pub const PLACEMENT_MOVED: &str = "placement.moved";
+/// Appended by admission: `{host}` when an urgent ticket back from a
+/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
+/// next takes a lane without going over. The latest one says whose lane is
+/// the one over a host's cap, across a restart (order.md section 4).
+pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
 
@@ -223,6 +230,9 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When the output retention sweep last succeeded.
     last_output_delete: Option<Duration>,
+    /// The last successful saved-ref cutoff and deletions to retry.
+    saves_before: Option<Timestamp>,
+    saves_failed: BTreeSet<TicketId>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
     /// For each job log stored from this host, the next line to store and the
@@ -316,6 +326,8 @@ impl Dispatcher {
             next_backup: None,
             last_span_delete: None,
             last_output_delete: None,
+            saves_before: None,
+            saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
             last_pr_refresh: None,
@@ -461,7 +473,7 @@ impl Dispatcher {
     /// and finished ones are stored at once, whatever the tick's length.
     ///
     /// The wait is `tick_secs`, unless the wake signal is raised, before or
-    /// during it: then it ends once `wake_floor_secs` have passed since it
+    /// during it: then it ends once two seconds have passed since it
     /// began. The wake is taken as the wait ends, so any number of raises
     /// make one tick, and a raise during that tick makes the next. `sleep`
     /// waits a step; `early` says it may end the step when a wake is raised.
@@ -469,7 +481,7 @@ impl Dispatcher {
     fn pause(&mut self, mut sleep: impl FnMut(Duration, bool)) -> bool {
         let service = self.live.get().service.clone();
         let tick = Duration::from_secs(service.tick_secs);
-        let floor = Duration::from_secs(service.wake_floor_secs).min(tick);
+        let floor = Duration::from_secs(2).min(tick);
         let shared = self.shared.clone();
         let start = self.clock.monotonic();
         loop {

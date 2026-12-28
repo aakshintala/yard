@@ -347,9 +347,8 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
-/// `[tickets]`: who hears of a ticket whose filer is not a role, and how
-/// long a title may be.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// `[tickets]`: who hears of a ticket whose filer is not a role.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tickets {
     /// The role sent the missing-part note of a ticket whose filer is not
@@ -357,25 +356,7 @@ pub struct Tickets {
     /// default: a role's name is config, and an empty one fails the load.
     #[serde(default)]
     pub unknown_filer: String,
-    /// The longest title, in Unicode characters, that `yard ticket create`
-    /// and `yard ticket edit --title` take and yardd files
-    /// (`docs/design/descriptions.md`, section 7).
-    #[serde(default = "default_title_max")]
-    pub title_max: usize,
 }
 
-impl Default for Tickets {
-    fn default() -> Tickets {
-        Tickets {
-            unknown_filer: String::new(),
-            title_max: default_title_max(),
-        }
-    }
-}
-
-/// The default `[tickets] title_max`.
+/// The longest ticket title, in Unicode characters.
 pub const DEFAULT_TITLE_MAX: usize = 80;
-
-fn default_title_max() -> usize {
-    DEFAULT_TITLE_MAX
-}

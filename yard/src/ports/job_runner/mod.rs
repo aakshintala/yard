@@ -1274,6 +1274,22 @@ pub trait JobRunner {
     /// can be had again from [`JobRunner::find`].
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
 
+    /// [`JobRunner::start`], waiting at most `bound` in the caller's thread
+    /// for a build slot: one thread runs every member of a group, so a check
+    /// queued for a slot must not hold back the reviews beside it. A start
+    /// that got none keeps its place in the queue for the next ask, as one
+    /// whose own wait ran out does. Default: a runner that queues for no
+    /// slot starts as it always does.
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        let _ = bound;
+        self.start(key, spec)
+    }
+
     /// The job that was started under `key`, when there is one.
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError>;
 
