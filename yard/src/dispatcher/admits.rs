@@ -149,12 +149,11 @@ pub fn admission(
         return Ok(Err(Refusal::Held(id)));
     }
     // A blocker keeps a ticket without a pushed head out. Once it has one,
-    // its passes continue and only the merge waits.
-    if !closing {
-        let blockers = store.open_blockers(id)?;
-        if !blockers.is_empty() && !store.blocker_allows_pass(id)? {
-            return Ok(Err(Refusal::Blocked { id, by: blockers }));
-        }
+    // its passes continue and only the merge waits. A job under way is let
+    // through to be read; its pass starts no other.
+    if !closing && store.blocker_stops(id)? {
+        let by = store.open_blockers(id)?;
+        return Ok(Err(Refusal::Blocked { id, by }));
     }
     let held = store.held_by(&holder(&host))?;
     let in_flight = in_flight(store, config, shared, Some(id))?;

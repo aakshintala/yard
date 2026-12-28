@@ -90,6 +90,8 @@ pub(crate) struct ProgressSnapshotRaw {
     pub(crate) last_assistant: Option<String>,
     pub(crate) files_touched: Vec<String>,
     pub(crate) phase: Option<String>,
+    /// Last observed turn and tool state, independent of the watchdog phase.
+    pub in_flight: crate::InFlight,
     pub(crate) session_id: Option<String>,
     /// The context size before each completed compaction, in order.
     pub(crate) compactions: Vec<u64>,
@@ -286,6 +288,7 @@ pub(crate) fn attempt(
     let seen = Arc::new(Mutex::new(Seen {
         last: clock.now(),
         in_tool: false,
+        in_flight: crate::InFlight::Neither,
         session: None,
         compactions: Vec::new(),
         usage: Usage::default(),
@@ -323,6 +326,7 @@ pub(crate) fn attempt(
     let mut given = Usage::default();
     let done = Arc::new(AtomicBool::new(false));
     let mut ended = Ended::Exited;
+    let mut in_flight = None;
     let mut shown: Option<String> = None;
     let result = std::thread::scope(|scope| {
         let (seen_d, done_d) = (Arc::clone(&seen), Arc::clone(&done));
@@ -350,6 +354,7 @@ pub(crate) fn attempt(
                     HubEvent::Progress(p) => {
                         s.last = clock.now();
                         s.in_tool = p.phase.as_deref() == Some("running_tool");
+                        s.in_flight = p.in_flight;
                         if s.session.is_none() {
                             s.session = p.session_id;
                         }
@@ -365,9 +370,9 @@ pub(crate) fn attempt(
         let mut stopped = false;
         while !done.load(Ordering::SeqCst) {
             std::thread::sleep(TICK);
-            let (last, in_tool) = {
+            let (last, in_tool, observed) = {
                 let s = seen.lock().unwrap_or_else(|e| e.into_inner());
-                (s.last, s.in_tool)
+                (s.last, s.in_tool, s.in_flight.clone())
             };
             report(&seen, &mut shown, &mut compacted, &mut given, on);
             if stopped {
@@ -387,6 +392,9 @@ pub(crate) fn attempt(
             };
             if let Some(why) = why {
                 ended = why;
+                if matches!(why, Ended::Idle | Ended::ToolIdle) {
+                    in_flight = Some(observed);
+                }
                 stopped = true;
                 control.kill();
             }
@@ -401,7 +409,8 @@ pub(crate) fn attempt(
     {
         on(&Event::Session(id));
     }
-    let out = outcome(result, spec.resume.as_deref(), ended);
+    let mut out = outcome(result, spec.resume.as_deref(), ended);
+    out.in_flight = in_flight;
     // What the hub's result adds to the usage already given as it arrived.
     let rest = out.usage.minus(&given);
     if rest != Usage::default() {
@@ -413,6 +422,7 @@ pub(crate) fn attempt(
 struct Seen {
     last: Instant,
     in_tool: bool,
+    in_flight: crate::InFlight,
     session: Option<String>,
     compactions: Vec<u64>,
     /// The usage the hub showed so far.
@@ -551,6 +561,8 @@ struct FiberState {
     files_touched: Vec<String>,
     last_assistant: Option<String>,
     phase: Option<String>,
+    turn_running: bool,
+    last_completed_tool: Option<String>,
     usage_by_generation: HashMap<String, Tokens>,
     /// The last `reviewer_usage` event logged for each generation.
     reviewer_logged: HashMap<String, Event>,
@@ -583,6 +595,25 @@ struct FiberState {
 }
 
 impl FiberState {
+    fn in_flight(&self) -> crate::InFlight {
+        if let Some(call) = self
+            .action_order
+            .iter()
+            .filter_map(|key| self.actions.get(key))
+            .find(|call| call.requested && call.completion.is_none())
+        {
+            crate::InFlight::ToolCall {
+                name: call.tool_name.clone().unwrap_or_else(|| "tool".into()),
+            }
+        } else if self.turn_running {
+            crate::InFlight::ModelRequest {
+                after_tool: self.last_completed_tool.clone(),
+            }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
+
     fn flush_call1(&mut self) {
         if !self.call1_seen && (self.call1_action.is_some() || self.call1_pending.is_some()) {
             self.call1_seen = true;
@@ -857,6 +888,11 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
     }
     let payload = ev.get("payload");
     match kind {
+        "turn_started" => {
+            state.turn_running = true;
+            state.last_completed_tool = None;
+            true
+        }
         "tool_call_requested" => {
             if state.call1_action.is_none() && !state.call1_seen {
                 state.call1_action = ev
@@ -982,6 +1018,10 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
         }
         "tool_call_completed" => {
             let logged = record_completion(&ev, state);
+            let completed = logged.is_some();
+            if let Some(Event::Tool { name, .. }) = &logged {
+                state.last_completed_tool = Some(name.clone());
+            }
             state.log.extend(logged);
             // The model is on its own again once no call is open: a stall
             // now is the idle window's, not the tool idle window's.
@@ -989,7 +1029,7 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                 state.phase = Some("waiting".into());
                 return true;
             }
-            changed
+            completed || changed
         }
         "fiber_started" => {
             if let Some(v) = non_empty(payload, "version") {
@@ -998,8 +1038,9 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             changed
         }
         "turn_completed" => {
+            state.turn_running = false;
             state.flush_call1();
-            changed
+            true
         }
         // Added here: Fiber's docs/events.md, "compaction_completed".
         "compaction_completed" => {
@@ -1330,7 +1371,7 @@ mod tests {
         line(request("a2"), &mut state);
         assert_eq!(state.phase.as_deref(), Some("running_tool"));
         // One call is still open, and a repeat completion counts once.
-        assert!(!line(done("a1"), &mut state));
+        assert!(line(done("a1"), &mut state));
         assert!(!line(done("a1"), &mut state));
         assert_eq!(state.phase.as_deref(), Some("running_tool"));
         // The last one ends the phase, and that is published.

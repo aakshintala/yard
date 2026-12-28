@@ -145,6 +145,7 @@ pub(super) fn post_command(
     }
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
+    store.take_masks();
     let written = store.joined(|| {
         let post = store.write_post_fyi(
             &new,
@@ -177,6 +178,7 @@ pub(super) fn post_command(
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;
     }
+    let masks = store.take_masks();
     let (post, minted, reach) = match written {
         Err(StoreError::Stale {
             seen,
@@ -206,6 +208,15 @@ pub(super) fn post_command(
             "starts: {}; reads later: {}",
             list(&reach.starts),
             list(&reach.reads_later)
+        ));
+    }
+    // The sender is told what was masked, never the value (t-1896).
+    let kinds = masks.summary();
+    if !kinds.is_empty() {
+        notes.push(format!(
+            "masked in the stored post: {}. The reader sees the mask; if they need \
+             the value, tell them how to get it.",
+            kinds.join(", ")
         ));
     }
     notes.extend(deprecated);

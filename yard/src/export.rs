@@ -302,6 +302,9 @@ fn comment(
             Hold::Sighting => "- held until the next sighting".to_string(),
         });
     }
+    for hold in store.external_holds(id)? {
+        blockers.push(format!("- waiting on {}, held until cleared", hold.url));
+    }
     if !blockers.is_empty() {
         text += &format!("\n\nBlockers:\n{}", blockers.join("\n"));
     }

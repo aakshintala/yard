@@ -624,6 +624,10 @@ pub(crate) fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let sweep_waits = parks
+        .iter()
+        .map(|park| store.stop_sweep_wait(park.ticket))
+        .collect::<Result<Vec<_>, _>>()?;
     let (github, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
@@ -641,12 +645,13 @@ pub(crate) fn status(
         })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
-        "parks": parks.iter().zip(&unparks).map(|(park, unparks)| json!({
+        "parks": parks.iter().zip(&unparks).zip(&sweep_waits).map(|((park, unparks), sweep)| json!({
             "ticket": park.ticket,
             "reason": park.reason,
             "taker": park.taker,
             "since": park.since,
             "unparks": unparks,
+            "sweep_wait": sweep,
         })).collect::<Vec<_>>(),
         "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
             "ticket": ticket,
@@ -774,7 +779,14 @@ pub(crate) fn status(
             text += &format!("\n  {line}");
         }
     }
-    let running = state.running.iter().map(ToString::to_string).collect();
+    let mut running = Vec::new();
+    for id in &state.running {
+        // One entry a ticket, naming its group's running members.
+        running.push(match store.members_at(&store.ticket(*id)?)? {
+            Some(members) if !members.is_empty() => format!("{id} ({members})"),
+            _ => id.to_string(),
+        });
+    }
     text += &format!("\nrunning: {}", list(running));
     text += &match parks.len() {
         0 => "\nparked: none".to_string(),
@@ -835,7 +847,7 @@ pub(crate) fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    for (park, unparks) in parks.iter().zip(&unparks) {
+    for ((park, unparks), sweep) in parks.iter().zip(&unparks).zip(&sweep_waits) {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(
             "\npark: {}\t{}\t{}\t{}",
@@ -844,6 +856,13 @@ pub(crate) fn status(
             park.taker,
             age(minutes)
         );
+        if let Some(sweep) = sweep {
+            text += &format!(
+                "\twaiting for sweep at {} (waiting {})",
+                crate::store::shown_at(crate::types::Timestamp(sweep.at)),
+                age((now.0 - sweep.since).max(0) / 60_000)
+            );
+        }
         if let Some(trigger) = unparks {
             let trigger = crate::store::shown_trigger(trigger);
             text += &format!("\tunparks when {trigger}");

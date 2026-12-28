@@ -42,9 +42,6 @@ pub(crate) struct Owners {
     pub(crate) below: Vec<OwnerMessage>,
     /// Given to the session before: not sent again.
     held: BTreeSet<i64>,
-    /// Older ones that stay in yard's text on first joining a long thread,
-    /// each with its revision.
-    older: Vec<(i64, i64)>,
 }
 
 impl Owners {
@@ -63,7 +60,6 @@ impl Owners {
     ) -> Result<(), StoreError> {
         for &id in posts {
             if !self.is_below(id) {
-                self.older.retain(|(post, _)| *post != id);
                 self.below.push(message(store, name, &store.post(id)?)?);
             }
         }
@@ -102,22 +98,30 @@ impl Owners {
                 .iter()
                 .map(|post| message(store, name, post))
                 .collect::<Result<_, _>>()?;
-            Self {
-                below,
-                held,
-                older: Vec::new(),
-            }
+            Self { below, held }
         } else {
             Self::joining(store, name, new, held)?
         };
         for unread in Self::unread(store, name, session)?.below {
             if !owners.is_below(unread.post) {
-                owners.older.retain(|(post, _)| *post != unread.post);
                 owners.below.push(unread);
             }
         }
         owners.below.sort_by_key(|message| message.post);
         Ok(owners)
+    }
+
+    /// Whether a subject has owner posts this session was never given.
+    pub fn has_undelivered(
+        store: &Store,
+        subject: Subject,
+        session: i64,
+    ) -> Result<bool, StoreError> {
+        let mut given = store.posts_given(session)?;
+        given.extend(store.posts_unread(session)?);
+        Ok(posts_of(store, subject)?
+            .iter()
+            .any(|post| !given.contains(&post.id)))
     }
 
     /// Only those `session` was given and did not take: what a restart sent
@@ -157,8 +161,6 @@ impl Owners {
             if at == 0 || to_own || !full {
                 used += size;
                 owners.below.push(message(store, name, post)?);
-            } else {
-                owners.older.push((post.id, post.revision));
             }
         }
         owners.below.reverse();
@@ -189,12 +191,12 @@ impl Owners {
         self.below.iter().map(|m| m.text.clone()).collect()
     }
 
-    /// Each post the session holds once it is given this, with its revision.
+    /// Revisions sent as separate messages. Older owner posts in yard's text
+    /// are acknowledged only by the rendered-post parser, after budgeting.
     pub(crate) fn revisions(&self) -> Vec<(i64, i64)> {
         self.below
             .iter()
             .map(|message| (message.post, message.revision))
-            .chain(self.older.iter().copied())
             .collect()
     }
 
@@ -240,9 +242,14 @@ pub(super) fn thread_posts(store: &Store, subject: Subject) -> Result<Vec<Post>,
                 .map_or_else(|| Ok(Vec::new()), topic)
         }
         // The post that fired a commitment, which its due post names.
-        (SubjectKind::Due, None) => {
-            let Some(due) = store.commitment(id)?.fired_post else {
-                return Ok(Vec::new());
+        (SubjectKind::Due, None | Some(Wake::Fire)) => {
+            let due = if subject.wake == Some(Wake::Fire) {
+                id
+            } else {
+                let Some(due) = store.commitment(id)?.fired_post else {
+                    return Ok(Vec::new());
+                };
+                due
             };
             let due = store.post(due)?;
             let matched = due_match(&due.body, due.detail.as_deref().unwrap_or_default());

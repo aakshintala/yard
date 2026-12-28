@@ -47,6 +47,7 @@ UP_SECONDS = 30
 STABLE_SECONDS = 60
 RESTORE_LOCK_SECONDS = 60
 YARDD = "yardd.service"
+REVIEW_SERVICES = {"yard-review-runner.service", "yard-review-worker.service"}
 BINARIES = ("yard", "yardd")
 BRIEF = r"[a-z0-9_-]+\.md"
 # In the binaries and briefs folders, and beside the store: never a name yard reads.
@@ -227,7 +228,10 @@ def request(value):
     fields = {"fetch": {"commit", "token"}, "install": {"commit"},
               "previous": {"commit"}, "keep": set(), "undo": set()}
     require(isinstance(action, str) and action in fields, "unknown action")
-    require(set(value) == {"id", "action"} | fields[action], "wrong request fields")
+    optional = {"review_left_out"} if action in ("install", "previous") else set()
+    require(set(value) - optional == {"id", "action"} | fields[action], "wrong request fields")
+    if "review_left_out" in value:
+        require(value["review_left_out"] is True, "review_left_out must be true")
     require(isinstance(value["id"], str) and
             re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value["id"]), "invalid request id")
     if "commit" in value:
@@ -297,6 +301,20 @@ class GitHub:
         return data
 
 
+def mac_verdict(runs):
+    """scripts/mac_check.py's `verdict`; this helper is installed alone."""
+    newest = {}
+    for run in runs:
+        if run["name"] == "check-macos" and run["conclusion"] != "skipped":
+            suite = run["check_suite"]["id"]
+            if suite not in newest or run["id"] > newest[suite]["id"]:
+                newest[suite] = run
+    ended = [run["conclusion"] for run in newest.values()]
+    if any(end not in (None, "success", "neutral") for end in ended):
+        return False
+    return True if "success" in ended else None
+
+
 def verified_download(github, commit, target):
     commits = github.get("/commits?sha=main&per_page=50")
     require(commit in [item["sha"] for item in commits[:50]], "commit not among main's last 50")
@@ -309,9 +327,20 @@ def verified_download(github, commit, target):
     require(bool(full), "no successful yard workflow")
     checks = github.pages(f"/commits/{commit}/check-runs?filter=latest", "check_runs")
     statuses = github.pages(f"/commits/{commit}/status", "statuses")
-    require(bool(checks or statuses) and all(check["status"] == "completed" and
-            check["conclusion"] in ("success", "neutral", "skipped") for check in checks) and
+    # The timed Mac tests (yard-macos.yml) need not have finished, except for
+    # a Mac, which needs check-macos passed. A failed one refuses every host.
+    # A later run that skipped the tests must not hide it, so every run is read.
+    mac = mac_verdict(github.pages(
+        f"/commits/{commit}/check-runs?check_name=check-macos&filter=all", "check_runs"))
+    passing = ("success", "neutral", "skipped")
+    require(bool(checks or statuses) and mac is not False and all(
+            check["conclusion"] in passing if check["status"] == "completed"
+            else check.get("name") == "check-macos-due"
+            for check in checks if check.get("name") != "check-macos") and
             all(status["state"] == "success" for status in statuses), "checks not green")
+    require(target != "macos" or mac is True,
+            "check-macos has not passed on this commit: `gh workflow run yard-macos.yml "
+            "--ref main` starts it on main's newest commit")
     run = max(full, key=lambda item: item["id"])
     workflow = github.get(f'/actions/workflows/{run["workflow_id"]}')
     require(workflow["name"] == "yard" and workflow["path"] == WORKFLOW,
@@ -951,10 +980,17 @@ class Helper:
 
     # Services and their health.
 
-    def stop_services(self):
+    def stop_services(self, ignored=()):
+        failed = set()
         if not self.boot:
             for name in reversed(self.settings["services"]):
-                self.services.stop(name)
+                try:
+                    self.services.stop(name)
+                except FAILURES:
+                    if name not in ignored:
+                        raise
+                    failed.add(name)
+        return failed
 
     def stop_all(self):
         """After a failed undo: one that will not stop must not keep the others up."""
@@ -963,7 +999,7 @@ class Helper:
                 with contextlib.suppress(*FAILURES):
                     self.services.stop(name)
 
-    def start_services(self, names=None):
+    def start_services(self, names=None, ignored=()):
         if self.boot:
             return
         failed = None
@@ -972,7 +1008,8 @@ class Helper:
             try:
                 self.services.start(name)
             except FAILURES as error:
-                failed = error
+                if name not in ignored:
+                    failed = error
         if failed:
             raise Refused("a service did not start") from None
 
@@ -983,16 +1020,16 @@ class Helper:
         self.start_services([name for name in self.settings["services"]
                              if self.services.pid(name) is None])
 
-    def start_yardd(self, commit, migrate_left):
+    def start_yardd(self, commit, migrate_left, ignored=()):
         """Start the services in order, and wait for yardd's answer before those
         after it: their starts could hide how long it migrated."""
         names = self.settings["services"]
         place = names.index(YARDD)
-        self.start_services(names[:place])
+        self.start_services(names[:place], ignored=ignored)
         began = self.clock.monotonic()
         self.start_services([YARDD])
         self.wait_answer(commit, migrate_left, began)
-        self.start_services(names[place + 1:])
+        self.start_services(names[place + 1:], ignored=ignored)
 
     def wait_answer(self, commit, migrate_left, last):
         """`last` is when yardd's start began. The time between two looks is a
@@ -1016,12 +1053,37 @@ class Helper:
             last = now
             self.clock.sleep(1)
 
-    def wait_stable(self):
+    def review_pid(self, name):
+        try:
+            return self.services.pid(name)
+        except FAILURES:
+            return None
+
+    def watch_review(self, names):
+        """Report excluded services that are down or restart during a minute."""
+        began = self.clock.monotonic()
+        initial = {name: self.review_pid(name) for name in names}
+        down = {name for name, pid in initial.items() if pid is None}
+        while self.clock.monotonic() - began < STABLE_SECONDS:
+            self.clock.sleep(1)
+            down.update(name for name, pid in initial.items()
+                        if self.review_pid(name) != pid)
+        return sorted(down)
+
+    def wait_stable(self, ignored=()):
         began = self.clock.monotonic()
         pids = None
+        review_pids = {}
+        down = set()
         while True:
             now = self.clock.monotonic()
-            seen = [self.services.pid(name) for name in self.settings["services"]]
+            seen = [self.services.pid(name) for name in self.settings["services"]
+                    if name not in ignored]
+            for name in ignored:
+                pid = self.review_pid(name)
+                if pid is None or (name in review_pids and review_pids[name] != pid):
+                    down.add(name)
+                review_pids[name] = pid
             if pids is None and None not in seen:
                 pids, since = seen, now
             elif pids is None:
@@ -1029,7 +1091,7 @@ class Helper:
             else:
                 require(seen == pids, "a service did not stay up for 60 seconds")
                 if now - since >= STABLE_SECONDS:
-                    return
+                    return sorted(down)
             self.clock.sleep(1)
 
     # An operation: install or previous, then its end.
@@ -1095,8 +1157,10 @@ class Helper:
         operation = self.state["operation"]
         value = operation["request"]
         try:
+            ignored = (REVIEW_SERVICES & set(self.settings["services"])
+                       if value.get("review_left_out") else set())
             self.step("stopping", services=None)
-            self.stop_services()
+            failed_review = self.stop_services(ignored)
             if self.yardd_host:
                 self.step("copying")
                 migrate_left = self.copy_store()
@@ -1107,13 +1171,19 @@ class Helper:
                 self.step("starting", services=process(os.getpid()),
                           **{"from": int(self.clock.time())})
                 self.drop_marker()
-                self.start_yardd(value["commit"], migrate_left)
+                self.start_yardd(value["commit"], migrate_left, ignored)
+                if ignored:
+                    down = sorted(set(self.watch_review(ignored)) | failed_review)
+                    if down:
+                        self.step("starting", warning="review services down or not restarted: " + ", ".join(down))
                 self.step("answering", answered=int(self.clock.time()))
                 self.result(value, "answering", "", value["commit"], operation)
             else:
                 self.step("starting", services=process(os.getpid()))
-                self.start_services()
-                self.wait_stable()
+                self.start_services(ignored=ignored)
+                down = sorted(set(self.wait_stable(ignored)) | failed_review)
+                if down:
+                    self.step("starting", warning="review services down or not restarted: " + ", ".join(down))
         except FAILURES as error:
             self.undo(value, why(error, f"failed at step {operation['step']}"))
             return
@@ -1163,7 +1233,8 @@ class Helper:
 
     def finish_keep(self):
         operation = self.state["operation"]
-        self.result(operation["final"], "installed", "", self.state["installed"], operation)
+        self.result(operation["final"], "installed", operation.get("warning", ""),
+                    self.state["installed"], operation)
         self.close_operation()
 
     def close_operation(self):
@@ -1215,7 +1286,8 @@ class Helper:
 
     def put_back(self):
         operation = self.state["operation"]
-        self.stop_services()
+        ignored = REVIEW_SERVICES if operation["request"].get("review_left_out") else ()
+        self.stop_services(ignored)
         if operation["from"] is not None:
             if operation["to"] is None:
                 self.step("undoing", to=int(self.clock.time()))
@@ -1242,7 +1314,8 @@ class Helper:
             self.result(operation["final"], "working",
                         "the old build is back; its services are starting",
                         operation["old"], operation)
-            self.start_services()
+            ignored = REVIEW_SERVICES if operation["request"].get("review_left_out") else ()
+            self.start_services(ignored=ignored)
         self.result(operation["final"], "restored", operation["reason"],
                     operation["old"], operation)
         self.state["installed"] = operation["old"]

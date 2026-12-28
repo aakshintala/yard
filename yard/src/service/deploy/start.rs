@@ -11,8 +11,10 @@
 use serde_json::json;
 
 use crate::cli::{CliError, Output};
-use crate::config::Config;
+use crate::config::{Config, HostKind};
+use crate::dispatcher::host_kind;
 use crate::ports::clock::Clock;
+use crate::ports::github::MAC_CHECK;
 use crate::service::deploy_pick::{Pick, full_hash, pick};
 use crate::service::{Lanes, Shared};
 use crate::store::{
@@ -86,6 +88,20 @@ pub(crate) fn start(
     {
         return Err(refused(format!("yardd already runs {sha}")));
     }
+    let macs: Vec<&str> = config
+        .hosts
+        .keys()
+        .map(String::as_str)
+        .filter(|host| !asked.without.iter().any(|out| out == host))
+        .filter(|host| host_kind(config, shared, host) == Some(HostKind::Mac))
+        .collect();
+    let tested = macs.is_empty()
+        || github
+            .commit_check_passed(&repo, &sha, MAC_CHECK)
+            .map_err(|error| refused(error.to_string()))?;
+    if !tested {
+        return Err(refused(untested(&repo, &sha, &macs, &config.service.host)));
+    }
     checks.units(Some(&repo), running.as_deref(), &sha)?;
     let deploy = checks.begin(&sha, Store::begin_deploy_without)?;
     let mut text = format!(
@@ -100,6 +116,23 @@ pub(crate) fn start(
         "rollback_from": rollback_from,
     });
     Ok(output(value, text))
+}
+
+/// Why `sha`, which no Mac has tested, does not go on `macs`.
+fn untested(repo: &str, sha: &str, macs: &[&str], own: &str) -> String {
+    let mut why = format!(
+        "{MAC_CHECK} has not passed on {sha}, so it does not go on {}: `gh workflow run \
+         yard-macos.yml --repo {repo} --ref main` starts it by hand, on main's newest commit",
+        macs.join(", ")
+    );
+    // yardd's own host cannot be left out.
+    if !macs.contains(&own) {
+        why.push_str(", or leave out with");
+        for host in macs {
+            why.push_str(&format!(" `--without {host}`"));
+        }
+    }
+    why
 }
 
 /// The build `host` is on, as far as yardd knows.

@@ -95,6 +95,43 @@ impl Store {
         Ok(ids)
     }
 
+    /// Closes that crossed the retention boundary since `after`. A reopened
+    /// ticket closed without another `after_merge.done` can wait for restart.
+    pub fn closed_saves_between(
+        &self,
+        after: Timestamp,
+        before: Timestamp,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT t.id FROM events c INDEXED BY events_close
+             JOIN tickets t ON t.id = c.ticket_id
+             WHERE c.name IN ('after_merge.done', 'close.requested')
+               AND c.name = 'after_merge.done' AND c.at >= ?1 AND c.at < ?2
+               AND t.state = 'closed'
+               AND c.seq = (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'after_merge.done')
+               AND (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved')
+                   > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved_deleted'), 0)
+             ORDER BY t.id"
+        )?;
+        let ids = statement
+            .query_map(params![after.0, before.0], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Recheck a failed deletion against the latest close and save.
+    pub fn closed_save_due(&self, id: TicketId, before: Timestamp) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'closed'
+               AND EXISTS (SELECT 1 FROM events c WHERE c.ticket_id = t.id
+                   AND c.name = 'after_merge.done' AND c.at < ?2
+                   AND c.seq = (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'after_merge.done'))
+               AND (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved')
+                   > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved_deleted'), 0))",
+            params![id.0, before.0], |row| row.get(0),
+        )?)
+    }
+
     /// Close a ticket and return the open tickets this leaves with no open
     /// blocker. Closing a closed ticket changes nothing and returns the same.
     pub fn close_ticket(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {

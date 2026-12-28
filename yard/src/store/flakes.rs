@@ -52,6 +52,16 @@ pub(crate) struct SightingHeld {
 }
 
 impl Store {
+    /// Count reopenings without loading the ticket's history.
+    pub fn reopen_count(&self, ticket: TicketId) -> Result<u64, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM events WHERE ticket_id = ?1 AND name = ?2",
+            params![ticket.0, TICKET_REOPENED],
+            |row| row.get(0),
+        )?;
+        Ok(count as u64)
+    }
+
     /// The merged fix of this test's flake ticket, if applicable to its current run.
     pub(crate) fn merged_fix(
         &self,

@@ -137,6 +137,46 @@ fn decision_post_entry(
     }
 }
 
+/// The decision posts rendered in `text`. Validate the stored post's head,
+/// rather than treating a quoted id or an omission notice as owner words.
+/// Decision lines intentionally have no revision marker.
+pub fn shown_decision_posts(store: &Store, text: &str) -> Result<Vec<i64>, StoreError> {
+    let mut posts = Vec::new();
+    for line in text.lines() {
+        let line = if let Some(rest) = line.strip_prefix("- awaiting ") {
+            match rest.split_once(": ") {
+                Some((_, head)) => format!("- {head}"),
+                None => continue,
+            }
+        } else {
+            line.to_string()
+        };
+        let Some(id) = line
+            .strip_prefix("- P-")
+            .and_then(|head| head.split_once(" on "))
+            .and_then(|(id, _)| id.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let post = match store.post(id) {
+            Ok(post) => post,
+            Err(StoreError::NoPost(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        if post.kind != PostKind::Decision {
+            continue;
+        }
+        let Some(ticket) = post.ticket else { continue };
+        let entry = decision_post_entry(&post, ticket, &post.sender, None);
+        if let Some((head, _)) = entry.text.split_once(": ")
+            && line.starts_with(&format!("{head}: "))
+        {
+            posts.push(id);
+        }
+    }
+    Ok(posts)
+}
+
 /// Who a list of a ticket's decisions is for.
 #[derive(Clone, Copy)]
 enum Reader<'a> {

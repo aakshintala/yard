@@ -100,15 +100,19 @@ impl Store {
     }
 
     /// Remove the ticket's hold of `hold`'s kind (for an issue hold, on that
-    /// issue; a date hold's date is not compared), or every hold with `None`.
+    /// issue; a date hold's date is not compared), or every hold, external ones
+    /// included, with `None`.
     /// Removing a hold the ticket lacks changes nothing.
     pub(crate) fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
         self.ticket(id)?;
         self.note_ticket_action(id, "hold cleared")?;
         match hold {
-            None => self
-                .conn
-                .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?,
+            None => {
+                self.conn
+                    .execute("DELETE FROM external_holds WHERE ticket_id = ?1", [id.0])?;
+                self.conn
+                    .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?
+            }
             Some(hold) => {
                 let (kind, issue, _) = hold_row(hold);
                 self.conn.execute(

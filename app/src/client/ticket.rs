@@ -320,6 +320,15 @@ pub(crate) struct Park {
     /// Who has it, in words: the owner, a role, or a lane agent.
     #[serde(default)]
     pub(crate) who: Option<String>,
+    /// The role's shared sweep, absent once the stop starts or no longer waits.
+    #[serde(default)]
+    pub sweep_wait: Option<SweepWait>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SweepWait {
+    pub since: i64,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

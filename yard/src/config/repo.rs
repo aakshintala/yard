@@ -256,7 +256,7 @@ pub struct Repo {
     /// fix first and lets a head that fails only main's checks wait
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
-    pub(crate) red_main_holds_merges: bool,
+    pub red_main_holds_merges: bool,
     /// What a check that failed and passed its rerun counts as (repos.md
     /// section 2): `pass_on_rerun`, a pass, or `fail`, a failure as a real
     /// one is. Either way its flaky tests are recorded as sightings.

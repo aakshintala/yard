@@ -371,10 +371,6 @@ pub struct Models {
     pub(crate) questions: Step,
     pub(crate) fix: Step,
     pub(crate) verify: Step,
-    /// A thread's summary for the console. Absent, the `fix` list
-    /// (`docs/design/models.md`, section 1).
-    #[serde(default)]
-    pub(crate) summarise: Option<Step>,
     /// `[[models.pool]]`: model entries a set list may name, each taken
     /// whole by its name (`docs/design/settings.md`, "The pool"). Kept:
     /// only the file adds one.
@@ -398,11 +394,6 @@ pub enum ReviewFamily {
 }
 
 impl Models {
-    /// The `summarise` step, or the `fix` step when none is set.
-    pub(crate) fn summarise(&self) -> &Step {
-        self.summarise.as_ref().unwrap_or(&self.fix)
-    }
-
     /// The `display` of the entry a `kind` job's recorded `model` came from:
     /// the entry on that step's list for the `tier` the job ran under whose
     /// recorded identity is `model` (`<model>:<effort>` for an entry with an
@@ -453,7 +444,7 @@ impl Models {
     }
 
     /// Every step, by its key.
-    pub(super) fn steps(&self) -> [(&'static str, &Step); 8] {
+    pub(super) fn steps(&self) -> [(&'static str, &Step); 7] {
         [
             ("diagnose", &self.diagnose),
             ("build", &self.build),
@@ -462,7 +453,6 @@ impl Models {
             ("questions", &self.questions),
             ("fix", &self.fix),
             ("verify", &self.verify),
-            ("summarise", self.summarise()),
         ]
     }
 

@@ -257,7 +257,7 @@ impl Config {
     /// and no other name. The names `yard status --role` takes and the
     /// console lists; the order is the "config order" of
     /// `docs/design/parks.md` section 2.
-    pub(crate) fn role_names(&self) -> Vec<&str> {
+    pub fn role_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         if let Some(roles) = &self.roles {
             let listed = self
@@ -558,21 +558,6 @@ impl Config {
     /// for a repo the config does not name.
     pub(crate) fn repo_role(&self, repo: &str) -> Option<&str> {
         self.repos.get(repo)?.role.as_deref()
-    }
-
-    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
-    /// or their defaults with no console.
-    pub(crate) fn summary_limits(&self) -> crate::store::SummaryLimits {
-        match &self.console {
-            Some(console) => crate::store::SummaryLimits {
-                reserve: console.summary_reserve_tokens,
-                per_day: console.max_summary_tokens_per_day,
-            },
-            None => crate::store::SummaryLimits {
-                reserve: summary_reserve_tokens(),
-                per_day: max_summary_tokens_per_day(),
-            },
-        }
     }
 
     /// `[console] silent_minutes`, or its default with no console.
@@ -1385,14 +1370,6 @@ impl Config {
             }
         }
         config.limits.check().map_err(serde::de::Error::custom)?;
-        // A fallback title is a word and `…`, so a limit under 2 cannot hold
-        // one (`docs/design/descriptions.md`, section 7).
-        if config.tickets.title_max < 2 {
-            return Err(serde::de::Error::custom(format!(
-                "[tickets] title_max is {}: it is at least 2",
-                config.tickets.title_max
-            )));
-        }
         Ok(config)
     }
 

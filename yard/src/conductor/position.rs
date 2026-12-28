@@ -18,8 +18,10 @@ use crate::types::{CommitSha, FindingId};
 
 mod facts;
 mod fold;
+mod group_parks;
 
 pub use facts::*;
+pub use group_parks::*;
 
 /// What the conductor does next with a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,16 +47,16 @@ pub struct Derived {
 /// used before it came to yard, which count toward the round alert and limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
-    pub(crate) kind: TicketKind,
-    pub(crate) diagnose_first: bool,
-    pub(crate) rounds_before: u32,
+    pub kind: TicketKind,
+    pub diagnose_first: bool,
+    pub rounds_before: u32,
     /// Which labels a `when` gates on the ticket carries.
-    pub(crate) labels: super::pipeline::Labels,
+    pub labels: super::pipeline::Labels,
     /// The pipeline the ticket runs: its repo's for its kind.
-    pub(crate) pipeline: &'static Pipeline,
+    pub pipeline: &'static Pipeline,
     /// The limits in force when the pass began: how many equal events
     /// and merge refusals park the ticket (`docs/design/settings.md`).
-    pub(crate) limits: Limits,
+    pub limits: Limits,
 }
 
 impl Shape {
@@ -190,6 +192,10 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         // A ruling sent a held workflow change back: its fix runs first,
         // outside the round count (parks.md section 3b).
         Position::Run(Step::Fix)
+    } else if state != Some(PrState::Closed)
+        && let Some(report) = one_park(&group_parks(shape, facts))
+    {
+        Position::Park(report)
     } else {
         match next_step(shape, facts) {
             step if state == Some(PrState::Closed) => park(

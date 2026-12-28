@@ -265,6 +265,17 @@ impl process::Stream for Parser {
     fn in_tool(&self) -> bool {
         Parser::in_tool(self)
     }
+    fn in_flight(&self) -> crate::InFlight {
+        if let Some(call) = self.calls.first() {
+            crate::InFlight::ToolCall {
+                name: call.name.clone(),
+            }
+        } else if self.saw_stdout && self.end.is_none() {
+            crate::InFlight::ModelRequest { after_tool: None }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
     fn flush(&mut self) -> Vec<Event> {
         Parser::flush(self)
     }
@@ -352,6 +363,7 @@ pub(crate) fn attempt(
     };
     let mut out = parser.finish(watched.clean, watched.stderr, kept);
     out.ended = watched.ended;
+    out.in_flight = watched.in_flight;
     out.exit_code = watched.code;
     out.version = crate::version(spec.driver, &spec.program)
         .ok()

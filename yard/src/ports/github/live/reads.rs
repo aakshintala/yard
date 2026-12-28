@@ -590,30 +590,44 @@ impl LiveGitHub {
             if !wanted {
                 continue;
             }
-            for job in self.jobs(repo, run.id, run.run_attempt)? {
-                if !job.failed(done) {
-                    continue;
-                }
-                let answer = self.call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
-                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
-                    None,
-                )?;
-                let log = match answer.ok() {
-                    true => answer.body,
-                    false => String::new(),
-                };
-                logs.push(FailedLog {
-                    run: run.id,
-                    workflow: run.name.clone(),
-                    job: job.name,
-                    log,
-                    run_unfinished: !done,
-                });
+            logs.extend(self.run_logs(repo, run.id, run.run_attempt, &run.name, done)?);
+        }
+        Ok(logs)
+    }
+
+    /// The failed jobs' logs of one attempt of an Actions run.
+    pub(super) fn run_logs(
+        &self,
+        repo: &str,
+        run: i64,
+        attempt: u32,
+        workflow: &str,
+        done: bool,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = Vec::new();
+        for job in self.jobs(repo, run, attempt)? {
+            if !job.failed(done) {
+                continue;
             }
+            let answer = self.call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                None,
+            )?;
+            let log = match answer.ok() {
+                true => answer.body,
+                false => String::new(),
+            };
+            logs.push(FailedLog {
+                run,
+                workflow: workflow.to_string(),
+                job: job.name,
+                log,
+                run_unfinished: !done,
+            });
         }
         Ok(logs)
     }

@@ -123,6 +123,7 @@ pub(crate) fn attempt(
     let watched = watch(child, &mut parser, Some(&stdin), spec, handle, clock, on);
     let mut out = parser.finish(watched.clean, watched.stderr, Some(&launched));
     out.ended = watched.ended;
+    out.in_flight = watched.in_flight;
     out.exit_code = watched.code;
     out
 }
@@ -133,6 +134,10 @@ pub(crate) trait Stream {
     fn line(&mut self, line: &str) -> Vec<Event>;
     /// Whether the model's last action was a tool call still running.
     fn in_tool(&self) -> bool;
+    /// State at a watchdog stop; implementations use only observed stream facts.
+    fn in_flight(&self) -> crate::InFlight {
+        crate::InFlight::Neither
+    }
     /// What is left once the stream has ended.
     fn flush(&mut self) -> Vec<Event>;
     /// The stdout reader could not decode or read a record.
@@ -154,6 +159,9 @@ impl Stream for Parser {
     fn in_tool(&self) -> bool {
         Parser::in_tool(self)
     }
+    fn in_flight(&self) -> crate::InFlight {
+        Parser::in_flight(self)
+    }
     fn flush(&mut self) -> Vec<Event> {
         Parser::flush(self)
     }
@@ -168,6 +176,7 @@ impl Stream for Parser {
 /// How the watched process ended.
 pub(crate) struct Watched {
     pub(crate) ended: Ended,
+    pub in_flight: Option<crate::InFlight>,
     pub(crate) clean: bool,
     /// Its exit code; `None` when a signal ended it.
     pub(crate) code: Option<i32>,
@@ -241,6 +250,7 @@ pub(crate) fn watch(
 
     let mut last = clock.now();
     let mut ended = Ended::Exited;
+    let mut in_flight = None;
     let mut killed: Option<Instant> = None;
     // Bound the drain after observing the leader's exit even if a descendant
     // keeps a pipe busy. Allow a tick for output already in flight.
@@ -307,6 +317,9 @@ pub(crate) fn watch(
                 };
                 if let Some(why) = why {
                     ended = why;
+                    if matches!(why, Ended::Idle | Ended::ToolIdle) {
+                        in_flight = Some(stream.in_flight());
+                    }
                     killed = Some(now);
                     signal(pid, libc::SIGTERM);
                 }
@@ -337,6 +350,7 @@ pub(crate) fn watch(
     };
     Watched {
         ended,
+        in_flight,
         clean,
         code,
         stderr,

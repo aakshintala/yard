@@ -73,7 +73,7 @@ impl KindSpend {
                 &mut self.prepare
             }
             Ok(JobKind::Activation | JobKind::Helper) => &mut self.roles,
-            Ok(JobKind::Check | JobKind::Summarise) | Err(_) => &mut self.other,
+            Ok(JobKind::Check) | Err(_) => &mut self.other,
         }
     }
 }

@@ -36,6 +36,8 @@ pub(crate) struct RemoteGit {
     pub(crate) main: String,
     /// The token each call carries, for the git command's `YARD_TOKEN`.
     pub(crate) lane_token: LaneToken,
+    /// Read the ticket's reopen count at each send.
+    pub reopens: Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync>,
     /// yardd's own git, in this process: where a `workflow_edit` park's
     /// head is kept (parks.md section 3b, D-816-1).
     pub(crate) home: LiveGit,
@@ -64,10 +66,12 @@ impl RemoteGit {
             })?;
         let base_branch = self.main.clone();
         let token = (self.lane_token)(ticket)?;
+        let reopens = (self.reopens)(ticket)?;
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
             ticket,
             base_branch,
+            reopens,
             call,
             token,
         })?;

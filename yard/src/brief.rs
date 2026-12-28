@@ -27,11 +27,11 @@ mod sweeps;
 mod unstarted;
 
 use decisions::decisions;
-pub(crate) use decisions::repo_entry;
 pub(crate) use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
+pub(crate) use decisions::{repo_entry, shown_decision_posts};
 use headlines::{Since, first_and_newest, headlines};
 pub(crate) use headlines::{delivered_post_revisions, shown_posts, write_line};
 pub(crate) use lessons::matched_lessons;

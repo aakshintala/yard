@@ -2510,6 +2510,7 @@ impl<'a> Rest<'a> {
                 last_assistant: self.state.last_assistant.clone(),
                 files_touched: self.state.files_touched.clone(),
                 phase: self.state.phase.clone(),
+                in_flight: self.state.in_flight(),
                 session_id: self.state.session_id.clone(),
                 compactions: self.state.compactions.clone(),
                 usage: self

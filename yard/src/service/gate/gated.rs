@@ -97,7 +97,9 @@ impl Gated<'_> {
     /// Whether the record shows `yard job stop` stopped the job under `key`.
     fn job_stopped(&self, spec: &JobSpec, key: &str) -> Result<bool, PortError> {
         let read = |error| failed(format!("reading the job's stop: {error}"));
-        let stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        let mut stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        // A check a placement ended takes no slot either (t-1964).
+        stopped.extend(self.store.superseded_checks(spec.ticket).map_err(read)?);
         if stopped.is_empty() {
             return Ok(false);
         }
@@ -318,7 +320,16 @@ impl JobRunner for Gated<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.start_within(key, spec, self.queue)
+    }
+
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, bound.min(self.queue), |spec, route| {
             self.jobs.start_routed(key, spec, route)
         })
     }
@@ -380,7 +391,7 @@ impl JobRunner for Gated<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.launch(key, spec, self.queue, |spec, route| {
             self.jobs.resume_routed(key, from, spec, prompt, route)
         })
     }
@@ -541,6 +552,7 @@ impl Gated<'_> {
         &self,
         key: &str,
         spec: &JobSpec,
+        queue: Duration,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
         if let Some(repo) = (self.paused)() {
@@ -636,7 +648,7 @@ impl Gated<'_> {
             };
             match self.slots.take_refreshing_marked(
                 key,
-                self.queue,
+                queue,
                 &need,
                 &noted,
                 &mut || false,

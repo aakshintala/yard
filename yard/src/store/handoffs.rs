@@ -332,7 +332,7 @@ pub(crate) fn node_of(kind: JobKind) -> Option<&'static str> {
         JobKind::Verify => Some("verify"),
         JobKind::Plan => Some("plan"),
         JobKind::PlanVerify => Some("plan-verify"),
-        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise => None,
+        JobKind::Check | JobKind::Activation | JobKind::Helper => None,
     }
 }
 

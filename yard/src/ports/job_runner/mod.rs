@@ -68,11 +68,6 @@ pub enum JobKind {
     /// the activation, its parent, and writes nothing to the store. A row
     /// in `jobs` with no run.
     Helper,
-    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for, its prompt the thread's
-    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
-    /// cap (D-340-1): it takes no job slot and no build slot.
-    Summarise,
 }
 
 /// Collection limits resolved by yardd, in MiB as for the jobs config.
@@ -275,8 +270,7 @@ pub struct JobSpec {
     /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
     pub lane: LaneJob,
     /// The most input plus output tokens the job may use: its supervisor
-    /// stops it once its turns reach this (a summary job's reserve,
-    /// `console-api.md`, Summarise). `None`: no limit.
+    /// stops it once its turns reach this. `None`: no limit.
     pub token_limit: Option<u64>,
     /// For a check the gate splits across two slots (ci-throughput.md
     /// section 5): run the repo's `check_build` alone and keep its archive,
@@ -1088,6 +1082,22 @@ pub trait JobRunner {
     /// caller records the key before it calls, so a handle lost in a crash
     /// can be had again from [`JobRunner::find`].
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError>;
+
+    /// [`JobRunner::start`], waiting at most `bound` in the caller's thread
+    /// for a build slot: one thread runs every member of a group, so a check
+    /// queued for a slot must not hold back the reviews beside it. A start
+    /// that got none keeps its place in the queue for the next ask, as one
+    /// whose own wait ran out does. Default: a runner that queues for no
+    /// slot starts as it always does.
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        let _ = bound;
+        self.start(key, spec)
+    }
 
     /// The job that was started under `key`, when there is one.
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError>;

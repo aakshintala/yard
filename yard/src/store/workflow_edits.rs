@@ -1,11 +1,12 @@
 //! A push that edits a workflow (`docs/design/identities.md`, section 5,
 //! D-161-1). The conductor records the head it held back as `push.held`
-//! before it parks with `workflow_edit`, and a `permissions:` change also
+//! before it parks with `workflow_edit`, and a head whose permissions are not
+//! provably at most contents read also
 //! asks the owner, as a question with `keep_list` set. An unpark of that park
 //! records the push the role made: yardd reads the remote branch's head with
 //! its own token, and when it is the held head appends `push.done` before
 //! `unparked`. The unpark is refused while the remote branch is elsewhere,
-//! and, for a `permissions:` change, until the owner's approving answer is
+//! and, when an owner question was asked, until its approving answer is
 //! recorded.
 
 use std::sync::Arc;
@@ -24,9 +25,9 @@ use crate::types::{CommitSha, TicketId};
 /// branch's head as the compare read it, null when the branch was not on the
 /// remote; absent in records from before it was kept, which a ruling reads as
 /// unknown), `paths` (the workflow paths the push changes), `permissions` (of
-/// those, the ones whose `permissions:` key changes) and `question` (the
+/// those, the ones requiring an owner answer) and `question` (the
 /// owner's question post, null when none). A later `push.held` with no
-/// `permissions:` change, or a push that goes through, closes each question an
+/// owner question, or a push that goes through, closes each question an
 /// earlier `push.held` since the last `push.done` asked and that is still open,
 /// with a `closed` post by `yardd` saying the change was withdrawn.
 pub(crate) const PUSH_HELD: &str = "push.held";

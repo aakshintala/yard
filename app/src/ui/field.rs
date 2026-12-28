@@ -69,7 +69,9 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
             super::signin::restore(st);
         }
         Err(ReadError::NoAnswer) => field.error = Some(format!("Could not reach Yard at {origin}")),
-        Err(ReadError::NotYard) => field.error = Some("That address did not answer as Yard".into()),
+        Err(ReadError::NotYard | ReadError::SignIn) => {
+            field.error = Some("That address did not answer as Yard".into());
+        }
     }
 }
 

@@ -39,7 +39,6 @@ mod standup_tests;
 pub(crate) use nav::nav;
 pub(crate) use needs_you::{needs_you, needs_you_count};
 use needs_you::{needs_you_with, owner_parks};
-pub(crate) use show::summary_json;
 use show::{
     answers, ci_failed, pointer, post_json, question_json, thread_summary, thread_summary_with,
 };
@@ -782,7 +781,6 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         "mark": thread.marks.values().max().copied().unwrap_or(0),
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        "summary": summary_json(&store.topic_summary(topic.root.id)?),
         "continues": continues,
         "continued_in": continued_in,
         "direct_in": Value::Null,

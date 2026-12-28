@@ -90,6 +90,10 @@ pub(crate) fn poll(
             .poll_place(repo)?
             .or_else(|| (!import.had_tickets).then(|| github_time(import.began))),
     };
+    // A listing is not a snapshot: a change after it starts can move into a
+    // page already read, or make a previously returned issue stale. Revisit
+    // that interval on the next poll rather than advancing past it.
+    let listing_began = github_time(store.now());
     let mut issues = github.issues_since(repo, since.as_deref())?;
     issues.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
     let mut cursor = since;
@@ -113,11 +117,9 @@ pub(crate) fn poll(
                 &mut polled,
             )?;
         }
-        if cursor
-            .as_deref()
-            .is_none_or(|at| listed.updated_at.as_str() > at)
-        {
-            cursor = Some(listed.updated_at.clone());
+        let safe_at = listed.updated_at.as_str().min(listing_began.as_str());
+        if cursor.as_deref().is_none_or(|at| safe_at > at) {
+            cursor = Some(safe_at.to_string());
         }
         // The place is kept as each issue is done, so a poll that stops
         // goes on from here. A failed issue returns above it.

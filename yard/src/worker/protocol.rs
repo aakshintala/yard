@@ -10,6 +10,10 @@ use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::TicketId;
 use crate::update_helper::{Answer, UpdateOrder};
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 mod calls;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 
@@ -401,6 +405,9 @@ pub enum Message {
         id: u64,
         ticket: TicketId,
         base_branch: String,
+        /// Number of ticket.reopened events when yardd sent this call.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        reopens: u64,
         #[serde(flatten)]
         call: GitCall,
         /// The lane's token, which the git command gets as `YARD_TOKEN`;

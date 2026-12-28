@@ -1,6 +1,5 @@
 //! The subject entries and the ask of one part of the shared role sweep: its
-//! stopped tickets, reminders and alerts, the last two as their own kind's
-//! sweep lists them.
+//! stopped tickets, role asks, reminders and alerts; posts retain their own threads.
 use super::*;
 use crate::store::SweepItem;
 
@@ -19,7 +18,7 @@ pub(super) fn lead(store: &Store, batch: i64) -> Result<String, BriefError> {
         None => String::new(),
     };
     Ok(format!(
-        "Stopped tickets, reminders and alerts waiting for you, sweep batch {batch}.\n{handed}\n"
+        "Stopped tickets, role posts, reminders and alerts waiting for you, sweep batch {batch}.\n{handed}\n"
     ))
 }
 
@@ -66,7 +65,7 @@ fn entry(store: &Store, item: &SweepItem) -> Result<String, BriefError> {
             Ok(text)
         }
         SweepItem::Fire(post, one) => Ok(reminders::entry(store, one)? + &matched(store, *post)?),
-        SweepItem::Alert(post) => alerts::entry(store, *post),
+        SweepItem::Post(post) | SweepItem::Alert(post) => alerts::entry(store, *post),
         SweepItem::Stop { seq, ticket, .. } => stop(store, *seq, *ticket),
     }
 }
@@ -110,4 +109,4 @@ fn matched(store: &Store, post: i64) -> Result<String, BriefError> {
     ))
 }
 
-pub(super) const ASK: &str = "Handle each listed item on its own, and write what you decided about a ticket on that ticket. A stopped ticket: act on its stop as you would in a run of its own: answer, settle or unpark it, move it or close it, or write on the ticket why it stays stopped. A reminder: do what it asks, then `yard commitment done C-<n>`, or `yard commitment drop C-<n> --why <reason>` when it no longer applies; a repeating one stays open, so drop it only to end it. An alert: act on it in its own thread with `yard post --reply-to <alert post id>`; only that reply answers it. A reply does not resolve it: once its cause ends, run `yard resolve <alert post id> --by <role>` on one a role resolves. Stop after the listed items. Told you are on a cheaper model, `yard activation hand-up --only C-<n>`, `t-<n>` (a stopped ticket) or `P-<n>` (an alert, or one match of a repeating reminder) with `--why <s>` hands up that item alone; do the rest. One left open comes back with a later sweep, at most once after a clean run.";
+pub(super) const ASK: &str = "Handle each listed item on its own, and write what you decided about a ticket on that ticket. A stopped ticket: act on its stop as you would in a run of its own: answer, settle or unpark it, move it or close it, or write on the ticket why it stays stopped. A reminder: do what it asks, then `yard commitment done C-<n>`, or `yard commitment drop C-<n> --why <reason>` when it no longer applies; a repeating one stays open, so drop it only to end it. A role post: answer it in its own thread with `yard post --reply-to <post id>`, not in the batch. An alert: act on it in its own thread with `yard post --reply-to <alert post id>`; only that reply answers it. A reply does not resolve it: once its cause ends, run `yard resolve <alert post id> --by <role>` on one a role resolves. Stop after the listed items. Told you are on a cheaper model, `yard activation hand-up --only C-<n>`, `t-<n>` (a stopped ticket) or `P-<n>` (a role post, an alert, or one match of a repeating reminder) with `--why <s>` hands up that item alone; do the rest. One left open comes back with a later sweep, at most once after a clean run.";

@@ -41,7 +41,6 @@ pub(crate) mod standup;
 pub(crate) mod status_note;
 pub mod store;
 pub mod subjects;
-pub(crate) mod summaries;
 pub(crate) mod sync;
 pub mod templates;
 #[cfg(test)]

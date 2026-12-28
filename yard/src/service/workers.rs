@@ -158,66 +158,83 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, guards, pinned, tools, sent) = match self.read_register(&mut reader)
-        {
-            Ok(Some(message)) => match self.check(&message) {
-                Ok((host, proof)) => match message {
-                    Message::Register {
-                        jobs,
-                        guards,
-                        pinned,
-                        tools,
-                        version,
-                        build,
-                        ..
-                    } => {
-                        let sent = sent_of(version, &build, None);
-                        (host, proof, jobs, guards, pinned, tools, sent)
+        let (host, proof, jobs, guards, pinned, tools, sent, update) =
+            match self.read_register(&mut reader) {
+                Ok(Some(message)) => match self.check(&message) {
+                    Ok((host, proof)) => match message {
+                        Message::Register {
+                            jobs,
+                            guards,
+                            pinned,
+                            tools,
+                            version,
+                            build,
+                            update,
+                            ..
+                        } => {
+                            let sent = sent_of(version, &build, None);
+                            (host, proof, jobs, guards, pinned, tools, sent, update)
+                        }
+                        _ => (
+                            host,
+                            proof,
+                            Vec::new(),
+                            None,
+                            false,
+                            None,
+                            WorkerSent::default(),
+                            None,
+                        ),
+                    },
+                    Err(refusal) => {
+                        let (named, configured) = match &message {
+                            Message::Register { scope, .. } if scope.review => {
+                                (format!("{peer} ({REVIEW_WORKER})"), true)
+                            }
+                            Message::Register { host, .. } => (
+                                format!("{peer} ({host})"),
+                                self.config.get().hosts.contains_key(host),
+                            ),
+                            _ => (peer.clone(), true),
+                        };
+                        if refusal.unknown_host || !configured {
+                            self.shared.drops.note_key(
+                                &named,
+                                &refusal.detail,
+                                &peer,
+                                "unconfigured host",
+                            );
+                        } else {
+                            dropped(&named, &refusal.detail);
+                        }
+                        let reason = match refusal.proven {
+                            true => refusal.detail,
+                            false => REFUSED.to_string(),
+                        };
+                        let update = refusal.update;
+                        let connection = Connection::new("", writer);
+                        let _ = connection.send(&Message::Refused { reason, update });
+                        connection.close();
+                        return;
                     }
-                    _ => (
-                        host,
-                        proof,
-                        Vec::new(),
-                        None,
-                        false,
-                        None,
-                        WorkerSent::default(),
-                    ),
                 },
-                Err(refusal) => {
-                    let named = match &message {
-                        Message::Register { host, .. } => format!("{peer} ({host})"),
-                        _ => peer.clone(),
-                    };
-                    dropped(&named, &refusal.detail);
-                    let reason = match refusal.proven {
-                        true => refusal.detail,
-                        false => REFUSED.to_string(),
-                    };
-                    let update = refusal.update;
+                Ok(None) => return dropped(&peer, "closed before sending a register"),
+                Err(Unread::Quiet(detail)) => return dropped(&peer, &detail),
+                Err(Unread::Refused {
+                    detail,
+                    reason,
+                    update,
+                }) => {
+                    dropped(&peer, &detail);
                     let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused { reason, update });
+                    let _ = connection.send(&Message::Refused {
+                        reason: reason.unwrap_or_else(|| REFUSED.to_string()),
+                        update: update.map(|order| *order),
+                    });
                     connection.close();
                     return;
                 }
-            },
-            Ok(None) => return dropped(&peer, "closed before sending a register"),
-            Err(Unread::Quiet(detail)) => return dropped(&peer, &detail),
-            Err(Unread::Refused {
-                detail,
-                reason,
-                update,
-            }) => {
-                dropped(&peer, &detail);
-                let connection = Connection::new("", writer);
-                let _ = connection.send(&Message::Refused {
-                    reason: reason.unwrap_or_else(|| REFUSED.to_string()),
-                    update: update.map(|order| *order),
-                });
-                connection.close();
-                return;
-            }
-        };
+            };
         place.registered();
         reader.get_mut().until = None;
         let peer = format!("{peer} ({host})");
@@ -359,6 +376,9 @@ impl Listener {
         }
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
+        }
+        if !review && let Some(update) = update {
+            self.shared.helpers.registered_install(&host, update);
         }
         let version = sent.version.clone();
         self.shared.workers.note_sent(&host, sent);
@@ -775,13 +795,13 @@ impl Listener {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
-            // An activation or a summary belongs to no ticket: its engine
+            // An activation belongs to no ticket: its engine
             // ends it, at its limit or on a stop, so a register never stops
             // it for ticket 0. Nor a helper job, which the engine stops with
             // its activation.
             if matches!(
                 key_kind(&job.key),
-                Some(JobKind::Activation | JobKind::Summarise | JobKind::Helper)
+                Some(JobKind::Activation | JobKind::Helper)
             ) {
                 continue;
             }
@@ -871,6 +891,7 @@ impl Listener {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call,
                 token: None,
             };

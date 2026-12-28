@@ -92,6 +92,12 @@ pub enum BaseCi {
     Pending,
 }
 
+/// Yard's Mac tests, a job of `.github/workflows/yard-macos.yml`: they run
+/// on a timer, not with each main run.
+pub const MAC_CHECK: &str = "check-macos";
+/// The job of that workflow that decides whether [`MAC_CHECK`] runs.
+pub const MAC_CHECK_DUE: &str = "check-macos-due";
+
 /// CI on one commit of the base branch, as `yard deploy pick` reads it
 /// (worker.md, section 9a): from the same push runs and checks the read of
 /// main's head uses.
@@ -495,6 +501,42 @@ pub struct Issue {
     pub(crate) author: String,
 }
 
+/// What an external hold knows of an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalState {
+    Open,
+    Closed,
+    /// A merged pull request.
+    Merged,
+}
+
+impl ExternalState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExternalState::Open => "open",
+            ExternalState::Closed => "closed",
+            ExternalState::Merged => "merged",
+        }
+    }
+
+    /// The state [`ExternalState::word`] names; the store holds no other.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "open" => ExternalState::Open,
+            "merged" => ExternalState::Merged,
+            _ => ExternalState::Closed,
+        }
+    }
+}
+
+/// [`GitHub::external_issue`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIssue {
+    pub state: ExternalState,
+    pub newest_comment: Option<IssueComment>,
+}
+
 /// A comment on an issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueComment {
@@ -524,8 +566,8 @@ pub struct PolledIssue {
     pub(crate) state: IssueState,
     /// The login that closed it, when GitHub names one.
     pub(crate) closed_by: Option<String>,
-    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
-    /// cursor and compares it with nothing else.
+    /// GitHub's `updated_at`. Yard uses it to advance the repo's cursor,
+    /// capped at the start of the listing, after processing the issue.
     pub(crate) updated_at: String,
 }
 
@@ -828,6 +870,17 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// `repo`'s issue or pull request `number`, for a hold by a ticket of
+    /// `as_repo`, whose token reads it: its state and newest comment.
+    fn external_issue(
+        &self,
+        _as_repo: &str,
+        _repo: &str,
+        _number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Every comment on the repo's issues and pull requests, each once with
     /// the number it is on, one issue's oldest first. `None` when GitHub says
     /// the list is more than `instead_of` pages, so that asking for that many
@@ -940,6 +993,24 @@ pub trait GitHub {
     /// branch and its failed checks, plus head failures without a known run
     /// once no head push run is unfinished. This does not decide main's colour.
     fn base_finished_run(&self, _repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
+        Ok(Vec::new())
+    }
+
+    /// What [`Self::main_reading`] last read as `finished`, with no request
+    /// made: `None` when none has been read, or the adapter keeps none.
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(None)
+    }
+
+    /// The failed jobs' logs of one finished attempt of `run`, on `commit`.
+    /// They do not change, so an adapter reads them once and keeps them.
+    fn finished_run_logs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
         Ok(Vec::new())
     }
 
@@ -1074,6 +1145,21 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "commit_main_state",
+        })
+    }
+
+    /// Whether a check run named `name` on `commit` ended `success`;
+    /// `skipped`, `neutral` and a commit status do not count. An adapter
+    /// that cannot read it fails.
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _name: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_check_passed",
         })
     }
 
@@ -1377,6 +1463,15 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.issue_comments(repo, issue))
     }
 
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        self.scoped(|github| github.external_issue(as_repo, repo, number))
+    }
+
     fn repo_comments(
         &self,
         repo: &str,
@@ -1442,6 +1537,20 @@ impl GitHub for ForTicket<'_> {
 
     fn base_finished_run(&self, repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
         self.scoped(|github| github.base_finished_run(repo))
+    }
+
+    fn last_finished_run(&self, repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.scoped(|github| github.last_finished_run(repo))
+    }
+
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.finished_run_logs(repo, commit, run, attempt))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
@@ -1548,6 +1657,10 @@ impl GitHub for ForTicket<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_check_passed(repo, commit, name))
     }
 
     fn commit_passed(

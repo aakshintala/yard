@@ -1133,6 +1133,9 @@ impl Server {
                 command: TicketCommand::Show(_),
             } => self.ticket_show(&request.command, request),
             Command::Wait(_) => self.wait_command(&request.command, caller, from, gone),
+            command @ Command::Ticket {
+                command: TicketCommand::Place(place),
+            } => self.place(command, place.ticket, request, caller),
             command => self.execute_on_store(command, request, caller),
         }
     }
