@@ -1537,7 +1537,12 @@ impl Server {
     }
 
     pub(super) fn status_history(&self) -> Result<Output, CliError> {
-        let (value, text) = super::status_history::status_history(&self.config.get(), &self.clock)?;
+        let (mut value, mut text) =
+            super::status_history::status_history(&self.config.get(), &self.clock)?;
+        let (requests, request_text) = self.shared.requests.snapshot();
+        value["requests"] = requests;
+        text.push('\n');
+        text.push_str(&request_text);
         Ok(Output {
             value,
             text,

@@ -112,6 +112,10 @@ pub enum Response {
 /// `yardd`, so neither line may change.
 const BUILD_QUERY: &str = r#"{"build":true}"#;
 
+pub(super) fn command_words_for_metrics(command: &crate::cli::Command) -> String {
+    checks::command_words(command)
+}
+
 pub struct Server {
     pub config: crate::config::Live,
     pub clock: Arc<dyn Clock>,
@@ -291,7 +295,19 @@ impl Server {
         from: &str,
         gone: &mut dyn FnMut() -> bool,
     ) -> (bool, Response, Option<JobId>) {
+        self.answer_bearer_measured(request, bearer, from, gone, &mut || {})
+    }
+
+    pub(super) fn answer_bearer_measured(
+        &self,
+        request: &Request,
+        bearer: &str,
+        from: &str,
+        gone: &mut dyn FnMut() -> bool,
+        accepted: &mut dyn FnMut(),
+    ) -> (bool, Response, Option<JobId>) {
         if let Some(released) = self.release(request, Some(bearer)) {
+            accepted();
             return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
@@ -307,6 +323,7 @@ impl Server {
             }
             Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
+        accepted();
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",

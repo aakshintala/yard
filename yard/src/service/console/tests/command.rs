@@ -845,6 +845,66 @@ fn post(world: &World, head: &str, body: &str) -> String {
 }
 
 #[test]
+fn history_reports_completed_console_requests_without_secrets() {
+    let world = world("request-cpu", Duration::from_secs(5));
+    let server = Server {
+        config: world.config.clone().into(),
+        clock: world.clock.clone(),
+        lanes: world.lanes.clone(),
+        shared: world.shared.clone(),
+        request_timeout: Duration::from_secs(5),
+        response_timeout: Duration::from_secs(5),
+    };
+    let Response::Ok(empty) = server.answer(&command(&["status", "--history"])) else {
+        panic!("history refused")
+    };
+    assert_eq!(empty.value["requests"]["kinds"], json!([]));
+    assert_eq!(empty.value["samples"], json!([]));
+    assert!(empty.text.contains("open requests are not included"));
+    let Response::Ok(plain) = server.answer(&command(&["status"])) else {
+        panic!("status refused")
+    };
+    assert!(plain.value.get("requests").is_none());
+    tokens(&world);
+    owner_get(&world, "/api/tickets/t-12345?secret=first");
+    owner_get(&world, "/api/tickets/t-67890?secret=second");
+    get(world.addr, "/unknown-secret");
+    let body = serde_json::to_string(&command(&["status"])).unwrap();
+    post(
+        &world,
+        "Content-Type: application/json\r\nAuthorization: Bearer wrong-secret\r\n",
+        &body,
+    );
+    let _ = by_http(&world, &["status"], LANE);
+    let _ = by_http(&world, &["ticket", "show", "t-987654"], LANE);
+    let Response::Ok(output) = server.answer(&command(&["status", "--history"])) else {
+        panic!("history refused")
+    };
+    let kinds = output.value["requests"]["kinds"].as_array().unwrap();
+    let find = |name: &str| kinds.iter().find(|row| row["kind"] == name).unwrap();
+    assert_eq!(find("GET /api/tickets/{id}")["count"], 2);
+    assert_eq!(find("command refused")["count"], 1);
+    assert_eq!(find("command status")["count"], 1);
+    assert_eq!(find("command ticket show")["count"], 1);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(find("command status")["cpu_ms"].as_u64().unwrap() > 0);
+    assert_eq!(find("other")["count"], 1);
+    assert!(output.text.contains("open requests are not included"));
+    let result = output.value.to_string();
+    for secret in [
+        "12345",
+        "67890",
+        "987654",
+        "first",
+        "second",
+        "wrong-secret",
+        LANE,
+    ] {
+        assert!(!result.contains(secret));
+    }
+}
+
+#[test]
 fn the_network_api_takes_only_a_lane_or_worker_bearer_token() {
     let world = world_from(
         "command-refusals",
@@ -1166,7 +1226,7 @@ fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer()
         client.write_all(request.as_bytes()).unwrap();
         let mut client = (!leaves).then_some(client);
         let names = Names::new(world.addr, None, None);
-        console.connection(&stream, &names);
+        console.connection(&stream, &names, &mut console.shared.requests.guard());
         drop(stream);
         if let Some(client) = &mut client {
             let mut answer = String::new();

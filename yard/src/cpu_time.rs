@@ -58,6 +58,30 @@ pub fn own() -> Option<Duration> {
     None
 }
 
+/// Processor time used by the calling thread, user and system.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn thread() -> Option<Duration> {
+    let mut spec = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the system fills the valid timespec pointer.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spec) } != 0 {
+        return None;
+    }
+    let secs = u64::try_from(spec.tv_sec).ok()?;
+    let nanos = u32::try_from(spec.tv_nsec)
+        .ok()
+        .filter(|n| *n < 1_000_000_000)?;
+    Some(Duration::new(secs, nanos))
+}
+
+/// No thread clock is available on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn thread() -> Option<Duration> {
+    None
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     #[test]
