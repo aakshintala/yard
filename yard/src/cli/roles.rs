@@ -237,7 +237,10 @@ pub(super) fn milestones_shared(
         }
     }
     let hidden = rows.len() - shown.len();
-    if !all && !rows.is_empty() {
+    if lines.is_empty() && hidden == 0 {
+        lines.push("no milestones".to_string());
+    }
+    if !all {
         let noun = if hidden == 1 {
             "milestone"
         } else {
@@ -246,9 +249,6 @@ pub(super) fn milestones_shared(
         lines.push(format!(
             "{hidden} finished {noun} not shown; --all lists them"
         ));
-    }
-    if lines.is_empty() {
-        lines.push("no milestones".to_string());
     }
     let mut value = serde_json::to_value(&shown).map_err(StoreError::from)?;
     for (row, listed) in value.as_array_mut().into_iter().flatten().zip(&shown) {

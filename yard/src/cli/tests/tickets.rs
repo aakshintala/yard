@@ -882,7 +882,10 @@ fn milestones_are_ranked_and_listed() {
          0 finished milestones not shown; --all lists them"
     );
     let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
-    assert_eq!(other.unwrap().text, "no milestones");
+    assert_eq!(
+        other.unwrap().text,
+        "no milestones\n0 finished milestones not shown; --all lists them"
+    );
 }
 
 #[test]
