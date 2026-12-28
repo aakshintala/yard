@@ -166,9 +166,17 @@ written as `module::function` is the function that wanted the read; a bare
 name such as `fetch_pr` is a read no function has named. A pass that waits on
 checks reads its pull request once: what keeps the `ci:<repo>` conditions
 reuses the pass's own read, where it read the pull request and its checks a
-second time. Every pass still reads before it decides a merge. That second
-read was chosen from the code, before any count named a caller; a waiting
+second time. Every pass still reads before it decides a merge, so a waiting
 ticket is still read once every `wait_secs`.
+
+The pass was found to be the largest caller on 28 December, from the record,
+since the running yard named no caller yet. Of about 1,750 such reads in an
+hour, the once-a-minute refresh made almost none: it reads only a pull
+request missing from the open list, and no open ticket had one recorded as
+closed. Waits for CI to end covered four tickets, at most 240 reads. No
+rerun after a fix was recorded, and the steps that run once per pull request
+or merge happen tens of times an hour. The rest, more than 1,000, are the
+conductor's passes. This is a bound, not a per-caller count.
 
 ### Whether a red main holds merges
 
