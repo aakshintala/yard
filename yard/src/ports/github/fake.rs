@@ -1120,7 +1120,8 @@ impl Default for FakeCodeHost {
 
 impl GitHub for FakeCodeHost {
     fn main_state_cache(&self) -> Option<(&super::main_state_cache::MainStateCache, &str)> {
-        Some((&self.main_state, "main"))
+        // The fake holds one base per repo, so any one key will do.
+        Some((&self.main_state, "the fake's base"))
     }
     fn main_run_cache(&self) -> Option<&super::main_run_cache::MainRunCache> {
         Some(&self.main_verdict_runs)
