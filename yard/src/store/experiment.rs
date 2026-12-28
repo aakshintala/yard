@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use super::posts::check_sender;
 use super::{Store, StoreError, TEXT_MAX_BYTES, parsed, text};
-use crate::types::{FindingId, TicketId, Timestamp};
+#[cfg(test)]
+use crate::types::FindingId;
+use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MissKind {
+pub(crate) enum MissKind {
     /// A question answered wrongly for lack of context.
     Context,
     /// A commitment missed.
@@ -26,19 +28,19 @@ pub enum MissKind {
 
 /// A post marked by `yard miss`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Miss {
+pub(crate) struct Miss {
     /// Shown as `M-<id>`.
-    pub id: i64,
-    pub post_id: i64,
-    pub kind: MissKind,
-    pub by: String,
-    pub why: String,
-    pub at: Timestamp,
+    pub(crate) id: i64,
+    pub(crate) post_id: i64,
+    pub(crate) kind: MissKind,
+    pub(crate) by: String,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
 }
 
 impl Miss {
     /// `M-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("M-{}", self.id)
     }
 }
@@ -46,17 +48,18 @@ impl Miss {
 /// A miss a ruling on a `spec_gap` park wrote (`docs/design/review-rounds.md`,
 /// section 1f): it names a ticket and finding, not a post.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SpecGapMiss {
-    pub id: i64,
-    pub ticket: TicketId,
-    pub finding: FindingId,
+#[cfg(test)]
+pub(crate) struct SpecGapMiss {
+    pub(crate) id: i64,
+    pub(crate) ticket: TicketId,
+    pub(crate) finding: FindingId,
     /// A role, `questions` for the question pass, or `review`.
-    pub against: String,
+    pub(crate) against: String,
     /// The role that ruled.
-    pub by: String,
+    pub(crate) by: String,
     /// The ruling's decision name.
-    pub why: String,
-    pub at: Timestamp,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
 }
 
 /// The misses marked on one day against a role's posts (section 9),
@@ -64,7 +67,7 @@ pub struct SpecGapMiss {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MissDay {
     /// `YYYY-MM-DD`.
-    pub day: String,
+    pub(crate) day: String,
     /// Marked by the role itself.
     pub misses_by_role: i64,
     /// Marked by anyone else.
@@ -73,22 +76,22 @@ pub struct MissDay {
 
 /// One role's long-session usage for one day.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionDay {
-    pub role: String,
+pub(crate) struct SessionDay {
+    pub(crate) role: String,
     /// `YYYY-MM-DD`.
-    pub day: String,
-    pub tokens_in: i64,
-    pub cache_read: i64,
-    pub cache_write: i64,
-    pub tokens_out: i64,
-    pub wall_ms: i64,
-    pub turns: i64,
+    pub(crate) day: String,
+    pub(crate) tokens_in: i64,
+    pub(crate) cache_read: i64,
+    pub(crate) cache_write: i64,
+    pub(crate) tokens_out: i64,
+    pub(crate) wall_ms: i64,
+    pub(crate) turns: i64,
     /// The day's cost as the transcript reports it; `None` when not
     /// recorded.
     #[serde(default)]
-    pub cost_usd: Option<f64>,
-    pub recorded_by: String,
-    pub recorded_at: Timestamp,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) recorded_by: String,
+    pub(crate) recorded_at: Timestamp,
 }
 
 // A cost is read from a flag or JSON, which has no NaN.
@@ -99,82 +102,82 @@ impl Eq for SessionDay {}
 /// An activation counts on the day it ended. A usage sum is `None` when no
 /// activation of the day gave that figure.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CostDay {
-    pub role: String,
+pub(crate) struct CostDay {
+    pub(crate) role: String,
     /// `YYYY-MM-DD`.
-    pub day: String,
-    pub activations: i64,
-    pub tokens_in: Option<i64>,
-    pub cache_read: Option<i64>,
-    pub cache_write: Option<i64>,
-    pub tokens_out: Option<i64>,
-    pub wall_ms: Option<i64>,
+    pub(crate) day: String,
+    pub(crate) activations: i64,
+    pub(crate) tokens_in: Option<i64>,
+    pub(crate) cache_read: Option<i64>,
+    pub(crate) cache_write: Option<i64>,
+    pub(crate) tokens_out: Option<i64>,
+    pub(crate) wall_ms: Option<i64>,
     /// The helper jobs of the activations that ended that day
     /// (`docs/design/harness.md`, section 1): how many, and the input plus
     /// output tokens of the rows that reported usage. `delegated_tokens` is
     /// `None` when any helper gave none: a sum of the known rows is never
     /// shown as the day's whole. Both are 0 when no activation of the day
     /// started one.
-    pub delegated_jobs: i64,
-    pub delegated_tokens: Option<i64>,
+    pub(crate) delegated_jobs: i64,
+    pub(crate) delegated_tokens: Option<i64>,
     /// How many of those helpers gave no usage (roles.md section 3,
     /// D-223-1): the count beside an unknown `delegated_tokens`.
-    pub delegated_missing: i64,
+    pub(crate) delegated_missing: i64,
     /// The sum of one cost per harness session, as the job records give it
     /// (D-170-1, 2; P-467): a resumed run whose figure is the session's total
     /// adds only what it grew by. `None` when no run gave a cost.
-    pub cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
     /// The ended activations that gave no cost, so a missing figure is not
     /// read as zero.
-    pub cost_missing: i64,
+    pub(crate) cost_missing: i64,
     /// `note` posts from the role's activations with no `reply_to`
     /// (section 9; D-170-1, 1).
-    pub unprompted_notes: i64,
+    pub(crate) unprompted_notes: i64,
     /// Misses marked that day against the role's posts, by the role and by
     /// anyone else.
-    pub misses_by_role: i64,
-    pub misses_by_others: i64,
+    pub(crate) misses_by_role: i64,
+    pub(crate) misses_by_others: i64,
     /// Journal lines written by the activations that ended that day, and
     /// how many of those activations wrote none (section 9, journal use).
-    pub journal_lines: i64,
-    pub journal_none: i64,
+    pub(crate) journal_lines: i64,
+    pub(crate) journal_none: i64,
     /// `yard search` and `yard query` runs by the role that day, how many
     /// of them returned no rows, and its runs of `yard session show`
     /// (section 9, lookups that found nothing).
-    pub searches: i64,
-    pub queries: i64,
-    pub lookups_empty: i64,
-    pub session_shows: i64,
+    pub(crate) searches: i64,
+    pub(crate) queries: i64,
+    pub(crate) lookups_empty: i64,
+    pub(crate) session_shows: i64,
     /// Tokens of the role's `improve` runs that ended that day, and of its
     /// stand-up activations apart from them (section 9, "The stand-up").
-    pub improve_tokens: i64,
-    pub standup_tokens: i64,
+    pub(crate) improve_tokens: i64,
+    pub(crate) standup_tokens: i64,
     /// The long session's recorded day, if any.
-    pub session: Option<SessionDay>,
+    pub(crate) session: Option<SessionDay>,
     /// Compactions that day: those `yard activation restore` recorded and
     /// the activations stopped `compacted`, beside the sessions the day's
     /// activations ran in (section 9, compactions per session).
-    pub compactions: i64,
+    pub(crate) compactions: i64,
     /// The same, per session, newest session first: the sessions that
     /// compacted that day and how often each did.
-    pub compactions_by_session: Vec<SessionCompactions>,
+    pub(crate) compactions_by_session: Vec<SessionCompactions>,
     /// The sessions with an activation that ended that day or a compaction
     /// that day.
-    pub sessions: i64,
+    pub(crate) sessions: i64,
     /// The day's activations that resumed their session more than
     /// [`CACHE_LIFETIME_MS`] after its last one ended, each with its
     /// cache-write tokens.
-    pub late_wakes: Vec<LateWake>,
+    pub(crate) late_wakes: Vec<LateWake>,
     /// `cost_usd` as the day's sum counts it, plus the cost of the helper
     /// jobs the day's activations started, split by kind of session
     /// (`ticket`, `topic`, `post`, `dm`, `due`, `improve`).
-    pub cost_by_kind: std::collections::BTreeMap<String, f64>,
+    pub(crate) cost_by_kind: std::collections::BTreeMap<String, f64>,
     /// Cost by the run's recorded wake reason and actual model.
     #[serde(serialize_with = "wake_model_list")]
-    pub cost_by_wake_model: std::collections::BTreeMap<(String, String), f64>,
+    pub(crate) cost_by_wake_model: std::collections::BTreeMap<(String, String), f64>,
     /// The median time from a ticket's `parked` event to the role's
     /// `answer` or `unpark` that ended it, over the unparks of that day.
-    pub park_answer_median_ms: Option<f64>,
+    pub(crate) park_answer_median_ms: Option<f64>,
 }
 
 /// JSON has no tuple keys: the pairs are a list, in the map's order.
@@ -197,22 +200,22 @@ fn wake_model_list<S: serde::Serializer>(
 
 /// One session's compactions on one day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SessionCompactions {
+pub(crate) struct SessionCompactions {
     /// `sessions.id`; `None` for an activation with no session.
-    pub session: Option<i64>,
-    pub compactions: i64,
+    pub(crate) session: Option<i64>,
+    pub(crate) compactions: i64,
 }
 
 /// An activation that resumed after the cache lifetime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LateWake {
-    pub activation: i64,
-    pub cache_write: Option<i64>,
+pub(crate) struct LateWake {
+    pub(crate) activation: i64,
+    pub(crate) cache_write: Option<i64>,
 }
 
 /// The harness's prompt cache lifetime: a resume later than this writes
 /// the whole context to the cache again (roles.md, section 10).
-pub const CACHE_LIFETIME_MS: i64 = 60 * 60 * 1000;
+pub(crate) const CACHE_LIFETIME_MS: i64 = 60 * 60 * 1000;
 
 /// The records after which an `unparked` with no `ruling` is not an answer
 /// or a `yard unpark`: a settle, a diagnose again, an adoption and a filed
@@ -229,37 +232,37 @@ const NOT_A_RULING_AFTER: [&str; 4] = [
 /// figures read a long session's day and an activation day: both come from
 /// the role's posts and the tickets' records, not from the activations.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct QualityDay {
-    pub role: String,
+pub(crate) struct QualityDay {
+    pub(crate) role: String,
     /// `YYYY-MM-DD`.
-    pub day: String,
+    pub(crate) day: String,
     /// The median of `rounds`' counts; `None` when none is closed.
-    pub rounds_median: Option<f64>,
+    pub(crate) rounds_median: Option<f64>,
     /// Each `answer` or `unpark` by the role that day whose span has
     /// ended: the fix rounds from it to the ticket's next park, merge or
     /// close, leaving out the first.
-    pub rounds: Vec<RulingRounds>,
+    pub(crate) rounds: Vec<RulingRounds>,
     /// The answers and unparks whose span is still running: left out of
     /// the median.
-    pub rounds_open: Vec<String>,
+    pub(crate) rounds_open: Vec<String>,
     /// The role's decision posts of that day that a decision post by another
     /// role or the owner replaced within 7 days of its own post.
-    pub replaced: Vec<String>,
+    pub(crate) replaced: Vec<String>,
     /// The role's decision posts of that day that the role itself replaced
     /// within 7 days: corrections, not a pass mark.
-    pub corrected: Vec<String>,
+    pub(crate) corrected: Vec<String>,
     /// Of `replaced`, those the owner replaced.
-    pub overridden: Vec<String>,
+    pub(crate) overridden: Vec<String>,
     /// Objections to the role's decision posts of that day, each as
     /// `P-<objection> on P-<decision>` (section 2b).
-    pub objections: Vec<String>,
+    pub(crate) objections: Vec<String>,
     /// Ratifications of the role's major decisions of that day that carry
     /// conditions below their first line, as `P-<ratification> on
     /// P-<decision>`.
-    pub conditioned: Vec<String>,
+    pub(crate) conditioned: Vec<String>,
     /// The role's major decisions of that day that were objected to and
     /// then replaced.
-    pub replaced_after_objection: Vec<String>,
+    pub(crate) replaced_after_objection: Vec<String>,
 }
 
 /// A day's replaced decision posts: by another role or the owner, by the
@@ -268,10 +271,10 @@ type Replaced = (Vec<String>, Vec<String>, Vec<String>);
 
 /// One answer or unpark and the review rounds that followed it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RulingRounds {
+pub(crate) struct RulingRounds {
     /// The ruling's decision name, or `<ticket>@<seq>` for a bare unpark.
-    pub id: String,
-    pub rounds: i64,
+    pub(crate) id: String,
+    pub(crate) rounds: i64,
 }
 
 /// The median of `counts`, the mean of the middle two when there are an
@@ -321,7 +324,7 @@ impl Store {
     /// Mark post `post_id` as a miss of `kind` (`context` or `commitment`),
     /// by `by`, saying why. Refused on a post that does not exist, another
     /// kind, a bad name, and a blank or overlong `why`.
-    pub fn add_miss(
+    pub(crate) fn add_miss(
         &self,
         post_id: i64,
         kind: &str,
@@ -396,7 +399,8 @@ impl Store {
     }
 
     /// The `spec_gap` misses written on `ticket`, oldest first.
-    pub fn spec_gap_misses(&self, ticket: TicketId) -> Result<Vec<SpecGapMiss>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn spec_gap_misses(&self, ticket: TicketId) -> Result<Vec<SpecGapMiss>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, ticket, finding, against, by, why, at FROM misses
              WHERE kind = 'spec_gap' AND ticket = ?1 ORDER BY id",
@@ -419,7 +423,7 @@ impl Store {
 
     /// Record a role's long-session usage for a day, replacing any row
     /// recorded for that day before. `recorded_at` is the store's clock.
-    pub fn record_session_day(&self, day: &SessionDay) -> Result<SessionDay, StoreError> {
+    pub(crate) fn record_session_day(&self, day: &SessionDay) -> Result<SessionDay, StoreError> {
         check_sender(&day.role)?;
         check_sender(&day.recorded_by)?;
         let counts = [
@@ -471,7 +475,11 @@ impl Store {
     }
 
     /// A role's recorded usage for a day, if any.
-    pub fn session_day(&self, role: &str, day: &str) -> Result<Option<SessionDay>, StoreError> {
+    pub(crate) fn session_day(
+        &self,
+        role: &str,
+        day: &str,
+    ) -> Result<Option<SessionDay>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -515,7 +523,7 @@ impl Store {
     /// within each role: its activations' usage and cost, its unprompted
     /// notes and the misses against its posts, beside the long session's
     /// recorded day.
-    pub fn cost_days(&self, roles: &[&str], days: u32) -> Result<Vec<CostDay>, StoreError> {
+    pub(crate) fn cost_days(&self, roles: &[&str], days: u32) -> Result<Vec<CostDay>, StoreError> {
         let window = self.last_days(days)?;
         let Some(first) = window.last() else {
             return Ok(Vec::new());
@@ -918,7 +926,7 @@ impl Store {
     }
 
     /// `day` if it is a real `YYYY-MM-DD`; refused otherwise.
-    pub fn check_day(&self, day: &str) -> Result<(), StoreError> {
+    pub(crate) fn check_day(&self, day: &str) -> Result<(), StoreError> {
         let valid: Option<String> = self
             .conn
             .query_row("SELECT date(?1) WHERE date(?1) IS ?1", [day], |row| {
@@ -933,7 +941,7 @@ impl Store {
     /// The ruling-quality figures of each of `roles` on each of `days`
     /// (D-198-4). `known` is every configured role: a replacement counts
     /// against a role only when another of them, or the owner, wrote it.
-    pub fn quality_days(
+    pub(crate) fn quality_days(
         &self,
         roles: &[&str],
         known: &[&str],

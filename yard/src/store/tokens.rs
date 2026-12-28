@@ -24,23 +24,23 @@ pub struct Token {
     pub bind_uid: Option<u32>,
     pub ticket: Option<TicketId>,
     pub claim_gen: Option<i64>,
-    pub created_at: Timestamp,
-    pub expires_at: Option<Timestamp>,
-    pub revoked_at: Option<Timestamp>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) expires_at: Option<Timestamp>,
+    pub(crate) revoked_at: Option<Timestamp>,
     pub revoked_by: Option<String>,
-    pub last_used_at: Option<Timestamp>,
-    pub last_used_from: Option<String>,
+    pub(crate) last_used_at: Option<Timestamp>,
+    pub(crate) last_used_from: Option<String>,
     /// The token this one replaces: set by a rotate, and live until this one
     /// is first used.
     pub replaces: Option<i64>,
     /// The activation the token was issued for, while it runs (section 7
     /// of `docs/design/roles.md`); `None` for every other token.
-    pub activation_id: Option<i64>,
+    pub(crate) activation_id: Option<i64>,
 }
 
 impl Token {
     /// Not revoked, and not past its expiry at `now`.
-    pub fn live(&self, now: Timestamp) -> bool {
+    pub(crate) fn live(&self, now: Timestamp) -> bool {
         self.revoked_at.is_none() && self.expires_at.is_none_or(|expires| now.0 < expires.0)
     }
 }
@@ -212,7 +212,7 @@ impl Store {
     /// revokes its tokens in one transaction (D-159-1), so an issue either
     /// sees the park and is refused, or commits first and is revoked by it:
     /// no token is valid after a stop.
-    pub fn issue_lane_token_unless_stopped(
+    pub(crate) fn issue_lane_token_unless_stopped(
         &self,
         new: &NewToken,
         actor: &str,
@@ -253,7 +253,7 @@ impl Store {
     /// own account: with `account`, that account's uid, the token is accepted
     /// from that uid over the local socket only, and never over the network
     /// (identities.md section 3, A Unix user per role).
-    pub fn issue_activation_token_for(
+    pub(crate) fn issue_activation_token_for(
         &self,
         activation: i64,
         role: &str,
@@ -287,7 +287,7 @@ impl Store {
     /// kept helper outlives its activation, so its token is bound to none.
     /// Either is revoked when the job ends ([`Store::finish_helper`]). It
     /// runs `yard slot` for that job and nothing else (harness.md section 1).
-    pub fn issue_helper_token(
+    pub(crate) fn issue_helper_token(
         &self,
         activation: Option<i64>,
         key: &str,
@@ -438,7 +438,7 @@ impl Store {
     /// Tests: end token `id`'s life now, as its expiry passing does, with no
     /// wait for the clock.
     #[cfg(test)]
-    pub fn expire_now(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) fn expire_now(&self, id: i64) -> Result<(), StoreError> {
         let past = self.now().0 - 1;
         self.conn.execute(
             "UPDATE tokens SET expires_at = ?2 WHERE id = ?1",
@@ -448,7 +448,7 @@ impl Store {
     }
 
     /// Every row of `identity`, live or not, oldest first.
-    pub fn tokens_of(&self, identity: &str) -> Result<Vec<Token>, StoreError> {
+    pub(crate) fn tokens_of(&self, identity: &str) -> Result<Vec<Token>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM tokens WHERE identity = ?1 ORDER BY id"
         ))?;
@@ -466,7 +466,7 @@ impl Store {
 
     /// Whether `role` has a live token bound to a uid other than `own`, so
     /// its sessions reach the socket as the role and not as `admin`.
-    pub fn role_has_own_uid(&self, role: &str, own: u32) -> Result<bool, StoreError> {
+    pub(crate) fn role_has_own_uid(&self, role: &str, own: u32) -> Result<bool, StoreError> {
         let identity = format!("role:{role}");
         Ok(self.live_tokens()?.iter().any(|token| {
             (token.identity == identity || token.identity == role)
@@ -476,7 +476,7 @@ impl Store {
 
     /// [`Store::live_tokens`], with a `token.list` audit row in the same
     /// transaction.
-    pub fn list_tokens(&self, actor: &str) -> Result<Vec<Token>, StoreError> {
+    pub(crate) fn list_tokens(&self, actor: &str) -> Result<Vec<Token>, StoreError> {
         let tx = self.transaction()?;
         let tokens = self.live_tokens_in(&tx)?;
         audit(&tx, actor, "token.list", "all tokens", self.now())?;
@@ -639,7 +639,7 @@ impl Store {
     /// `token.revoke` audit row by `actor`, in one transaction or the
     /// caller's: a stopped lane keeps its claim, and nothing it holds outlives
     /// the stop (D-159-1). Returns the tokens revoked.
-    pub fn revoke_lane_tokens(
+    pub(crate) fn revoke_lane_tokens(
         &self,
         ticket: TicketId,
         actor: &str,
@@ -669,7 +669,7 @@ impl Store {
     /// used ([`Store::token_used`]), so a lost reply loses nothing. An earlier
     /// replacement of `old` that was never used is revoked here: at most one
     /// unused replacement is live. `None` when `old` is already revoked.
-    pub fn rotate_token(
+    pub(crate) fn rotate_token(
         &self,
         old: i64,
         new: &NewToken,

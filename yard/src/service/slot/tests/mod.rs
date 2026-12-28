@@ -367,6 +367,52 @@ fn a_slot_run_waits_while_every_slot_is_held_and_takes_one_when_it_frees() {
     assert_eq!(waited.value["slot"], 1);
 }
 
+#[test]
+fn a_disconnected_retry_does_not_free_a_claimed_slot() {
+    let config = config(Path::new("/tmp/yard-none"));
+    let (store, _) = store();
+    let shared = Shared::new(1);
+    let (id, job) = lane(&store, &config.service.host);
+    let first = take_run(
+        &config,
+        &store,
+        &shared,
+        id,
+        &job,
+        Some("1-1"),
+        Duration::ZERO,
+        &mut never(),
+    )
+    .unwrap();
+    let key = first.value["key"].as_str().unwrap();
+    claim(&config, &store, &shared, id, key, None).unwrap();
+    let gone = take_run(
+        &config,
+        &store,
+        &shared,
+        id,
+        &job,
+        Some("1-1"),
+        Duration::ZERO,
+        &mut || true,
+    )
+    .unwrap();
+    assert_eq!(gone.value["held"], "gone");
+    let other = take_run(
+        &config,
+        &store,
+        &shared,
+        id,
+        &job,
+        Some("1-2"),
+        Duration::ZERO,
+        &mut never(),
+    )
+    .unwrap();
+    assert_eq!(other.value["held"], "full");
+    free(&config, &store, &shared, id, key, None).unwrap();
+}
+
 /// Every ask of one `yard slot run` uses one key, so it keeps one place
 /// in the order (t-1509); a name that is not digits and dashes is named
 /// by yardd.

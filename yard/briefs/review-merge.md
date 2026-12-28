@@ -16,7 +16,7 @@ Give each finding a severity, `blocks` or `note`:
 
 A finding with no severity counts as blocking.
 
-The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. They are not facts: check them against the code. Don't lint, which the local check has already passed, and don't repeat a test the author reports as passing, which CI runs before the merge. Run a test, in a build slot, only when reading cannot settle a finding. A claim the branch does not bear out is a finding.
+The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. They are not facts: check them against the code. Don't lint, which the local check does before the push, and don't repeat a test the author reports as passing, which CI runs before the merge. Run a test, in a build slot, only when reading cannot settle a finding. A claim the branch does not bear out is a finding.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.

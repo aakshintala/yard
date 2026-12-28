@@ -14,7 +14,7 @@ use crate::store::Store;
 use crate::types::Timestamp;
 
 /// How long an enrolment code is good for.
-pub const CODE_LIFE: Duration = Duration::from_secs(10 * 60);
+pub(crate) const CODE_LIFE: Duration = Duration::from_secs(10 * 60);
 
 /// SHA-256 as lowercase hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -28,7 +28,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// What the store keeps of an enrolment code: the hash of its letters and
 /// digits in lowercase, so the hyphens and the case it is typed with do not
 /// matter.
-pub fn code_hash(code: &str) -> String {
+pub(crate) fn code_hash(code: &str) -> String {
     let code: String = code
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -49,7 +49,7 @@ fn new_code() -> Result<String, CliError> {
 }
 
 /// Run a `yard owner` command as `caller`.
-pub fn owner_command(
+pub(crate) fn owner_command(
     command: &OwnerCommand,
     caller: &Caller,
     store: &Store,
@@ -120,7 +120,7 @@ pub fn owner_command(
 /// `yard push rotate` (console-api.md, Amendment 2026-12-05 (9)): a new key
 /// pair for notifications, and every subscribed device removed. Admin only.
 /// The key's private half is in no output.
-pub fn push_command(
+pub(crate) fn push_command(
     command: &crate::cli::PushCommand,
     caller: &Caller,
     store: &Store,

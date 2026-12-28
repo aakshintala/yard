@@ -9,21 +9,21 @@ use crate::types::{TicketId, Timestamp};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubCall {
     /// Which GitHub App the request was made as, or for.
-    pub app: String,
-    pub method: String,
+    pub(crate) app: String,
+    pub(crate) method: String,
     /// The route template, such as `/repos/{owner}/{repo}/pulls`.
     pub route: String,
     /// The HTTP status, or `None` when no answer came back.
-    pub status: Option<u16>,
+    pub(crate) status: Option<u16>,
     /// The rate limit left after the call, when GitHub said.
-    pub remaining: Option<i64>,
+    pub(crate) remaining: Option<i64>,
     /// Limit, reset in Unix seconds, resource, and authentication kind.
-    pub rate_limit: Option<i64>,
-    pub rate_reset: Option<i64>,
-    pub rate_resource: Option<String>,
-    pub installation_token: Option<bool>,
+    pub(crate) rate_limit: Option<i64>,
+    pub(crate) rate_reset: Option<i64>,
+    pub(crate) rate_resource: Option<String>,
+    pub(crate) installation_token: Option<bool>,
     /// The ticket the call was made for; `None` for a call made for none.
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// Who the call was made for: the caller of `yard gh-token`. `None` for
     /// a call the conductor made.
     pub actor: Option<String>,
@@ -37,27 +37,27 @@ pub struct GithubCall {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct GithubAllowance {
-    pub app: String,
-    pub remaining: i64,
-    pub limit: i64,
+pub(crate) struct GithubAllowance {
+    pub(crate) app: String,
+    pub(crate) remaining: i64,
+    pub(crate) limit: i64,
     /// Unix seconds, as GitHub reports it.
-    pub reset: i64,
-    pub window: i64,
+    pub(crate) reset: i64,
+    pub(crate) window: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct GithubRouteCount {
-    pub app: String,
-    pub method: String,
-    pub route: String,
-    pub count: i64,
-    pub caller: Option<String>,
+pub(crate) struct GithubRouteCount {
+    pub(crate) app: String,
+    pub(crate) method: String,
+    pub(crate) route: String,
+    pub(crate) count: i64,
+    pub(crate) caller: Option<String>,
 }
 
 impl GithubRouteCount {
     /// The route as a count line names it, with the caller when one is kept.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match &self.caller {
             Some(caller) => format!("{} {} by {caller}", self.method, self.route),
             None => format!("{} {}", self.method, self.route),
@@ -67,7 +67,7 @@ impl GithubRouteCount {
 
 impl Store {
     /// Current installation core allowances; expired observations are not current.
-    pub fn github_allowances(&self) -> Result<Vec<GithubAllowance>, StoreError> {
+    pub(crate) fn github_allowances(&self) -> Result<Vec<GithubAllowance>, StoreError> {
         let mut statement = self.conn.prepare(
             "WITH RECURSIVE apps(app) AS (
                SELECT MIN(app) FROM github_calls WHERE rate_resource = 'core'
@@ -104,7 +104,7 @@ impl Store {
     }
 
     /// Requests in the last hour, including retries but not token handouts.
-    pub fn github_route_counts(&self) -> Result<Vec<GithubRouteCount>, StoreError> {
+    pub(crate) fn github_route_counts(&self) -> Result<Vec<GithubRouteCount>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT app, method, route, COUNT(*) AS calls, caller FROM github_calls
              WHERE at >= ?1 AND method != 'gh-token'
@@ -123,7 +123,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
+    pub(crate) fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token, caller)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
@@ -149,7 +149,7 @@ impl Store {
 
     /// The GitHub API budget left for each App, as of the last call that
     /// reported one: `(app, remaining, when)`, by App name.
-    pub fn github_budgets(&self) -> Result<Vec<(String, i64, Timestamp)>, StoreError> {
+    pub(crate) fn github_budgets(&self) -> Result<Vec<(String, i64, Timestamp)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT g.app, g.remaining, g.at FROM github_calls g
              JOIN (SELECT MAX(id) AS id FROM github_calls
@@ -165,7 +165,7 @@ impl Store {
     /// Delete the calls logged before `before`, keeping each App's last call
     /// that reported a budget, which [`Store::github_budgets`] reads. Returns
     /// how many rows went.
-    pub fn prune_github_calls(&self, before: Timestamp) -> Result<usize, StoreError> {
+    pub(crate) fn prune_github_calls(&self, before: Timestamp) -> Result<usize, StoreError> {
         Ok(self.conn.execute(
             "DELETE FROM github_calls WHERE at < ?1
              AND id NOT IN (SELECT MAX(id) FROM github_calls

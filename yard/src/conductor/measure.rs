@@ -28,7 +28,7 @@ pub enum Full {
 
 impl Full {
     /// What the PR body and a park say of the measure.
-    pub fn describe(self) -> &'static str {
+    pub(crate) fn describe(self) -> &'static str {
         match self {
             Full::Unconflicted => "it changed a file that did not conflict",
             Full::Added => "it added more lines than the limit",
@@ -42,9 +42,9 @@ impl Full {
 /// The resolution's counts and whether it resets the reviews.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Measured {
-    pub added: u32,
-    pub dropped: u32,
-    pub full: Option<Full>,
+    pub(crate) added: u32,
+    pub(crate) dropped: u32,
+    pub(crate) full: Option<Full>,
 }
 
 /// `follow_up` is the diff from the merge commit to the head the job left,

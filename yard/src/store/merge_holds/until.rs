@@ -106,7 +106,7 @@ impl Store {
     }
 
     /// The triggers merge holds still wait for.
-    pub fn merge_hold_waits(&self) -> Result<Vec<Trigger>, StoreError> {
+    pub(crate) fn merge_hold_waits(&self) -> Result<Vec<Trigger>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT until_trigger FROM merge_holds
              WHERE until_trigger IS NOT NULL AND until_met_at IS NULL
@@ -125,7 +125,7 @@ impl Store {
 
     /// Note that `met`, a CI end or a passed main, is met on each merge hold
     /// that waits for it, however its trigger is written.
-    pub fn meet_merge_holds(&self, met: &Trigger) -> Result<(), StoreError> {
+    pub(crate) fn meet_merge_holds(&self, met: &Trigger) -> Result<(), StoreError> {
         // One transaction, so a hold replaced meanwhile is not marked.
         self.joined(|| {
             let mut statement = self.conn.prepare(

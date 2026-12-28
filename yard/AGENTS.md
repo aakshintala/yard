@@ -19,8 +19,6 @@ A dispatcher pass or a console request reads one ticket's history at most once. 
 From `yard/`:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings   # yard's local check runs this: a lane job does not
 cargo test <module>
 cargo test --test suite <file>::   # one file in tests/
 ```
@@ -35,4 +33,10 @@ sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic
 
 Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A console change also runs `bash console/check.sh`, which needs headless Chrome.
 
-Run `repo-checks.sh` last, before the job ends, and after any edit to `briefs/` too: its `briefs` scan checks that headings and phrases other code depends on are still there.
+After its tests pass, a job that writes code runs these last on its finished work and fixes failures in its own change:
+
+- Run `cargo fmt` directly in `yard/`, and also in `app/` when files there changed.
+- Run `yard slot run -- cargo clippy --all-targets -- -D warnings` in `yard/` when Rust or Cargo files there changed. For such changes in `app/`, run `yard slot run -- cargo clippy --locked --all-targets -- -D warnings` there too. Docs-only changes run no clippy.
+- Run `sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic` last, from the repo root, after any edit to `briefs/` too: its `briefs` scan checks headings and phrases other code depends on.
+
+Name a failure main also has in `check` and leave it alone. If a guard refuses any of these commands, do not retry, reword or split it. If a guard refuses a command or no slot can be had, name it in `left_out` and end as otherwise: the local check still runs it before the push.

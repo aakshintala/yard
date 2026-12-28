@@ -21,16 +21,16 @@ type PublishedRow = (
 
 /// A finished import the poll has not yet been through its listing after.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueImport {
+pub(crate) struct IssueImport {
     /// When it began, before its first GitHub read.
-    pub began: Timestamp,
+    pub(crate) began: Timestamp,
     /// Whether any issue of the repo had a ticket when it began.
-    pub had_tickets: bool,
+    pub(crate) had_tickets: bool,
 }
 
 /// `at` as GitHub writes an issue's `updated_at`, to the second, so the two
 /// compare as text.
-pub fn github_time(at: Timestamp) -> String {
+pub(crate) fn github_time(at: Timestamp) -> String {
     let minute = super::format_at(at);
     let second = at.0.rem_euclid(60_000) / 1_000;
     format!("{}:{second:02}Z", &minute[..minute.len() - 1])
@@ -38,12 +38,12 @@ pub fn github_time(at: Timestamp) -> String {
 
 /// What yard last wrote to a ticket's issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Published {
-    pub title: String,
-    pub body: String,
+pub(crate) struct Published {
+    pub(crate) title: String,
+    pub(crate) body: String,
     /// Carried labels, sorted.
-    pub labels: Vec<String>,
-    pub milestone: Option<String>,
+    pub(crate) labels: Vec<String>,
+    pub(crate) milestone: Option<String>,
 }
 
 impl Store {
@@ -51,7 +51,7 @@ impl Store {
     /// the first poll, and when the last one ran under another `only_label`:
     /// the issues that fence left out were passed over, so the poll starts
     /// again.
-    pub fn poll_since(
+    pub(crate) fn poll_since(
         &self,
         repo: &str,
         only_label: Option<&str>,
@@ -68,7 +68,7 @@ impl Store {
 
     /// The place the last poll of `repo` got to, under whatever
     /// `only_label`.
-    pub fn poll_place(&self, repo: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn poll_place(&self, repo: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -80,7 +80,7 @@ impl Store {
     }
 
     /// Whether any issue of `repo` has a ticket.
-    pub fn any_issue_ticketed(&self, repo: &str) -> Result<bool, StoreError> {
+    pub(crate) fn any_issue_ticketed(&self, repo: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND github_issue IS NOT NULL)",
             [repo],
@@ -89,7 +89,7 @@ impl Store {
     }
 
     /// Record an import of `repo` that finished, for the next poll.
-    pub fn record_import(
+    pub(crate) fn record_import(
         &self,
         repo: &str,
         import: &IssueImport,
@@ -106,7 +106,7 @@ impl Store {
     /// The import of `repo` the poll is still to go through its listing
     /// after. One made under another `only_label` is forgotten: the poll
     /// then starts from the first issue.
-    pub fn poll_import(
+    pub(crate) fn poll_import(
         &self,
         repo: &str,
         only_label: Option<&str>,
@@ -132,7 +132,7 @@ impl Store {
 
     /// Forget `import`, the poll having been through its listing. One
     /// recorded since is kept.
-    pub fn end_import(&self, repo: &str, import: &IssueImport) -> Result<(), StoreError> {
+    pub(crate) fn end_import(&self, repo: &str, import: &IssueImport) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM issue_imports WHERE repo = ?1 AND began = ?2",
             params![repo, import.began.0],
@@ -140,7 +140,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_poll_since(
+    pub(crate) fn set_poll_since(
         &self,
         repo: &str,
         since: &str,
@@ -157,7 +157,7 @@ impl Store {
 
     /// Mark `ticket` as holding text from outside the team: GitHub's edit
     /// of its issue was taken in, and the API does not say who made it.
-    pub fn mark_outside(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn mark_outside(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.conn
             .execute("UPDATE tickets SET outside = 1 WHERE id = ?1", [ticket.0])?;
         Ok(())
@@ -165,7 +165,7 @@ impl Store {
 
     /// What yard last wrote to `ticket`'s issue; `None` before the first
     /// write, and for a ticket that still wants its issue.
-    pub fn published(&self, ticket: TicketId) -> Result<Option<Published>, StoreError> {
+    pub(crate) fn published(&self, ticket: TicketId) -> Result<Option<Published>, StoreError> {
         let row: Option<PublishedRow> = self
             .conn
             .query_row(
@@ -187,7 +187,11 @@ impl Store {
         }))
     }
 
-    pub fn set_published(&self, ticket: TicketId, published: &Published) -> Result<(), StoreError> {
+    pub(crate) fn set_published(
+        &self,
+        ticket: TicketId,
+        published: &Published,
+    ) -> Result<(), StoreError> {
         let labels = serde_json::to_string(&published.labels).unwrap_or_else(|_| "[]".into());
         self.conn.execute(
             "INSERT INTO issue_published (ticket_id, title, body, labels, milestone)
@@ -207,7 +211,7 @@ impl Store {
 
     /// Mark `ticket`, made in yard, as wanting an issue: the next tick files
     /// it.
-    pub fn want_issue(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn want_issue(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO issue_published (ticket_id) VALUES (?1)",
             [ticket.0],
@@ -218,7 +222,7 @@ impl Store {
     /// The tickets of `repo` that want an issue and have none. A ticket
     /// closed before its issue was filed still wants it: the issue is filed
     /// and closed, so GitHub has the record.
-    pub fn issues_wanted(&self, repo: &str) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn issues_wanted(&self, repo: &str) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM issue_published
              JOIN tickets ON tickets.id = issue_published.ticket_id
@@ -234,7 +238,11 @@ impl Store {
     /// Take the claim on filing `ticket`'s issue for `lease`: true for one
     /// caller at a time, in any connection, until the claim runs out or the
     /// issue is recorded. A claim that is not taken is another sync's.
-    pub fn claim_filing(&self, ticket: TicketId, lease: Duration) -> Result<bool, StoreError> {
+    pub(crate) fn claim_filing(
+        &self,
+        ticket: TicketId,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
         let now = self.now();
         let claimed = self.conn.execute(
             "UPDATE issue_published SET claimed_until = ?2
@@ -246,7 +254,7 @@ impl Store {
     }
 
     /// Give up the claim of [`Store::claim_filing`], so the next sync files.
-    pub fn release_filing(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn release_filing(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE issue_published SET claimed_until = NULL WHERE ticket_id = ?1",
             [ticket.0],
@@ -256,7 +264,7 @@ impl Store {
 
     /// The word written into the issue filed for `ticket`, if a filing was
     /// started.
-    pub fn filing(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub(crate) fn filing(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -270,7 +278,7 @@ impl Store {
 
     /// Keep `word` as the one written into `ticket`'s issue, before the
     /// issue is filed.
-    pub fn set_filing(&self, ticket: TicketId, word: &str) -> Result<(), StoreError> {
+    pub(crate) fn set_filing(&self, ticket: TicketId, word: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE issue_published SET filing = ?2 WHERE ticket_id = ?1",
             params![ticket.0, word],
@@ -280,7 +288,11 @@ impl Store {
 
     /// The ticket of `repo` that wants an issue and whose filing word is
     /// `word`.
-    pub fn wanted_by_filing(&self, repo: &str, word: &str) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn wanted_by_filing(
+        &self,
+        repo: &str,
+        word: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
         for id in self.issues_wanted(repo)? {
             if self.filing(id)?.as_deref() == Some(word) {
                 return Ok(Some(id));
@@ -291,7 +303,7 @@ impl Store {
 
     /// Record `issue` as `ticket`'s, with what was written to it, in one
     /// transaction.
-    pub fn set_issue(
+    pub(crate) fn set_issue(
         &self,
         ticket: TicketId,
         issue: IssueNumber,
@@ -308,7 +320,7 @@ impl Store {
     }
 
     /// The ticket is parked `imported` and not yet triaged.
-    pub fn is_untriaged(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn is_untriaged(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let events = self.events(ticket)?;
         Ok(open_stop(&events).is_some_and(|stop| {
             stop_reason(&events[stop].name, &events[stop].payload).as_deref() == Some("imported")

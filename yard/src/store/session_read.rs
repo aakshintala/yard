@@ -28,14 +28,14 @@ use super::{SessionEvent, SessionRun, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 /// The rows a session search returns unless told otherwise.
-pub const SESSION_SEARCH_LIMIT: usize = 50;
+pub(crate) const SESSION_SEARCH_LIMIT: usize = 50;
 
 /// The event kinds a job reads.
 const JOB_KINDS: [&str; 3] = ["told", "said", "tool"];
 
 /// Who is reading the session log, from the caller's token.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionReader {
+pub(crate) enum SessionReader {
     /// The owner or admin: everything.
     All,
     /// A role: everything but another role's standing topic with the owner.
@@ -46,27 +46,27 @@ pub enum SessionReader {
 
 /// What `list` and `search` are held to.
 #[derive(Debug, Clone, Default)]
-pub struct RunFilter {
-    pub ticket: Option<TicketId>,
+pub(crate) struct RunFilter {
+    pub(crate) ticket: Option<TicketId>,
     /// The run's role.
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     /// Runs started (for a search, events written) at or after this time.
-    pub since: Option<Timestamp>,
+    pub(crate) since: Option<Timestamp>,
     /// At most this many hits; [`SESSION_SEARCH_LIMIT`] when None.
-    pub limit: Option<usize>,
+    pub(crate) limit: Option<usize>,
 }
 
 /// One event a session search found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SessionHit {
-    pub run: i64,
-    pub n: i64,
-    pub kind: String,
-    pub ticket: Option<TicketId>,
-    pub role: Option<String>,
-    pub at: Timestamp,
+pub(crate) struct SessionHit {
+    pub(crate) run: i64,
+    pub(crate) n: i64,
+    pub(crate) kind: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) role: Option<String>,
+    pub(crate) at: Timestamp,
     /// The matched text, each word found in `[` `]`.
-    pub snippet: String,
+    pub(crate) snippet: String,
 }
 
 /// The runs a reader may read, as SQL over `session_runs r`, with the named
@@ -149,7 +149,7 @@ fn as_a_job_reads(mut run: SessionRun) -> SessionRun {
 impl Store {
     /// The store with the job the caller's token was minted for: a lane's
     /// session log reads are held to it.
-    pub fn with_caller_job(mut self, job: &str) -> Store {
+    pub(crate) fn with_caller_job(mut self, job: &str) -> Store {
         self.caller_job = Some(job.to_string());
         self
     }
@@ -158,7 +158,7 @@ impl Store {
     /// caller is the CLI's own, opened by admin. A lane reads as the job
     /// its token names when that job is on its ticket's author side; any
     /// other job, a worker or a stranger is refused.
-    pub fn session_reader(&self) -> Result<SessionReader, StoreError> {
+    pub(crate) fn session_reader(&self) -> Result<SessionReader, StoreError> {
         let name = match self.caller.as_deref() {
             None | Some(super::OWNER | "admin") => return Ok(SessionReader::All),
             Some(name) => name,
@@ -223,7 +223,10 @@ impl Store {
     }
 
     /// The runs the caller may read, newest first, held to `filter`.
-    pub fn list_session_runs(&self, filter: &RunFilter) -> Result<Vec<SessionRun>, StoreError> {
+    pub(crate) fn list_session_runs(
+        &self,
+        filter: &RunFilter,
+    ) -> Result<Vec<SessionRun>, StoreError> {
         let reader = self.session_reader()?;
         self.ticket_filter_allowed(&reader, filter)?;
         let readable = Readable::of(&reader);
@@ -258,7 +261,7 @@ impl Store {
     /// the caller may read them. None when there is no such run; refused
     /// when the caller may not read it. A role's read is counted as a
     /// lookup (`yard activation cost`).
-    pub fn show_session_run(
+    pub(crate) fn show_session_run(
         &self,
         id: i64,
         from: i64,
@@ -324,7 +327,7 @@ impl Store {
     /// The events whose text holds every word of `words`, newest first,
     /// in runs the caller may read, held to `filter`. A job's search reads
     /// only `told`, `said` and a tool's input, never a tool's result.
-    pub fn search_session_log(
+    pub(crate) fn search_session_log(
         &self,
         words: &str,
         filter: &RunFilter,
