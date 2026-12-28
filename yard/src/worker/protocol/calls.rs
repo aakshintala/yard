@@ -219,6 +219,10 @@ pub enum GitCall {
     SaveWip {
         worktree: Worktree,
     },
+    ConflictsWithMain {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     MergeMain {
         worktree: Worktree,
     },
@@ -483,6 +487,7 @@ impl GitCall {
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
+            | GitCall::ConflictsWithMain { worktree, .. }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::TakeMain { worktree, .. }

@@ -835,13 +835,14 @@ impl Conductor<'_> {
                     Some(position) => position,
                     None if step == Step::WaitCi => {
                         match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                            Some(report) => {
+                            (Some(report), _) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
                                     alerts,
                                 });
                             }
-                            None => derived.position,
+                            (None, true) => Position::Run(Step::MergeMain),
+                            (None, false) => derived.position,
                         }
                     }
                     None => derived.position,

@@ -1891,6 +1891,17 @@ impl Git for FakeGit {
         Ok(EmptyPush::Pushed(commit))
     }
 
+    fn conflicts_with_main(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let result = self.merge_main.borrow();
+        Ok(self.merge_main_after.get() == 0
+            && !self.holds_main(&result)
+            && matches!(*result, MergeMain::Conflict { .. }))
+    }
+
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
         if self.fail_merge.replace(false) {

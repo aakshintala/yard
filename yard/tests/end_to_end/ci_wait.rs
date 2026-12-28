@@ -751,7 +751,12 @@ fn an_unknown_pr_with_no_checks_and_a_conflicting_base_repairs_instead_of_parkin
 
     let report = world.run(ticket);
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
-    assert!(world.record(ticket).iter().any(|name| name == "merge.repaired"));
+    assert!(
+        world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "merge.repaired")
+    );
 }
 
 #[test]
