@@ -19,8 +19,6 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 - **Every test, of either kind, must be worth its running time and its upkeep.** Upkeep is the work it causes each time the code changes, even when nothing is broken.
 - **A small test stays only if we can name the harm it prevents**, in the words of this list. No kind of test is kept just for being that kind: a test about locks or speed stays when it prevents lost work or stopped work, and goes when it only fixes how the code is written.
 
-Gate tests waiting for slot state fail after 60 seconds and identify the caller, rather than holding CI indefinitely; the ordering test refreshes both waiting builds' current marks and levels before choosing the next slot.
-
 The real-daemon memory test keeps its concurrent-read and backup memory limits and checks the diagnostic routes once in CI. Its serial timing sweep at the original and doubled history sizes is an ignored, manually run diagnostic; timings are not assertions.
 
 A dispatcher restart test waits for its background backup to finish before restarting and before removing its temporary directory, so the red-main record test checks the record rather than racing two backup writers.
