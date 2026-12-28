@@ -97,6 +97,13 @@ check_tests = "cargo test -- --exact"
 # runs its repo-wide file checks, merge-check.sh among them:
 #   merge_check = "sh yard/scripts/repo-checks.sh"
 # merge_check = "scripts/merge-check.sh"
+# Optional: hosts on which CI covers every part of the local check. There a
+# clean merge of main while a ticket waits for CI runs no local check; CI
+# still has to pass on the merged head. Default none.
+#   ci_covers_check_on = ["box"]
+# Optional: also when CI's failure was the reason for the merge. Needs
+# ci_covers_check_on. Default false.
+#   skip_check_after_ci_failed = true
 # Optional: checks run before the merge on a named host, each a name, a
 # host, globs matched against the PR's diff with main, and a command run in a
 # scratch checkout of the pushed head under that host's build slot. One runs
