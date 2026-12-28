@@ -941,7 +941,11 @@ impl Conductor<'_> {
                 [tip, second] => second == replaced && self.siblings(worktree, tip, replaced),
                 _ => false,
             };
-            shape && self.git.tree(worktree, commit).ok() == self.git.tree(worktree, replaced).ok()
+            shape
+                && matches!(
+                    (self.git.tree(worktree, commit), self.git.tree(worktree, replaced)),
+                    (Ok(a), Ok(b)) if a == b
+                )
         };
         if &current != head && rebuilds(head, &current) {
             self.git.move_branch(worktree, &current, head)?;
