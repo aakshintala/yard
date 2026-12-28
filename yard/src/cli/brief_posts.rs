@@ -186,6 +186,9 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_body_rules() {
     let mut checked = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap();
         for line in post_lines(&text) {
             if let Err(why) = check(line) {

@@ -59,6 +59,11 @@ impl Briefs {
 /// No brief adds them: the activation preamble names their path where it
 /// says `{{cards}}`, and a role reads them when it writes a card.
 pub const CARDS_FILE: &str = "cards.md";
+/// The methods `activation.md` names, each read on demand like the cards
+/// (`docs/design/roles.md`, section 6). Their sources are in
+/// `briefs/methods/`, linked into `briefs/` so that an install, which copies
+/// `briefs/*.md` only, holds them beside the other files.
+pub const METHOD_FILES: [&str; 3] = ["grilling.md", "codebase-design.md", "splitting-work.md"];
 /// The role names part of `activation.md` (console-api.md, Display names):
 /// the sentence and its list, in the briefs dir.
 pub const ROLE_NAMES_FILE: &str = "role_names.md";
@@ -88,20 +93,25 @@ pub fn shared(dir: &Path, name: &str) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The longest path the budget of part 1 leaves out: `{{cards}}` is filled
-/// with one, and a briefs directory of any length the host allows is valid.
+/// The longest path the budget of part 1 leaves out: `{{cards}}` and
+/// `{{methods}}` are each filled with one, and a briefs directory of any length the host allows is valid.
 pub const PATH_MAX_BYTES: usize = 4096;
 
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
-/// `{{cards}}` filled by the path of the worked cards there.
-/// `activation.md` with `names` (each role's id and display name, in config
+/// `{{cards}}` filled by the path of the worked cards there and `{{methods}}`
+/// by the directory of the methods, and with `names` (each role's id and display name, in config
 /// order) given as its role names part (`role_names.md`, `{{role_names}}`).
 pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
     let cards = shared.join(CARDS_FILE).display().to_string();
     let names = role_names_part(shared, names)?;
+    let methods = shared.display().to_string();
     Briefs::from(shared.to_path_buf()).fill(
         crate::brief::PREAMBLE_FILE,
-        &[("cards", &cards), ("role_names", &names)],
+        &[
+            ("cards", &cards),
+            ("methods", &methods),
+            ("role_names", &names),
+        ],
     )
 }
 
@@ -239,12 +249,9 @@ mod tests {
         // The path is the only part of the budget that varies with the host.
         let template = std::fs::read_to_string(shipped.join(crate::brief::PREAMBLE_FILE)).unwrap();
         let bare = crate::brief::whole("How an activation works", &template, 0);
-        assert!(
-            bare.text.len() - "{{cards}}".len() <= max,
-            "{}",
-            bare.text.len()
-        );
-        assert!(part.text.len() <= max + PATH_MAX_BYTES);
+        let paths = "{{cards}}".len() + "{{methods}}".len();
+        assert!(bare.text.len() - paths <= max, "{}", bare.text.len());
+        assert!(part.text.len() <= max + 2 * PATH_MAX_BYTES);
         assert!(!preamble.contains("{{"), "{preamble}");
         let cards = preamble.split("## Cards\n\n").nth(1).unwrap();
         let cards = &cards[..cards.find("\n## ").unwrap()];
@@ -266,6 +273,30 @@ mod tests {
         }
         // `yard doctor` checks the file is installed with the other briefs.
         assert!(crate::cli::doctor::brief_files().contains(&CARDS_FILE.to_string()));
+    }
+
+    /// A role is sent to a method only if the file is at the path the
+    /// preamble gives: each file its lines name ships in the briefs.
+    #[test]
+    fn every_method_the_activation_preamble_names_is_in_the_briefs() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let preamble = activation_preamble(&shipped, &[]).unwrap();
+        let lead = format!(
+            "Methods, each read only when you start that work, in `{}`:\n",
+            shipped.display()
+        );
+        let lines = preamble.split_once(&lead).expect("the methods lines").1;
+        let named: Vec<&str> = lines
+            .lines()
+            .take_while(|line| line.starts_with("- `"))
+            .map(|line| line.split('`').nth(1).unwrap())
+            .collect();
+        assert_eq!(named, METHOD_FILES);
+        for name in named {
+            let text = std::fs::read_to_string(shipped.join(name)).expect(name);
+            assert!(text.starts_with("# "), "{name}");
+            assert!(crate::cli::doctor::brief_files().contains(&name.to_string()));
+        }
     }
 
     /// The shipped preamble carries console-api.md's paragraph on when a
