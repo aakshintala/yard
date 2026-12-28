@@ -14,7 +14,7 @@ use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{Backup, System};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     Models,
     Limits,
     Files,
@@ -36,7 +36,7 @@ impl Kind {
 
 /// Whether the operating setting `key` is listed under `kind`: the models under Models, every
 /// other under Limits and timeouts.
-pub fn holds(kind: Kind, key: &str) -> bool {
+pub(crate) fn holds(kind: Kind, key: &str) -> bool {
     let model = key.starts_with("models.") || key.ends_with(".model");
     match kind {
         Kind::Models => model,
@@ -45,14 +45,14 @@ pub fn holds(kind: Kind, key: &str) -> bool {
     }
 }
 
-pub struct Section {
-    pub kind: Kind,
+pub(crate) struct Section {
+    pub(crate) kind: Kind,
     read: Option<Read>,
     system: Option<System>,
     /// A read of Settings has landed: until then it says "Loading".
     loaded: bool,
     /// The confirm cards Answers draws.
-    pub cards: Cards,
+    pub(crate) cards: Cards,
 }
 
 impl Section {
@@ -76,7 +76,7 @@ impl Section {
     }
 }
 
-pub fn open(st: &mut State, kind: Kind) {
+pub(crate) fn open(st: &mut State, kind: Kind) {
     let (read, system) = settings::last(st);
     let loaded = st.screens.iter().any(|(_, s)| matches!(s, Screen::Settings(p) if p.read.is_some()));
     let section = Section { kind, read, system, loaded, cards: Cards::default() };
@@ -104,7 +104,7 @@ fn tier(key: &str) -> Option<(&str, &str)> {
 
 /// The operating settings drawn as rows under `kind`. A tiered step has no row of its own: its
 /// tiers are rows under its name.
-pub fn rows(read: &Read, kind: Kind) -> impl Iterator<Item = &client::Operating> {
+pub(crate) fn rows(read: &Read, kind: Kind) -> impl Iterator<Item = &client::Operating> {
     let tiered: Vec<&str> = read.operating.iter().filter_map(|o| tier(&o.key)).map(|(step, _)| step).collect();
     read.operating
         .iter()
@@ -209,7 +209,7 @@ fn backups(system: &System, k: &Kit) -> El {
         .child(note(format!("Copies go to {}", b.target), k))
 }
 
-pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
     let body = match (s.kind, &s.read, &s.system) {
         (Kind::Models | Kind::Limits, Some(read), _) => operating(s, read, k),
         (Kind::Files, Some(read), _) => files(read, k),

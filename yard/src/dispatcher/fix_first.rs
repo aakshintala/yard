@@ -13,7 +13,7 @@ use super::*;
 
 /// The event an eviction records on its victim, beside its `evicted` park;
 /// its payload is defined at `conductor::event::TICKET_EVICTED`.
-pub const EVICTED: &str = "ticket.evicted";
+pub(crate) const EVICTED: &str = "ticket.evicted";
 
 /// The open wait reasons of a ticket in `wait_ci` (`ci`, `ci_queued`).
 const IN_WAIT_CI: [&str; 2] = ["ci", "ci_queued"];

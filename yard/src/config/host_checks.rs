@@ -25,7 +25,7 @@ pub struct HostCheck {
 impl HostCheck {
     /// Whether a ticket built on `built_on` whose diff with main is
     /// `changed` runs this check: built elsewhere, and a path matches.
-    pub fn applies(&self, built_on: &str, changed: &[String]) -> bool {
+    pub(crate) fn applies(&self, built_on: &str, changed: &[String]) -> bool {
         self.host != built_on
             && changed
                 .iter()

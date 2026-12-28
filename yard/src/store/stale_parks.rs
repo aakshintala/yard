@@ -30,7 +30,7 @@ use super::{Park, Post, Store, StoreError, TicketState};
 
 /// The key of the owner's alert for the park whose topic is `topic`: one
 /// per topic, so one per taker.
-pub fn stale_park_key(topic: i64) -> String {
+pub(crate) fn stale_park_key(topic: i64) -> String {
     format!("{STALE_PARK_PREFIX}{topic}")
 }
 
@@ -85,7 +85,7 @@ impl Store {
     /// was unparked, moved or settled, its ticket closed, or its taker acted
     /// on it since the alert. It looks at open alerts, not at transitions,
     /// so alerts left open before this pass existed are resolved too.
-    pub fn alert_stale_parks(
+    pub(crate) fn alert_stale_parks(
         &self,
         stale_hours: u32,
         absent_minutes: u32,
@@ -189,6 +189,9 @@ impl Store {
         if self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
+        if self.is_held(park.ticket)? {
+            return Ok(Some("The ticket is held.".to_string()));
+        }
         // `>=`: an alert is written only once the taker has been quiet for at
         // least a minute, so any action at the alert's own millisecond came
         // after it, and timestamps do not order two writes inside one
@@ -283,7 +286,10 @@ impl Store {
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Option<StaleParkStatus>, StoreError> {
-        if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
+        if park.taker == OWNER
+            || self.ticket(park.ticket)?.state == TicketState::Closed
+            || self.is_held(park.ticket)?
+        {
             return Ok(None);
         }
         // The clock waits for a stop's `--until` to end.

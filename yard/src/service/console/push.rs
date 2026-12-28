@@ -10,19 +10,19 @@ use crate::push::{LABEL_MAX_CHARS, PushKey, apns, binding, key_path};
 use crate::store::{OWNER, PushSwitches, Store, format_stamp};
 
 /// `GET`: the public key, the switches and the devices.
-pub const PUSH: &str = "/api/push";
+pub(crate) const PUSH: &str = "/api/push";
 /// `POST`: subscribe the Yard app on a device. `DELETE .../{id}`: remove a
 /// device.
-pub const SUBSCRIPTIONS: &str = "/api/push/subscriptions";
+pub(crate) const SUBSCRIPTIONS: &str = "/api/push/subscriptions";
 /// `POST`: send one notification to every device.
-pub const TEST: &str = "/api/push/test";
+pub(crate) const TEST: &str = "/api/push/test";
 /// `POST`: set the three switches.
-pub const SETTINGS: &str = "/api/push/settings";
+pub(crate) const SETTINGS: &str = "/api/push/settings";
 /// The header a console's poll carries while its page is in view.
-pub const VISIBLE_HEADER: &str = "x-yard-visible";
+pub(crate) const VISIBLE_HEADER: &str = "x-yard-visible";
 
 /// Whether `path` is one of the notification routes.
-pub fn routed(path: &str) -> bool {
+pub(crate) fn routed(path: &str) -> bool {
     [PUSH, SUBSCRIPTIONS, TEST, SETTINGS].contains(&path) || device_of(path).is_some()
 }
 

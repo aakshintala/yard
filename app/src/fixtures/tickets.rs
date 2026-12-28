@@ -2,10 +2,10 @@
 //! `/sessions`. The open list's fixture holds the done rows too, so the closed page is empty,
 //! also of one repository.
 
-pub const TICKETS: &str = fixture!("tickets.json");
+pub(crate) const TICKETS: &str = fixture!("tickets.json");
 
 /// Each ticket fixture: its id, its detail and its sessions.
-pub const DETAILS: &[(&str, &str, &str)] = &[
+pub(crate) const DETAILS: &[(&str, &str, &str)] = &[
     (
         "t-33",
         fixture!("tickets/t-33.json"),
@@ -93,7 +93,7 @@ pub const DETAILS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     if path == "/api/tickets" {
         return Some(TICKETS);
     }

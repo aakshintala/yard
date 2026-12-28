@@ -19,12 +19,12 @@ use crate::client::picture::WriteError;
 use crate::client::topics::Channel;
 use crate::client::works::{self, Change};
 
-pub struct NewChannel {
-    pub name: TextEdit,
-    pub scope: TextEdit,
-    pub busy: bool,
+pub(crate) struct NewChannel {
+    pub(crate) name: TextEdit,
+    pub(crate) scope: TextEdit,
+    pub(crate) busy: bool,
     /// What the console or the sheet said of the last press.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
     /// What the last post that got no answer sent, or the one that made the channel while another
     /// screen covered the sheet: an Open for that same slug reads the channel back first and opens
     /// it under the name first sent. Editing the name to another slug makes it a new request
@@ -50,7 +50,7 @@ struct Sent {
 }
 
 /// Opens the sheet over the screen drawn.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let sheet = NewChannel {
         name: TextEdit::default(),
         scope: TextEdit::default(),
@@ -275,7 +275,7 @@ fn field_edit(st: &mut State, pick: fn(&mut NewChannel) -> &mut TextEdit) -> Opt
     })
 }
 
-pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
     let field =
         |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
             col().w_full().px(16.0).pt(8.0).child(

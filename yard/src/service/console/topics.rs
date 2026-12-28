@@ -15,8 +15,8 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
-pub mod between;
-pub mod channel;
+pub(crate) mod between;
+pub(crate) mod channel;
 #[cfg(test)]
 mod cost_tests;
 mod direct;
@@ -24,27 +24,27 @@ mod direct;
 mod equivalence_tests;
 #[cfg(test)]
 mod history_cost_tests;
-pub mod inbox;
+pub(crate) mod inbox;
 mod list;
 mod nav;
 mod needs_you;
 #[cfg(test)]
 mod read_legacy;
-pub mod recent;
-pub mod search;
+pub(crate) mod recent;
+pub(crate) mod search;
 mod show;
 mod standup;
 #[cfg(test)]
 mod standup_tests;
-pub use nav::nav;
-pub use needs_you::{needs_you, needs_you_count};
+pub(crate) use nav::nav;
+pub(crate) use needs_you::{needs_you, needs_you_count};
 use needs_you::{needs_you_with, owner_parks};
 use show::{
     answers, ci_failed, pointer, post_json, question_json, thread_summary, thread_summary_with,
 };
 
 /// Closed topics to a page of `GET /api/topics`.
-pub const PAGE: usize = 20;
+pub(crate) const PAGE: usize = 20;
 
 /// A question's body, or, for one written before bodies were checked, its
 /// first line as the title and nothing else.
@@ -210,7 +210,7 @@ pub(super) fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreErr
 /// in: its subject's topic, the topic of its subject post, or the park
 /// thread of its subject park; `topic` and `title` are null for an
 /// activation started by no thread (a commitment, an `improve` run).
-pub fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
+pub(crate) fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
     let mut rows = Vec::new();
     for job in store.running_activations()? {
         let root = match job.subject.split_once(':') {
@@ -323,7 +323,7 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 }
 
 /// Threads to a page in started order: `order=started`, and Direct.
-pub const STARTED_PAGE: usize = 30;
+pub(crate) const STARTED_PAGE: usize = 30;
 
 /// The bytes of a root's text a row carries.
 const ROOT_TEXT_MAX: usize = 600;
@@ -336,7 +336,7 @@ const SIGHTINGS_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Which topics a list holds by their state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
+pub(crate) enum State {
     Open,
     Closed,
     Any,
@@ -344,31 +344,31 @@ pub enum State {
 
 /// A list query of `GET /api/topics`: `state`, `role`, `ticket`, `before`,
 /// `work`, `general`, `needs` and `all`.
-pub struct Query {
-    pub state: State,
-    pub role: Option<String>,
+pub(crate) struct Query {
+    pub(crate) state: State,
+    pub(crate) role: Option<String>,
     /// `None` when given and not a ticket id: the list is empty.
-    pub ticket: Option<Option<TicketId>>,
-    pub before: Option<i64>,
+    pub(crate) ticket: Option<Option<TicketId>>,
+    pub(crate) before: Option<i64>,
     /// Every thread in that channel, the owner subscribed or not.
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// Threads with no piece of work that are not Direct.
-    pub general: bool,
+    pub(crate) general: bool,
     /// Threads in Needs you.
-    pub needs: bool,
+    pub(crate) needs: bool,
     /// Every topic, the owner subscribed or not.
-    pub all: bool,
+    pub(crate) all: bool,
     /// `order=started`: by when each thread started, paged by the root's id.
-    pub started: bool,
+    pub(crate) started: bool,
     /// `between=roles`: the threads between roles ([`between`]); it takes
     /// `before` alone.
-    pub between: bool,
+    pub(crate) between: bool,
 }
 
 impl Query {
     /// Read the query string; `None` for a bad `state`, `before`, `order` or
     /// `between`.
-    pub fn parse(query: &str) -> Option<Query> {
+    pub(crate) fn parse(query: &str) -> Option<Query> {
         let mut parsed = Query {
             state: State::Open,
             role: None,
@@ -703,10 +703,10 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
     })
 }
 
-pub use list::list;
+pub(crate) use list::list;
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
-pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
+pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
     let topic = match store.topic(id) {
         Ok(topic) => topic,
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
@@ -811,7 +811,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     Ok(Some(value))
 }
 
-pub use direct::direct;
+pub(crate) use direct::direct;
 #[cfg(test)]
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;

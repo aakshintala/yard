@@ -19,7 +19,7 @@ enum Mode {
 }
 
 /// A console in memory. It records every URL asked for and every write.
-pub struct Fake {
+pub(crate) struct Fake {
     mode: Mutex<Mode>,
     asked: Mutex<Vec<String>>,
     /// Reads whose answer is built and handed back, by URL.
@@ -133,51 +133,51 @@ impl Fake {
 
     /// From now on, answer a challenge as a console with `signed_writes` on does: it asks for
     /// the passkey.
-    pub fn require_assertion(&self) {
+    pub(crate) fn require_assertion(&self) {
         *self.assertion.lock().unwrap() = true;
     }
 
     /// From now on, answer `path` under `/auth/` with `status` and `body`.
-    pub fn answer_auth(&self, path: &str, status: u16, body: &str) {
+    pub(crate) fn answer_auth(&self, path: &str, status: u16, body: &str) {
         self.answer_auth_each(path, status, &[body]);
     }
 
     /// Answers `path` under `/auth/` with each of `bodies` in turn, then the last from then on.
-    pub fn answer_auth_each(&self, path: &str, status: u16, bodies: &[&str]) {
+    pub(crate) fn answer_auth_each(&self, path: &str, status: u16, bodies: &[&str]) {
         let answers = bodies.iter().map(|b| (status, (*b).to_owned())).collect();
         self.auth.lock().unwrap().insert(path.to_owned(), answers);
     }
 
     /// Answers the writes to `path` with `answers` in turn, the last one from then on.
-    pub fn answer_each(&self, path: &str, answers: &[(u16, &str)]) {
+    pub(crate) fn answer_each(&self, path: &str, answers: &[(u16, &str)]) {
         let answers = answers.iter().map(|(s, b)| (*s, (*b).to_owned())).collect();
         self.auth.lock().unwrap().insert(path.to_owned(), answers);
     }
 
     /// From now on, take a write under `/api/` only with `token` as its bearer, and answer any
     /// other with 401 `sign_in`.
-    pub fn require_session(&self, token: &str) {
+    pub(crate) fn require_session(&self, token: &str) {
         *self.session.lock().unwrap() = Some(token.to_owned());
     }
 
     /// From now on, answer a read under `/api/` 401 `sign_in` unless it carries the token
     /// [`Fake::require_session`] named.
-    pub fn require_reader(&self) {
+    pub(crate) fn require_reader(&self) {
         *self.readers.lock().unwrap() = true;
     }
 
     /// Each write's headers.
-    pub fn heads(&self) -> Vec<Vec<(String, String)>> {
+    pub(crate) fn heads(&self) -> Vec<Vec<(String, String)>> {
         self.heads.lock().unwrap().clone()
     }
 
     /// The token the app holds for `origin`.
-    pub fn token(&self, origin: &str) -> Option<String> {
+    pub(crate) fn token(&self, origin: &str) -> Option<String> {
         self.token.lock().unwrap().get(origin).cloned()
     }
 
     /// Serves `bytes` as file `id`.
-    pub fn file(&self, id: u64, bytes: &[u8]) {
+    pub(crate) fn file(&self, id: u64, bytes: &[u8]) {
         self.pictures
             .lock()
             .unwrap()
@@ -186,17 +186,17 @@ impl Fake {
 
     /// From now on, answer every upload with `status` and `body`; `None` stores each under the
     /// next id.
-    pub fn answer_uploads(&self, answer: Option<(u16, &str)>) {
+    pub(crate) fn answer_uploads(&self, answer: Option<(u16, &str)>) {
         *self.upload_answer.lock().unwrap() = answer.map(|(s, b)| (s, b.to_owned()));
     }
 
     /// Holds every upload half sent until [`Fake::release_uploads`].
-    pub fn hold_uploads(&self) {
+    pub(crate) fn hold_uploads(&self) {
         *self.held.0.lock().unwrap() = true;
     }
 
     /// Blocks until an upload has reported half sent: a condition, not a clock.
-    pub fn wait_for_half_sent(&self) {
+    pub(crate) fn wait_for_half_sent(&self) {
         let mut n = self.halfway.0.lock().unwrap();
         while *n == 0 {
             n = self.halfway.1.wait(n).unwrap();
@@ -205,7 +205,7 @@ impl Fake {
 
     /// Waits until `n` writes have been sent, lost ones among them: a condition, not a clock.
     /// False if `limit` passes first.
-    pub fn wait_for_writes(&self, n: u32, limit: std::time::Duration) -> bool {
+    pub(crate) fn wait_for_writes(&self, n: u32, limit: std::time::Duration) -> bool {
         let tried = self.tried.0.lock().unwrap();
         let (tried, _) = self
             .tried
@@ -220,23 +220,23 @@ impl Fake {
         self.tried.1.notify_all();
     }
 
-    pub fn release_uploads(&self) {
+    pub(crate) fn release_uploads(&self) {
         *self.held.0.lock().unwrap() = false;
         self.held.1.notify_all();
     }
 
     /// Every challenge asked for, as `(path, body)` of the write it was for.
-    pub fn challenged(&self) -> Vec<(String, String)> {
+    pub(crate) fn challenged(&self) -> Vec<(String, String)> {
         self.challenged.lock().unwrap().clone()
     }
 
     /// Every upload: its URL, its encoded name and its bytes.
-    pub fn uploads(&self) -> Vec<(String, String, Vec<u8>)> {
+    pub(crate) fn uploads(&self) -> Vec<(String, String, Vec<u8>)> {
         self.uploads.lock().unwrap().clone()
     }
 
     /// From now on, serve `body` at `path` in place of its fixture.
-    pub fn serve(&self, path: &str, body: impl Into<String>) {
+    pub(crate) fn serve(&self, path: &str, body: impl Into<String>) {
         self.bodies
             .lock()
             .unwrap()
@@ -244,7 +244,7 @@ impl Fake {
     }
 
     /// Serves `bytes` as the picture of `name` at `hash`.
-    pub fn picture(&self, name: &str, hash: &str, bytes: &[u8]) {
+    pub(crate) fn picture(&self, name: &str, hash: &str, bytes: &[u8]) {
         self.pictures
             .lock()
             .unwrap()
@@ -260,41 +260,41 @@ impl Fake {
     }
 
     /// From now on, answer every write with `status` and `body`.
-    pub fn answer_writes(&self, status: u16, body: &str) {
+    pub(crate) fn answer_writes(&self, status: u16, body: &str) {
         *self.lost.lock().unwrap() = None;
         *self.writes.lock().unwrap() = (status, body.to_owned());
     }
 
     /// From now on, lose every write: with `stored` the console keeps it and its answer is lost,
     /// else it never arrives. Either way the sender hears nothing.
-    pub fn lose_writes(&self, stored: bool) {
+    pub(crate) fn lose_writes(&self, stored: bool) {
         *self.lost.lock().unwrap() = Some(stored);
     }
 
     /// Holds back the answer to every write, once it is recorded, until `release_writes`.
-    pub fn hold_writes(&self) {
+    pub(crate) fn hold_writes(&self) {
         *self.writes_held.0.lock().unwrap() = true;
     }
 
     /// Holds back the answer to every read of `path`, once it is recorded, until `release_reads`.
     /// From now on answer a read of a path that starts with `prefix` with `status`, or with no
     /// answer at all for status 0 (a timeout); `None` stops.
-    pub fn fail_reads(&self, prefix: &str, status: Option<u16>) {
+    pub(crate) fn fail_reads(&self, prefix: &str, status: Option<u16>) {
         *self.failing.lock().unwrap() = status.map(|s| (prefix.to_owned(), s));
     }
 
     /// From now on a read of a path that starts with `prefix` waits `stall`, as a read does that
     /// the client gives up on at its limit, then has no answer; `None` stops.
-    pub fn time_out_reads(&self, prefix: &str, stall: Option<std::time::Duration>) {
+    pub(crate) fn time_out_reads(&self, prefix: &str, stall: Option<std::time::Duration>) {
         *self.timing_out.lock().unwrap() = stall.map(|d| (prefix.to_owned(), d));
     }
 
     /// How many reads are held back now, past being recorded.
-    pub fn blocked(&self) -> usize {
+    pub(crate) fn blocked(&self) -> usize {
         *self.blocked.lock().unwrap()
     }
 
-    pub fn hold_reads(&self, path: &str) {
+    pub(crate) fn hold_reads(&self, path: &str) {
         *self.reads_held.0.lock().unwrap() = vec![path.to_owned()];
     }
 
@@ -311,31 +311,31 @@ impl Fake {
     }
 
     /// Holds the reads of `path` as well as those already held.
-    pub fn hold_reads_also(&self, path: &str) {
+    pub(crate) fn hold_reads_also(&self, path: &str) {
         self.reads_held.0.lock().unwrap().push(path.to_owned());
     }
 
     /// Holds the next read of `path` alone, and answers it with `body` once
     /// [`Fake::release_next_read`] lets it go, whatever the console serves by then.
-    pub fn hold_next_read(&self, path: &str, body: impl Into<String>) {
+    pub(crate) fn hold_next_read(&self, path: &str, body: impl Into<String>) {
         *self.held_next.lock().unwrap() = Some((path.to_owned(), body.into()));
         *self.next_held.0.lock().unwrap() = true;
     }
 
     /// Lets the read held by [`Fake::hold_next_read`] go.
-    pub fn release_next_read(&self) {
+    pub(crate) fn release_next_read(&self) {
         *self.next_held.0.lock().unwrap() = false;
         self.next_held.1.notify_all();
     }
 
     /// Lets the held reads go.
-    pub fn release_reads(&self) {
+    pub(crate) fn release_reads(&self) {
         self.reads_held.0.lock().unwrap().clear();
         self.reads_held.1.notify_all();
     }
 
     /// Lets the held answers go.
-    pub fn release_writes(&self) {
+    pub(crate) fn release_writes(&self) {
         *self.writes_held.0.lock().unwrap() = false;
         self.writes_held.1.notify_all();
     }
@@ -343,7 +343,7 @@ impl Fake {
     /// From now on, when a write named `write` (its method and path, as `POST /api/topics`) is
     /// stored, serve `body` at `path`, as the console's read would then answer. Any other write,
     /// such as a page's own `/seen` or a `DELETE` of the same path, changes nothing.
-    pub fn after_write(&self, write: &str, path: &str, body: impl Into<String>) {
+    pub(crate) fn after_write(&self, write: &str, path: &str, body: impl Into<String>) {
         self.after
             .lock()
             .unwrap()
@@ -352,35 +352,35 @@ impl Fake {
 
     /// From now on, a write to a URL holding `path` is refused as needing a challenge unless it
     /// is signed.
-    pub fn require_signing(&self, path: &str) {
+    pub(crate) fn require_signing(&self, path: &str) {
         self.signing.lock().unwrap().push(path.to_owned());
     }
 
     /// From now on, answer a request for a challenge with `status` and `body`.
-    pub fn answer_challenges(&self, status: u16, body: &str) {
+    pub(crate) fn answer_challenges(&self, status: u16, body: &str) {
         *self.challenge.lock().unwrap() = Some((status, body.to_owned()));
     }
 
     /// Every request for a challenge: its body.
-    pub fn challenges(&self) -> Vec<String> {
+    pub(crate) fn challenges(&self) -> Vec<String> {
         self.challenges.lock().unwrap().clone()
     }
 
     /// The header of each signed write, as `name: value`, by URL.
-    pub fn headers(&self) -> Vec<(String, String)> {
+    pub(crate) fn headers(&self) -> Vec<(String, String)> {
         self.headers.lock().unwrap().clone()
     }
 
     /// Every write: its method, URL and body.
     /// The URLs of the writes the console has finished taking in, after-pages served: unlike
     /// [`Fake::written`], which a write joins as it arrives.
-    pub fn handled(&self) -> Vec<String> {
+    pub(crate) fn handled(&self) -> Vec<String> {
         self.handled.0.lock().unwrap().clone()
     }
 
     /// Waits until a write whose URL ends with `suffix` has been handled: stored, and its
     /// after-pages served. A condition, not a clock. False if `limit` passes first.
-    pub fn wait_for_handled(&self, suffix: &str, limit: std::time::Duration) -> bool {
+    pub(crate) fn wait_for_handled(&self, suffix: &str, limit: std::time::Duration) -> bool {
         let handled = self.handled.0.lock().unwrap();
         let (handled, _) = self
             .handled
@@ -390,39 +390,39 @@ impl Fake {
         handled.iter().any(|u| u.ends_with(suffix))
     }
 
-    pub fn written(&self) -> Vec<(Method, String, Vec<u8>)> {
+    pub(crate) fn written(&self) -> Vec<(Method, String, Vec<u8>)> {
         self.written.lock().unwrap().clone()
     }
 
-    pub fn console() -> Fake {
+    pub(crate) fn console() -> Fake {
         Fake::new(Mode::Console)
     }
 
-    pub fn silent() -> Fake {
+    pub(crate) fn silent() -> Fake {
         Fake::new(Mode::Silent)
     }
 
-    pub fn answering(status: u16, body: &str) -> Fake {
+    pub(crate) fn answering(status: u16, body: &str) -> Fake {
         Fake::new(Mode::Answering(status, body.to_owned()))
     }
 
     /// From now on, answer nothing.
-    pub fn fall_silent(&self) {
+    pub(crate) fn fall_silent(&self) {
         *self.mode.lock().unwrap() = Mode::Silent;
     }
 
     /// From now on, serve the fixtures.
-    pub fn come_back(&self) {
+    pub(crate) fn come_back(&self) {
         *self.mode.lock().unwrap() = Mode::Console;
     }
 
-    pub fn asked(&self) -> Vec<String> {
+    pub(crate) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 
     /// The reads whose answer has been built and returned to the asker (a held read is asked, not
     /// yet answered).
-    pub fn answered(&self) -> Vec<String> {
+    pub(crate) fn answered(&self) -> Vec<String> {
         self.answered.lock().unwrap().clone()
     }
 }
@@ -826,7 +826,7 @@ impl Fake {
 /// A device's passkey in tests: it signs each challenge as `{"id": "cred", "for": <challenge>}`,
 /// or answers as told, and records each challenge it is asked to sign.
 #[derive(Default)]
-pub struct Passkeys {
+pub(crate) struct Passkeys {
     refuse: Mutex<Option<PasskeyError>>,
     asked: Mutex<Vec<String>>,
     /// The owner's answer, awaited after the challenge is recorded: [`Passkeys::held`].
@@ -835,19 +835,19 @@ pub struct Passkeys {
 
 impl Passkeys {
     /// Signs every challenge.
-    pub fn signing() -> Passkeys {
+    pub(crate) fn signing() -> Passkeys {
         Passkeys::default()
     }
 
     /// The owner closes every prompt.
-    pub fn cancelling() -> Passkeys {
+    pub(crate) fn cancelling() -> Passkeys {
         let p = Passkeys::default();
         p.answer(Some(PasskeyError::Cancelled));
         p
     }
 
     /// Signs, but only once the sender is sent to: the prompt stays up until the owner answers.
-    pub fn held() -> (Passkeys, std::sync::mpsc::Sender<()>) {
+    pub(crate) fn held() -> (Passkeys, std::sync::mpsc::Sender<()>) {
         let (answer, hold) = std::sync::mpsc::channel();
         let p = Passkeys {
             hold: Some(Mutex::new(hold)),
@@ -857,12 +857,12 @@ impl Passkeys {
     }
 
     /// From now on, refuse with `refuse`, or sign with `None`.
-    pub fn answer(&self, refuse: Option<PasskeyError>) {
+    pub(crate) fn answer(&self, refuse: Option<PasskeyError>) {
         *self.refuse.lock().unwrap() = refuse;
     }
 
     /// The challenges asked, in turn, a new passkey's as `create:<challenge>`.
-    pub fn asked(&self) -> Vec<String> {
+    pub(crate) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 
