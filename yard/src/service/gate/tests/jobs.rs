@@ -1316,10 +1316,8 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
                         &mut || false,
                         &mut |_| false,
                         &mut |asked| {
-                            // Each reads the others' state, never its own: its
-                            // own comes only through the shared entry.
                             let at = asked.ticket.unwrap().0;
-                            (at != ticket).then(|| truth.lock().unwrap()[at as usize - 1])
+                            Some(truth.lock().unwrap()[at as usize - 1])
                         },
                     )
                     .map(|_| ticket)
@@ -1330,8 +1328,8 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
         let two = spawn(2);
         slots.until(|taken| taken.queued == 2);
         *truth.lock().unwrap() = last;
-        // Each waiter learns its own state only from the other's read, so
-        // free the slot once both entries show the new state: the winner
+        // A host-wide refresh can be performed by either waiter. Free the
+        // slot once it has applied the new state to both entries: the winner
         // then comes from the order, not from which thread wakes first.
         slots.until(|taken| {
             [1, 2].iter().all(|t| {

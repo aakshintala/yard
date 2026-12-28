@@ -224,6 +224,9 @@ pub struct Refusal {
     pub reason: String,
 }
 
+mod text;
+pub use text::plain_text;
+
 /// Parse and validate a page without evaluating its queries.
 pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
     if input.len() > 512 * 1024 {
@@ -593,6 +596,31 @@ fn validate_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_form_includes_written_figures_and_query_names() {
+        let input = br#"{"v":1,"title":"Spending","queries":{"cost":"SELECT 1"},"parts":[{"type":"text","text":"Report"},{"type":"stats","items":[{"label":"Total","value":{"query":"cost","column":"amount"}}]},{"type":"bar_chart","id":"written","bars":[{"name":"A","value":12}]}]}"#;
+        let text = plain_text(&parse(input).unwrap()).unwrap();
+        for expected in [
+            "Spending",
+            "Report",
+            "Total",
+            "Filled by query: cost",
+            "A",
+            "12",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("SELECT"));
+    }
+    #[test]
+    fn table_cells_named_query_and_type_are_not_query_sources() {
+        let input = br#"{"v":1,"title":"Report","parts":[{"type":"fold","id":"f","title":"Nested","parts":[{"type":"table","id":"t","columns":[{"id":"type","title":"Type"},{"id":"query","title":"Query"}],"rows":[{"type":"alpha","query":"words"},{"type":12,"query":23},{"type":true,"query":false}]}]}]}"#;
+        let text = plain_text(&parse(input).unwrap()).unwrap();
+        for expected in ["alpha | words", "12 | 23", "true | false"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("Filled by query:"), "{text}");
+    }
     #[test]
     fn shared_examples() {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");

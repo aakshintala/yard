@@ -103,6 +103,7 @@ impl Conductor<'_> {
                 ticket,
                 Event::MainMerged {
                     commit: head.clone(),
+                    carried: false,
                 },
                 resolved,
                 extra,
@@ -147,6 +148,20 @@ impl Conductor<'_> {
         Ok((done.commit, events))
     }
 
+    /// Whether the local check's pass on `onto` may stand for a clean merge
+    /// of main onto it, so none runs on the merge: the repo's
+    /// `ci_covers_check_on` names this host, `onto` is the pushed head and
+    /// the one the check passed on, and no ruling owes a merge. Never after
+    /// CI failed on it, unless `skip_check_after_ci_failed`.
+    pub(super) fn ci_covers_merge(&self, facts: &Facts, onto: &CommitSha, ci_failed: bool) -> bool {
+        let settings = self.settings();
+        settings.ci_covers_check_on().contains(&self.host)
+            && facts.pushed.as_ref() == Some(onto)
+            && facts.checked.as_ref() == Some(onto)
+            && !facts.merge_owed
+            && (!ci_failed || settings.skip_check_after_ci_failed())
+    }
+
     /// Merge main into the worktree before a check runs again: a clean
     /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
     /// goes to the merge repair, the merge left in progress for its job, or
@@ -155,7 +170,8 @@ impl Conductor<'_> {
     /// with the merge (t-1104); empty otherwise. `check_failed` is what
     /// failed in the local check on the head when that is the reason
     /// (t-1226), recorded with a clean merge; empty otherwise.
-    /// `false` when the branch already holds main's head.
+    /// `false` when the branch already holds main's head. The check runs on
+    /// the merge: [`Conductor::merge_main_recording`] can carry it.
     pub(super) fn merge_main_before_rerun(
         &self,
         ticket: TicketId,
@@ -165,7 +181,8 @@ impl Conductor<'_> {
         failed: Vec<String>,
         check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
-        self.merge_main_recording(ticket, step, worktree, before, (failed, check_failed), None)
+        let failures = (failed, check_failed);
+        self.merge_main_recording(ticket, step, worktree, before, failures, None, false)
     }
 
     /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
@@ -173,6 +190,9 @@ impl Conductor<'_> {
     /// appended just before the merge's own event, only when a merge or a
     /// merge repair starts: a check exiting 1 always records its failure
     /// (t-1226), and a branch already up to date records nothing here.
+    /// `carry`: a clean merge, renumbering nothing, keeps the check's pass
+    /// ([`Conductor::ci_covers_merge`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn merge_main_recording(
         &self,
         ticket: TicketId,
@@ -181,6 +201,7 @@ impl Conductor<'_> {
         before: &CommitSha,
         failures: (Vec<String>, Vec<String>),
         failure: Option<Event>,
+        carry: bool,
     ) -> Result<bool, Halt> {
         let (failed, check_failed) = failures;
         self.settle_overlap(ticket)?;
@@ -189,9 +210,10 @@ impl Conductor<'_> {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.append_new_merge(ticket, worktree, before, &commit, |commit| {
+                self.append_new_merge(ticket, worktree, before, &commit, |head| {
                     Event::MainMergedBeforeRerun {
-                        commit,
+                        carried: carry && head == commit,
+                        commit: head,
                         failed,
                         check_failed,
                     }
@@ -294,7 +316,10 @@ impl Conductor<'_> {
                     let resolved = self
                         .merge_resolved(worktree, &commit)?
                         .map(|resolved| resolved_at(resolved, &head));
-                    let event = Event::MainMerged { commit: head };
+                    let event = Event::MainMerged {
+                        commit: head,
+                        carried: false,
+                    };
                     self.append_merge_resolved(ticket.id, event, resolved, renumbered, None)?;
                     return Ok(false);
                 }
@@ -425,6 +450,7 @@ impl Conductor<'_> {
         let mut rows = Vec::new();
         if base.is_some() {
             rows.push(row(&Event::MainMergedBeforeRerun {
+                carried: false,
                 commit: commit.clone(),
                 failed: Vec::new(),
                 check_failed: Vec::new(),

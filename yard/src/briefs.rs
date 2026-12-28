@@ -62,6 +62,11 @@ impl Briefs {
 /// `yard guide question` prints them; `improve.md` names their path where it
 /// says `{{cards}}`.
 pub const CARDS_FILE: &str = "cards.md";
+/// The methods `activation.md` names, each read on demand like the cards
+/// (`docs/design/roles.md`, section 6). Their sources are in
+/// `briefs/methods/`, linked into `briefs/` so that an install, which copies
+/// `briefs/*.md` only, holds them beside the other files.
+pub const METHOD_FILES: [&str; 3] = ["grilling.md", "codebase-design.md", "splitting-work.md"];
 /// The role names part of `activation.md` (console-api.md, Display names):
 /// the sentence and its list, in the briefs dir.
 pub const ROLE_NAMES_FILE: &str = "role_names.md";
@@ -91,21 +96,31 @@ pub fn shared(dir: &Path, name: &str) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The longest path the budget of part 1 leaves out: `{{methods}}` is filled
+/// with one, and a briefs directory of any length the host allows is valid.
+pub const PATH_MAX_BYTES: usize = 4096;
+
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
 /// `names` (each role's id and display name, in config order) as its role
 /// names part (`role_names.md`, `{{role_names}}`) and the command forms at
-/// `{{command_forms}}`. The first [`command_forms::ALWAYS`] forms are always
+/// `{{command_forms}}`, and the directory of the methods at `{{methods}}`,
+/// whose length is not counted against the limit. The first [`command_forms::ALWAYS`] forms are always
 /// there; the names are cut to the room they leave under
 /// [`PREAMBLE_MAX_BYTES`], then further forms are added while they fit.
 pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
     let template = Briefs::from(shared.to_path_buf()).read(crate::brief::PREAMBLE_FILE)?;
     let lines = command_forms::lines()?;
+    let methods = shared.display().to_string();
     let mut count = command_forms::ALWAYS.min(lines.len());
     let render = |names: &str, count: usize| {
         let forms = lines[..count].join("\n");
         fill(
             &template,
-            &[("role_names", names), ("command_forms", &forms)],
+            &[
+                ("role_names", names),
+                ("command_forms", &forms),
+                ("methods", &methods),
+            ],
         )
     };
     let size = |text: &str| {
@@ -113,9 +128,10 @@ pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<Stri
             .text
             .len()
     };
-    let room = PREAMBLE_MAX_BYTES.saturating_sub(size(&render("", count)));
+    let counted = |text: &str| size(text).saturating_sub(methods.len());
+    let room = PREAMBLE_MAX_BYTES.saturating_sub(counted(&render("", count)));
     let names = role_names_part_within(shared, names, room.min(ROLE_NAMES_MAX_BYTES))?;
-    while count < lines.len() && size(&render(&names, count + 1)) <= PREAMBLE_MAX_BYTES {
+    while count < lines.len() && counted(&render(&names, count + 1)) <= PREAMBLE_MAX_BYTES {
         count += 1;
     }
     Ok(render(&names, count))
@@ -243,6 +259,30 @@ mod tests {
         assert_eq!(text, "a {{y}} b 2 {{z}} {{");
     }
 
+    /// A role is sent to a method only if the file is at the path the
+    /// preamble gives: each file its lines name ships in the briefs.
+    #[test]
+    fn every_method_the_activation_preamble_names_is_in_the_briefs() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let preamble = activation_preamble(&shipped, &[]).unwrap();
+        let lead = format!(
+            "Methods, each read only when you start that work, in `{}`:\n",
+            shipped.display()
+        );
+        let lines = preamble.split_once(&lead).expect("the methods lines").1;
+        let named: Vec<&str> = lines
+            .lines()
+            .take_while(|line| line.starts_with("- `"))
+            .map(|line| line.split('`').nth(1).unwrap())
+            .collect();
+        assert_eq!(named, METHOD_FILES);
+        for name in named {
+            let text = std::fs::read_to_string(shipped.join(name)).expect(name);
+            assert!(text.starts_with("# "), "{name}");
+            assert!(crate::cli::doctor::brief_files().contains(&name.to_string()));
+        }
+    }
+
     fn rendered(heading: &'static str, text: &str) -> usize {
         crate::brief::whole(heading, text, usize::MAX).text.len()
     }
@@ -275,7 +315,8 @@ mod tests {
         for names in [&[][..], &names[..]] {
             let preamble = activation_preamble(&shipped, names).unwrap();
             let part = crate::brief::whole(PREAMBLE_HEADING, &preamble, usize::MAX);
-            assert!(part.text.len() <= PREAMBLE_MAX_BYTES, "{}", part.text.len());
+            let counted = part.text.len() - shipped.display().to_string().len();
+            assert!(counted <= PREAMBLE_MAX_BYTES, "{counted}");
             assert!(!preamble.contains("{{"), "{preamble}");
             for line in &lines[..command_forms::ALWAYS] {
                 assert!(preamble.contains(line), "{line}\n{preamble}");

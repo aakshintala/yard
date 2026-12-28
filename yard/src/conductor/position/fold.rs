@@ -725,24 +725,37 @@ impl Facts {
                 // A repair that left the head as it was: the check runs
                 // again on it, and a failure parks with no second repair.
                 // The ruling, if one started it, was the repair's.
-                Event::CheckUnchanged { .. } => {
+                Event::CheckUnchanged { job, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
-                    facts.placed_repaired = true;
+                    if facts.placed_after.is_none_or(|after| *job > after) {
+                        // A placed repair on a passed or unchecked head has no
+                        // failure; its name need not be `repair`. A command
+                        // repair retains its failed command and check result.
+                        if facts.placed.is_some()
+                            && !facts.placed_repaired
+                            && facts.rerun_failure.is_none()
+                        {
+                            facts.checked = None;
+                        }
+                        facts.placed_repaired = true;
+                    }
                 }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
-                Event::CheckRepaired { commit, .. } => {
+                Event::CheckRepaired { job, commit, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
-                    facts.placed_repaired = true;
+                    if facts.placed_after.is_none_or(|after| *job > after) {
+                        facts.placed_repaired = true;
+                    }
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
@@ -851,7 +864,10 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                 }
-                Event::MainMerged { commit } => {
+                Event::MainMerged { commit, carried } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
@@ -970,7 +986,11 @@ impl Facts {
                     commit,
                     failed,
                     check_failed,
+                    carried,
                 } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,
@@ -1702,6 +1722,7 @@ impl Facts {
                     {
                         facts.check_failed = Some(failure.ruled());
                         facts.command_failed = command;
+                        facts.answering = ruling.clone();
                     }
                     let brakes = [
                         ParkReason::FindingStuck,
