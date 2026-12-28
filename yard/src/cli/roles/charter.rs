@@ -112,7 +112,7 @@ pub(super) fn apply(
     serially(|| {
         apply_locked(
             store,
-            (settings.charter_max_bytes, authority.as_deref()),
+            (settings.charter_max_bytes, authority.as_deref(), config),
             role,
             decision,
             by,
@@ -127,7 +127,7 @@ pub(super) fn apply(
 fn apply_locked(
     store: &Store,
     // `charter_max_bytes`, and the authority file of a role that activates.
-    (charter_max_bytes, authority): (usize, Option<&str>),
+    (charter_max_bytes, authority, config): (usize, Option<&str>, &Config),
     role: &str,
     decision: i64,
     by: &str,
@@ -166,15 +166,30 @@ fn apply_locked(
              the owner changes (roles.md section 1)"
         )));
     }
-    if new.len() + CHARTER_WRAP_BYTES > charter_max_bytes {
+    let shared = config.shared_charter_parts(role, &new).map_err(refuse)?;
+    let rendered = shared.map(|(common, member)| format!("{common}{member}"));
+    let bytes = rendered
+        .as_ref()
+        .map_or(new.len() + CHARTER_WRAP_BYTES, String::len);
+    if bytes > charter_max_bytes {
+        let detail = if rendered.is_some() {
+            format!("the shared charter and role part are {bytes} bytes")
+        } else {
+            format!(
+                "the charter is {} bytes, and with the {CHARTER_WRAP_BYTES} bytes of its heading",
+                new.len()
+            )
+        };
         return Err(refuse(format!(
-            "with P-{decision} the charter is {} bytes, and with the {CHARTER_WRAP_BYTES} bytes \
-             of its heading more than charter_max_bytes {}",
-            new.len(),
-            charter_max_bytes
+            "with P-{decision} {detail}, more than charter_max_bytes {charter_max_bytes}"
         )));
     }
-    if let Some(fault) = authority.and_then(|authority| fixed_part_fault(role, authority, &new)) {
+    let fixed_charter = rendered
+        .as_ref()
+        .map_or(new.as_str(), |text| &text[CHARTER_WRAP_BYTES..]);
+    if let Some(fault) =
+        authority.and_then(|authority| fixed_part_fault(role, authority, fixed_charter))
+    {
         return Err(refuse(format!("with P-{decision}, {fault}")));
     }
     // The intent commits first, the file is replaced whole only if it still

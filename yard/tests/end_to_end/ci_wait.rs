@@ -311,7 +311,10 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     // So is a check that has not finished.
     let pending = FakeCodeHost::snapshot(&commit, CheckState::Pending);
     world.code_host.set_pr(pr, pending).unwrap();
+    let reads = world.code_host.pr_reads();
     assert_eq!(world.run(ticket).outcome, waits(Wait::ChecksPending));
+    // The pass reads the PR once: what keeps the conditions reuses its read.
+    assert_eq!(world.code_host.pr_reads(), reads + 1);
 
     // A wait appends nothing and starts no job, and the lane keeps its claim.
     assert_eq!(world.record(ticket), record);
