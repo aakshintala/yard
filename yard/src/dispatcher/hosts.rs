@@ -742,13 +742,13 @@ pub(super) fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str)
 /// limit new starts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenPrs {
-    pub open: usize,
-    pub limit: u32,
+    pub(crate) open: usize,
+    pub(crate) limit: u32,
 }
 
 impl OpenPrs {
     /// Whether no unstarted ticket of the repo may start.
-    pub fn full(self) -> bool {
+    pub(crate) fn full(self) -> bool {
         self.open >= self.limit as usize
     }
 }

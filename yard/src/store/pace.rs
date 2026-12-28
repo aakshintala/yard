@@ -11,7 +11,7 @@ const DAY_MINUTES: i64 = 24 * 60;
 
 /// The longest period a feed may give, in minutes: a leap year. A longer
 /// one is no limit's.
-pub const MAX_PERIOD_MINUTES: i64 = 366 * DAY_MINUTES;
+pub(crate) const MAX_PERIOD_MINUTES: i64 = 366 * DAY_MINUTES;
 
 /// The pace of the limit `reading` is of, in hundredths (110 is 1.1), at
 /// `now`. `None` when its percent left, its reset or its period's length is

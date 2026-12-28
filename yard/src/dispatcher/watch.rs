@@ -20,12 +20,12 @@ use super::*;
 use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
 /// Minutes with no activity before a running job or open PR is stalled.
-pub const STALL_MINUTES: i64 = 45;
+pub(crate) const STALL_MINUTES: i64 = 45;
 /// Minutes a ticket waits on a lane, and a lane stays free on a host it may
 /// take, before the host's capacity counts as idle.
-pub const IDLE_MINUTES: i64 = 10;
+pub(crate) const IDLE_MINUTES: i64 = 10;
 /// Main merges or repairs since the last green head that make churn.
-pub const CHURN_MERGES: usize = 3;
+pub(crate) const CHURN_MERGES: usize = 3;
 /// Seconds between two passes of the watch: a tick may come every few.
 const WATCH_SECS: u64 = 60;
 
@@ -33,7 +33,7 @@ const WATCH_SECS: u64 = 60;
 const KINDS: [&str; 4] = ["stall", "churn", "idle", "build-blockage"];
 
 /// Whether condition `name` is one of the watch's.
-pub fn watched(name: &str) -> bool {
+pub(crate) fn watched(name: &str) -> bool {
     name.split_once(':')
         .is_some_and(|(kind, _)| KINDS.contains(&kind))
 }
@@ -277,16 +277,22 @@ pub(super) fn supervisor_gone(dir: &std::path::Path) -> bool {
 }
 
 /// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
-/// reason `merge`, caused by a merge hold, an overlapping ticket ahead or a
-/// second review's approval. A merge hold set on a ticket still before its
-/// merge, at CI or review, does not count: that wait is not the hold's.
+/// another ticket's `merge_lock`, or reason `merge` caused by a merge hold,
+/// an overlapping ticket ahead or a second review's approval. A self-lock
+/// wait has no ticket ahead to watch and must still be checked for a stall.
+/// A merge hold set before the merge, at CI or review, does not count.
 pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     wait.is_some_and(|wait| {
-        wait.reason == "merge"
-            && matches!(
-                wait.cause.as_deref(),
-                Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
-            )
+        (wait.reason == "merge_lock"
+            && wait
+                .cause
+                .as_deref()
+                .is_some_and(|cause| cause != wait.ticket.to_string()))
+            || (wait.reason == "merge"
+                && matches!(
+                    wait.cause.as_deref(),
+                    Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
+                ))
     })
 }
 
