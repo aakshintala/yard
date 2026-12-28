@@ -1,0 +1,222 @@
+//! Fill checked pages with the results of their caller's queries.
+
+use super::Page;
+use crate::store::{QueryRows, Store};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+type Results = BTreeMap<String, Result<QueryRows, String>>;
+
+/// Evaluate each declared query once and fill its parts, retaining errors locally.
+pub fn fill(page: &Page, store: &Store) -> Value {
+    let mut results = Results::new();
+    let mut bytes = 0;
+    for (name, sql) in &page.queries {
+        let result = store
+            .query_within(sql, std::time::Duration::from_secs(1))
+            .map_err(|e| e.to_string())
+            .and_then(|rows| {
+                if rows.more {
+                    return Err("query returned more than 500 rows".into());
+                }
+                let size = serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len();
+                if bytes + size > 512 * 1024 {
+                    return Err("page query results exceed 512 KiB".into());
+                }
+                bytes += size;
+                Ok(rows)
+            });
+        results.insert(name.clone(), result);
+    }
+    let mut result = serde_json::to_value(page).expect("validated page serializes");
+    fill_parts(
+        result["parts"].as_array_mut().expect("page parts"),
+        &results,
+    );
+    result["filled_at"] = json!(store.now().0);
+    result["errors"] = json!(
+        results
+            .iter()
+            .filter_map(|(name, r)| r.as_ref().err().map(|e| (name, e)))
+            .collect::<BTreeMap<_, _>>()
+    );
+    result
+}
+
+fn rows<'a>(results: &'a Results, name: &str) -> Result<&'a QueryRows, String> {
+    results
+        .get(name)
+        .ok_or_else(|| format!("unknown query {name}"))?
+        .as_ref()
+        .map_err(Clone::clone)
+}
+fn col(rows: &QueryRows, name: &str) -> Result<usize, String> {
+    rows.columns
+        .iter()
+        .position(|c| c == name)
+        .ok_or_else(|| format!("missing column {name}"))
+}
+fn string(value: &Value) -> Result<Value, String> {
+    if value.is_string() {
+        Ok(value.clone())
+    } else {
+        Err("expected text".into())
+    }
+}
+fn number(value: &Value) -> Result<Value, String> {
+    if value.as_f64().is_some_and(f64::is_finite) {
+        Ok(value.clone())
+    } else {
+        Err("expected a finite number".into())
+    }
+}
+fn field<'a>(obj: &'a Value, name: &str) -> &'a str {
+    obj[name].as_str().expect("validated source")
+}
+
+fn fill_parts(parts: &mut [Value], results: &Results) {
+    for part in parts {
+        if let Some(nested) = part.get_mut("parts").and_then(Value::as_array_mut) {
+            fill_parts(nested, results);
+        }
+        if let Some(items) = part.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items {
+                if let Some(nested) = item.get_mut("parts").and_then(Value::as_array_mut) {
+                    fill_parts(nested, results);
+                }
+            }
+        }
+        let kind = part["type"].as_str().unwrap_or("").to_owned();
+        if kind == "stats" {
+            let items = part["items"].as_array().expect("stats").clone();
+            let filled = items
+                .into_iter()
+                .map(|mut item| {
+                    if item["value"].is_object() {
+                        let source = &item["value"];
+                        let result = (|| {
+                            let rows = rows(results, field(source, "query"))?;
+                            let column = col(rows, field(source, "column"))?;
+                            let value =
+                                rows.rows.first().ok_or("query returned no rows")?[column].clone();
+                            if value.is_string() || value.is_number() {
+                                Ok(value)
+                            } else {
+                                Err("expected text or number".to_string())
+                            }
+                        })()?;
+                        item["value"] = result;
+                    }
+                    Ok(item)
+                })
+                .collect::<Result<Vec<_>, String>>();
+            match filled {
+                Ok(items) => part["items"] = json!(items),
+                Err(e) => {
+                    part.as_object_mut().unwrap().remove("items");
+                    part["error"] = json!(e);
+                }
+            }
+        } else if let Some(source) = part.get("from").filter(|v| v.is_object()).cloned() {
+            let result = fill_source(&kind, part, &source, results);
+            let object = part.as_object_mut().unwrap();
+            object.remove("from");
+            match result {
+                Ok(fields) => object.extend(fields),
+                Err(e) => {
+                    object.insert("error".into(), json!(e));
+                }
+            }
+        }
+    }
+}
+
+fn fill_source(
+    kind: &str,
+    part: &Value,
+    source: &Value,
+    results: &Results,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let rows = rows(results, field(source, "query"))?;
+    let mut out = serde_json::Map::new();
+    match kind {
+        "bar_chart" => {
+            if rows.rows.len() > 64 {
+                return Err("chart exceeds 64 points".into());
+            }
+            let n = col(rows, field(source, "name"))?;
+            let v = col(rows, field(source, "value"))?;
+            let bars = rows
+                .rows
+                .iter()
+                .map(|r| Ok(json!({"name":string(&r[n])?,"value":number(&r[v])?})))
+                .collect::<Result<Vec<_>, String>>()?;
+            out.insert("bars".into(), json!(bars));
+        }
+        "line_chart" => {
+            if rows.rows.len() > 64 {
+                return Err("chart exceeds 64 points".into());
+            }
+            let l = col(rows, field(source, "label"))?;
+            let labels = rows
+                .rows
+                .iter()
+                .map(|r| string(&r[l]))
+                .collect::<Result<Vec<_>, _>>()?;
+            let series = source["series"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    let c = col(rows, field(s, "column"))?;
+                    let values = rows
+                        .rows
+                        .iter()
+                        .map(|r| number(&r[c]))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(json!({"name":field(s,"name"),"values":values}))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            out.insert("labels".into(), json!(labels));
+            out.insert("series".into(), json!(series));
+        }
+        "table" => {
+            let cols = part["columns"].as_array().unwrap();
+            let indexes = cols
+                .iter()
+                .map(|c| col(rows, field(c, "id")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut data = Vec::new();
+            for row in &rows.rows {
+                let mut result = serde_json::Map::new();
+                for (column, index) in cols.iter().zip(&indexes) {
+                    let value = &row[*index];
+                    if column["kind"] == "number" && !value.is_null() {
+                        number(value)?;
+                    }
+                    if column["kind"] == "text" && !value.is_null() {
+                        string(value)?;
+                    }
+                    result.insert(field(column, "id").to_string(), value.clone());
+                }
+                data.push(Value::Object(result));
+            }
+            out.insert("rows".into(), json!(data));
+        }
+        "timeline" => {
+            if rows.rows.len() > 40 {
+                return Err("timeline exceeds 40 items".into());
+            }
+            let w = col(rows, field(source, "when"))?;
+            let t = col(rows, field(source, "title"))?;
+            let items = rows
+                .rows
+                .iter()
+                .map(|r| Ok(json!({"when":string(&r[w])?,"title":string(&r[t])?})))
+                .collect::<Result<Vec<_>, String>>()?;
+            out.insert("items".into(), json!(items));
+        }
+        _ => return Err("unknown query part".into()),
+    }
+    Ok(out)
+}

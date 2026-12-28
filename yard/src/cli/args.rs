@@ -189,6 +189,12 @@ pub struct CardArgs {
 pub enum PageCommand {
     /// Validate a page and print its text form without running queries.
     Check { file: PathBuf },
+    /// Fill a checked page with current figures, without storing it.
+    Fill {
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

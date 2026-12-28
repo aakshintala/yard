@@ -4,6 +4,8 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 
 ## Page check
 
+`yard page fill <file> [--out <path>]` checks the page, then runs each named query once through the caller's `yard query` rights and views. Only configured roles, the owner and admin may fill; lanes are refused. Each query has one second and 500 rows; a query with more rows fails rather than being truncated. Results total at most 512 KiB per page. The result is JSON with `filled_at` in epoch milliseconds and an `errors` map of failed queries. Each affected part has `error` instead of figures; other parts fill and the command exits successfully. Missing columns, no first row for a stat, wrong types and part limits fail the affected part. Empty chart, table and timeline results are valid; NULL is an empty table cell and an error in a chart. No page is stored. `--out` writes the result on the caller's machine.
+
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
 
 ## Migrations

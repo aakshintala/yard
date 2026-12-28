@@ -71,7 +71,8 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         } => Some("file"),
         Command::Pipeline { .. } => None,
         Command::Page {
-            command: crate::cli::PageCommand::Check { file },
+            command:
+                crate::cli::PageCommand::Check { file } | crate::cli::PageCommand::Fill { file, .. },
         } => (file.as_os_str() != "-").then_some("file"),
         Command::Report {
             command: crate::cli::ReportCommand::Write { file, .. },

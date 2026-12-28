@@ -788,6 +788,13 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
 /// caller: yardd is told no path.
 fn written(command: &Command, output: Output) -> Result<Output, CliError> {
     match command {
+        Command::Page {
+            command: PageCommand::Fill { out: Some(out), .. },
+        } => {
+            std::fs::write(out, &output.text)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", out.display())))?;
+            Ok(output)
+        }
         Command::Park {
             command: ParkCommand::Bundle { out, .. },
         } => write_bundle(output, out),
@@ -1034,7 +1041,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
     let mut command = command.clone();
     let mut stdin = String::new();
     if let Command::Page {
-        command: PageCommand::Check { file },
+        command: PageCommand::Check { file } | PageCommand::Fill { file, .. },
     } = &mut command
     {
         let mut bytes = Vec::new();
@@ -1049,6 +1056,12 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         stdin = String::from_utf8(bytes)
             .map_err(|e| CliError::Usage(format!("$: invalid UTF-8: {e}")))?;
         *file = PathBuf::from("-");
+    }
+    if let Command::Page {
+        command: PageCommand::Fill { out, .. },
+    } = &mut command
+    {
+        *out = None;
     }
     // A park directory's files go as JSON `[[name, text], ...]`.
     if let Command::Import {
@@ -1523,7 +1536,7 @@ pub fn execute_store_guarded(
 /// --not-a-gap` asks of the document it names.
 pub type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 
-fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
+fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output, CliError> {
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
     let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
@@ -1535,6 +1548,11 @@ fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
                 .join("\n"),
         )
     })?;
+    if fill {
+        let value = crate::pages::fill(&page, store);
+        let text = serde_json::to_string_pretty(&value)?;
+        return Output::new(value, text);
+    }
     let text = crate::pages::plain_text(&page)?;
     Output::new(json!({"text": text}), text)
 }
@@ -1551,7 +1569,9 @@ pub fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
-        Command::Page { .. } => page_check(stdin),
+        Command::Page { command } => {
+            page_check(stdin, store, matches!(command, PageCommand::Fill { .. }))
+        }
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),

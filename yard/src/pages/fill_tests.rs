@@ -1,0 +1,118 @@
+//! Live page figures must not mislead or disclose another caller's records.
+
+use super::*;
+use crate::ports::clock::fake::FakeClock;
+use crate::store::Store;
+use crate::testing::TempDir;
+use crate::types::Timestamp;
+use std::sync::Arc;
+
+fn disk() -> (TempDir, Store) {
+    let dir = TempDir::new("pages", "fill");
+    let store = Store::open(
+        &dir.join("yard.db"),
+        Arc::new(FakeClock::new(Timestamp(1234))),
+    )
+    .unwrap();
+    (dir, store)
+}
+
+#[test]
+fn guide_examples_check_and_spend_fills() {
+    let guide = crate::briefs::PAGES_GUIDE;
+    assert!(guide.len() <= 8192);
+    let examples: Vec<_> = guide
+        .split("```json\n")
+        .skip(1)
+        .map(|s| s.split("\n```").next().unwrap())
+        .collect();
+    assert_eq!(examples.len(), 2);
+    let pages: Vec<_> = examples
+        .iter()
+        .map(|s| parse(s.as_bytes()).unwrap())
+        .collect();
+    let (dir, store) = disk();
+    let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
+    conn.execute_batch("INSERT INTO jobs(kind,key,started_at,model,cost_usd,caller) VALUES ('build','a',unixepoch('now','start of day')*1000,'A',2.5,'test'),('build','b',unixepoch('now','start of day','-1 day')*1000,'A',1.25,'test'),('build','c',unixepoch('now','start of day')*1000,'A',NULL,'test'),('build','d',unixepoch('now','start of day','-8 days')*1000,'A',99,'test');").unwrap();
+    let filled = fill(&pages[1], &store);
+    assert_eq!(filled["filled_at"], 1234);
+    assert_eq!(
+        filled["parts"][0]["rows"],
+        serde_json::json!([{"model":"A","today":2.5,"previous_seven_days":1.25,"missing_cost":1}])
+    );
+}
+
+#[test]
+fn queries_keep_role_views_and_protected_tables() {
+    use crate::store::journal_tests::{running, writing};
+    let (_dir, store) = disk();
+    let a = running(&store, "flywheel", "due:1", None);
+    let b = running(&store, "surveyor", "due:2", None);
+    let store = writing(store, a, "flywheel");
+    store.add_journal("own line", None).unwrap();
+    let store = writing(store, b, "surveyor");
+    store.add_journal("other line", None).unwrap();
+    let store = store.with_caller("flywheel");
+    let page = parse(br#"{"v":1,"title":"private","queries":{"journal":"SELECT text FROM journal_own","tokens":"SELECT * FROM tokens","identity":"SELECT * FROM owner_credentials","direct":"SELECT text FROM journal"},"parts":[{"type":"table","id":"journal","columns":[{"id":"text","title":"Text"}],"from":{"query":"journal"}},{"type":"table","id":"tokens","columns":[{"id":"x","title":"X"}],"from":{"query":"tokens"}},{"type":"table","id":"identity","columns":[{"id":"x","title":"X"}],"from":{"query":"identity"}},{"type":"table","id":"direct","columns":[{"id":"text","title":"Text"}],"from":{"query":"direct"}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(
+        filled["parts"][0]["rows"],
+        serde_json::json!([{"text":"own line"}])
+    );
+    for n in 1..4 {
+        assert!(filled["parts"][n]["error"].is_string(), "{filled}");
+    }
+    assert!(!filled.to_string().contains("other line"));
+}
+
+#[test]
+fn slow_and_overlarge_results_fail_alone() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"limits","queries":{"good":"SELECT 7 AS n","slow":"SELECT sum(x) AS n FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT x FROM n)","many":"SELECT x AS n FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<501) SELECT x FROM n)"},"parts":[{"type":"stats","items":[{"label":"ok","value":{"query":"good","column":"n"}}]},{"type":"stats","items":[{"label":"slow","value":{"query":"slow","column":"n"}}]},{"type":"stats","items":[{"label":"many","value":{"query":"many","column":"n"}}]}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(filled["parts"][0]["items"][0]["value"], 7);
+    assert!(
+        filled["parts"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("stopped")
+    );
+    assert!(
+        filled["parts"][2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("500")
+    );
+}
+
+#[test]
+fn line_chart_and_timeline_fill_from_columns() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"charts","queries":{"q":"SELECT 'Monday' AS label, 2 AS n, 'started' AS title"},"parts":[{"type":"line_chart","id":"line","from":{"query":"q","label":"label","series":[{"name":"Runs","column":"n"}]}},{"type":"timeline","from":{"query":"q","when":"label","title":"title"}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(filled["parts"][0]["labels"], serde_json::json!(["Monday"]));
+    assert_eq!(
+        filled["parts"][0]["series"],
+        serde_json::json!([{"name":"Runs","values":[2]}])
+    );
+    assert_eq!(
+        filled["parts"][1]["items"],
+        serde_json::json!([{"when":"Monday","title":"started"}])
+    );
+}
+
+#[test]
+fn failed_queries_and_wrong_values_do_not_hide_good_parts() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"test","queries":{"good":"SELECT 'a' AS n, 3 AS v","bad":"SELECT * FROM tokens","empty":"SELECT 1 AS v WHERE 0","null":"SELECT NULL AS v"},"parts":[{"type":"bar_chart","id":"good","from":{"query":"good","name":"n","value":"v"}},{"type":"bar_chart","id":"bad","from":{"query":"bad","name":"n","value":"v"}},{"type":"bar_chart","id":"missing","from":{"query":"good","name":"n","value":"missing"}},{"type":"stats","items":[{"label":"none","value":{"query":"empty","column":"v"}}]},{"type":"bar_chart","id":"null","from":{"query":"null","name":"v","value":"v"}},{"type":"table","id":"table","columns":[{"id":"v","title":"V"}],"from":{"query":"null"}}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(
+        filled["parts"][0]["bars"],
+        serde_json::json!([{"name":"a","value":3}])
+    );
+    for n in 1..5 {
+        assert!(filled["parts"][n]["error"].is_string(), "{filled}");
+    }
+    assert!(filled["errors"]["bad"].is_string());
+    assert_eq!(filled["parts"][5]["rows"], serde_json::json!([{"v":null}]));
+}
