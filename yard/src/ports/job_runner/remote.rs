@@ -532,6 +532,9 @@ pub struct Workers {
     /// Connections in their registration, not yet in `by_host`: a revoke
     /// reaches them too.
     registering_conns: Mutex<Vec<Arc<Connection>>>,
+    /// Run once by the next registration after its token's use is recorded.
+    #[cfg(test)]
+    pub(crate) after_token_use: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// A worker's version, from its `register`, and its `test_threads`, from
@@ -561,6 +564,8 @@ impl Default for Workers {
             up: Mutex::default(),
             sent: Mutex::default(),
             split: Mutex::default(),
+            #[cfg(test)]
+            after_token_use: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -595,6 +600,14 @@ impl Workers {
     /// Take connect and disconnect times from `clock` (ms since the epoch).
     pub fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
         *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_after_token_use(&self) {
+        let pause = self.after_token_use.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause();
+        }
     }
 
     fn stamp_now(&self) -> i64 {
