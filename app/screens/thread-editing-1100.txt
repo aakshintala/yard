@@ -83,20 +83,20 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 399 bg=#e0e0e0 ink=#202020
-thread-top "" 644 247 432 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 816 275 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 667 314 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 644 303 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 654 311 8 12 bg=#e0e0e0 ink=#202020
-- "You" 682 303 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 712 307 24 12 bg=#e0e0e0 ink=#808080
-- "The first wording\u{a0}\u{e000}" 682 325 394 22 bg=#e0e0e0 ink=#202020
-tick-10 "" 799 333 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
-- "Reply" 667 370 29 12 bg=#e0e0e0 ink=#202020
-- "Design" 682 359 43 20 bg=#e0e0e0 ink=#202020
-- "11:11" 731 363 21 12 bg=#e0e0e0 ink=#808080
-- "A role's answer" 682 381 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 435 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 644 235 432 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 816 263 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 667 302 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 644 291 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 654 299 8 12 bg=#e0e0e0 ink=#202020
+- "You" 682 291 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 712 295 24 12 bg=#e0e0e0 ink=#808080
+- "The first wording\u{a0}\u{e000}" 682 313 394 22 bg=#e0e0e0 ink=#202020
+tick-10 "" 799 321 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 667 361 29 12 bg=#e0e0e0 ink=#202020
+- "Design" 682 353 43 20 bg=#e0e0e0 ink=#202020
+- "11:11" 731 357 21 12 bg=#e0e0e0 ink=#808080
+- "A role's answer" 682 375 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 432 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 644 416 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 654 424 8 12 bg=#e0e0e0 ink=#202020
 - "You" 682 416 24 20 bg=#e0e0e0 ink=#202020

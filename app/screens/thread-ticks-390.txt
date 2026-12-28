@@ -5,33 +5,45 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "Design" 124 14 43 20 bg=#e0e0e0 ink=#606060 label="Design"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 289 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 151 317 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 356 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 345 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 353 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 345 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 84 349 24 12 bg=#e0e0e0 ink=#808080
-- "Is the rollout ready?\u{a0}\u{e000}" 54 367 320 22 bg=#e0e0e0 ink=#202020
-tick-801 "" 188 375 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
-- "Reply" 39 398 29 12 bg=#e0e0e0 ink=#202020
-- "And the front door?\u{a0}\u{e000}" 54 394 320 22 bg=#e0e0e0 ink=#202020
-tick-802 "" 187 402 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:11"
-- "Reply" 39 424 29 12 bg=#e0e0e0 ink=#202020
-- "Ship it when both are green.\u{a0}\u{e000}" 54 420 320 22 bg=#e0e0e0 ink=#202020
-tick-803 "" 244 428 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:12"
-- "Reply" 39 466 29 12 bg=#e0e0e0 ink=#202020
-- "Design" 54 454 43 20 bg=#e0e0e0 ink=#202020
-- "11:13" 103 458 23 12 bg=#e0e0e0 ink=#808080
-- "Both green." 54 476 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 544 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 511 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 519 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 511 24 20 bg=#e0e0e0 ink=#202020
-- "11:20" 84 515 26 12 bg=#e0e0e0 ink=#808080
-- "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day.\u{a0}\u{e000}" 54 533 320 67 bg=#e0e0e0 ink=#202020
-tick-804 "" 140 586 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:20"
-- "Reply" 39 642 29 12 bg=#e0e0e0 ink=#e0e0e0
+thread-top "" 16 169 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 197 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 236 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 225 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 233 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 225 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 84 229 24 12 bg=#e0e0e0 ink=#808080
+- "Is the rollout ready?\u{a0}\u{e000}" 54 247 320 22 bg=#e0e0e0 ink=#202020
+tick-801 "" 188 255 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 39 296 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 288 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 296 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 288 24 20 bg=#e0e0e0 ink=#202020
+- "11:11" 84 292 21 12 bg=#e0e0e0 ink=#808080
+- "And the front door?\u{a0}\u{e000}" 54 310 320 22 bg=#e0e0e0 ink=#202020
+tick-802 "" 187 318 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:11"
+- "Reply" 39 358 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 350 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 358 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 350 24 20 bg=#e0e0e0 ink=#202020
+- "11:12" 84 354 23 12 bg=#e0e0e0 ink=#808080
+- "Ship it when both are green.\u{a0}\u{e000}" 54 372 320 22 bg=#e0e0e0 ink=#202020
+tick-803 "" 244 380 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:12"
+- "Reply" 39 421 29 12 bg=#e0e0e0 ink=#202020
+- "Design" 54 412 43 20 bg=#e0e0e0 ink=#202020
+- "11:13" 103 416 23 12 bg=#e0e0e0 ink=#808080
+- "Both green." 54 434 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 505 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 475 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 483 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 475 24 20 bg=#e0e0e0 ink=#202020
+- "11:20" 84 479 26 12 bg=#e0e0e0 ink=#808080
+- "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day.\u{a0}\u{e000}" 54 497 320 67 bg=#e0e0e0 ink=#202020
+tick-804 "" 140 550 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:20"
+- "Reply" 39 624 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 582 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 590 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 582 24 20 bg=#e0e0e0 ink=#202020
+- "11:21" 84 586 23 12 bg=#e0e0e0 ink=#808080
 - "Run this first:" 54 604 320 22 bg=#e0e0e0 ink=#202020
 - "cargo test" 66 650 296 20 bg=#e0e0e0 ink=#202020
 tick-805 "" 54 686 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21"

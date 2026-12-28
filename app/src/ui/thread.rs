@@ -53,8 +53,6 @@ use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
 pub(crate) const WINDOW: usize = 100;
-/// Posts by one writer this close together show the mark and name once (Amendment (7)).
-const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
 const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
@@ -1676,9 +1674,9 @@ pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
     tick::glyph(t, p, k)
 }
 
-/// One post: the writer's mark, name and time over the text, or the text alone when it follows
-/// the same writer within five minutes.
-fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
+/// One post: the writer's mark, name and time over the text. `first` is true for the first post
+/// under a day line, which keeps the smaller space above its header.
+fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
     let key = format!("post-{}", p.id);
     if p.kind == "event" {
         return col().key(key).w_full().py(4.0).child(
@@ -1694,40 +1692,33 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         .key(key)
         .w_full()
         .gap(10.0)
-        .pt(if grouped { 2.0 } else { 10.0 });
+        .pt(if first { 10.0 } else { 16.0 });
     let side = el().w(28.0);
-    out = match grouped {
-        true => out.child(side),
-        false => {
-            let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.drawn(&p.sender));
-            let drawn = mark::view(
-                nav.and_then(|n| n.mark(&p.sender)),
-                picture,
-                &p.sender,
-                28.0,
-                false,
-                k,
-            );
-            out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
-        }
-    };
+    let nav = t.nav.as_ref();
+    let picture = nav.and_then(|n| n.drawn(&p.sender));
+    let drawn = mark::view(
+        nav.and_then(|n| n.mark(&p.sender)),
+        picture,
+        &p.sender,
+        28.0,
+        false,
+        k,
+    );
+    out = out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)));
     let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !grouped {
-        let mut head = row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(home::name(&p.sender))
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if let Some(dismiss) = super::owner_cards::header(t, p, k) {
-            head = head.w_full().child(el().grow(1.0)).child(dismiss);
-        }
-        main = main.child(head);
+    let mut head = row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(home::name(&p.sender))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
+    if let Some(dismiss) = super::owner_cards::header(t, p, k) {
+        head = head.w_full().child(el().grow(1.0)).child(dismiss);
     }
+    main = main.child(head);
     let (mut said, ticked) = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
         _ => body(t, p, k),
@@ -1769,8 +1760,8 @@ fn at(t: &Thread, p: &Post) -> post_actions::At {
     }
 }
 
-/// The posts of `shown` that `keep` takes, with a line for each day and runs of one writer
-/// grouped. `above` is the time of the post drawn before these, and is left at the last one's.
+/// The posts of `shown` that `keep` takes, with a line for each day. `above` is the time of the
+/// post drawn before these, and is left at the last one's.
 fn posts(
     t: &Thread,
     shown: &[Post],
@@ -1780,7 +1771,6 @@ fn posts(
     phone: bool,
 ) -> El {
     let mut out = col().w_full().gap(2.0);
-    let mut last: Option<&Post> = None;
     // An answer that chose an option shows on its question's card, not as a post.
     let folded = match &t.read {
         Read::Ready(thread) => cards::folded(thread, shown),
@@ -1806,13 +1796,7 @@ fn posts(
                     .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
             );
         }
-        let grouped = !new_day
-            && p.kind != "event"
-            && last.is_some_and(|l| {
-                l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
-            });
-        out = out.child(post(t, p, grouped, k, phone));
-        last = Some(p);
+        out = out.child(post(t, p, new_day, k, phone));
     }
     out
 }

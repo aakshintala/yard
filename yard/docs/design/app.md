@@ -89,7 +89,7 @@ The owner changes the text of one of their own posts in place. `console-api.md`,
 | Sign-in | A Save refused for sign-in asks for it, and once signed in is sent once more without a second press |
 | A lost reply | With no answer to a Save, the app reads the post back before it offers Save again ("Checking whether the edit was saved"). If the post holds the typed text, the edit is done |
 | Typed while saving | Text typed while a Save is out stays in the box, as an edit of the new revision |
-| The mark | "edited", a small secondary-colour line directly under the post's text, on every edited post, on a channel entry's root and a Direct message too. A grouped post stays grouped. On iPhone its press area is 44 points; its accessible name is "Edited, show history" |
+| The mark | "edited", a small secondary-colour line directly under the post's text, on every edited post, on a channel entry's root and a Direct message too. On iPhone its press area is 44 points; its accessible name is "Edited, show history" |
 | History | Pressing the mark opens a dialog titled History, newest first: the text now, marked "Current", then each earlier version, each with the time it was written, which for the first is the post's own time. Each is shown as its Markdown source |
 
 ## Links in a post
