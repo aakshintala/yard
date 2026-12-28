@@ -854,6 +854,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn check_output_does_not_save_a_split_token() {
+        let dir = crate::testing::temp_path("check-split-token");
+        fs::create_dir_all(&dir).unwrap();
+        let script = "printf 'test example FAILED: ghs_'; printf 'abcdefghijklmnopqrstuvwxyz1234567890\\n'; exit 1";
+        let argv = ["--dir", dir.to_str().unwrap(), "--merge-stderr", "--", "/bin/sh", "-c", script];
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        assert_eq!(run_into(&args, true, None).unwrap(), "exit 1");
+        let log = fs::read_to_string(dir.join("stdout")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(log.contains("example FAILED"), "{log}");
+        assert!(!log.contains("ghs_abcdefghijklmnopqrstuvwxyz1234567890"), "saved token in check output: {log}");
+    }
+
+    #[test]
     fn concurrent_write_atomic_calls_on_one_target_both_succeed() {
         let dir = crate::testing::temp_path("write-atomic");
         let _ = fs::remove_dir_all(&dir);
