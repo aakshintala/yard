@@ -61,8 +61,6 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 
 yardd reads the briefs at run time and will not start without all of them.
 
-A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). For yard's own repo, install `deploy/briefs/yard/*.md` to `/usr/local/share/yard/briefs-yard/` and set `briefs = "/usr/local/share/yard/briefs-yard"` in its `[repos."<owner>/<name>"]` table.
-
 Yard's own repo also names its macOS check, so an app change built on a Linux host is checked on the Mac host before its merge, with no hand step (`docs/design/repos.md`, section 2, `host_checks`). Put this line in the same table; the host must be in `[hosts]` and run a worker. `app/Cargo.toml` holds the Rune pin:
 
 ```toml

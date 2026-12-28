@@ -416,15 +416,12 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 #[test]
 fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
     let shipped = "A formatter compiles nothing: run it directly in the worktree, never through `yard slot run`. Finish writing the code before you ask for a slot.";
-    let yards = "A formatter, such as `cargo fmt`, compiles nothing: run it directly in the worktree, never through `yard slot run`. Finish writing the code before you ask for a slot.";
     let merge = "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`.";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let silent: Vec<&str> = [
         ("briefs/build.md", shipped),
         ("briefs/fix.md", shipped),
         ("briefs/merge.md", merge),
-        ("deploy/briefs/yard/build.md", yards),
-        ("deploy/briefs/yard/fix.md", yards),
     ]
     .into_iter()
     .filter(|(name, says)| {
@@ -576,8 +573,7 @@ fn an_order_carries_the_ending_brief_a_repo_may_own() {
 }
 
 /// t-649: the shipped build and fix briefs name no one repo's tools or
-/// paths, and say to run every test in a changed test file; yard's own
-/// copies keep its advice with the same rule.
+/// paths, and say to run every test in a changed test file.
 #[test]
 fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -593,8 +589,5 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         }
         assert!(!shipped.contains("cargo"), "{name}");
         assert!(shipped.contains(rule), "{name}");
-        let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
-        assert!(yard.contains("`cargo test <module>`"), "{name}");
-        assert!(yard.contains(rule), "{name}");
     }
 }
