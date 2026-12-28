@@ -1098,6 +1098,23 @@ impl Store {
         Ok(tickets)
     }
 
+    /// The tickets of `repo` made at `since` or later that have a GitHub
+    /// issue and are not internal, oldest first.
+    pub fn public_issue_tickets_since(
+        &self,
+        repo: &str,
+        since: Timestamp,
+    ) -> Result<Vec<Ticket>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tickets WHERE repo = ?1 AND github_issue IS NOT NULL \
+             AND internal = 0 AND created_at >= ?2 ORDER BY id"
+        ))?;
+        let tickets = statement
+            .query_map(params![repo, since.0], ticket_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
     /// Every open ticket, by id: what a read bounded by the open work takes
     /// instead of [`Store::list_tickets`] (t-1189).
     pub fn open_tickets(&self) -> Result<Vec<Ticket>, StoreError> {

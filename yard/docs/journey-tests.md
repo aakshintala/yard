@@ -33,7 +33,7 @@ Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurr
 | 13 Notification (One) | Small only | `console/push.rs`, `yard/src/push/tests.rs`, `app ui/notify.rs` | No start-to-finish test |
 | 14 Search (One) | Small only | `console/search.rs`, `app ui/search.rs` | No start-to-finish test |
 | 15 Tidy up (One) | `live`: `each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd` (hide and show a channel) | `console/dismiss.rs`, `hidden.rs`, `seen.rs`, `threads.rs` | Nothing found (one test is enough for this grade) |
-| 16 Change a setting (One) | Small only | `console/settings.rs`, `app ui/settings.rs` | No start-to-finish test that a changed setting takes effect |
+| 16 Change a setting (One) | `yard/tests/restarts/journeys.rs` `setting_an_upload_limit_applies_now_and_after_a_restart` | `console/settings.rs`, `app ui/settings.rs` | Nothing found (one test is enough for this grade) |
 | 17 New device (One) | Small only | `app ui/enrol/tests.rs`, `app/src/client/auth.rs`, `app/tests/install.rs` | No start-to-finish test (the test for gap 2 can serve) |
 
 ## Roles and jobs, on the command line
@@ -54,7 +54,7 @@ Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurr
 | # | Start-to-finish (all start the real `yardd`) | Odd cases: covered, where | Missing |
 |---|---|---|---|
 | 26 Set up and check (One) | `yard/tests/yardd_start.rs` `yardd_starts_and_answers_with_no_github_and_no_repo` (with `yard doctor`) | `yard/src/cli/doctor/tests.rs`, `yardd_start.rs` | Nothing found |
-| 27 Add a repo (One) | Small only | `yard/src/import.rs`, `yard/src/sync/tests.rs` | No start-to-finish test |
+| 27 Add a repo (One) | `yard/tests/restarts/journeys.rs` `adding_a_repo_imports_each_issue_once_even_when_repeated` | `yard/src/import.rs`, `yard/src/sync/tests.rs` | Nothing found (one test is enough for this grade) |
 | 28 Deploy and roll back (Thorough) | `restarts/deploy.rs` `a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed` (nothing starts during the deploy; merges go on after); `restarts/deploy_ends.rs` `a_build_that_ends_in_a_deploy_is_collected_once_when_it_is_kept`, `a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored` (the updater is a result file the test writes, and the test restores the store itself) | `yard/src/service/deploy/tests.rs`: `a_refused_install_with_another_build_running_holds_and_tells_once`, `a_new_yardd_that_never_started_lost_nothing`. `yard/src/worker/tests/deploys.rs` `a_host_that_does_not_come_back_has_the_deploy_undone_on_every_host`. `yard/src/service/server/deploy_start_tests/rollback.rs`: `rollback_records_a_rollback_to_the_build_before`, `rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age` | No start-to-finish test of a rollback: nothing puts the old build back and runs it |
 
 ## Yard, with nobody watching
@@ -89,8 +89,8 @@ Each is one test to write: a start-to-finish one on the real `yardd` for a whole
 14. **A role reads, replies and asks the owner, and the answer comes back** (18, 19, 20). Harm: a message is lost, or a role acts on something untrue.
 15. **Edit a post and attach a file from the app, then open the file** (6, 7). Harm: words shown as sent when they were not.
 16. **File, edit, hold, restart and rule on a ticket from the command line** (23; one test per verb). Harm: work stalls or starts wrongly.
-17. **Add a repo and bring in its issues** (27). Harm: that repo cannot use yard.
-18. **Change a setting and see it take effect** (16). Harm: a change the owner made is not followed.
+17. **Add a repo and bring in its issues** (27). Covered by `restarts/journeys.rs`: manual setup and two imports. Harm: that repo cannot use yard.
+18. **Change a setting and see it take effect** (16). Covered by `restarts/journeys.rs`: the upload limit changes immediately and survives a restart. Harm: a change the owner made is not followed.
 19. **Search from the app and open an old thread** (14). Harm: the owner cannot find what was said or decided.
 20. **A post raises a notification whose link opens its thread** (13). Harm: the owner hears late or never that something needs them.
 

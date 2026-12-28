@@ -1,6 +1,6 @@
 # Adding a repo
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built; until it is, `deploy/INSTALL.md` has the steps by hand. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built; until it is, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt repo addition design is not planned.
 
