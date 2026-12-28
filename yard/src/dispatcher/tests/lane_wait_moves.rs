@@ -1412,3 +1412,52 @@ fn first_placement_prefers_the_shorter_build_queue() {
     rig.tick();
     assert_eq!(rig.ran_on(id), [rig.to.clone()]);
 }
+
+/// Waits the store holds count in a host's queue though yardd, restarted,
+/// remembers no place for them: neither a move nor a first placement takes
+/// that host for an empty one.
+#[test]
+fn stored_slot_waits_count_in_a_hosts_queue() {
+    let wait_on = |rig: &Rig, host: &str| {
+        let id = ticket(&rig.store, "waits there", &[]).id;
+        rig.store
+            .append_event(id, "placed", &json!({"host": host}))
+            .unwrap();
+        let who = holder(host);
+        let lease = Duration::from_secs(30000);
+        rig.store.claim(id, &who, lease).unwrap();
+        rig.store.record_slot_wait(id, "job", "full").unwrap();
+        let held = crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        };
+        rig.store.begin_slot_wait(held).unwrap();
+        rig.not_due(id);
+    };
+
+    // Lanes to spare on both, so that only the queues decide.
+    let mut moving = slot_wait_rig_with("slot-stored-move", 1, |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 5;
+    });
+    let id = start_slot_wait(&moving);
+    wait_on(&moving, &moving.to.clone());
+    wait_on(&moving, &moving.to.clone());
+    moving.restart();
+    moving
+        .shared
+        .slots(&moving.from)
+        .set_clock(moving.clock.clone());
+    moving.advance(7200);
+    moving.tick();
+    assert!(moving.moves(id).is_empty());
+
+    let mut placing = rig("place-stored-queue", |config| {
+        config.hosts.get_mut(&config.service.host).unwrap().lanes = 9;
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+    });
+    wait_on(&placing, &placing.from.clone());
+    let id = ticket(&placing.store, "new", &[]).id;
+    placing.tick();
+    assert_eq!(placing.ran_on(id), [placing.to.clone()]);
+}

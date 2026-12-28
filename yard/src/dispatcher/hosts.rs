@@ -498,10 +498,37 @@ pub(super) fn slot_queue(
         .effective_build_cap(host)?
         .or(store.caps(host)?.map(|caps| caps.builds))
         .or_else(|| config.hosts.get(host).map(|host| host.builds));
+    let (mut tickets, others) = shared.slots(host).waiting_tickets();
+    // A wait outlives yardd's memory of its place: read the store's too.
+    for id in store.active_slot_waits()? {
+        if !tickets.contains(&id) && waits_on(store, id, host)? {
+            tickets.insert(id);
+        }
+    }
+    tickets.remove(&except);
     Ok(SlotQueue {
-        waiting: shared.slots(host).queue_len(except),
+        waiting: tickets.len() + others,
         slots: slots.unwrap_or(0),
     })
+}
+
+/// Whether `id`, in an active build-slot wait, waits for `host`'s slots.
+fn waits_on(store: &Store, id: TicketId, host: &str) -> Result<bool, StoreError> {
+    if store.ticket(id)?.state != TicketState::Open
+        || store.placed_on(id)?.as_deref() != Some(host)
+        || stands_down(store, id, false)?
+    {
+        return Ok(false);
+    }
+    let Some(wait) = store.slot_wait(id)? else {
+        return Ok(false);
+    };
+    Ok(
+        match store.jobs(id)?.iter().find(|job| job.key == wait.job) {
+            Some(job) => !store.job_to_review_worker(job.id)?,
+            None => true,
+        },
+    )
 }
 
 /// The host a ready `ticket` goes to: of the connected hosts that serve its

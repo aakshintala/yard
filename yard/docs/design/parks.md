@@ -331,9 +331,9 @@ A long build-slot wait moves a ticket too (t-2804). The two-hour rule of section
 | Rule | Detail |
 |---|---|
 | Which tickets | An active build-slot wait two hours old or more, by the age and constant of t-2716 (section 1), and everything else in the Which tickets row above: no host mark, no job running or pending, not parked, held or blocked, its host up. A marked ticket never moves. A job that waits for the review worker's slot does not move its ticket. The longest wait goes first |
-| Where it goes | As above, and only to a host whose build-slot queue per slot is shorter than the one it leaves, the shortest first. The queue is the tickets that hold a place in the host's slot order and the builds waiting there with no ticket; the queue left counts the ticket itself. A host with no slot has the longest queue. With none shorter, it stays |
+| Where it goes | As above, and only to a host whose build-slot queue per slot is shorter than the one it leaves, the shortest first. The queue is the tickets that hold a place in the host's slot order, those the store has in an active build-slot wait there (a wait outlives the place across a restart; one for the review worker's slot is not the host's), and the builds waiting there with no ticket, each ticket counted once; the queue left counts the ticket itself. A host with no slot has the longest queue. With none shorter, it stays |
 | Saved work | As above: unsaved work stays, and the wait row says `not moved: no save after the last job` |
-| The wait's age | Kept: the new host's slot order ranks the ticket from its first unserved ask, and `slot_waits.since_ms` is set back by that age |
+| The wait's age | Kept: the new host's slot order ranks the ticket from its first unserved ask, even one older than the `yardd` process, and `slot_waits.since_ms` is set back by that age |
 | How often | Not within two hours of the ticket's last `placement.moved` |
 | What is written | `placement.moved` with `by: "yardd"` and `why: "slot_wait"`. The new and old hosts are handled as above |
 

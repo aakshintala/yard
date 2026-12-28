@@ -1127,3 +1127,28 @@ fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
         assert_eq!(gate.keep_slot(host, &build), Some(false));
     }
 }
+
+/// Waits carried here from before the clock's zero rank by their ages, not
+/// by who asks first.
+#[test]
+fn carried_waits_older_than_the_clock_rank_by_their_ages() {
+    let (slots, _clock) = timed(1);
+    slots.reserve("holder", None);
+    let hours = |count: u64| Duration::from_secs(count * 3600);
+    let younger = Need {
+        ticket: Some(TicketId(1)),
+        ..check()
+    };
+    let older = Need {
+        ticket: Some(TicketId(2)),
+        ..check()
+    };
+    slots.carry_ticket_place(TicketId(1), hours(200_000));
+    slots.carry_ticket_place(TicketId(2), hours(400_000));
+    assert_eq!(ask(&slots, "younger", &younger), Err(HeldBack::Full));
+    assert_eq!(ask(&slots, "older", &older), Err(HeldBack::Full));
+    assert_eq!(slots.ticket_wait_age(TicketId(2)), Some(hours(400_000)));
+    slots.free_key("holder");
+    assert!(ask(&slots, "younger", &younger).is_err());
+    assert_eq!(ask(&slots, "older", &older), Ok(1));
+}
