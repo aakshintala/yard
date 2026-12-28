@@ -729,18 +729,15 @@ check_briefs() {
 upto:## How to end;;words<;;150
 *;;has;;`yard slot run --
 
-# Both question briefs carry the description check of
-# docs/design/descriptions.md section 3 word for word, and the brief asks for
-# it in the form's `description`.
+# The question brief carries the description check of
+# docs/design/descriptions.md section 3 word for word, and asks for it in the
+# form's `description`. The task supplement is sent with it, not a second copy.
 = yard/docs/design/descriptions.md
 *;;has;;> Does the ticket say
 
 = yard/briefs/questions.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 *;;has;;`description`: `ok`, `problem`, `after` or `problem,after`
-
-= yard/briefs/questions-task.md
-*;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
 # When to post: the activation preamble says it short and `yard guide
 # channel` in full: post only when you add something; `--ask` is for a role

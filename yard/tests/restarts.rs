@@ -34,6 +34,9 @@
 //! restart: a parked question waits for the owner's signed answer (t-2594).
 //! `app_rig.rs` serves one ticket on the same kit to the app's journey test.
 //!
+//! `rollback.rs` uses it too, for a deploy and a rollback the real update
+//! helper carries out on a stand-in host (`host.py`, Linux only, t-2596).
+//!
 //! Edit it for: a case for a state a restart must survive.
 
 #[path = "restarts/app_rig.rs"]
@@ -58,6 +61,9 @@ mod pass;
 mod pass_ends;
 #[path = "restarts/passes.rs"]
 mod passes;
+#[cfg(target_os = "linux")]
+#[path = "restarts/rollback.rs"]
+mod rollback;
 #[path = "restarts/signed_answer.rs"]
 mod signed_answer;
 #[cfg(debug_assertions)]
