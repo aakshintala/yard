@@ -157,7 +157,8 @@
         "colour": "green"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "flywheel": {
       "mark": {
@@ -165,7 +166,8 @@
         "colour": "rose"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "switchyard": {
       "mark": {
@@ -173,7 +175,8 @@
         "colour": "teal"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "coordinator": {
       "mark": {
@@ -181,7 +184,8 @@
         "colour": "rose"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "design": {
       "mark": {
@@ -189,7 +193,8 @@
         "colour": "slate"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     }
   },
   "retired": {},
