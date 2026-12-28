@@ -340,7 +340,7 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 
 ## 4. Permission prompts
 
-A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
+A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. Fiber carries the last `yard job end` call's reviewer denial to the job runner, with the command's first line and the reason, never the form. With no recorded form, the conductor parks `denied` without a retry (parks.md section 1). When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
 
 ## An activation's launch
 

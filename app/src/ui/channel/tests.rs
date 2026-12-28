@@ -1367,6 +1367,125 @@ fn settled(st: &State) -> bool {
 }
 
 #[test]
+fn lost_answer_for_picked_channel_checks_the_destination() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
+    stored["work"] = "identities".into();
+    let body = json!({ "topics": [stored] }).to_string();
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?work=identities&state=any&order=started",
+        crate::fixtures::topics::page(&body, "work=identities"),
+    );
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["work"], "identities");
+    assert_eq!(posts[0]["text"], "#identities hi");
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored destination post was not found");
+}
+
+#[test]
+fn lost_answer_for_general_checks_general() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let mut stored = started(501, "#general @surveyor hi", AFTER_THE_SEND);
+    stored["work"] = Value::Null;
+    stored["subscribers"] = json!(["owner", "triage", "surveyor"]);
+    let body = json!({"topics": [stored]}).to_string();
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#gen");
+    crate::ui_tests::tap(&mut rt, "choice-general");
+    rt.frame(1.0 / 60.0);
+    pick_role(&mut rt, "sur", "surveyor");
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    assert_eq!(sent(&fake).len(), 1);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+}
+
+#[test]
+fn picked_destination_survives_a_changed_draft_and_restart() {
+    let fake = Arc::new(Fake::console());
+    let dir = std::env::temp_dir().join(format!("yard-unsure-destination-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("prefs.json");
+    let mut prefs = rune::prefs::Prefs::at(&file);
+    prefs.set("origin", KEPT).unwrap();
+    serve_eval(&fake, vec![]);
+    let mut rt = runtime(&fake, prefs, PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let destination = "/api/topics?work=identities&state=any&order=started";
+    let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
+    stored["work"] = "identities".into();
+    let body = json!({ "topics": [stored] }).to_string();
+    fake.after_write("POST /api/topics", destination, crate::fixtures::topics::page(&body, "work=identities"));
+    fake.hold_reads(destination);
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_some());
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    press(&mut rt, Key::End);
+    typed(&mut rt, " #eval");
+    crate::ui_tests::tap(&mut rt, "choice-eval");
+    rt.frame(1.0 / 60.0);
+    let edited = channel(&mut rt, |c| c.draft.text().to_owned());
+    assert_eq!(channel(&mut rt, |c| c.draft.new_thread().work), Some("eval".into()));
+    drop(rt);
+    fake.release_reads();
+    let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| ready(st) && settled(st));
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), edited);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    assert_eq!(sent(&fake).len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn older_uncertain_send_without_destination_recovers_on_the_open_page() {
+    let fake = Arc::new(Fake::console());
+    serve_eval(&fake, vec![started(500, "hi", AFTER_THE_SEND)]);
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    rt.update(|st, _| {
+        crate::prefs::set(&mut st.prefs, "unsure:draft:work:eval", &json!({"text":"hi", "since":1})).unwrap();
+    });
+    crate::ui_tests::tap(&mut rt, "back");
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| ready(st) && settled(st));
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    assert!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_none()));
+}
+
+#[test]
 fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
     let (fake, mut rt) = lost_send(true, vec![started(500, "hi", AFTER_THE_SEND)]);
     until(&mut rt, |st| {

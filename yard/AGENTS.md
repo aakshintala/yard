@@ -37,6 +37,6 @@ After its tests pass, a job that writes code runs these last on its finished wor
 
 - Run `cargo fmt` directly in `yard/`, and also in `app/` when files there changed.
 - Run `yard slot run -- cargo clippy --all-targets -- -D warnings` in `yard/` when Rust or Cargo files there changed. For such changes in `app/`, run `yard slot run -- cargo clippy --locked --all-targets -- -D warnings` there too. Docs-only changes run no clippy.
-- Run `sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic` from the repo root, after any edit to `briefs/` too: its `briefs` scan checks headings and phrases other code depends on.
+- Run `sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic` last, from the repo root, after any edit to `briefs/` too: its `briefs` scan checks headings and phrases other code depends on.
 
-Name a failure main also has in `check` and leave it alone. If a guard refuses any of these commands or no slot can be had, name it in `left_out` and end as otherwise: the local check still runs it before the push.
+Name a failure main also has in `check` and leave it alone. If a guard refuses any of these commands, do not retry, reword or split it. If a guard refuses a command or no slot can be had, name it in `left_out` and end as otherwise: the local check still runs it before the push.
