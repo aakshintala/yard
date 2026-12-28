@@ -434,11 +434,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Err(Halt::Park(ParkReport {
                 step: Step::Merge,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the merge check on {short} did not run to a result: {exit}; no repair job started"
+                    "the merge check on {short} did not run to a result: {exit}; no repair job started{refusal}"
                 ),
                 logs: vec![result.log],
             }));

@@ -44,11 +44,9 @@ impl Store {
         )?)
     }
 
-    /// Put `hold` on an open ticket that no live claim holds, checked in the
-    /// same transaction as the insert, so a claim cannot land between the
-    /// two ([`StoreError::AlreadyClaimed`] otherwise). A date hold replaces
-    /// the ticket's date hold; a sighting or issue hold it has changes
-    /// nothing.
+    /// Put a hold on an open ticket. A parked or already held ticket may
+    /// retain its claim, but must have no unfinished job. The check, hold and
+    /// park release share a transaction so a claim cannot land between them.
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         self.put_hold(id, hold)?;
@@ -68,15 +66,34 @@ impl Store {
                 |row| Ok((row.get(0)?, Timestamp(row.get(1)?))),
             )
             .optional()?;
-        if let Some((holder, expires_at)) = live {
+        let parked = self.parked(id)?;
+        let held = self.is_held(id)?;
+        let running = !self.unfinished_jobs(id)?.is_empty();
+        if let Some((holder, expires_at)) = live
+            && (!(parked || held) || running)
+        {
             return Err(StoreError::AlreadyClaimed {
                 ticket: id,
                 holder,
                 expires_at,
             });
         }
+        if running {
+            return Err(StoreError::Refused {
+                ticket: id,
+                reason: format!("{id} has a job running: hold it once it stops"),
+            });
+        }
         self.note_ticket_action(id, "hold set")?;
-        self.insert_hold(id, hold)
+        self.insert_hold(id, hold)?;
+        if parked {
+            self.append_event(
+                id,
+                crate::dispatcher::UNPARKED,
+                &serde_json::json!({"by": "yard ticket hold"}),
+            )?;
+        }
+        Ok(())
     }
 
     /// The insert of [`Store::put_hold`], with no claim checked: for a caller

@@ -1151,6 +1151,14 @@ pub(crate) fn dir_state(dir: &Path) -> JobDirState {
 
 /// [`dir_state`] as of `now`, which the empty-lock grace is measured to.
 pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
+    dir_state_with(dir, now, lock_held)
+}
+
+pub(super) fn dir_state_with(
+    dir: &Path,
+    now: SystemTime,
+    held_by_supervisor: impl FnOnce(&str) -> bool,
+) -> JobDirState {
     if dir.join("exit").exists() {
         return match builtin::remove_token(dir) {
             Ok(()) => JobDirState::Ended,
@@ -1174,10 +1182,16 @@ pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
             .and_then(|at| now.duration_since(at).ok())
             .is_none_or(|age| age < EMPTY_LOCK_GRACE)
     } else {
-        lock_held(lock)
+        held_by_supervisor(lock)
     };
     match held {
         true => JobDirState::Running,
+        // The supervisor can write exit and end after the first check but
+        // before its lock is checked. Never report that completed job lost.
+        false if dir.join("exit").exists() => match builtin::remove_token(dir) {
+            Ok(()) => JobDirState::Ended,
+            Err(_) => JobDirState::Running,
+        },
         false => JobDirState::Lost,
     }
 }

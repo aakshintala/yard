@@ -259,10 +259,11 @@ impl Facts {
                 // and so would the end a job records through `yard job end`.
                 // A clear of the build output is yardd's, not the ticket's.
                 // The review worker's receipts and the fence's notes are
-                // yardd's too.
+                // yardd's too. A lane capacity record is dispatch bookkeeping.
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
@@ -302,6 +303,7 @@ impl Facts {
                 },
             }
             match event {
+                Event::CiHistoryRead { .. } => {}
                 Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
                     match &mut same_head {
                         Some((last, count)) if *last == commit => *count += 1,
@@ -311,6 +313,7 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
@@ -337,6 +340,9 @@ impl Facts {
                 facts.sent_back = None;
             }
             match event {
+                Event::CiHistoryRead { commit, count, run } => {
+                    facts.ci_history_failures = (*count > 0).then(|| (commit.clone(), *count, *run));
+                }
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
                 Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone());
@@ -1536,6 +1542,7 @@ impl Facts {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
                     facts.member_parks.clear();
+                    facts.ci_history_failures = None;
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
