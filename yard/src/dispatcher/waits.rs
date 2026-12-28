@@ -567,6 +567,19 @@ impl LaneKey {
 /// (conductor-holes.md section 4): it gives its lane up.
 pub const OVERLAP: &str = "overlap";
 
+/// The cause of a merge wait on a merge hold (move.md section 3).
+const MERGE_HOLD: &str = "merge_hold";
+
+/// The cause of a merge wait that gave its lane up and whose hold or overlap
+/// has since ended: the ticket waits for a lane (worker.md section 6a).
+pub(super) const HOLD_OVER: &str = "hold_over";
+
+/// Whether a merge wait with this `reason` and `cause` gives its lane up
+/// while its hold or overlap stands (worker.md section 6a).
+pub(super) fn off_lane_at_merge(reason: &str, cause: Option<&str>) -> bool {
+    reason == Reason::Merge.name() && matches!(cause, Some(MERGE_HOLD | OVERLAP))
+}
+
 /// Whether a row's `reason` is a wait on GitHub's checks, the one a ticket
 /// may give its lane up for (worker.md section 6a).
 pub(super) fn on_checks(reason: &str) -> bool {
@@ -591,7 +604,7 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         }
         Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
         Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
-            .cause("merge_hold")
+            .cause(MERGE_HOLD)
             .detail(why.clone()),
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")

@@ -392,11 +392,67 @@ fn releases(
     let most = crate::config::Host::ci_released_of(config, host, lanes) as usize;
     let mut others = 0;
     for other in held {
-        if other != id && standing(store, other)? == Standing::Released {
+        if other != id
+            && standing(store, other)? == Standing::Released
+            && !waits_at_merge(store, other)?
+        {
             others += 1;
         }
     }
     Ok(others < most)
+}
+
+/// Whether a ticket at a merge hold or overlap wait keeps its lane: a job of
+/// it has not ended, or its latest save failed, which the row then says.
+fn keeps_lane(store: &Store, id: TicketId, waiting: &mut Waiting) -> Result<bool, StoreError> {
+    let events = store.events(id)?;
+    let unsaved = events
+        .iter()
+        .rev()
+        .find(|event| event.name == WIP_SAVED || event.name == WIP_FAILED)
+        .is_some_and(|event| event.name == WIP_FAILED);
+    if unsaved {
+        let why = "keeps its lane: its work is not saved";
+        waiting.detail = Some(match waiting.detail.take() {
+            Some(detail) => format!("{detail}; {why}"),
+            None => why.to_string(),
+        });
+    }
+    Ok(unsaved || !store.unfinished_jobs(id)?.is_empty())
+}
+
+/// Before lanes are counted: a ticket that waits at merge without a lane and
+/// whose merge hold was cleared, or whose overlap wait is over, waits for a
+/// lane from now, ahead of the tickets not yet started (worker.md section
+/// 6a).
+pub(super) fn end_merge_waits(store: &Store, config: &Config) -> Result<(), StoreError> {
+    for open in store.open_waits()? {
+        let id = open.ticket;
+        if open.holds_lane || !waits::off_lane_at_merge(&open.reason, open.cause.as_deref()) {
+            continue;
+        }
+        let stands = match open.cause.as_deref() {
+            Some(waits::OVERLAP) => {
+                let repo = store.ticket(id)?.repo;
+                let minutes = config
+                    .repos
+                    .get(&repo)
+                    .map_or(240, |repo| repo.overlap_wait_minutes);
+                overlap_stands(store, id, Duration::from_secs(minutes.saturating_mul(60)))?
+            }
+            _ => store.merge_hold(id)?.is_some(),
+        };
+        if stands {
+            continue;
+        }
+        let mut row = Waiting::new(Reason::Merge)
+            .cause(waits::HOLD_OVER)
+            .holding(false);
+        row.host = open.host;
+        row.detail = open.detail;
+        store.wait_set(id, &row)?;
+    }
+    Ok(())
 }
 
 /// Record why the ticket waits after its pass (worker.md section 6b): a
@@ -475,22 +531,23 @@ fn record_wait(
             return Ok(());
         }
         // A `no_model` wait gives its lane up (models.md section 4), and so
-        // does a `dispatch_stopped` one (amendment 2026-12-11) and an
-        // overlap wait (conductor-holes.md section 4).
-        let overlap = matches!(
-            waiting.cause.as_deref(),
-            Some(super::waits::OVERLAP | "blocker")
-        );
-        let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
-            && !overlap
-            && store.is_claimed(id)?
-            && matches!(standing(&store, id)?, Standing::Taking | Standing::Released)
-            && !match host {
-                Some(host) if waits::on_checks(waiting.reason.name()) => {
-                    releases(&store, config, shared, host, id)?
-                }
-                _ => false,
-            };
+        // does a `dispatch_stopped` one (amendment 2026-12-11) and a blocker.
+        // A merge hold or an overlap wait gives it up too, unless a job runs
+        // or the work is not saved (worker.md section 6a).
+        let at_merge = waits::off_lane_at_merge(waiting.reason.name(), waiting.cause.as_deref());
+        let kept = at_merge && keeps_lane(&store, id, &mut waiting)?;
+        let holds = kept
+            || !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
+                && !at_merge
+                && waiting.cause.as_deref() != Some("blocker")
+                && store.is_claimed(id)?
+                && matches!(standing(&store, id)?, Standing::Taking | Standing::Released)
+                && !match host {
+                    Some(host) if waits::on_checks(waiting.reason.name()) => {
+                        releases(&store, config, shared, host, id)?
+                    }
+                    _ => false,
+                };
         store.wait_set(id, &waiting.holding(holds))?;
         Ok(())
     })

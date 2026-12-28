@@ -125,7 +125,11 @@ impl Console {
             );
             // What runs: each ticket taking a lane here or waiting on GitHub's
             // checks without one, parked ones left out.
-            for ticket in lanes.taking.iter().chain(&lanes.released) {
+            let checking = lanes
+                .released
+                .iter()
+                .filter(|ticket| !lanes.at_merge.contains(ticket));
+            for ticket in lanes.taking.iter().chain(checking) {
                 running.push(tickets::running(
                     &store,
                     *ticket,
@@ -138,7 +142,7 @@ impl Console {
                 "lanes": caps.lanes,
                 "lanes_busy": lanes.taking.len(),
                 "lanes_held_parked": lanes.held_parked.len(),
-                "lanes_released": lanes.released.len(),
+                "lanes_released": lanes.released.len() - lanes.at_merge.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],

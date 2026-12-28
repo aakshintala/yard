@@ -180,8 +180,15 @@ pub fn admission(
         let reading = {
             let state = shared.lock();
             let here = waiting_checks.iter().filter(|(on, _)| *on == host);
-            here.filter(|(_, other)| state.running.contains(&other.id))
-                .count()
+            // One waiting at merge is not counted: nearly every pass of
+            // it only reads, and counting it would keep its lane from use.
+            let mut reading = 0;
+            for (_, other) in here {
+                if state.running.contains(&other.id) && !waits_at_merge(store, other.id)? {
+                    reading += 1;
+                }
+            }
+            reading
         };
         let unsettled = used + reading;
         // A close ends the ticket's work and starts none, so a ceiling at
@@ -469,6 +476,9 @@ pub struct LaneUse {
     /// The held tickets waiting on GitHub's checks without a lane, a pass
     /// that only reads GitHub running or not (worker.md section 6a).
     pub released: Vec<TicketId>,
+    /// Those of `released` that wait at merge, on a merge hold or an
+    /// overlapping ticket.
+    pub at_merge: Vec<TicketId>,
 }
 
 /// How the lane cap counts `held` (the host's live claims) and `running`
@@ -500,6 +510,9 @@ pub(super) fn lanes_in_use(
         }
         let standing = standing(store, *other)?;
         if standing == Standing::Released {
+            if waits_at_merge(store, *other)? {
+                lanes.at_merge.push(*other);
+            }
             lanes.released.push(*other);
         } else if running.contains(other)
             || (!resumed.contains(other) && standing == Standing::Taking)
@@ -510,6 +523,13 @@ pub(super) fn lanes_in_use(
         }
     }
     Ok(lanes)
+}
+
+/// Whether `id`'s open row is a merge wait that gives its lane up.
+pub(super) fn waits_at_merge(store: &Store, id: TicketId) -> Result<bool, StoreError> {
+    Ok(store
+        .open_wait(id)?
+        .is_some_and(|open| waits::off_lane_at_merge(&open.reason, open.cause.as_deref())))
 }
 
 /// How a held ticket stands with the lane cap.
@@ -528,9 +548,10 @@ pub(super) enum Standing {
     /// `host:<name>:harness` condition: it needs a lane, and takes none until
     /// its pass starts.
     Waiting,
-    /// It waits on GitHub's checks and gave its lane up (worker.md section
-    /// 6a): claimed, not stopped, its open row `ci` or `ci_queued` with no
-    /// lane. The row is the only record, so a restart counts it the same. It
+    /// It waits on GitHub's checks, a merge hold or an overlapping ticket
+    /// and gave its lane up (worker.md section 6a): claimed, not stopped, its
+    /// open row `ci`, `ci_queued`, or `merge` with cause `merge_hold` or
+    /// `overlap`, with no lane. The row is the only record, so a restart counts it the same. It
     /// needs no free lane: its pass takes one back, over the cap if need be.
     Released,
 }
@@ -550,10 +571,11 @@ pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreErr
         return Ok(Standing::Waiting);
     }
     let open = store.open_wait(id)?;
-    if open
-        .as_ref()
-        .is_some_and(|open| !open.holds_lane && waits::on_checks(&open.reason))
-        && store.is_claimed(id)?
+    if open.as_ref().is_some_and(|open| {
+        !open.holds_lane
+            && (waits::on_checks(&open.reason)
+                || waits::off_lane_at_merge(&open.reason, open.cause.as_deref()))
+    }) && store.is_claimed(id)?
     {
         return Ok(Standing::Released);
     }

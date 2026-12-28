@@ -225,7 +225,7 @@ A ticket that waits on GitHub's checks runs nothing on yard's machines, so it gi
 
 | Item | Rule |
 |---|---|
-| Which waits | A ticket with no job running whose wait reason is `ci` or `ci_queued` (section 6b): pending, queued or missing checks, a rerun, a failed run not finished, and checks judged again at the merge. Merge holds, the merge lock and `github` waits keep their lane. A build-slot wait frees its lane by its own rule (parks.md section 1) |
+| Which waits | A ticket with no job running whose wait reason is `ci` or `ci_queued` (section 6b): pending, queued or missing checks, a rerun, a failed run not finished, and checks judged again at the merge. A merge hold or an overlap wait gives the lane up too (below). The merge lock and `github` waits keep their lane. A build-slot wait frees its lane by its own rule (parks.md section 1) |
 | The bound | `[hosts.<name>] ci_released`: the most tickets on the host waiting this way without a lane. Default half the lane cap in effect, rounded down; 0 turns it off. Past it a waiting ticket keeps its lane, and one that kept it gives it up only when a later pass of it ends on such a wait with room under the bound. By default a host has at most 1.5 times its lanes in tickets at work. The open pull request limit (order.md section 3) is still computed from lane caps |
 | What it keeps | Its claim, worktree and host. It is still held, so claims and drains treat it as before |
 | Coming back | A pass that only reads GitHub, the store and local git takes no lane, and no cap, hold or sweep refuses it. Before the pass starts a step, makes a fresh worktree or runs a host check, the ticket counts again at once, over the lane cap, the repo's `lanes` and other repos' holds if need be. No new work starts on the host until the count is back under the cap, so the ticket goes ahead of it. While such a pass runs and has not taken the lane back, new work counts it against the lane cap and other repos' holds, since it may yet go on; `yard status` does not. Job and build caps still apply |
@@ -234,6 +234,21 @@ A ticket that waits on GitHub's checks runs nothing on yard's machines, so it gi
 | Sweeps | It still shares its repo with a sweep: neither starts while the other is there |
 | Evictions | It is never evicted for a red main's fix, since that frees no lane. A `fixes_main` ticket without a lane still counts as its repo's one fix over the cap |
 | The record | Its open wait row, with `holds_lane` false, and nothing else. A pass that only reads leaves the row open; taking the lane back ends it. Releases and returns are counted under the admission lock, so two passes ending together at the bound release one. A `yardd` restart ends the row with the others and opens it again in the new run, so the count is the same after it |
+
+### A ticket held at its merge
+
+A ticket at its merge with a merge hold, or waiting for an overlapping ticket to merge first, has nothing to run, so it gives up its lane (t-2803). On 28 December one wide change had 18 of 48 lanes tied up this way while ready tickets waited.
+
+| Item | Rule |
+|---|---|
+| Which waits | A ticket with no job running whose wait reason is `merge` and whose cause is `merge_hold` or `overlap` (conductor-holes.md section 4). The merge lock and `github` waits keep their lane |
+| What it keeps | As on checks: its claim, worktree, host, saved work, approvals and place in the merge order. A sweep and an eviction treat it as one on checks without a lane |
+| No bound | `ci_released` limits only waits on checks, and these do not count towards it |
+| Work not saved | A ticket whose latest save failed keeps its lane, and its wait's `detail` adds `keeps its lane: its work is not saved` |
+| Coming back | Each tick, before lanes are counted, a hold that was cleared or an overlap wait that is over turns the row's cause to `hold_over`, still with no lane. The ticket then takes the next free lane on its host as a placed ticket, ahead of every ticket not yet started; a red main's fix and urgent tickets still go first (order.md section 3). A pass made while the wait stands that needs work, such as a rerun or a merge of main, takes the lane back over the cap as one on checks does |
+| Merge turn | A ticket without a lane never holds the repo's merge turn: a waiter whose open wait holds no lane is passed over (t-2772) |
+| Counted as | Waiting to merge: `yard status` and the console's System page leave it out of the lanes held and out of the tickets on checks without a lane |
+| The record | Its open wait row, with `holds_lane` false. A `yardd` restart opens it again in the new run |
 
 Rejected: raising the lane caps. That admits more building tickets even when none waits on GitHub; this frees a lane only while one does. It was rejected here before, because a ticket one fix from done would then wait behind new work for a lane. It does not: it comes back over the cap, and new work waits for it. More open work can lengthen GitHub's own queue. If it does, the bound fills, waiting tickets hold lanes again and new starts slow.
 
@@ -277,7 +292,7 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `github` | GitHub refused, limited or did not answer a call, or its read of the pull request is stale | `Wait::RateLimited`, `Pr`, `PrNotRead`, `StaleConflict` |
 | `main_red` | A merge held while main is red | `Wait::MainRed` |
 | `merge` | GitHub refused the merge for another reason. Also `cause` `owner_approval` and `owner_declined`: the owner has not approved it (repo-policy.md section 4; not built) | `Wait::MergeRefused` |
-| `merge_lock` | Another ticket holds the repo's merge lock, is recovering its unread merge check, or is ahead for its next turn (contracts.md, the merge step; t-473, t-2573, t-2722). Pass and claim changes keep first-wait order. `cause` is that ticket, `detail` the repo. With no running job a wait naming another ticket raises no stall alert; the ticket ahead is watched on its own. A wait naming the ticket itself remains subject to stall detection | `Wait::Held` |
+| `merge_lock` | Another ticket holds the repo's merge lock, is recovering its unread merge check, or is ahead for its next turn (contracts.md, the merge step; t-473, t-2573, t-2722). Pass and claim changes keep first-wait order, and a waiter without a lane does not hold the turn (section 6a). `cause` is that ticket, `detail` the repo. With no running job a wait naming another ticket raises no stall alert; the ticket ahead is watched on its own. A wait naming the ticket itself remains subject to stall detection | `Wait::Held` |
 | `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
 | `no_model` | No model on the step's list can be used | `Wait::NoModel` |
 | `pass` | Another pass of the ticket is still running | `Wait::PassRunning` |

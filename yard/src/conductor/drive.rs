@@ -93,7 +93,7 @@ mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
-pub(crate) use overlap::overlap_open;
+pub(crate) use overlap::{overlap_open, overlap_stands};
 mod amend;
 mod check_repeat;
 pub use check_repeat::log_failures;

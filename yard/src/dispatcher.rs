@@ -47,7 +47,7 @@ use serde_json::json;
 use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
-    Wait, place,
+    Wait, overlap_stands, place,
 };
 use crate::config::Config;
 use crate::gauges::Limit;
@@ -57,7 +57,7 @@ use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
     BrakeSpend, Caps, EventRow, Reason, RepoSpends, Store, StoreError, Ticket, TicketKind,
-    TicketState, Waiting,
+    TicketState, WIP_FAILED, WIP_SAVED, Waiting,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -103,6 +103,7 @@ pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
 mod urgent;
 mod watch;
+use admits::waits_at_merge;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -124,7 +125,7 @@ pub use kinds::{KindRule, host_kind, kind_rule};
 pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
-use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
+use passes::{cut_name, end_merge_waits, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
 use reserve::held_from;
