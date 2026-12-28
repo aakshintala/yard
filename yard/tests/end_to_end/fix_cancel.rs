@@ -3,7 +3,20 @@
 //! (`docs/design/ci-throughput.md`, section 6).
 
 use super::*;
-use yard::ports::github::{ActiveRun, RunAttempt};
+use yard::ports::github::{ActiveRun, CommitRun, RunAttempt};
+
+fn commit_run(id: i64, status: &str, conclusion: Option<&str>) -> CommitRun {
+    CommitRun {
+        workflow: "CI".into(),
+        run: RunAttempt {
+            run: id,
+            attempt: 1,
+        },
+        event: "pull_request".into(),
+        status: status.into(),
+        conclusion: conclusion.map(str::to_owned),
+    }
+}
 
 /// A run of `ticket`'s branch in progress since `started`, whose workflow
 /// takes `median` seconds.
@@ -26,6 +39,9 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     for ticket in [victim, nearly_done, fix] {
         world.run(ticket);
     }
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("cancelled")));
     world.store.record_main(REPO, true).unwrap();
     world
         .store
@@ -88,7 +104,17 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     running.checks[0].queued = false;
     world.code_host.set_pr(PrNumber(3), running).unwrap();
     world.run(fix);
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     world.run(victim);
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     let rerun = ("rerun", RunAttempt { run: 7, attempt: 1 });
     assert_eq!(world.code_host.run_acts(), vec![cancel, rerun]);
     assert!(world.record(victim).contains(&"ci.requeued".to_string()));
@@ -115,6 +141,9 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
     for ticket in [victim, fix] {
         world.run(ticket);
     }
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("cancelled")));
     world.store.record_main(REPO, true).unwrap();
     world
         .store
@@ -128,6 +157,88 @@ fn waiting_fix() -> (World, TicketId, TicketId) {
     world.run(fix);
     world.clock.advance(Duration::from_secs(31));
     (world, victim, fix)
+}
+
+#[test]
+fn a_held_victims_ci_commitment_waits_for_its_replacement_attempt() {
+    use yard::conductor::end_unwaited_ci;
+    use yard::store::{CommitmentState, Hold, PostFilter};
+
+    let (world, victim, fix) = waiting_fix();
+    let commitment = world
+        .store
+        .add_commitment(
+            "switchyard",
+            &format!("ticket:{victim}:ci_ended"),
+            "Read the replacement CI",
+            20,
+        )
+        .unwrap();
+    world.run(fix);
+    let mut cancelled = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    cancelled.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
+    cancelled.checks[0].conclusion = Some("cancelled".to_string());
+    world.code_host.set_pr(PrNumber(1), cancelled).unwrap();
+    let mut running = FakeCodeHost::snapshot(&sha("c2"), CheckState::Pending);
+    running.checks[0].queued = false;
+    world.code_host.set_pr(PrNumber(2), running).unwrap();
+    world.run(fix);
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    world.store.release_claim(victim, "lane-a").unwrap();
+    world
+        .store
+        .hold(
+            victim,
+            &Hold::Date {
+                until: Timestamp(world.clock.now().0 + 86_400_000),
+            },
+        )
+        .unwrap();
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().required_checks = vec!["ci".to_string()];
+    let look = || {
+        end_unwaited_ci(&world.store, &conductor.config, victim, |repo, pr| {
+            Some(world.code_host.fetch_pr(repo, pr).unwrap())
+        })
+        .unwrap()
+    };
+    let posts = || {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: Some(PostKind::Due),
+                open_questions: false,
+            })
+            .unwrap()
+    };
+    look();
+    assert_eq!(
+        world.store.commitment(commitment.id).unwrap().state,
+        CommitmentState::Open
+    );
+    assert!(posts().is_empty());
+
+    let mut passed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    passed.checks[0].run = Some(RunAttempt { run: 7, attempt: 2 });
+    world.code_host.set_pr(PrNumber(1), passed).unwrap();
+    look();
+    look();
+    assert_eq!(
+        world.store.commitment(commitment.id).unwrap().state,
+        CommitmentState::Fired
+    );
+    let posts = posts();
+    assert_eq!(posts.len(), 1);
+    assert!(
+        posts[0]
+            .body
+            .contains(": pass; yard has not judged this head"),
+        "{}",
+        posts[0].body
+    );
 }
 
 #[test]
@@ -146,6 +257,32 @@ fn a_cancel_github_refuses_leaves_no_run_owed() {
     let requeued = names.iter().position(|name| *name == "ci.requeued");
     assert!(cancelled < requeued && requeued.is_some(), "{names:?}");
     assert_eq!(world.code_host.run_acts(), Vec::new());
+    let ended = world.store.events(victim).unwrap();
+    assert_eq!(
+        ended
+            .iter()
+            .find(|event| event.name == "ci.requeued")
+            .unwrap()
+            .payload["reason"],
+        "cancel refused"
+    );
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("failure")));
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    failed.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
+    failed.checks[0].conclusion = Some("failure".into());
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world.git.set_head(sha("c1"));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let outcome = world.run(victim).outcome;
+    assert!(
+        world
+            .record(victim)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string()),
+        "outcome: {outcome:?}, record: {:?}",
+        world.record(victim)
+    );
 }
 
 #[test]
@@ -231,4 +368,143 @@ fn an_event_written_without_an_attempt_is_still_requeued() {
     assert_eq!(world.code_host.run_acts().len(), 1);
     assert_eq!(world.code_host.run_acts()[0].0, "rerun");
     assert_eq!(world.code_host.run_acts()[0].1.run, 7);
+}
+
+#[test]
+fn an_old_cancelled_run_is_not_requeued_after_the_pr_head_moves() {
+    let (world, victim, fix) = waiting_fix();
+    world.run(fix);
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    // GitHub has moved on, regardless of what the ticket's previous push said.
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c-new"), CheckState::Pending, 1),
+        )
+        .unwrap();
+    world.run(victim);
+    assert!(
+        !world
+            .code_host
+            .run_acts()
+            .iter()
+            .any(|(act, _)| *act == "rerun")
+    );
+    let events = world.store.events(victim).unwrap();
+    let ended = events
+        .iter()
+        .find(|event| event.name == "ci.requeued")
+        .unwrap();
+    assert_eq!(ended.payload["reason"], "run is not on the PR head");
+}
+
+#[test]
+fn cancelled_run_dependency_failure_does_not_merge_main() {
+    let world = World::new();
+    let victim = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(victim);
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    failed.checks[0].run = Some(RunAttempt {
+        run: 17,
+        attempt: 1,
+    });
+    failed.checks[0].conclusion = Some("failure".into());
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(17, "completed", Some("cancelled")));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(!world.record(victim).contains(&"wait_ci.rerun".to_string()));
+    assert!(world.code_host.reruns().is_empty());
+    assert!(
+        !world
+            .record(victim)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+    assert!(!world.record(victim).contains(&"parked".to_string()));
+}
+
+#[test]
+fn cancelled_for_fix_then_moved_head_and_queued_run_never_parks() {
+    let (world, victim, fix) = waiting_fix();
+    world.run(fix);
+    world.git.set_head(sha("c1"));
+    let mut failed = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    failed.checks[0].run = Some(RunAttempt { run: 7, attempt: 1 });
+    failed.checks[0].conclusion = Some("failure".into());
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(!world.record(victim).contains(&"wait_ci.rerun".to_string()));
+    assert!(world.code_host.reruns().is_empty());
+    assert!(
+        !world
+            .record(victim)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+    // The head moves independently, and its workflow has not started a job.
+    world
+        .store
+        .append_event(victim, "push.done", &serde_json::json!({"commit":"c-new"}))
+        .unwrap();
+    world.git.set_head(sha("c-new"));
+    let mut queued = FakeCodeHost::snapshot_at(&sha("c-new"), CheckState::Pending, 1);
+    queued.checks.clear();
+    world.code_host.set_pr(PrNumber(1), queued).unwrap();
+    world
+        .code_host
+        .put_commit_run("c-new", commit_run(18, "pending", None));
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
+    assert!(
+        !world
+            .code_host
+            .run_acts()
+            .iter()
+            .any(|(act, _)| *act == "rerun")
+    );
+    let names = world.record(victim);
+    assert!(
+        names
+            .iter()
+            .filter(|name| name.as_str() == "wait_ci.merged_main_before_rerun")
+            .count()
+            <= 1
+    );
+    assert!(!names.contains(&"parked".to_string()));
+}
+
+#[test]
+fn queued_workflow_without_checks_prevents_ci_missing() {
+    for status in ["pending", "queued", "waiting", "requested"] {
+        let world = World::new();
+        let victim = world.ticket(TicketKind::Task, &[]);
+        world.code_host.open_with(CheckState::Pending);
+        world.run(victim);
+        let mut snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+        snapshot.checks.clear();
+        world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
+        world
+            .code_host
+            .put_commit_run("c1", commit_run(17, status, None));
+        world.clock.advance(CI_START + Duration::from_secs(90));
+        assert!(
+            matches!(world.run(victim).outcome, Outcome::Wait { .. }),
+            "{status}"
+        );
+        assert!(
+            !world.record(victim).contains(&"parked".to_string()),
+            "{status}"
+        );
+    }
 }

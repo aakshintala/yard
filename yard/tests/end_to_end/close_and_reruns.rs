@@ -164,6 +164,7 @@ fn running_build_spec(world: &World, ticket: TicketId) -> JobSpec {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -1586,4 +1587,45 @@ fn the_merge_call_is_not_made_over_a_check_job_still_open() {
         "check still running at merge"
     );
     assert_eq!(events[at("job.stopped")].payload["by"], "yardd");
+}
+
+/// A blocker added while the build runs: the pass reads the job, starts no
+/// other, and once the blocker closes goes on from the build's result
+/// (worker.md section 6b).
+#[test]
+fn a_build_blocked_while_it_runs_is_read_and_waits_on_the_blocker() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let building = Cell::new(false);
+    let started = |kind: JobKind| {
+        building.set(kind == JobKind::Build);
+        Ok(())
+    };
+    let wait = || {
+        if building.get() {
+            world.store.block(ticket, blocker).unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+
+    assert_eq!(world.job_kinds().last(), Some(&JobKind::Build));
+    let before = world.job_kinds().len();
+    let build = world.store.jobs(ticket).unwrap().pop().unwrap();
+    assert_eq!(build.state, Some(JobState::Succeeded));
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert!(!world.record(ticket).contains(&"push.done".to_string()));
+
+    world.store.close_ticket(blocker).unwrap();
+    world.run(ticket);
+
+    let builds = world.job_kinds();
+    assert_eq!(builds.iter().filter(|k| **k == JobKind::Build).count(), 1);
+    assert!(builds.len() > before, "the next step ran: {builds:?}");
 }

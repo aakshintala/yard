@@ -344,6 +344,34 @@ impl Store {
         Ok((events, bytes))
     }
 
+    /// The last `most` of a ticket's events, oldest first.
+    pub fn last_events(&self, ticket: TicketId, most: usize) -> Result<Vec<EventRow>, StoreError> {
+        self.ticket(ticket)?;
+        let most = i64::try_from(most).unwrap_or(-1);
+        let mut statement = self.conn.prepare(
+            "SELECT seq, name, payload, at FROM events WHERE ticket_id = ?1
+             ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let rows = statement
+            .query_map(rusqlite::params![ticket.0, most], |row| {
+                let payload: String = row.get(2)?;
+                Ok((row.get(0)?, row.get(1)?, payload, Timestamp(row.get(3)?)))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .rev()
+            .map(|(seq, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
+
     /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
     /// for none: its place in the build-slot order ends when this changes.
     pub fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
@@ -381,6 +409,49 @@ impl Store {
             [since.0],
             |row| row.get(0),
         )?)
+    }
+
+    /// Events with one of `names` from `since` on, in record order.
+    pub(crate) fn events_named_since(
+        &self,
+        since: Timestamp,
+        names: &[&str],
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; names.len()].join(", ");
+        let sql = format!(
+            "SELECT seq, ticket_id, name, payload, at FROM events \
+             WHERE at >= ? AND substr(name, 1) IN ({placeholders}) \
+             AND name = substr(name, 1) ORDER BY seq"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&since.0];
+        parameters.extend(names.iter().map(|name| name as &dyn rusqlite::ToSql));
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(parameters), |row| {
+                let payload: String = row.get(3)?;
+                Ok((
+                    row.get(0)?,
+                    TicketId(row.get(1)?),
+                    row.get(2)?,
+                    payload,
+                    Timestamp(row.get(4)?),
+                ))
+            })?
+            .collect::<Result<Vec<(i64, TicketId, String, String, Timestamp)>, _>>()?;
+        rows.into_iter()
+            .map(|(seq, ticket, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
     }
 
     /// Every ticket's events from `since` on, oldest first.
@@ -449,6 +520,29 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn named_events_keep_record_order_and_exclude_other_names_and_older_rows() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store.append_event(id, "merge.done", &json!({})).unwrap();
+        clock.advance(Duration::from_millis(1));
+        let first = store.append_event(id, "parked", &json!({})).unwrap();
+        store.append_event(id, "ticket.edited", &json!({})).unwrap();
+        let second = store.append_event(id, "merge.done", &json!({})).unwrap();
+        assert_eq!(
+            store
+                .events_named_since(Timestamp(1_001), &["merge.done", "parked"])
+                .unwrap(),
+            vec![first, second]
+        );
+        assert!(
+            store
+                .events_named_since(Timestamp(0), &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn events_read_back_in_order_for_their_ticket_only() {

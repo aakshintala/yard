@@ -25,6 +25,9 @@ pub const REPO: &str = "example/widgets";
 /// A `yardd` on its own root, started and killed as a case says. The
 /// process is killed when the value drops.
 pub struct Yard {
+    /// More `[console]` lines, after `listen`; written by the next
+    /// [`Yard::edit_config`].
+    pub console: String,
     pub root: hermetic::TempDir,
     pub config: yard::config::Config,
     /// The config text without its `[console]` listen address.
@@ -182,8 +185,9 @@ impl Yard {
             );
         let text = edit(text);
         let listen = free_address();
-        let (config, url) = Self::write_config(&root, &text, &listen);
+        let (config, url) = Self::write_config(&root, &text, &listen, "");
         Yard {
+            console: String::new(),
             root,
             config,
             text,
@@ -204,8 +208,9 @@ impl Yard {
         root: &hermetic::TempDir,
         text: &str,
         listen: &str,
+        console: &str,
     ) -> (yard::config::Config, String) {
-        let text = format!("{text}\n[console]\nlisten = \"{listen}\"\n");
+        let text = format!("{text}\n[console]\nlisten = \"{listen}\"\n{console}");
         fs::write(root.join("yard.toml"), &text).unwrap();
         let config = yard::config::Config::load(&root.join("yard.toml")).unwrap();
         let url = config.job_api_url().unwrap();
@@ -216,7 +221,8 @@ impl Yard {
     /// the root's paths, which exist only once [`Yard::new`] made it.
     pub fn edit_config(&mut self, edit: impl FnOnce(String) -> String) {
         self.text = edit(std::mem::take(&mut self.text));
-        (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
+        (self.config, self.url) =
+            Self::write_config(&self.root, &self.text, &self.listen, &self.console);
     }
 
     /// Say that the config text's `worker_listen` is `address`, and that the
@@ -273,7 +279,8 @@ impl Yard {
                 if !self.came_up {
                     self.move_worker();
                 }
-                (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
+                (self.config, self.url) =
+                    Self::write_config(&self.root, &self.text, &self.listen, &self.console);
             }
             match self.try_start(env) {
                 Ok(()) => {
@@ -301,7 +308,7 @@ impl Yard {
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
         command.env(
             "YARD_TEST_START_SPACING_MS",
-            crate::START_SPACING.as_millis().to_string(),
+            super::START_SPACING.as_millis().to_string(),
         );
         for (name, value) in env {
             command.env(name, value);

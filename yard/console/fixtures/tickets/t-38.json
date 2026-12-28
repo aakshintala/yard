@@ -33,6 +33,7 @@
   "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
+  "external": [],
   "merge_hold": null,
   "note": null,
   "park": {
@@ -40,6 +41,7 @@
     "reason": "Merge conflict in 2 files, second time on the same step.",
     "seen": "src/store/claims.rs and src/dispatch.rs conflict with t-42 (PR #50). The one mechanical try did not apply cleanly.",
     "who": "flywheel",
+    "sweep_wait": null,
     "unparks": null
   },
   "position": "parked: merge conflict in 2 files",

@@ -669,8 +669,10 @@ impl Store {
     /// time it records, and that no later live answer in session replaces:
     /// the answers that hold over it, oldest first.
     pub fn later_console_answers(&self, decision: &Decision) -> Result<Vec<Post>, StoreError> {
-        let Some(said) = decision.said_at else {
-            return Ok(Vec::new());
+        let said = match (decision.said_at, decision.kind) {
+            (Some(said), _) => said,
+            (None, DecisionKind::Owner) => decision.at,
+            _ => return Ok(Vec::new()),
         };
         let columns = super::posts::COLUMNS
             .split(", ")
@@ -740,6 +742,63 @@ impl Store {
         Ok(!replaced)
     }
 
+    /// A workflow approval survives only agreeing answers to other held-push
+    /// permissions questions; all other replacements retain their usual effect.
+    pub(super) fn workflow_approval_holds(
+        &self,
+        ticket: TicketId,
+        post: &Post,
+    ) -> Result<bool, StoreError> {
+        if self.live_said_after(Some(ticket.0), post.topic, post.at, true)? {
+            return Ok(false);
+        }
+        let note: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decisions WHERE kind = ?1 AND ticket_id = ?2 AND at > ?3)",
+            params![super::text(&DecisionKind::Owner)?, ticket.0, post.at.0], |row| row.get(0),
+        )?;
+        if note {
+            return Ok(false);
+        }
+        let rows = self.events(ticket)?;
+        let questions: Vec<i64> = rows
+            .iter()
+            .filter(|row| row.name == super::workflow_edits::PUSH_HELD)
+            .filter_map(|row| row.payload["question"].as_i64())
+            .collect();
+        let columns = super::posts::COLUMNS
+            .split(", ")
+            .map(|c| format!("a.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
+             WHERE a.sender = ?1 AND a.kind = 'answer'
+             AND (a.at > ?2 OR (a.at = ?2 AND a.id > ?3))
+             AND (a.topic = ?4 OR q.ticket = ?5) ORDER BY a.id"
+        ))?;
+        let later = statement
+            .query_map(
+                params![super::OWNER, post.at.0, post.id, post.topic, ticket.0],
+                super::posts::row_post,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        for other in later {
+            let other_question = other.reply_to;
+            let approval = self.owner_answer_of(other)?;
+            if other_question == post.reply_to
+                || !other_question.is_some_and(|q| questions.contains(&q))
+                || !approval.approves
+                || !approval
+                    .post
+                    .body
+                    .starts_with(&format!("{}. ", super::workflow_question::APPROVE))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The decisions of `ticket` that count: settled, and an owner answer
     /// recorded in session only while it holds. A recorder-only record is
     /// left out: it gives a job or yardd nothing (D-1452-1). With them, the console
@@ -758,7 +817,10 @@ impl Store {
             if !decision.settled() || posted.contains(&decision.n) {
                 continue;
             }
-            if decision.kind == DecisionKind::OwnerSession {
+            if matches!(
+                decision.kind,
+                DecisionKind::Owner | DecisionKind::OwnerSession
+            ) {
                 let later = self.later_console_answers(&decision)?;
                 if !later.is_empty() {
                     for post in later {
@@ -768,7 +830,14 @@ impl Store {
                     }
                     continue;
                 }
-                if self.recorder_only(&decision)? || !self.owner_answer_holds(&decision)? {
+                if decision.kind == DecisionKind::Owner
+                    && self.live_said_after(Some(ticket.0), decision.topic, decision.at, true)?
+                {
+                    continue;
+                }
+                if decision.kind == DecisionKind::OwnerSession
+                    && (self.recorder_only(&decision)? || !self.owner_answer_holds(&decision)?)
+                {
                     continue;
                 }
             }
@@ -998,6 +1067,14 @@ impl Store {
             Some(ticket) => format!(" {ticket} is parked again on questions."),
             None => String::new(),
         };
+        let answer = if self.recorder_only(&decision)? {
+            format!("The owner retracted {name}, recorded by you. Read the record for the answer.")
+        } else {
+            format!(
+                "The owner retracted {name}, recorded by you as their answer: \"{}\".",
+                decision.text
+            )
+        };
         self.new_post_headed(
             &NewPost {
                 sender: YARDD.to_string(),
@@ -1006,9 +1083,7 @@ impl Store {
                 ticket: decision.ticket,
                 reply_to: None,
                 body: format!(
-                    "The owner retracted {name}, recorded by you as their answer: \"{}\". It no \
-                 longer counts. What was done under it is not undone.{parked}",
-                    decision.text
+                    "{answer} It no longer counts. What was done under it is not undone.{parked}"
                 ),
             },
             &[],
@@ -1578,6 +1653,60 @@ mod tests {
             .unpark_why(id, "surveyor", false, Some("r"), || Ok(()))
             .unwrap();
         assert_eq!(row.payload["ruling"], said_later.name().as_str());
+    }
+
+    #[test]
+    fn a_later_recorder_only_answer_replaces_an_owner_note() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .record_decision(
+                id,
+                DecisionKind::Owner,
+                "Approve the action",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let terms = super::super::Terms {
+            keep_list: Some(super::super::KeepItem::Credentials),
+            ..Default::default()
+        };
+        let withdrawal = store
+            .record_owner_said_with(&said(Some(id), None, store.now()), &terms)
+            .unwrap();
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert!(held.is_empty(), "{held:?}");
+        assert!(console.is_empty());
+        store.retract_decision(&withdrawal.name(), "owner").unwrap();
+        let (held, _) = store.holding_decisions(id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].text, "Approve the action");
+    }
+
+    #[test]
+    fn a_later_console_answer_replaces_an_owner_note() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .record_decision(
+                id,
+                DecisionKind::Owner,
+                "Approve the action",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        let asked = question(&store, Some(id));
+        console_answer(&store, asked);
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert!(held.is_empty(), "{held:?}");
+        assert_eq!(console.len(), 1);
+        assert_eq!(console[0].sender, "owner");
     }
 
     /// When a console answer replaces an answer in session, the amendments

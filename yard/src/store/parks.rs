@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::commitments::YARDD;
 use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Post, PostKind, Store, StoreError};
+use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Timestamp};
 
 /// The event a role appends to hand a park to another taker: `yard park move
@@ -540,6 +541,51 @@ impl Store {
             .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
             .collect();
         self
+    }
+
+    /// The shape of `ticket` on its repo's pipeline for its kind; on the
+    /// built-in one in a store opened with no config.
+    pub fn shape(&self, ticket: &super::Ticket) -> crate::conductor::Shape {
+        let shape = crate::conductor::Shape::from(ticket);
+        let Some((loaded, settings)) = &self.pipelines else {
+            return shape;
+        };
+        let setting = settings.get(&ticket.repo).and_then(Option::as_ref);
+        shape.on(loaded.for_kind(setting, ticket.kind))
+    }
+
+    /// The kind and producing node of each job of `ticket` that is started
+    /// and has not ended.
+    pub fn started_jobs(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Vec<(JobKind, Option<String>)>, StoreError> {
+        self.unfinished_jobs(ticket)?
+            .into_iter()
+            .filter(|job| job.handle.is_some())
+            .map(|job| Ok((job.kind, self.job_producer(job.id)?)))
+            .collect()
+    }
+
+    /// The running members of the `group` node `ticket` is at, as
+    /// [`crate::conductor::members_at`] words them; `None` when it is at no
+    /// group.
+    pub fn members_at(&self, ticket: &super::Ticket) -> Result<Option<String>, StoreError> {
+        let shape = self.shape(ticket);
+        if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
+            return Ok(None);
+        }
+        let events = crate::conductor::event_read::lenient(&self.events(ticket.id)?);
+        let facts = crate::conductor::Facts::fold(&events);
+        Ok(
+            match crate::conductor::place(shape, &facts, None).position {
+                crate::conductor::Position::Run(step) => {
+                    let running = self.started_jobs(ticket.id)?;
+                    crate::conductor::members_at(shape, &facts, step, &running)
+                }
+                _ => None,
+            },
+        )
     }
 
     /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
@@ -1684,6 +1730,6 @@ pub enum LaneMove {
 }
 
 #[cfg(test)]
-mod tests;
+mod old_thread_tests;
 #[cfg(test)]
-mod threads_migration_tests;
+mod tests;

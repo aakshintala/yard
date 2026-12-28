@@ -3,8 +3,7 @@
 //! field `console-api.md` names, and with `--if-changed <ref>` it runs only
 //! when the contract, `app.md` or the fixtures changed against the merge base.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;

@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::conductor::position::{CheckFailed, Compared};
+use crate::ports::job_runner::{NO_CHECK_LOG, check_log_line};
 
 /// How many check-only fixes in a row a group's failed check gets before the
 /// ticket parks (D-1738-1).
@@ -46,7 +47,8 @@ impl Conductor<'_> {
             let mains = !ticket.fixes_main
                 && !rechecked
                 && (*base_timed_out
-                    || (!suspects.is_empty()
+                    || (!check_repeat::no_merge_fixes(&failures)
+                        && !suspects.is_empty()
                         && suspects.iter().all(|test| failed_on_base.contains(test))));
             rows.push(row(&Event::CheckCompared {
                 job: *job,
@@ -106,13 +108,18 @@ impl Conductor<'_> {
         }
         if main.mains {
             if !suspects(&output).is_empty()
-                && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+                && let Some(red) = self
+                    .local_main_read(ticket)?
+                    .0
+                    .filter(|red| !red.failed.is_empty())
             {
-                let event = Event::CheckMainRed {
-                    job: failure.job,
-                    commit: failure.commit.clone(),
-                    what: red.what(),
-                };
+                let event = self.check_main_red(
+                    ticket,
+                    failure.job,
+                    failure.commit.clone(),
+                    red.what(),
+                    suspects(&output),
+                )?;
                 self.append(ticket.id, &event)?;
                 return Ok(true);
             }
@@ -221,13 +228,40 @@ pub(super) fn section(failure: &CheckFailed, alone: bool, fixes_main: bool) -> O
             names(&theirs)
         );
     }
-    text += &format!(
-        "\n\nThe last lines of the check's output:\n\n```text\n{}\n```\n\nThe full log is at `{}`.",
-        last_lines(&read_report(&failure.log), CHECK_LOG_LINES),
-        failure.log
-    );
+    let (output, line) = match std::fs::read(&failure.log) {
+        Ok(bytes) => (
+            last_lines(&String::from_utf8_lossy(&bytes), CHECK_LOG_LINES),
+            check_log_line(&failure.log),
+        ),
+        Err(error) => (
+            format!("(the log cannot be read: {error})"),
+            NO_CHECK_LOG.to_string(),
+        ),
+    };
+    text +=
+        &format!("\n\nThe last lines of the check's output:\n\n```text\n{output}\n```\n\n{line}");
     if alone {
         text += "\n\nThere are no findings for this fix: give no `claims`.";
     }
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_not_named() {
+        let failure = CheckFailed {
+            job: JobId(1),
+            commit: CommitSha("abc".to_string()),
+            tests: vec!["x".to_string()],
+            running: None,
+            log: "/nowhere/check-log".to_string(),
+            compared: None,
+        };
+        let text = section(&failure, true, false).unwrap();
+        assert!(text.contains(NO_CHECK_LOG), "{text}");
+        assert!(!text.contains(&failure.log), "{text}");
+    }
 }

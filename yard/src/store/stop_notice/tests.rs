@@ -469,6 +469,10 @@ fn the_next_lines_are_commands_the_cli_accepts() {
         let next = next_line(reason, id);
         assert!(next.contains("--ruling <text>"), "{reason}: {next}");
     }
+    let workflow = next_line("workflow_edit", id);
+    assert!(workflow.contains("workflows grant holder"));
+    assert!(workflow.contains("yard unpark t-5"));
+    assert!(!workflow.contains("owner approves"));
     assert!(!next_line("spec_gap", id).contains("yard answer"));
     assert!(next_line("questions", id).contains("yard answer t-5 --text <text>"));
 }

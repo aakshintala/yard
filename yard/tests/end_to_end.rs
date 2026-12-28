@@ -56,10 +56,11 @@ mod gave_up;
 mod group;
 #[path = "end_to_end/group_checks.rs"]
 mod group_checks;
+#[path = "end_to_end/group_parallel.rs"]
+mod group_parallel;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 #[path = "end_to_end/host_checks.rs"]
 mod host_checks;
 #[path = "end_to_end/job_retries.rs"]
@@ -114,8 +115,8 @@ mod second_review_carry;
 mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
-#[path = "support/team.rs"]
-mod team;
+#[path = "end_to_end/unanswered_merge.rs"]
+mod unanswered_merge;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]
@@ -542,9 +543,9 @@ mod workflow_edit {
                 "check.done c1 pass",
                 "review.done c1 approved code",
                 "review.done c1 approved behaviour",
-                // A clean merge keeps the reviews and is checked again.
+                // A clean workflow merge carries the check.
                 "wait_ci.merged_main m1",
-                "check.done m1 pass",
+                "workflow_merge.check_carried m1",
                 "push.done m1",
             ]
         );
@@ -597,9 +598,9 @@ mod workflow_edit {
                 "check.done c1 pass",
                 "review.done c1 approved code",
                 "review.done c1 approved behaviour",
-                // A clean merge keeps the reviews and is checked again.
+                // A clean workflow merge carries the check.
                 "wait_ci.merged_main m1",
-                "check.done m1 pass",
+                "workflow_merge.check_carried m1",
                 "push.done m1",
             ]
         );

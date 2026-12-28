@@ -1,10 +1,12 @@
 //! The real `yardd` binary's own memory after concurrent console reads
 //! (t-1495): under 150 MB of its own once they end, with a peak under 300 MB,
-//! its first backup's compression included (t-1568).
+//! its first backup's compression included (t-1568). Serial console GET medians
+//! on the same fixture and twice its ticket history are diagnostic (t-2136).
+//! Run the diagnostic from `yard/` with:
+//! `cargo test --test suite yardd_memory::console_read_timing_sweep -- --ignored --nocapture`.
 #![cfg(target_os = "linux")]
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -48,11 +50,13 @@ WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
 INSERT INTO posts (id, at, sender, addressee, kind, body, title)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
        replace(hex(zeroblob(500)), '0', 'a'), 'thread ' || i FROM n;
-INSERT INTO topic_roots (root) SELECT id FROM posts;
 WITH RECURSIVE n(i) AS (VALUES (4001) UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
 INSERT INTO posts (id, at, sender, addressee, kind, body, topic, reply_to)
 SELECT i, unixepoch() * 1000, 'design', 'owner', 'post',
        replace(hex(zeroblob(400)), '0', 'a'), 1 + i % 4000, 1 + i % 4000 FROM n;
+-- Populate the roots after the replies: their triggers then compute each
+-- thread's final page once, rather than recomputing it on every reply.
+INSERT INTO topic_roots (root) SELECT id FROM posts WHERE topic IS NULL;
 INSERT INTO owner_credentials (id, credential_id, passkey, label, created_at)
 VALUES (1, 'x', '{}', 'm', unixepoch() * 1000);
 COMMIT;
@@ -78,8 +82,7 @@ fn status_kb(pid: u32, field: &str) -> u64 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-#[test]
-fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
+fn fixture() -> (hermetic::TempDir, yard::config::Config, Daemon, String) {
     let root = hermetic::TempDir::new("yardd", "memory");
     for sub in [
         "clones",
@@ -116,6 +119,18 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
     drop(Store::open(&config.database, Arc::new(SystemClock)).unwrap());
     let db = rusqlite::Connection::open(&config.database).unwrap();
     db.execute_batch(ROWS).unwrap();
+    // The bulk order must still leave the same page cursors as incremental
+    // inserts. The endpoint reads these cached facts under load below.
+    let stale: i64 = db
+        .query_row(
+            "SELECT count(*) FROM topic_last t JOIN topic_page_facts f ON f.root = t.root \
+             WHERE t.last_id != f.last_id OR t.closed_id IS NOT f.closed_id \
+                OR t.read_id != f.read_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale, 0, "fixture page cursors are stale");
     let session: String = ring::digest::digest(&ring::digest::SHA256, b"sess")
         .as_ref()
         .iter()
@@ -140,18 +155,79 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
             .spawn()
             .unwrap(),
     );
-    let pid = daemon.0.id();
     let deadline = Instant::now() + Duration::from_secs(60);
     while TcpStream::connect(&listen).is_err() {
         assert!(Instant::now() < deadline, "yardd did not listen");
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    (root, config, daemon, listen)
+}
+
+fn routes(config: &yard::config::Config) -> Vec<String> {
+    let role = config.role_names().into_iter().next().unwrap();
+    vec![
+        "/api/system".to_owned(),
+        "/api/settings".to_owned(),
+        "/api/status".to_owned(),
+        "/api/activity".to_owned(),
+        "/api/tickets".to_owned(),
+        "/api/roles".to_owned(),
+        "/api/rounds".to_owned(),
+        "/api/reports".to_owned(),
+        "/api/reports/standing".to_owned(),
+        "/api/needs-you".to_owned(),
+        "/api/inbox".to_owned(),
+        "/api/recent".to_owned(),
+        "/api/topics".to_owned(),
+        "/api/nav".to_owned(),
+        "/api/search?q=thread".to_owned(),
+        "/api/general/shelf".to_owned(),
+        "/api/tickets/t-1".to_owned(),
+        "/api/tickets/t-1/sessions".to_owned(),
+        "/api/sessions/1/events?after=0".to_owned(),
+        "/api/sessions/search?q=thread".to_owned(),
+        format!("/api/roles/{role}"),
+        format!("/api/roles/{role}/activations"),
+        "/api/works/missing/shelf".to_owned(),
+        format!("/api/direct/{role}"),
+        format!("/api/direct/{role}/shelf"),
+        "/api/topics/1".to_owned(),
+        "/api/posts/1/history".to_owned(),
+        "/api/picture".to_owned(),
+        "/api/pictures/owner".to_owned(),
+        "/api/files".to_owned(),
+        "/api/files/missing".to_owned(),
+        "/api/files/missing/text".to_owned(),
+        "/files/missing".to_owned(),
+        "/api/push".to_owned(),
+    ]
+}
+
+fn checked_status(listen: &str, path: &str) -> String {
+    let answer = get(listen, path);
+    let status = answer.lines().next().unwrap();
+    assert!(
+        status.contains(" 200 ")
+            || status.contains(" 400 ")
+            || status.contains(" 404 ")
+            || status.contains(" 405 "),
+        "{path}: {answer:.300}"
+    );
+    status.to_owned()
+}
+
+#[test]
+fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
+    let started = Instant::now();
+    let (_root, config, daemon, listen) = fixture();
+    eprintln!(
+        "memory phase fixture: {:.3}s",
+        started.elapsed().as_secs_f64()
+    );
+    let pid = daemon.0.id();
+    let started = Instant::now();
     let paths = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
-    for path in paths {
-        let answer = get(&listen, path);
-        assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
-    }
     std::thread::scope(|scope| {
         for client in 0..16 {
             let listen = &listen;
@@ -165,6 +241,11 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         }
     });
 
+    eprintln!(
+        "memory phase concurrent reads: {:.3}s",
+        started.elapsed().as_secs_f64()
+    );
+    let started = Instant::now();
     // The backup yardd starts with is part of the peak, so it is waited for.
     let deadline = Instant::now() + Duration::from_secs(120);
     let backed_up = || {
@@ -195,4 +276,52 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         "yardd holds {own} MB of its own with no request open (limit 150), \
          and peaked at {peak} MB (limit 300)"
     );
+
+    eprintln!(
+        "memory phase backup and settling: {:.3}s",
+        started.elapsed().as_secs_f64()
+    );
+    let started = Instant::now();
+    for path in routes(&config) {
+        checked_status(&listen, &path);
+    }
+    eprintln!(
+        "memory phase route checks: {:.3}s",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+#[ignore = "diagnostic timing sweep; run by hand"]
+fn console_read_timing_sweep() {
+    let (_root, config, _daemon, listen) = fixture();
+    // Serial HTTP measurements include admission, store opens, JSON and socket IO.
+    // Keep time diagnostic, not a host-load-sensitive assertion.
+    let routes = routes(&config);
+    // Events are append-only, even in this test.
+    for history in [200_000, 400_000] {
+        if history == 400_000 {
+            let db = rusqlite::Connection::open(&config.database).unwrap();
+            db.execute_batch(
+                "INSERT INTO events (ticket_id, name, payload, at)
+                 SELECT ticket_id, name, payload, at FROM events;",
+            )
+            .unwrap();
+        }
+        for path in &routes {
+            let status = checked_status(&listen, path);
+            let mut samples = Vec::new();
+            for _ in 0..5 {
+                let started = Instant::now();
+                let answer = get(&listen, path);
+                samples.push(started.elapsed());
+                assert_eq!(answer.lines().next().unwrap(), status, "{path}");
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "console cost | {history} | {path} | {:.3} ms | {status}",
+                samples[2].as_secs_f64() * 1000.0
+            );
+        }
+    }
 }

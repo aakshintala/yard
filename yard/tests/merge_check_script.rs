@@ -3,8 +3,7 @@
 //! and, when main has moved past the PR head, when clippy fails on the merge
 //! with main and passes on main (DECISION-mergerecheck-1).
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;

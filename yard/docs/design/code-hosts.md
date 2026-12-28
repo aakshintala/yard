@@ -1,6 +1,6 @@
 # Design: what yard needs from a code host
 
-Status: design. Nothing here is built. Written against `cae4c95de964`; every count below was taken there.
+Status: design. Only section 1's "An answer that never comes" is built, on today's `GitHub` trait (t-1847). Written against `cae4c95de964`; every count below was taken there.
 
 A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today. This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
 
@@ -41,7 +41,7 @@ Yard:
 1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge. The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not. That limit is a fixed number of seconds the adapter enforces, so yard has stopped waiting before the lease ends. It bounds yard's wait and not the host's work.
 2. Reads the PR, its checks and main again just before the call, and applies the review, red-main and hold rules. None of these involves the host.
 3. Reads the PR back when the answer is lost: merged gives the commit, closed is a person's act, and open means it has not merged when read. The read takes a time bound. An outcome still unknown after 10 minutes parks the ticket, as today.
-4. Moves the PR's head before it starts work on a branch whose merge was sent and never answered (not built; below).
+4. Moves the PR's head before it starts work on a branch whose merge was sent and never answered (below).
 
 A refused merge answers one of these, in place of today's status codes and matched text:
 
@@ -71,7 +71,7 @@ The harm is in work begun meanwhile. A new holder reads the PR open and starts a
 
 Sending the same merge again needs no move, since it adds nothing to the branch.
 
-**Not built**: today yard reads the PR back and goes on (`merge_readback.rs`), on GitHub too. This changes what yard does, so it is not one of the moves in section 7 and needs a ticket of its own.
+**Built** (t-1847) on today's trait, with `PortError::Unknown` for the answer. `merge.sent` is recorded before each merge call. The call's own answer settles that request and no other: `merge.done`, or `merge.answered` when it was refused or never sent. The read-back under the merge lock (`merge_readback.rs`) still comes first; a PR it reads open is a wait, and the request stays unresolved. When work that can add commits is due, `conductor/drive/move_head.rs` records `merge.head_moving`, pushes the empty commit with `Git::push_empty`, reads the PR, and records `merge.head_moved` once it is open at the new head. A pass that stops anywhere between is taken up by the next one, whichever lane runs it; pushing again finds the commit already there. A remote branch at some other commit, or gone, parks the ticket unless the PR reads merged or closed. The merge check, at the merge step, merges no main while a merge is unresolved: unless the head already holds main's head as read before the check, it moves the head first. A failed merge check that would start a repair moves the head first too, and runs again on the new head. A ticket whose merge was sent before this was built has no `merge.sent` and goes on without a move.
 
 With that rule, this is all a late merge can do:
 
@@ -378,7 +378,7 @@ Turning it on or off needs the owner's yes, in either direction (repo-policy.md 
 |---|---|
 | `[github]`, with its App ids, keys, `api` and `issue_poll_secs` | Stays, as the GitHub adapter's own section. A second host adds a section of its own beside it |
 | A repo's `code_host` key | Comes with a second host, and absent means GitHub. Not built in 1.0: with one host it could hold one value |
-| `limits.github_timeout_secs` | Stays. It is the GitHub adapter's time limit for one request, and stored overrides name it |
+| `limits.github_timeout_secs` | Stays. It is meant as the GitHub adapter's time limit for one request (not read yet: a constant of 30 s is in force), and stored overrides name it |
 | The alert conditions `github` and `github:<repo>` | Stay. A condition is named after the adapter, so a second host raises its own |
 | `release_hold.events` | Stays, in the host's own words |
 

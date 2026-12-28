@@ -16,6 +16,8 @@ use super::{EventRow, OWNER, Store, StoreError, parsed, text};
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 mod close;
+mod external;
+pub use external::{ExternalHold, NewExternalHold};
 mod holds;
 mod order;
 
@@ -320,9 +322,10 @@ const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, interna
      fixes_main_at, outside, host_mark, not_harness, activation, run_mark, summary, visible";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
-/// row that is not a date already reached.
-pub(super) const HELD: &str = "EXISTS (SELECT 1 FROM holds
-     WHERE holds.ticket_id = tickets.id AND (holds.until IS NULL OR holds.until > :now))";
+/// row that is not a date already reached, or an external hold.
+pub(super) const HELD: &str = "(EXISTS (SELECT 1 FROM holds
+     WHERE holds.ticket_id = tickets.id AND (holds.until IS NULL OR holds.until > :now))
+     OR EXISTS (SELECT 1 FROM external_holds WHERE external_holds.ticket_id = tickets.id))";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -1091,6 +1094,23 @@ impl Store {
             .prepare(&format!("SELECT {COLUMNS} FROM tickets ORDER BY id"))?;
         let tickets = statement
             .query_map([], ticket_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
+    /// The tickets of `repo` made at `since` or later that have a GitHub
+    /// issue and are not internal, oldest first.
+    pub fn public_issue_tickets_since(
+        &self,
+        repo: &str,
+        since: Timestamp,
+    ) -> Result<Vec<Ticket>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tickets WHERE repo = ?1 AND github_issue IS NOT NULL \
+             AND internal = 0 AND created_at >= ?2 ORDER BY id"
+        ))?;
+        let tickets = statement
+            .query_map(params![repo, since.0], ticket_from)?
             .collect::<Result<_, _>>()?;
         Ok(tickets)
     }

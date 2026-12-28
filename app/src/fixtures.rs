@@ -39,6 +39,7 @@ reads! {
     nav,
     needs_you,
     push,
+    recent,
     reports,
     roles,
     rounds,

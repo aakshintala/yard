@@ -1,11 +1,12 @@
 //! A push that edits a workflow (`docs/design/identities.md`, section 5,
 //! D-161-1). The conductor records the head it held back as `push.held`
-//! before it parks with `workflow_edit`, and a `permissions:` change also
+//! before it parks with `workflow_edit`, and a head whose permissions are not
+//! provably at most contents read also
 //! asks the owner, as a question with `keep_list` set. An unpark of that park
 //! records the push the role made: yardd reads the remote branch's head with
 //! its own token, and when it is the held head appends `push.done` before
 //! `unparked`. The unpark is refused while the remote branch is elsewhere,
-//! and, for a `permissions:` change, until the owner's approving answer is
+//! and, when an owner question was asked, until its approving answer is
 //! recorded.
 
 use std::sync::Arc;
@@ -24,9 +25,9 @@ use crate::types::{CommitSha, TicketId};
 /// branch's head as the compare read it, null when the branch was not on the
 /// remote; absent in records from before it was kept, which a ruling reads as
 /// unknown), `paths` (the workflow paths the push changes), `permissions` (of
-/// those, the ones whose `permissions:` key changes) and `question` (the
+/// those, the ones requiring an owner answer) and `question` (the
 /// owner's question post, null when none). A later `push.held` with no
-/// `permissions:` change, or a push that goes through, closes each question an
+/// owner question, or a push that goes through, closes each question an
 /// earlier `push.held` since the last `push.done` asked and that is still open,
 /// with a `closed` post by `yardd` saying the change was withdrawn.
 pub const PUSH_HELD: &str = "push.held";
@@ -40,14 +41,16 @@ pub const CLOSE_HELD: &str = "close.held";
 
 /// What `yardd` writes when it closes a `permissions:` question because the
 /// ticket's next push holds no `permissions:` change.
-const WITHDRAWN: &str = "The ticket's next push holds no `permissions:` change: the change was \
-                         withdrawn, and nothing is left to approve.";
+const WITHDRAWN: &str = "This permissions change was withdrawn or superseded by a newer push.";
 
 use super::workflow_question::APPROVE;
 
 /// Reads the head of `branch` of `repo` on the remote, as yardd with its own
 /// token: `None` when the branch is not there.
 pub type BranchHeads = Arc<dyn Fn(&str, &str) -> Result<Option<CommitSha>, String> + Send + Sync>;
+
+/// The ticket record and remote head observed before a release transaction.
+pub(crate) type WorkflowSnapshot = (Vec<EventRow>, Option<Result<Option<String>, String>>);
 
 impl Store {
     /// The store with `heads` as the way an unpark of a `workflow_edit` park
@@ -80,7 +83,10 @@ impl Store {
             let question = match (asked, edits.permissions.is_empty()) {
                 (Some(asked), _) => Some(asked),
                 (None, true) => None,
-                (None, false) => Some(self.ask_owner(held.ticket, edits)?),
+                (None, false) => {
+                    self.withdraw_permissions(held.ticket)?;
+                    Some(self.ask_owner(held.ticket, edits)?)
+                }
             };
             if edits.permissions.is_empty() {
                 self.withdraw_permissions(held.ticket)?;
@@ -229,20 +235,73 @@ impl Store {
         Ok(post.id)
     }
 
-    /// What releasing the ticket's park appends before `unparked`, from its
-    /// record `rows`, by parks.md section 3b: nothing when the park is not
-    /// `workflow_edit`; else `push.done` of the held head, once the remote
-    /// branch is at it and, for a `permissions:` change, the owner has
-    /// approved, with or without `ruling` (a ruling there is the unpark's
-    /// reason, t-1061). With `ruling`, a remote branch where it was at the
-    /// park (nothing pushed) appends nothing: the ruling's fix job is owed. A
-    /// park a close's save opened appends nothing, and refuses a ruling
-    /// (D-262-1). Refused, naming why, otherwise.
+    /// Capture the ticket record and its remote head before starting a write.
+    pub(crate) fn workflow_snapshot(
+        &self,
+        ticket: TicketId,
+    ) -> Result<WorkflowSnapshot, StoreError> {
+        let rows = self.events(ticket)?;
+        let head = self.workflow_heads(ticket, &rows);
+        Ok((rows, head))
+    }
+
+    pub(crate) fn check_workflow_snapshot(
+        &self,
+        ticket: TicketId,
+        before: &[EventRow],
+        after: &[EventRow],
+    ) -> Result<(), StoreError> {
+        if before != after {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: format!(
+                    "{ticket}'s park or held push changed while its branch was read; try again"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn workflow_heads(
+        &self,
+        ticket: TicketId,
+        rows: &[EventRow],
+    ) -> Option<Result<Option<String>, String>> {
+        let open = since_release(rows);
+        let park = open.iter().rposition(|row| row.name == "parked")?;
+        if open[park].payload["reason"] != "workflow_edit" {
+            return None;
+        }
+        let branch = if open[park].payload["step"] == "after_merge" {
+            crate::ports::git::closed_ref(ticket)
+        } else {
+            open[..park]
+                .iter()
+                .rev()
+                .find(|row| row.name == PUSH_HELD)?
+                .payload["branch"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let heads = self.branch_heads.as_ref()?;
+        Some(
+            self.ticket(ticket)
+                .map_err(|e| e.to_string())
+                .and_then(|t| heads(&t.repo, &branch).map(|h| h.map(|h| h.0))),
+        )
+    }
+
+    /// What releasing a workflow park appends before `unparked`. The head
+    /// was read before the transaction; approval is checked in it. A ruling
+    /// at the old remote head sends the change back, and a held close refuses
+    /// a ruling (parks.md section 3b).
     pub(super) fn release_workflow_edit(
         &self,
         ticket: TicketId,
         rows: &[EventRow],
         ruling: bool,
+        head: &Option<Result<Option<String>, String>>,
     ) -> Result<Vec<(String, Value)>, String> {
         let open = since_release(rows);
         let park = open.iter().rposition(|row| row.name == "parked");
@@ -273,14 +332,13 @@ impl Store {
         };
         let commit = held.payload["commit"].as_str().unwrap_or_default();
         let branch = held.payload["branch"].as_str().unwrap_or_default();
-        let Some(heads) = &self.branch_heads else {
+        let Some(now) = head else {
             return Err(format!(
                 "{ticket}'s workflow_edit park is released through yardd, which reads the \
                  remote branch"
             ));
         };
-        let repo = self.ticket(ticket).map_err(|e| e.to_string())?.repo;
-        let now = heads(&repo, branch)?.map(|head| head.0);
+        let now = now.clone()?;
         if now.as_deref() == Some(commit) {
             // The held head is on the remote: the push is recorded and the
             // ticket goes on, with or without a ruling. A ruling here is the
@@ -347,6 +405,26 @@ impl Store {
     /// since the close saves again once unparked.
     ///
     /// [`closed_ref`]: crate::ports::git::closed_ref
+    pub(super) fn closed_push_at(
+        &self,
+        rows: &[EventRow],
+        head: &Option<Result<Option<String>, String>>,
+    ) -> Option<String> {
+        let open = since_release(rows);
+        let park = open.iter().rposition(|row| row.name == "parked")?;
+        if open[park].payload["reason"] != "workflow_edit"
+            || open[park].payload["step"] != "after_merge"
+        {
+            return None;
+        }
+        let held = open[..park]
+            .iter()
+            .rev()
+            .find(|row| row.name == CLOSE_HELD)?;
+        let commit = held.payload["commit"].as_str()?;
+        (head.as_ref()?.as_ref().ok()?.as_deref() == Some(commit)).then(|| commit.to_string())
+    }
+
     pub(super) fn closed_push(&self, ticket: TicketId, rows: &[EventRow]) -> Option<String> {
         let open = since_release(rows);
         let park = open.iter().rposition(|row| row.name == "parked")?;
@@ -374,14 +452,14 @@ impl Store {
     /// decision, ratified or not, is no owner answer and never counts.
     fn owner_approved(&self, ticket: TicketId, question: i64) -> Result<bool, StoreError> {
         let approve = format!("{APPROVE}. ");
-        let console = self.owner_answers(YARDD)?.iter().any(|answer| {
-            answer.post.reply_to == Some(question)
+        for answer in self.owner_answers(YARDD)? {
+            if answer.post.reply_to == Some(question)
                 && answer.approves
-                && answer.holds
                 && answer.post.body.starts_with(&approve)
-        });
-        if console {
-            return Ok(true);
+                && (answer.holds || self.workflow_approval_holds(ticket, &answer.post)?)
+            {
+                return Ok(true);
+            }
         }
         self.approves(
             super::AnswerSubject::Ticket(ticket),
