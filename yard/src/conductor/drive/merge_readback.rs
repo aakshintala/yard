@@ -32,7 +32,7 @@ use crate::store::Ticket;
 use crate::types::{CommitSha, PrNumber};
 
 /// The park's detail when GitHub never answered the read-back.
-pub const MERGE_UNKNOWN: &str = "merge state unknown: GitHub did not answer the read-back";
+pub(crate) const MERGE_UNKNOWN: &str = "merge state unknown: GitHub did not answer the read-back";
 
 /// The waits between read-backs that fail: then every 60s.
 const BACKOFF: [Duration; 3] = [

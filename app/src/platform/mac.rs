@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 
 /// Sends the application `orderFrontCharacterPalette:`, the Edit menu's Emoji & Symbols.
-pub fn character_palette() {
+pub(crate) fn character_palette() {
     let Some(class) = AnyClass::get(c"NSApplication") else {
         return;
     };

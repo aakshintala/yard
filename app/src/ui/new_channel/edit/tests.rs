@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use crate::fixtures::Fake;
 use crate::ui::{Screen, State, home};
-use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, tap, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, tap, texts, until,
+};
 
 fn settled(st: &State) -> bool {
     !matches!(st.top(), Screen::NewChannel(s) if s.busy)
@@ -100,7 +102,10 @@ fn saved(rt: &mut Runtime<State>) {
 
 #[test]
 fn settings_opens_filled_and_save_is_off_until_something_changed() {
-    for (size, drawing) in [(PHONE, "channel-settings-phone"), (MAC, "channel-settings-mac")] {
+    for (size, drawing) in [
+        (PHONE, "channel-settings-phone"),
+        (MAC, "channel-settings-mac"),
+    ] {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, size, "flaky-tests");
         read(&mut rt, |st| {
@@ -108,7 +113,10 @@ fn settings_opens_filled_and_save_is_off_until_something_changed() {
                 return false;
             };
             assert_eq!(s.name.text, "Flaky tests");
-            assert_eq!(s.scope.text, "One thread for each flaky test, by its test id.");
+            assert_eq!(
+                s.scope.text,
+                "One thread for each flaky test, by its test id."
+            );
             true
         });
         assert!(shows(&rt, "Settings"), "{:?}", texts(&rt));
@@ -147,7 +155,10 @@ fn a_save_sends_what_changed_and_the_sidebar_and_top_show_the_new_name() {
     for (size, hash) in [(PHONE, "# "), (MAC, "#")] {
         let fake = Arc::new(Fake::console());
         // The console still sends `staying`; a save must not show the tickets line it used to.
-        fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes saved","slug":"flaky-tests","staying":2}"#);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"text":"Channel Flakes saved","slug":"flaky-tests","staying":2}"#,
+        );
         let mut rt = sheet(&fake, size, "flaky-tests");
         // No nav read lands, so what is drawn is what the save put there.
         fake.hold_reads("/api/nav");
@@ -157,7 +168,10 @@ fn a_save_sends_what_changed_and_the_sidebar_and_top_show_the_new_name() {
         assert!(fake.challenges().is_empty(), "a name is a session write");
         let top = format!("{hash}Flakes");
         assert!(shows(&rt, &top), "{top:?}: {:?}", texts(&rt));
-        assert!(!shows(&rt, "Channel Flakes saved"), "an ordinary save says nothing more");
+        assert!(
+            !shows(&rt, "Channel Flakes saved"),
+            "an ordinary save says nothing more"
+        );
         if size == PHONE {
             tap(&mut rt, "back");
             rt.frame(1.0 / 60.0);
@@ -165,7 +179,9 @@ fn a_save_sends_what_changed_and_the_sidebar_and_top_show_the_new_name() {
         assert!(shows(&rt, "Flakes"), "the sidebar: {:?}", texts(&rt));
         assert!(!shows(&rt, "Flaky tests"), "{:?}", texts(&rt));
         assert!(
-            !texts(&rt).iter().any(|t| t.contains("stay in this channel")),
+            !texts(&rt)
+                .iter()
+                .any(|t| t.contains("stay in this channel")),
             "a save shows no tickets-staying line: {:?}",
             texts(&rt)
         );
@@ -180,7 +196,10 @@ fn a_change_of_purpose_is_a_session_write_with_no_keeper_and_no_passkey() {
     type_in(&mut rt, None, Some("Flakes, one each."));
     saved(&mut rt);
     assert_eq!(sent(&fake), [json!({"scope": "Flakes, one each."})]);
-    assert!(fake.challenges().is_empty(), "a session write asks for no passkey");
+    assert!(
+        fake.challenges().is_empty(),
+        "a session write asks for no passkey"
+    );
 }
 
 #[test]
@@ -191,7 +210,11 @@ fn a_refusal_shows_the_consoles_words_and_keeps_what_was_typed() {
         let mut rt = sheet(&fake, size, "flaky-tests");
         type_in(&mut rt, Some("Eval"), None);
         press(&mut rt, "channel-save");
-        assert!(shows(&rt, "Not sent: Eval is already a channel"), "{:?}", texts(&rt));
+        assert!(
+            shows(&rt, "Not sent: Eval is already a channel"),
+            "{:?}",
+            texts(&rt)
+        );
         assert!(read(&mut rt, |st| matches!(
             st.top(),
             Screen::NewChannel(s) if s.name.text == "Eval" && !s.busy
@@ -218,7 +241,10 @@ fn with_no_answer_the_sheet_closes_when_the_channel_already_holds_the_change() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, size, "flaky-tests");
         fake.lose_writes(true);
-        fake.serve("/api/nav", nav_with("flaky-tests", json!({"name": "Flakes"})));
+        fake.serve(
+            "/api/nav",
+            nav_with("flaky-tests", json!({"name": "Flakes"})),
+        );
         type_in(&mut rt, Some("Flakes"), None);
         saved(&mut rt);
         let top = if size == PHONE { "# Flakes" } else { "#Flakes" };

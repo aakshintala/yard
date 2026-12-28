@@ -42,6 +42,9 @@ pub(super) struct Place {
 /// kept for it only by the rules of `slots/kept.rs`.
 pub(super) struct TicketPlace {
     pub(super) began: Duration,
+    /// Whether an actual slot ask established this place, rather than a
+    /// waiting ticket's attempt to keep a slot after a restart.
+    asked: bool,
     /// [`HoldLedger::stops`] when it was made: the place is over once that
     /// changes.
     stops: i64,
@@ -73,10 +76,26 @@ pub(super) fn goes_before(a: &Need, b: &Need) -> bool {
 }
 
 impl BuildSlots {
+    /// Elapsed time of a ticket's still-valid first unserved slot ask.
+    /// A missing place is distinct from a new wait: callers can fall back to
+    /// the persisted active wait after yardd restarts.
+    pub fn ticket_wait_age(&self, ticket: TicketId) -> Option<Duration> {
+        let stops = self
+            .ledger
+            .get()
+            .and_then(|(_, ledger)| ledger.stops(ticket));
+        let mut taken = self.lock();
+        taken.end_stopped_place(ticket, stops);
+        let place = taken.tickets.get(&ticket)?;
+        place
+            .asked
+            .then(|| taken.monotonic().saturating_sub(place.began))
+    }
+
     /// Take the stopped job's `key` out of the queue for good: a wait for it
     /// ends now with no slot, the place it kept is given up, so the builds
     /// behind it move up in their order, and a later ask for it is refused.
-    pub fn withdraw(&self, key: &str) {
+    pub(crate) fn withdraw(&self, key: &str) {
         let mut taken = self.lock();
         taken.withdrawn.insert(key.to_string());
         taken.places.remove(key);
@@ -125,10 +144,12 @@ impl Taken {
                 Some(place) if !place.stale => place.began,
                 _ => now,
             };
-            self.tickets.entry(ticket).or_insert(TicketPlace {
+            let ticket_place = self.tickets.entry(ticket).or_insert(TicketPlace {
                 began,
+                asked: true,
                 stops: stops.unwrap_or(0),
             });
+            ticket_place.asked = true;
         }
     }
 
@@ -143,13 +164,14 @@ impl Taken {
         self.end_stopped_place(ticket, stops);
         let place = self.tickets.entry(ticket).or_insert(TicketPlace {
             began: now,
+            asked: false,
             stops: stops.unwrap_or(0),
         });
         place.began
     }
 
     /// End `ticket`'s place when it was stopped or released since it was made.
-    fn end_stopped_place(&mut self, ticket: TicketId, stops: Option<i64>) {
+    pub(super) fn end_stopped_place(&mut self, ticket: TicketId, stops: Option<i64>) {
         let place = self.tickets.get(&ticket);
         if stops.is_some_and(|stops| place.is_some_and(|place| place.stops != stops)) {
             self.end_ticket_place(ticket);

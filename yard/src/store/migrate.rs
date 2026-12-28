@@ -68,7 +68,7 @@ impl Store {
     /// migration, the file `migrating` stands beside the store, so that the
     /// deploy helper waits for the migration and not for a `yardd` that hangs
     /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
-    pub fn open_marking_migration(
+    pub(crate) fn open_marking_migration(
         config: &Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
@@ -254,7 +254,7 @@ pub(super) fn copy_name(
 /// Whether the backup at `path` reads whole: `PRAGMA quick_check` through a
 /// read-only connection, so the check writes nothing to it. The error says
 /// what failed, or the first problem the check reports.
-pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn check_backup(path: &std::path::Path) -> Result<(), String> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let conn = rusqlite::Connection::open_with_flags(path, flags)
         .map_err(|error| format!("the backup does not open: {error}"))?;

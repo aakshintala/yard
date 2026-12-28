@@ -19,11 +19,11 @@ use crate::types::{TicketId, Timestamp};
 /// for a first note a week back.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Since {
-    pub marks: Through,
+    pub(crate) marks: Through,
     /// Rows stamped before this are older than the last settled note.
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
     /// Whether there is a settled note: its marks then bound what has one.
-    pub settled: bool,
+    pub(crate) settled: bool,
 }
 
 impl Since {

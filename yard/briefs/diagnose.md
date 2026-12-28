@@ -17,12 +17,16 @@ On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <th
 
 End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host but one from the Hosts section, and no user name, token or path outside the repo, in any field.
 
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
 `done`, when you found the cause, or when you did not and can say what you ruled out:
 
 - `verdict`: `confirmed` or `not_found`.
 - `symptoms`: what goes wrong, as a user of it sees it.
 - With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host: the build then runs there and its local check is the proof. Name one of `host` and `ci_job`, never both.
 - With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
+`symptoms`, `cause`, and `file` are strings; `symptoms` and a confirmed `cause` and `file` must be nonblank. `file` is at most one nonblank line; `line` is a whole number above zero. `ruled_out` is a nonempty list of nonblank strings when not found. In `reproduce`, test, command, host and ci_job are strings or null; local is true or false; `written` is true or absent; use only the named keys.
+
 - Optional, each one string, never a list: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
 
 If the cause is already fixed on this branch, say so in `cause` and show the evidence.
