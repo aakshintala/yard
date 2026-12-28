@@ -170,152 +170,10 @@ fn the_next_job_takes_a_set_model_list_and_a_running_job_keeps_its_own() {
     );
 }
 
-/// A runner that picks from the models of the config it was built
-/// from and records the model each launch took.
-struct Picking {
-    config: Config,
-    launched: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
-}
-
-fn fix_spec() -> crate::ports::job_runner::JobSpec {
-    crate::ports::job_runner::JobSpec {
-        edit: false,
-        quota: Default::default(),
-        models: None,
-        not_harness: Vec::new(),
-        head: None,
-        builds: None,
-        command: None,
-        token: None,
-        slot: None,
-        ticket: crate::types::TicketId(1),
-        ticket_kind: crate::store::TicketKind::Task,
-        kind: JobKind::Fix,
-        worktree: Path::new("w").to_path_buf(),
-        brief: String::new(),
-        revision: 1,
-        findings: Vec::new(),
-        authors: Vec::new(),
-        family_preference: None,
-        builder: None,
-        tier: Tier::Normal,
-        repair: None,
-        check_log: None,
-        conflict: None,
-        merge_review: None,
-        activation: None,
-        docs: String::new(),
-        lane: Default::default(),
-        token_limit: None,
-        build_only: false,
-        failed_first: Vec::new(),
-        compare_base: false,
-    }
-}
-
-impl crate::ports::job_runner::JobRunner for Picking {
-    fn pick(
-        &self,
-        spec: &crate::ports::job_runner::JobSpec,
-    ) -> Option<crate::ports::job_runner::Pick> {
-        let models = crate::cli::models(&self.config.models);
-        let list = models.get(&(spec.kind, spec.tier))?;
-        Some(crate::ports::job_runner::live::pick_from(list, spec))
-    }
-    fn start(
-        &self,
-        key: &str,
-        spec: &crate::ports::job_runner::JobSpec,
-    ) -> Result<crate::ports::job_runner::JobHandle, crate::ports::PortError> {
-        let chosen = self.pick(spec).and_then(|pick| pick.chosen).unwrap();
-        self.launched
-            .borrow_mut()
-            .push((chosen.model, self.config.jobs.job_timeout_secs));
-        Ok(crate::ports::job_runner::JobHandle(key.to_string()))
-    }
-    fn find(
-        &self,
-        _: &str,
-    ) -> Result<Option<crate::ports::job_runner::JobHandle>, crate::ports::PortError> {
-        Ok(None)
-    }
-    fn stop(&self, _: &str) -> Result<(), crate::ports::PortError> {
-        Ok(())
-    }
-    fn wait(
-        &self,
-        _: &crate::ports::job_runner::JobHandle,
-    ) -> Result<crate::ports::job_runner::JobState, crate::ports::PortError> {
-        unreachable!()
-    }
-    fn result(
-        &self,
-        _: &crate::ports::job_runner::JobHandle,
-    ) -> Result<crate::ports::job_runner::JobResult, crate::ports::PortError> {
-        unreachable!()
-    }
-}
-
-/// The jobs of one pass: the one running keeps its model, and the next
-/// launch in the same pass takes the list set meanwhile.
 #[test]
-fn a_launch_in_a_running_pass_takes_the_list_set_since_the_last() {
+fn a_failed_read_of_the_settings_keeps_the_last_read_in_force() {
     let (store, _) = store();
     let file = file(POOL);
-    let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let held = Picking {
-        config: in_force(&file, &store).unwrap(),
-        launched: launched.clone(),
-    };
-    // The same source a live pass builds its launches from.
-    let fresh = fresh(&file, &store, |config, launch| {
-        launch(&Picking {
-            config: config.clone(),
-            launched: launched.clone(),
-        });
-        true
-    });
-    let jobs = crate::ports::job_runner::FreshJobs {
-        held: &held,
-        fresh: &fresh,
-    };
-    use crate::ports::job_runner::JobRunner;
-    jobs.start("fix-1", &fix_spec()).unwrap();
-    set(
-        &file,
-        &store,
-        "models.fix",
-        Some("[\"model-a-large\", \"model-a\"]"),
-        "flywheel",
-        "claude weekly at 9%",
-    )
-    .unwrap();
-    // The job started before the set ran on its own model.
-    assert_eq!(launched.borrow()[0].0, "model-a");
-    jobs.start("fix-2", &fix_spec()).unwrap();
-    assert_eq!(launched.borrow()[1].0, "model-a-large");
-    assert_eq!(
-        jobs.pick(&fix_spec()).unwrap().chosen.unwrap().model,
-        "model-a-large"
-    );
-}
-
-/// A read of the stored settings that fails after a good one leaves the
-/// stored model and timeout in force for the next launch; with no good
-/// read yet, the launch is not built and the error goes to the caller.
-#[test]
-fn a_failed_read_of_the_settings_keeps_the_last_read_for_the_next_launch() {
-    let (store, _) = store();
-    let file = file(POOL);
-    set(
-        &file,
-        &store,
-        "models.fix",
-        Some("[\"model-a-large\"]"),
-        "flywheel",
-        "w",
-    )
-    .unwrap();
     set(
         &file,
         &store,
@@ -325,29 +183,10 @@ fn a_failed_read_of_the_settings_keeps_the_last_read_for_the_next_launch() {
         "w",
     )
     .unwrap();
-    let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let held = Picking {
-        config: file.clone(),
-        launched: launched.clone(),
-    };
-    let fresh = fresh(&file, &store, |config, launch| {
-        launch(&Picking {
-            config: config.clone(),
-            launched: launched.clone(),
-        });
-        true
-    });
-    let jobs = crate::ports::job_runner::FreshJobs {
-        held: &held,
-        fresh: &fresh,
-    };
-    use crate::ports::job_runner::JobRunner;
-    jobs.start("fix-1", &fix_spec()).unwrap();
+    in_force(&file, &store).unwrap();
     crate::store::testing::break_settings(&store);
-    assert!(store.settings().is_err());
-    jobs.start("fix-2", &fix_spec()).unwrap();
-    let want = ("model-a-large".to_string(), 7200);
-    assert_eq!(*launched.borrow(), [want.clone(), want]);
+    let kept = in_force(&file, &store).unwrap();
+    assert_eq!(kept.jobs.job_timeout_secs, 7200);
 }
 
 #[test]

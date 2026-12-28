@@ -13,7 +13,6 @@ fn setup() -> Store {
         Activating {
             wake_on: vec![],
             max_parallel: 3,
-            max_minutes: 30,
             max_tokens_per_day: Some(1_000_000),
             improve_every_hours: 0,
             always_max_bytes: 8000,

@@ -35,7 +35,7 @@ pub(super) fn is(path: &str) -> bool {
 }
 
 /// The heavy reads one `yardd` is answering.
-pub struct Reads {
+pub(crate) struct Reads {
     open: Count,
     turns: Gate,
 }

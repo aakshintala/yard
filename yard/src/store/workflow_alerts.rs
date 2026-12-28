@@ -20,7 +20,7 @@ impl Store {
     /// failed: record it, open its condition and alert it with `detail`, in
     /// one transaction. Returns false, writing nothing, when it has alerted
     /// before.
-    pub fn workflow_failed(
+    pub(crate) fn workflow_failed(
         &self,
         repo: &str,
         workflow: &str,
@@ -47,7 +47,7 @@ impl Store {
 
     /// Run `run` of `workflow`, created at `created_at`, passed: close each
     /// open alert of a run of it created no later.
-    pub fn workflow_passed(
+    pub(crate) fn workflow_passed(
         &self,
         repo: &str,
         workflow: &str,
@@ -72,7 +72,7 @@ impl Store {
 
     /// Close each open `workflow:` alert whose workflow the config no longer
     /// lists, as `listed` says: no run of it is read, so none would close it.
-    pub fn close_unlisted_workflow_alerts(
+    pub(crate) fn close_unlisted_workflow_alerts(
         &self,
         listed: impl Fn(&str, &str) -> bool,
     ) -> Result<(), StoreError> {

@@ -202,6 +202,35 @@ fn run(
 }
 
 #[test]
+fn a_job_end_waits_for_the_stop_record_before_reading_it() {
+    let starts = Starts::default();
+    let id = crate::types::TicketId(1);
+    let stop = starts.stop(id);
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let jobs = Held::default();
+            let slots = BuildSlots::new(1);
+            let (store, _) = store();
+            let mut gate = gate(&jobs, &slots, &store, FOREVER);
+            gate.starts = &starts;
+            gate.await_stop(id);
+            returned.store(true, Ordering::SeqCst);
+            starts.wake();
+        });
+        starts.until_a_start_waits(id, || returned.load(Ordering::SeqCst));
+        let premature = returned.load(Ordering::SeqCst);
+        drop(stop);
+        reader.join().unwrap();
+        assert!(
+            !premature,
+            "job end read the stop record before Stop returned"
+        );
+        assert!(returned.load(Ordering::SeqCst));
+    });
+}
+
+#[test]
 fn a_build_over_the_cap_waits_for_a_slot_and_a_review_does_not() {
     let jobs = Arc::new(Held::default());
     let slots = Arc::new(BuildSlots::new(1));

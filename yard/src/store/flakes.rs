@@ -10,13 +10,13 @@ use crate::types::{CommitSha, TicketId, Timestamp};
 
 /// The close reason of a ticket whose sighting hold lasted the repo's
 /// `quiet_close` days and base-branch runs.
-pub const QUIET: &str = "quiet";
+pub(crate) const QUIET: &str = "quiet";
 
 /// The event a capture appends on its parent.
-pub const CAPTURE_FILED: &str = "capture.filed";
+pub(crate) const CAPTURE_FILED: &str = "capture.filed";
 
 /// The event a sighting appends on a ticket closed [`QUIET`] that it opens.
-pub const TICKET_REOPENED: &str = "ticket.reopened";
+pub(crate) const TICKET_REOPENED: &str = "ticket.reopened";
 
 /// `{test, on}`: on a flake ticket whose close, of any reason, was asked for
 /// and has not finished, a sighting of `test` on ticket `on`; the close, once
@@ -33,22 +33,22 @@ pub const TICKET_REOPENED: &str = "ticket.reopened";
 /// quarantine's ticket). Written by `Store::file_seen_before`,
 /// `Store::file_seen_unless_quarantined` and `Store::reopen_failed_flakes`;
 /// the conductor reads it as no event.
-pub const FLAKE_SIGHTED: &str = "flake.sighted";
+pub(crate) const FLAKE_SIGHTED: &str = "flake.sighted";
 
 /// The event the poll appends once the issue of a reopened ticket is open
 /// on GitHub again.
-pub const ISSUE_REOPENED: &str = "issue.reopened";
+pub(crate) const ISSUE_REOPENED: &str = "issue.reopened";
 
 /// An open ticket's `sighting` hold, as the quiet close reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SightingHeld {
-    pub ticket: TicketId,
+pub(crate) struct SightingHeld {
+    pub(crate) ticket: TicketId,
     /// When the hold was set. A sighting ends the hold, so no sighting on
     /// the issue is newer while the hold stands: this is the quiet clock's
     /// start.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
     /// When `yardd` last asked GitHub for the base-branch runs since then.
-    pub runs_asked_at: Option<Timestamp>,
+    pub(crate) runs_asked_at: Option<Timestamp>,
 }
 
 impl Store {
@@ -63,7 +63,7 @@ impl Store {
     }
 
     /// The merged fix of this test's flake ticket, if applicable to its current run.
-    pub fn merged_fix(
+    pub(crate) fn merged_fix(
         &self,
         repo: &str,
         test: &str,
@@ -103,7 +103,7 @@ impl Store {
     }
 
     /// Record a pre-fix sighting once, without reopening or filing a ticket.
-    pub fn note_lacks_fix(
+    pub(crate) fn note_lacks_fix(
         &self,
         ticket: TicketId,
         test: &str,
@@ -133,7 +133,7 @@ impl Store {
     /// parent's claim is not checked: `check` finds it parked, and a parked
     /// ticket keeps its claim and runs no job; the hold keeps the next pass
     /// off it.
-    pub fn capture(
+    pub(crate) fn capture(
         &self,
         parent: TicketId,
         new: &NewTicket,
@@ -163,7 +163,7 @@ impl Store {
     }
 
     /// The ticket whose `capture.filed` names `capture`, when one does.
-    pub fn capture_parent(&self, capture: TicketId) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn capture_parent(&self, capture: TicketId) -> Result<Option<TicketId>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -177,7 +177,7 @@ impl Store {
     }
 
     /// The open tickets of `repo` that carry a `sighting` hold, by id.
-    pub fn sighting_held(&self, repo: &str) -> Result<Vec<SightingHeld>, StoreError> {
+    pub(crate) fn sighting_held(&self, repo: &str) -> Result<Vec<SightingHeld>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT holds.ticket_id, holds.set_at, holds.runs_asked_at FROM holds
              JOIN tickets ON tickets.id = holds.ticket_id
@@ -198,7 +198,7 @@ impl Store {
 
     /// Record that `yardd` asked GitHub for the base-branch runs of
     /// `ticket`'s sighting hold now.
-    pub fn runs_asked(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn runs_asked(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE holds SET runs_asked_at = ?2 WHERE ticket_id = ?1 AND kind = 'sighting'",
             params![ticket.0, self.now().0],
@@ -212,7 +212,11 @@ impl Store {
     /// no close request of any reason is open. A close already asked for is
     /// left alone, so a close of another reason keeps its reason and a
     /// request is made once. Returns whether it asked.
-    pub fn close_quiet(&self, ticket: TicketId, since: Timestamp) -> Result<bool, StoreError> {
+    pub(crate) fn close_quiet(
+        &self,
+        ticket: TicketId,
+        since: Timestamp,
+    ) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let set_at: Option<i64> = self
             .conn
@@ -236,7 +240,10 @@ impl Store {
     }
 
     /// When `ticket`'s `sighting` hold was set, when it has one.
-    pub fn sighting_set_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, StoreError> {
+    pub(crate) fn sighting_set_at(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<Timestamp>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -251,7 +258,10 @@ impl Store {
     /// close was [`QUIET`]: a comment posted after it is a sighting that
     /// opens the ticket again, whether or not the poll saw it before the
     /// close finished.
-    pub fn quiet_closed_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, StoreError> {
+    pub(crate) fn quiet_closed_at(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<Timestamp>, StoreError> {
         if !self.closed_quiet(ticket)? {
             return Ok(None);
         }
@@ -264,7 +274,7 @@ impl Store {
     }
 
     /// Whether `ticket` is closed and its last close was [`QUIET`].
-    pub fn closed_quiet(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn closed_quiet(&self, ticket: TicketId) -> Result<bool, StoreError> {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
@@ -275,7 +285,7 @@ impl Store {
     /// kind (so it is ready) and `ticket.reopened` by `by`, in the caller's
     /// transaction or its own. Any other ticket is left as it is. Returns
     /// whether it opened it.
-    pub fn reopen_quiet(&self, ticket: TicketId, by: &str) -> Result<bool, StoreError> {
+    pub(crate) fn reopen_quiet(&self, ticket: TicketId, by: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             if !self.closed_quiet(ticket)? {
                 return Ok(false);
@@ -443,7 +453,8 @@ impl Store {
     /// and one whose ticket is open or closing is noted on it, as a sighting
     /// that passed its rerun is (D-1213-1). One transaction. Returns the
     /// tickets opened.
-    pub fn reopen_failed_flakes(
+    #[cfg(test)]
+    pub(crate) fn reopen_failed_flakes(
         &self,
         on: TicketId,
         failed: &[String],
@@ -454,7 +465,7 @@ impl Store {
     /// As `reopen_failed_flakes`, preserving sightings from heads lacking a
     /// fix, and only noting the `excepted` tests on a ticket closed or
     /// closing ([`Store::note_excepted`]).
-    pub fn reopen_failed_flakes_with_lacks(
+    pub(crate) fn reopen_failed_flakes_with_lacks(
         &self,
         on: TicketId,
         failed: &[String],
@@ -553,7 +564,7 @@ impl Store {
     /// `yard ticket reopen`: open a closed ticket again on the newest
     /// excepted sighting noted since its close, as that sighting would have.
     /// Refused on a ticket not closed or with no such sighting.
-    pub fn reopen_by_hand(&self, ticket: TicketId, by: &str) -> Result<(), StoreError> {
+    pub(crate) fn reopen_by_hand(&self, ticket: TicketId, by: &str) -> Result<(), StoreError> {
         self.joined(|| {
             let refused = |reason: &str| StoreError::Refused {
                 ticket,
@@ -600,7 +611,7 @@ impl Store {
     /// it now would do nothing, so the close, once it has finished, opens it
     /// again ([`Store::reopen_if_sighted_in_close`]). Nothing is noted for a
     /// ticket with no close under way.
-    pub fn note_sighting_in_close(
+    pub(crate) fn note_sighting_in_close(
         &self,
         ticket: TicketId,
         test: &str,
@@ -619,7 +630,7 @@ impl Store {
     /// on ticket `on` when `test` is tracked there because its flake ticket
     /// closed into it (`yard ticket close --into`): the newest filing of
     /// `test` says so.
-    pub fn note_sighting_closed_into(
+    pub(crate) fn note_sighting_closed_into(
         &self,
         ticket: TicketId,
         test: &str,
@@ -700,7 +711,7 @@ impl Store {
     /// A previous reopening also bounds the current run (move.md section 4a).
     /// A [`QUIET`] close opens as a quiet reopen; any other as
     /// [`Store::reopen_sighted`] does, naming the last sighting. Returns whether it did.
-    pub fn reopen_if_sighted_in_close(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn reopen_if_sighted_in_close(&self, ticket: TicketId) -> Result<bool, StoreError> {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
@@ -742,7 +753,7 @@ impl Store {
 
     /// Whether `ticket` was reopened and its issue not yet opened again on
     /// GitHub.
-    pub fn issue_reopen_owed(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn issue_reopen_owed(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let events = self.events(ticket)?;
         Ok(events
             .iter()

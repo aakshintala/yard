@@ -18,7 +18,7 @@ pub(super) const WIDTH: f32 = 760.0;
 const MAIN: &str = "ticket-main";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Tab {
+pub(crate) enum Tab {
     #[default]
     Overview,
     Activity,
