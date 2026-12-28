@@ -35,7 +35,7 @@ use serde_json::Value;
 /// The file in the target directory naming the tree its workspace crates
 /// were last built from, by a build that passed, and on a second line the
 /// directory they were built in.
-pub const RECORD: &str = ".yard-tree";
+pub(crate) const RECORD: &str = ".yard-tree";
 /// The record of the build running now, renamed to [`RECORD`] once it
 /// passes.
 const PENDING: &str = ".yard-tree.pending";
@@ -44,7 +44,7 @@ const INDEX: &str = ".yard-tree.index";
 
 /// What [`prepare`] did before a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Prepared {
+pub(crate) enum Prepared {
     /// The directory last built this tree at this path: nothing cleaned.
     Same,
     /// The directory was empty or new: nothing to clean.
@@ -61,7 +61,7 @@ pub enum Prepared {
 
 impl Prepared {
     /// The line a build's log shows for it, if any.
-    pub fn note(&self) -> Option<String> {
+    pub(crate) fn note(&self) -> Option<String> {
         match self {
             Prepared::Same | Prepared::Fresh | Prepared::NoTree => None,
             Prepared::Cleaned(crates) => Some(format!(
@@ -78,7 +78,7 @@ impl Prepared {
 
 /// The cargo target directory a build's environment names, when absolute:
 /// the last `CARGO_TARGET_DIR` entry of `env`.
-pub fn target_of(env: &[(String, String)]) -> Option<PathBuf> {
+pub(crate) fn target_of(env: &[(String, String)]) -> Option<PathBuf> {
     env.iter()
         .rev()
         .find(|(name, _)| name == "CARGO_TARGET_DIR")
@@ -87,7 +87,7 @@ pub fn target_of(env: &[(String, String)]) -> Option<PathBuf> {
 }
 
 /// `NAME=value` entries as pairs; an entry with no `=` is left out.
-pub fn pairs(entries: &[String]) -> Vec<(String, String)> {
+pub(crate) fn pairs(entries: &[String]) -> Vec<(String, String)> {
     entries
         .iter()
         .filter_map(|entry| entry.split_once('='))
@@ -105,7 +105,7 @@ pub fn pairs(entries: &[String]) -> Vec<(String, String)> {
 /// records removed, or a workspace that cannot be read, remove `target` whole.
 /// The record is
 /// removed, and this build's is kept as pending for [`built`].
-pub fn prepare(
+pub(crate) fn prepare(
     tree_dir: &Path,
     build_dir: &Path,
     target: &Path,
@@ -155,7 +155,7 @@ pub fn prepare(
 /// It is not taken again after the build: a check may edit its own sources, and
 /// the next check at the same head must still find the directory built for it.
 /// Nothing when no build was prepared.
-pub fn built(_tree_dir: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn built(_tree_dir: &Path, target: &Path) -> io::Result<()> {
     match fs::rename(target.join(PENDING), target.join(RECORD)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,

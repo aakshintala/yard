@@ -15,6 +15,8 @@
 //! the same [`Live`].
 
 use std::fs::File;
+
+mod enrol_journey;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

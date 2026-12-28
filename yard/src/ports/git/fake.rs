@@ -38,6 +38,11 @@ pub struct FakeGit {
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
+    keeps_refused: Cell<bool>,
+    /// What a refused `save_wip` says instead of GitHub's workflow refusal.
+    wip_error: RefCell<Option<String>>,
+    /// yardd's clone's kept saves: each branch and the commit it keeps.
+    kept: RefCell<Vec<(String, CommitSha)>>,
     /// A real checkout `worktree_diff` and `save_wip` read and save instead
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
@@ -55,6 +60,8 @@ pub struct FakeGit {
     /// The next `push` fails as a network error would, pushing nothing.
     fail_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// The next conflict probe fails with this error.
+    conflict_probe_error: RefCell<Option<PortError>>,
     /// How many `merge_main` calls still find main in the branch before
     /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
     merge_main_after: Cell<u32>,
@@ -70,8 +77,6 @@ pub struct FakeGit {
     removed: RefCell<Vec<Worktree>>,
     /// Edit jobs' worktrees and pushes.
     jobs: jobs::Jobs,
-    /// Each ticket whose build output `clear_build` deleted, in order.
-    cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
@@ -123,8 +128,6 @@ pub struct FakeGit {
     closed_workflows: RefCell<Vec<String>>,
     /// The workflow paths a holder of `workflows` pushed to the closed ref.
     closed_held: RefCell<Vec<String>>,
-    /// Each bundle `bundle_commit` wrote: the ticket and the commit.
-    bundles: RefCell<Vec<(TicketId, CommitSha)>>,
     /// yardd's clone's parked refs: each branch and the head it keeps.
     parked: RefCell<Vec<(String, CommitSha)>>,
     /// The next `save_parked` fails, as a bundle that never arrived.
@@ -158,6 +161,12 @@ pub struct FakeGit {
     /// commit.
     commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
+    /// An ancestry read returns this error while set.
+    ancestry_error: RefCell<Option<PortError>>,
+    /// Fail this many upcoming ancestry reads.
+    fail_ancestry: Cell<u32>,
+    /// Commits whose tree reads fail.
+    unread_trees: RefCell<Vec<CommitSha>>,
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// Calls to `changed` left before the head moves, and where to.
     moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
@@ -306,6 +315,9 @@ impl FakeGit {
             saved: RefCell::new(Vec::new()),
             commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            keeps_refused: Cell::new(false),
+            wip_error: RefCell::new(None),
+            kept: RefCell::new(Vec::new()),
             real: RefCell::new(None),
             patches: RefCell::new(Vec::new()),
             patch_refused: RefCell::new(None),
@@ -316,6 +328,7 @@ impl FakeGit {
             fail_commit: Cell::new(false),
             fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            conflict_probe_error: RefCell::new(None),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
@@ -323,7 +336,6 @@ impl FakeGit {
             renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
             jobs: jobs::Jobs::default(),
-            cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             real_merge: RefCell::new(None),
@@ -351,7 +363,6 @@ impl FakeGit {
             rebuild: RefCell::new(None),
             closed_workflows: RefCell::new(Vec::new()),
             closed_held: RefCell::new(Vec::new()),
-            bundles: RefCell::new(Vec::new()),
             parked: RefCell::new(Vec::new()),
             fail_save_parked: Cell::new(false),
             refuse_save_workflows: Cell::new(false),
@@ -363,6 +374,9 @@ impl FakeGit {
             main_unreadable: Cell::new(false),
             branch_dirs: RefCell::new(HashMap::new()),
             commit_dirs: RefCell::new(HashMap::new()),
+            ancestry_error: RefCell::new(None),
+            fail_ancestry: Cell::new(0),
+            unread_trees: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
@@ -418,12 +432,13 @@ impl FakeGit {
 
     /// Run `hook` with the branch at the start of each `push_saved`.
     #[cfg(test)]
-    pub fn on_push_saved(&self, hook: impl Fn(&str) + 'static) {
+    pub(crate) fn on_push_saved(&self, hook: impl Fn(&str) + 'static) {
         *self.on_push_saved.borrow_mut() = Some(Box::new(hook));
     }
 
     /// The head `push_saved` left on the remote branch `branch`, if any.
-    pub fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
+    #[cfg(test)]
+    pub(crate) fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
         self.branches.borrow().get(branch).cloned()
     }
 
@@ -486,6 +501,21 @@ impl FakeGit {
     /// Make the next `count` calls of `save_wip` fail.
     pub fn fail_next_wip_saves(&self, count: u32) {
         self.fail_wip.set(count);
+    }
+
+    /// Keep each save `save_wip` refuses from now on, as yardd's host does.
+    pub fn keep_refused_saves(&self) {
+        self.keeps_refused.set(true);
+    }
+
+    /// Make each save `fail_next_wip_saves` fails say `message`.
+    pub fn fail_wip_saves_with(&self, message: &str) {
+        *self.wip_error.borrow_mut() = Some(message.to_string());
+    }
+
+    /// The kept saves in yardd's clone: each branch and its commit.
+    pub fn kept_saves(&self) -> Vec<(String, CommitSha)> {
+        self.kept.borrow().clone()
     }
 
     /// Make the next `push` fail as GitHub refuses a push that updates the
@@ -580,11 +610,6 @@ impl FakeGit {
     /// Whether `ticket`'s scratch checkout stands: made and not removed since.
     pub fn scratch_stands(&self, ticket: TicketId) -> bool {
         self.scratch_standing.borrow().contains(&ticket)
-    }
-
-    /// The tickets whose scratch checkout alone was removed, in order.
-    pub fn scratch_removals(&self) -> Vec<TicketId> {
-        self.scratch_removed.borrow().clone()
     }
 
     /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
@@ -704,11 +729,6 @@ impl FakeGit {
     /// The parked refs in yardd's clone: each branch and its head.
     pub fn parked(&self) -> Vec<(String, CommitSha)> {
         self.parked.borrow().clone()
-    }
-
-    /// Every bundle `bundle_commit` wrote, oldest first.
-    pub fn bundles(&self) -> Vec<(TicketId, CommitSha)> {
-        self.bundles.borrow().clone()
     }
 
     /// What `workflows` returns from now on: the text of each workflow file.
@@ -888,6 +908,11 @@ impl FakeGit {
         self.renumber_calls.get()
     }
 
+    /// Fail the next conflict probe without changing the worktree.
+    pub fn fail_next_conflict_probe(&self, error: PortError) {
+        *self.conflict_probe_error.borrow_mut() = Some(error);
+    }
+
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
     }
@@ -988,11 +1013,6 @@ impl FakeGit {
     pub fn resolve_merge_by_hand(&self, commit: CommitSha) {
         self.by_hand.borrow_mut().push(commit.clone());
         self.merge_main_by_hand(commit);
-    }
-
-    /// Each ticket whose build output was cleared, in order.
-    pub fn cleared(&self) -> Vec<TicketId> {
-        self.cleared.borrow().clone()
     }
 
     /// Every worktree removed so far, oldest first.
@@ -1727,7 +1747,9 @@ impl Git for FakeGit {
             self.fail_wip.set(self.fail_wip.get() - 1);
             return Err(PortError::Failed {
                 port: "git",
-                message: "refusing to allow a GitHub App to create or update workflow".into(),
+                message: self.wip_error.borrow().clone().unwrap_or_else(|| {
+                    "refusing to allow a GitHub App to create or update workflow".into()
+                }),
             });
         }
         if let Some((git, real)) = self.real.borrow().as_ref() {
@@ -1738,6 +1760,27 @@ impl Git for FakeGit {
         let head = self.branch_head();
         self.saved.borrow_mut().push(head.clone());
         Ok(head)
+    }
+
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        match self.keeps_refused.get() {
+            true => {
+                let head = self.branch_head();
+                let mut kept = self.kept.borrow_mut();
+                kept.retain(|(branch, _)| *branch != worktree.branch);
+                kept.push((worktree.branch.clone(), head.clone()));
+                Ok(head)
+            }
+            false => Err(PortError::Failed {
+                port: "git",
+                message: format!("this git adapter cannot keep {ticket}'s save"),
+            }),
+        }
     }
 
     fn push(
@@ -1843,6 +1886,20 @@ impl Git for FakeGit {
             *self.remote_head.borrow_mut() = Some(commit.clone());
         }
         Ok(EmptyPush::Pushed(commit))
+    }
+
+    fn conflicts_with_main(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        if let Some(error) = self.conflict_probe_error.borrow_mut().take() {
+            return Err(error);
+        }
+        let result = self.merge_main.borrow();
+        Ok(self.merge_main_after.get() == 0
+            && !self.holds_main(&result)
+            && matches!(*result, MergeMain::Conflict { .. }))
     }
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
@@ -2005,6 +2062,12 @@ impl Git for FakeGit {
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        if self.unread_trees.borrow().contains(commit) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "tree read failed".into(),
+            });
+        }
         self.read_on(worktree)?;
         let trees = self.trees.borrow();
         Ok(trees
@@ -2087,6 +2150,16 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        if let Some(error) = self.ancestry_error.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        if self.fail_ancestry.get() > 0 {
+            self.fail_ancestry.set(self.fail_ancestry.get() - 1);
+            return Err(PortError::Failed {
+                port: "git",
+                message: "ancestry read failed".into(),
+            });
+        }
         // A `locate_next` that is not `Here` says the recorded worktree is
         // not on this host: git cannot run in it.
         if matches!(
@@ -2140,10 +2213,9 @@ impl Git for FakeGit {
     fn clear_build(
         &self,
         _repo: &str,
-        ticket: TicketId,
+        _ticket: TicketId,
         _paths: Option<&[String]>,
     ) -> Result<Vec<super::ClearedPath>, PortError> {
-        self.cleared.borrow_mut().push(ticket);
         Ok(Vec::new())
     }
 
@@ -2277,7 +2349,6 @@ impl Git for FakeGit {
                 message: format!("{ticket} has no worktree on this host"),
             });
         }
-        self.bundles.borrow_mut().push((ticket, commit.clone()));
         Ok(format!("bundle {ticket} {}", commit.0).into_bytes())
     }
 
@@ -2310,6 +2381,10 @@ impl Git for FakeGit {
     ) -> Result<(), PortError> {
         let mut parked = self.parked.borrow_mut();
         parked.retain(|(kept, head)| kept != branch || commit.is_some_and(|c| c != head));
+        // As `LiveGit`: a close (no `commit`) removes the kept save too.
+        if commit.is_none() {
+            self.kept.borrow_mut().retain(|(kept, _)| kept != branch);
+        }
         Ok(())
     }
 }

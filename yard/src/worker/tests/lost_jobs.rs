@@ -106,6 +106,20 @@ fn a_job_dir_whose_lock_holder_died_is_listed_lost() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A supervisor that finishes during registration must not have its work
+/// discarded and restarted as lost.
+#[test]
+fn an_exit_written_during_the_supervisor_check_is_not_lost() {
+    let dir = temp_dir("dir-state-finishing");
+    let at = locked_check(&dir, "t-1-check-1-1", "123 456");
+    let state = runner::dir_state_with(&at, std::time::SystemTime::now(), |_| {
+        fs::write(at.join("exit"), "done").unwrap();
+        false
+    });
+    assert_eq!(state, JobDirState::Ended);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A job whose supervisor died with no `exit` is listed `lost` in
 /// `register.jobs`, and a heartbeat's `running` counts only the one whose
 /// supervisor holds its lock.

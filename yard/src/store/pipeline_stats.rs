@@ -14,16 +14,16 @@ use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Timestamp};
 
 /// The fewest tickets each side of the rule needs before it is judged.
-pub const FEWEST_TO_JUDGE: u32 = 5;
+pub(crate) const FEWEST_TO_JUDGE: u32 = 5;
 /// The most tokens per ticket the resumed tickets may take, as a multiple of
 /// the baseline's.
-pub const TOKEN_LIMIT: f64 = 1.5;
+pub(crate) const TOKEN_LIMIT: f64 = 1.5;
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Which session a merged ticket's fix jobs ran in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Split {
+pub(crate) enum Split {
     /// Its jobs recorded a session, and no fix job started a new one: every
     /// fix resumed the builder's session, or there was no fix.
     Resumed,
@@ -58,79 +58,79 @@ struct Facts {
 /// The figures of one set of merged tickets. A per-ticket figure is a mean
 /// over `tickets`; a time is whole seconds, by nearest rank.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-pub struct Figures {
-    pub tickets: u32,
-    pub fix_rounds: f64,
+pub(crate) struct Figures {
+    pub(crate) tickets: u32,
+    pub(crate) fix_rounds: f64,
     /// Input, output, cache read and cache write tokens of every job but the
     /// check; a job that gave none of the four counts its `tokens`.
-    pub tokens: f64,
+    pub(crate) tokens: f64,
     /// Findings a fix claimed `fixed` that the next verify left open.
-    pub repeated_findings: f64,
+    pub(crate) repeated_findings: f64,
     /// Jobs that started a new session after `yard session reset`.
-    pub session_resets: u32,
+    pub(crate) session_resets: u32,
     /// Jobs that picked a model.
-    pub model_jobs: u32,
+    pub(crate) model_jobs: u32,
     /// Turns retried with the "End with `yard job end`" line (`no_result`).
-    pub no_result_retries: u32,
+    pub(crate) no_result_retries: u32,
     /// Reviewer and verify jobs retried after the harness ended their turn
     /// failed with no verdict (`no_verdict`).
-    pub no_verdict_retries: u32,
+    pub(crate) no_verdict_retries: u32,
     /// Parks of a job that ended with no result recorded.
-    pub no_result_parks: u32,
+    pub(crate) no_result_parks: u32,
     /// Job-end forms the store refused.
-    pub form_refusals: u32,
+    pub(crate) form_refusals: u32,
     /// `question` parks per ticket, and the median time one stayed parked.
-    pub questions: f64,
-    pub question_median_secs: Option<i64>,
+    pub(crate) questions: f64,
+    pub(crate) question_median_secs: Option<i64>,
     /// The median time from a ticket's first claim to its merge.
-    pub claim_to_merge_median_secs: Option<i64>,
+    pub(crate) claim_to_merge_median_secs: Option<i64>,
     /// Checks answered by a receipt, and the run time of the checks that
     /// left the receipts.
-    pub receipts: u32,
-    pub receipt_saved_secs: i64,
+    pub(crate) receipts: u32,
+    pub(crate) receipt_saved_secs: i64,
 }
 
 /// CI failures on a head whose local check passed, in one repo's week.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CiWeek {
-    pub repo: String,
+pub(crate) struct CiWeek {
+    pub(crate) repo: String,
     /// The week's Monday, `YYYY-MM-DD`.
-    pub week: String,
-    pub failures: u32,
+    pub(crate) week: String,
+    pub(crate) failures: u32,
 }
 
 /// One window's figures: every merged ticket, then by split.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Window {
-    pub from: Timestamp,
-    pub to: Timestamp,
-    pub all: Figures,
-    pub resumed: Figures,
-    pub new: Figures,
-    pub unrecorded: Figures,
-    pub ci_failures: Vec<CiWeek>,
+pub(crate) struct Window {
+    pub(crate) from: Timestamp,
+    pub(crate) to: Timestamp,
+    pub(crate) all: Figures,
+    pub(crate) resumed: Figures,
+    pub(crate) new: Figures,
+    pub(crate) unrecorded: Figures,
+    pub(crate) ci_failures: Vec<CiWeek>,
 }
 
 /// One test of section 6's rule: the trial's resumed tickets beside the
 /// baseline's tickets.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Test {
-    pub name: &'static str,
-    pub resumed: f64,
-    pub baseline: f64,
+pub(crate) struct Test {
+    pub(crate) name: &'static str,
+    pub(crate) resumed: f64,
+    pub(crate) baseline: f64,
     /// The most `resumed` may be and hold.
-    pub limit: f64,
-    pub held: bool,
+    pub(crate) limit: f64,
+    pub(crate) held: bool,
 }
 
 /// What the rule says: `kept`, `not kept`, or too few tickets to judge.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PipelineStats {
-    pub repo: Option<String>,
-    pub trial: Window,
-    pub baseline: Window,
-    pub tests: Vec<Test>,
-    pub verdict: &'static str,
+pub(crate) struct PipelineStats {
+    pub(crate) repo: Option<String>,
+    pub(crate) trial: Window,
+    pub(crate) baseline: Window,
+    pub(crate) tests: Vec<Test>,
+    pub(crate) verdict: &'static str,
 }
 
 fn median(mut values: Vec<i64>) -> Option<i64> {
@@ -209,7 +209,7 @@ impl Store {
     /// first merged from `since` to now; the baseline those of the four
     /// weeks before `since`. The rule is judged on the trial's resumed
     /// tickets against all the baseline's.
-    pub fn pipeline_stats(
+    pub(crate) fn pipeline_stats(
         &self,
         repo: Option<&str>,
         since: Timestamp,

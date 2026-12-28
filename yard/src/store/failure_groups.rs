@@ -22,7 +22,7 @@ use crate::types::{TicketId, Timestamp};
 /// the repo's fix for red main), or `null`. While one is newer than the
 /// window, the test raises no other alert. The conductor reads it as no
 /// event.
-pub const FAILURE_GROUPED: &str = "ci.failure_grouped";
+pub(crate) const FAILURE_GROUPED: &str = "ci.failure_grouped";
 
 /// `{commit, tests, jobs}`: on a ticket whose pipeline has no `fix_ci` job, the
 /// tests (or `job:<workflow>/<job>` names) of a CI failure that stood after
@@ -31,7 +31,7 @@ pub const FAILURE_GROUPED: &str = "ci.failure_grouped";
 /// event's `new` and `tests`; the conductor reads it as no event. `jobs`, as
 /// `wait_ci.failed` has it, lists the entries of `tests` that name a job and
 /// no test.
-pub const CI_TESTS_FAILED: &str = "ci.tests_failed";
+pub(crate) const CI_TESTS_FAILED: &str = "ci.tests_failed";
 
 /// The events the failure groups read, as the partial index
 /// `events_failures` names them: a read that says this uses it, and costs
@@ -109,7 +109,7 @@ impl Store {
     }
 
     /// The test names recorded for a shared failure-group alert.
-    pub fn failure_group_tests(&self, post: i64) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn failure_group_tests(&self, post: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT json_extract(e.payload, '$.test') FROM events e INDEXED BY events_failures \
              WHERE {FAILURE_EVENTS} AND e.name = 'ci.failure_grouped' \
@@ -267,7 +267,7 @@ impl Store {
     }
 
     /// The roles told of a failed check outside `repo`'s `main_checks`.
-    pub fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
+    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
         self.routing.alerts.outside_main(|| self.repo_role(repo))
     }
 

@@ -8,11 +8,11 @@ use super::topics::escape;
 use super::{Fetch, NoAnswer, ReadError};
 
 /// The most bytes of words the console takes in `q`, after trimming (console-api.md).
-pub const LONGEST: usize = 200;
+pub(crate) const LONGEST: usize = 200;
 
 /// Why a page was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Failed {
+pub(crate) enum Failed {
     /// The console refused `q` for its length, a 400.
     TooLong,
     /// Sessions' search wants a reader: 401 `sign_in` (console-api.md, Sessions).
@@ -22,19 +22,19 @@ pub enum Failed {
 
 /// What is asked: the words and the three chips. A chip left at Any is `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Query {
-    pub words: String,
+pub(crate) struct Query {
+    pub(crate) words: String,
     /// `topic` or `ticket`; `session` asks sessions' own search instead.
-    pub kind: Option<String>,
+    pub(crate) kind: Option<String>,
     /// A work slug, `general` or `role:<name>`.
-    pub place: Option<String>,
+    pub(crate) place: Option<String>,
     /// A role or `owner`.
-    pub from: Option<String>,
+    pub(crate) from: Option<String>,
 }
 
 impl Query {
     /// The address of the page of results after `before`, or of the first page.
-    pub fn url(&self, origin: &str, before: Option<&Value>) -> String {
+    pub(crate) fn url(&self, origin: &str, before: Option<&Value>) -> String {
         let mut url = format!("{origin}/api/search?q={}", escape(self.words.trim()));
         for (name, value) in [
             ("kind", &self.kind),
@@ -56,7 +56,7 @@ impl Query {
 }
 
 /// One page of results, 20 to a page.
-pub fn get(
+pub(crate) fn get(
     fetch: &dyn Fetch,
     origin: &str,
     query: &Query,
@@ -74,17 +74,17 @@ pub fn get(
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Page {
-    pub results: Vec<Found>,
+pub(crate) struct Page {
+    pub(crate) results: Vec<Found>,
     /// Pass as `before` for the next page; none on the last.
     #[serde(default)]
-    pub next_before: Option<Value>,
+    pub(crate) next_before: Option<Value>,
 }
 
 /// A result: a thread or a ticket, or an event of a session, which sessions' own search gives.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Found {
+pub(crate) enum Found {
     Topic(Topic),
     Ticket(Ticket),
     #[serde(skip)]
@@ -92,55 +92,55 @@ pub enum Found {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Topic {
-    pub id: u64,
-    pub title: String,
-    pub place: Place,
+pub(crate) struct Topic {
+    pub(crate) id: u64,
+    pub(crate) title: String,
+    pub(crate) place: Place,
     /// `open` or `closed`: a closed thread is drawn as Done. Search no
     /// longer sends it (threads never close), so it is empty.
     #[serde(default)]
-    pub state: String,
+    pub(crate) state: String,
     #[serde(default)]
-    pub muted: bool,
-    pub matches: u32,
-    pub line: Line,
-    pub last_at: i64,
+    pub(crate) muted: bool,
+    pub(crate) matches: u32,
+    pub(crate) line: Line,
+    pub(crate) last_at: i64,
     #[serde(default)]
-    pub in_title: bool,
+    pub(crate) in_title: bool,
 }
 
 /// Where a thread is: a piece of work or stream, General, a role's page, or
 /// `direct` for the conversation with a role itself, whose title is the role's id.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Place {
-    pub kind: String,
-    pub name: String,
+pub(crate) struct Place {
+    pub(crate) kind: String,
+    pub(crate) name: String,
     #[serde(default)]
-    pub slug: Option<String>,
+    pub(crate) slug: Option<String>,
     #[serde(default)]
-    pub hidden: bool,
+    pub(crate) hidden: bool,
 }
 
 /// The best matching post.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Line {
-    pub post: u64,
-    pub sender: String,
-    pub text: String,
-    pub at: i64,
+pub(crate) struct Line {
+    pub(crate) post: u64,
+    pub(crate) sender: String,
+    pub(crate) text: String,
+    pub(crate) at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Ticket {
-    pub id: String,
-    pub title: String,
-    pub state: String,
+pub(crate) struct Ticket {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) state: String,
     /// The matching line of the body, when the title does not hold the words.
     #[serde(default)]
-    pub line: Option<String>,
-    pub last_at: i64,
+    pub(crate) line: Option<String>,
+    pub(crate) last_at: i64,
     #[serde(default)]
-    pub in_title: bool,
+    pub(crate) in_title: bool,
 }
 
 #[cfg(test)]
