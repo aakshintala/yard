@@ -48,6 +48,9 @@ pub(super) struct TicketPlace {
     /// [`HoldLedger::stops`] when it was made: the place is over once that
     /// changes.
     stops: i64,
+    /// Age brought from another host that `began` cannot hold: the clock
+    /// counts from the process's start.
+    carried: Duration,
 }
 
 /// The job of a `yard slot run`'s key; `None` for a yardd check's.
@@ -89,7 +92,62 @@ impl BuildSlots {
         let place = taken.tickets.get(&ticket)?;
         place
             .asked
-            .then(|| taken.monotonic().saturating_sub(place.began))
+            .then(|| taken.monotonic().saturating_sub(place.began) + place.carried)
+    }
+
+    /// Give `ticket`, moved here after waiting `age` on another host, a place
+    /// of that age.
+    pub fn carry_ticket_place(&self, ticket: TicketId, age: Duration) {
+        let stops = self
+            .ledger
+            .get()
+            .and_then(|(_, ledger)| ledger.stops(ticket));
+        let mut taken = self.lock();
+        let now = taken.monotonic();
+        let began = now.saturating_sub(age);
+        let place = TicketPlace {
+            began,
+            asked: true,
+            stops: stops.unwrap_or(0),
+            carried: age.saturating_sub(now - began),
+        };
+        taken.tickets.insert(ticket, place);
+    }
+
+    /// `ticket` moved off this host: its place here is over.
+    pub fn forget_ticket_place(&self, ticket: TicketId) {
+        let mut taken = self.lock();
+        taken.unkeep(ticket);
+        taken.end_ticket_place(ticket);
+    }
+
+    /// How many tickets and ticketless builds wait for a slot here, `except`
+    /// left out.
+    pub fn queue_len(&self, except: TicketId) -> usize {
+        let placed: Vec<TicketId> = self.lock().tickets.keys().copied().collect();
+        let stops: Vec<(TicketId, Option<i64>)> = placed
+            .into_iter()
+            .map(|id| {
+                let ledger = self.ledger.get();
+                (id, ledger.and_then(|(_, ledger)| ledger.stops(id)))
+            })
+            .collect();
+        let mut taken = self.lock();
+        for (id, stops) in stops {
+            taken.end_stopped_place(id, stops);
+        }
+        let mut tickets: BTreeSet<TicketId> = taken.tickets.keys().copied().collect();
+        let mut others = 0;
+        for need in taken.waiting.values() {
+            match need.ticket {
+                Some(ticket) => {
+                    tickets.insert(ticket);
+                }
+                None => others += 1,
+            }
+        }
+        tickets.remove(&except);
+        tickets.len() + others
     }
 
     /// Take the stopped job's `key` out of the queue for good: a wait for it
@@ -148,6 +206,7 @@ impl Taken {
                 began,
                 asked: true,
                 stops: stops.unwrap_or(0),
+                carried: Duration::ZERO,
             });
             ticket_place.asked = true;
         }
@@ -166,6 +225,7 @@ impl Taken {
             began: now,
             asked: false,
             stops: stops.unwrap_or(0),
+            carried: Duration::ZERO,
         });
         place.began
     }

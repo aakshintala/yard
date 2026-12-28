@@ -1,5 +1,7 @@
 //! Hosts' caps, connections and marks, tickets in flight, and placement.
 
+use std::cmp::Reverse;
+
 use super::*;
 
 /// The caps of `host`: the store's, else the config's, each lowered to
@@ -453,8 +455,58 @@ pub(super) fn released(
     Ok(released)
 }
 
+/// The builds waiting on a host's slots, ordered by how many wait per slot.
+/// A host with no slot is longer than any with one.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SlotQueue {
+    pub(super) waiting: usize,
+    slots: u32,
+}
+
+impl Ord for SlotQueue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let per = |queue: &Self, by: &Self| queue.waiting as u64 * u64::from(by.slots);
+        (self.slots == 0)
+            .cmp(&(other.slots == 0))
+            .then_with(|| per(self, other).cmp(&per(other, self)))
+    }
+}
+
+impl PartialOrd for SlotQueue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for SlotQueue {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for SlotQueue {}
+
+/// `host`'s build-slot queue, `except` left out.
+pub(super) fn slot_queue(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    except: TicketId,
+) -> Result<SlotQueue, StoreError> {
+    let slots = store
+        .effective_build_cap(host)?
+        .or(store.caps(host)?.map(|caps| caps.builds))
+        .or_else(|| config.hosts.get(host).map(|host| host.builds));
+    Ok(SlotQueue {
+        waiting: shared.slots(host).queue_len(except),
+        slots: slots.unwrap_or(0),
+    })
+}
+
 /// The host a ready `ticket` goes to: of the connected hosts that serve its
-/// repo, the one with the most free lanes, ties in config order. A host with
+/// repo with a lane free, the one with the shortest build-slot queue per slot,
+/// then the most free lanes, ties in config order. A host with
 /// none free where the ticket, the fix for a red main, may start over the cap
 /// ([`may_pass_cap`]) ranks above one where it may not. A host the host
 /// marks bar ([`mark_bars`]) is never chosen. `Err` says why none does: for
@@ -470,6 +522,9 @@ pub fn place_ready(
             .map_err(|why| why.to_string()),
     )
 }
+
+/// A host's place among those that would take a ticket.
+type HostRank = (i64, Reverse<SlotQueue>, i64);
 
 /// [`place_ready`], with why no host takes the ticket typed.
 ///
@@ -500,9 +555,11 @@ pub fn placement(
             kinds: kinds.clone(),
         }));
     }
-    let mut best: Option<(i64, String)> = None;
+    // Ranked by a lane free (a score of 2 or more), then the shorter
+    // build-slot queue, then the score.
+    let mut best: Option<(HostRank, String)> = None;
     // The best of the hosts of a kind the rule spares for labelled tickets.
-    let mut spared: Option<(i64, String)> = None;
+    let mut spared: Option<(HostRank, String)> = None;
     let mut barred = false;
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
@@ -584,16 +641,18 @@ pub fn placement(
             true => &mut spared,
             false => &mut best,
         };
-        if pick.as_ref().is_none_or(|(most, _)| score > *most) {
-            *pick = Some((score, host.clone()));
+        let queue = slot_queue(store, config, shared, host, ticket.id)?;
+        let rank = (score.min(2), Reverse(queue), score);
+        if pick.as_ref().is_none_or(|(most, _)| rank > *most) {
+            *pick = Some((rank, host.clone()));
         }
     }
     // A spared host takes the ticket when no other host that would has a
     // lane free (a score under 2): none past a guard counts.
-    if let Some((score, _)) = &spared
+    if let Some(((_, _, score), _)) = &spared
         && best
             .as_ref()
-            .is_none_or(|(most, _)| *most < 2 && *score > *most)
+            .is_none_or(|((.., most), _)| *most < 2 && score > most)
     {
         best = spared;
     }
@@ -603,7 +662,7 @@ pub fn placement(
     // placed there is not one of the condition's tickets.
     if let Some((score, host, limit, why)) = guarded
         && score > 0
-        && best.as_ref().is_none_or(|(most, _)| *most <= 0)
+        && best.as_ref().is_none_or(|((.., most), _)| *most <= 0)
     {
         shared.slots(&host).note_guarded(
             limit,

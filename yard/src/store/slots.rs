@@ -96,6 +96,15 @@ impl Store {
             .optional()?)
     }
 
+    /// The tickets in an active build-slot wait.
+    pub fn active_slot_waits(&self) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT ticket FROM slot_waits WHERE since_ms IS NOT NULL ORDER BY ticket")?;
+        let tickets = statement.query_map([], |row| row.get(0).map(TicketId))?;
+        Ok(tickets.collect::<Result<_, _>>()?)
+    }
+
     /// Commit the wait, job end and saved work in one claim-fenced write.
     /// Restoring waits leave the consecutive capacity-wait count unchanged.
     /// The waiting row also recovers a pass lost before it reports a park.

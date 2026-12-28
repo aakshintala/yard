@@ -14,6 +14,7 @@ impl Dispatcher {
         apply_review_job_cap(&self.shared);
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
+        self.move_slot_waited()?;
         self.move_waited()?;
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are

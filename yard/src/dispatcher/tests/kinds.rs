@@ -289,16 +289,18 @@ fn a_lane_wait_move_spares_the_mac_for_an_unlabelled_ticket() {
     .unwrap();
     let plan = dispatcher.plan().unwrap();
     let plain = rig.ticket(&[]);
-    let to = dispatcher.move_target(&plain, "rh2", &plan).unwrap();
+    let to = dispatcher.move_target(&plain, "rh2", &plan, None).unwrap();
     assert_eq!(to.as_deref(), Some("rh3"));
 
     let labelled = rig.ticket(&[LABEL]);
-    let to = dispatcher.move_target(&labelled, "rh2", &plan).unwrap();
+    let to = dispatcher
+        .move_target(&labelled, "rh2", &plan, None)
+        .unwrap();
     assert_eq!(to.as_deref(), Some("mac"));
 
     rig.fill("rh3");
     let plan = dispatcher.plan().unwrap();
-    let to = dispatcher.move_target(&plain, "rh2", &plan).unwrap();
+    let to = dispatcher.move_target(&plain, "rh2", &plan, None).unwrap();
     assert_eq!(to.as_deref(), Some("mac"), "the Mac when no other has one");
 }
 
