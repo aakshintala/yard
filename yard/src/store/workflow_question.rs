@@ -915,6 +915,18 @@ mod tests {
     }
 
     #[test]
+    fn long_workflow_diff_keeps_only_spread_edits() {
+        let before: String = (0..3000).map(|i| format!("line {i}\n")).collect();
+        let mut after = before.clone();
+        for i in [1, 500, 1500, 2500, 2998] {
+            after = after.replace(&format!("line {i}\n"), &format!("changed {i}\n"));
+        }
+        let text = diff(&before, &after);
+        assert_eq!(text.lines().filter(|line| line.starts_with('-')).count(), 5);
+        assert_eq!(text.lines().filter(|line| line.starts_with('+')).count(), 5);
+    }
+
+    #[test]
     fn diff_hunks_keep_three_lines_of_context() {
         let a: String = (0..20).map(|i| format!("{i}\n")).collect();
         let b = a.replace("10\n", "ten\n");
