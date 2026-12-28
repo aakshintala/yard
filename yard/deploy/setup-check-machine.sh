@@ -32,13 +32,15 @@ if [ "$EUID" -ne 0 ] && [ -z "${YARD_CHECK_SKIP_ROOT_CHECK:-}" ]; then
   die "run as root"
 fi
 
-# Pinned downloads. The sha256 values were taken from the archives on
-# 2026-12-28; the publishers do not ship checksum files for them.
+# Pinned downloads. The shellcheck and nextest sha256 values were taken from
+# the archives on 2026-12-28; those publishers ship no checksum file. The
+# rustup value is the publisher's own rustup-init.sha256 for version 1.29.4.
 SHELLCHECK_URL=${YARD_CHECK_SHELLCHECK_URL:-https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz}
 SHELLCHECK_SHA256=${YARD_CHECK_SHELLCHECK_SHA256:-8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198}
 NEXTEST_URL=${YARD_CHECK_NEXTEST_URL:-https://get.nexte.st/0.9.152/linux}
 NEXTEST_SHA256=${YARD_CHECK_NEXTEST_SHA256:-d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a}
-RUSTUP_URL=${YARD_CHECK_RUSTUP_URL:-https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init}
+RUSTUP_URL=${YARD_CHECK_RUSTUP_URL:-https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init}
+RUSTUP_SHA256=${YARD_CHECK_RUSTUP_SHA256:-dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13}
 
 APT_PACKAGES=(build-essential pkg-config libssl-dev cmake clang mold git curl xz-utils jq bc procps util-linux uuid-runtime zsh fish gdb bubblewrap python3)
 
@@ -50,6 +52,7 @@ OPT=$PREFIX/opt/yard-check
 LANE_HOME=$PREFIX/home/lane
 CHECKOUT=$LANE_HOME/checkout
 FIBER_TREE=$LANE_HOME/fiber-build
+FIBER_TARGET=$LANE_HOME/fiber-target
 
 WORK=$(mktemp -d)
 chmod 755 "$WORK"
@@ -118,6 +121,7 @@ rustup_done() {
 }
 rustup_install() {
   curl -fsSL -o "$WORK/rustup-init" "$RUSTUP_URL"
+  verify_sha256 "$RUSTUP_SHA256" "$WORK/rustup-init"
   chmod 755 "$WORK/rustup-init"
   as_lane "$WORK/rustup-init" -y --profile minimal --default-toolchain none --no-modify-path
 }
@@ -171,19 +175,22 @@ fiber_done() {
   [ -x "$OPT/fiber" ] && [ "$(cat "$OPT/fiber.commit" 2>/dev/null)" = "$FIBER_COMMIT" ]
 }
 fiber_install() {
+  # Its own target directory, so nothing of this build is left in lane's
+  # build directory. The commit is recorded last: a run that fails in the
+  # cleanup below is not "already done", and the next run builds again.
   as_lane git -C "$CHECKOUT" worktree remove --force "$FIBER_TREE" 2>/dev/null || true
-  as_lane rm -rf -- "$FIBER_TREE"
+  as_lane rm -rf -- "$FIBER_TREE" "$FIBER_TARGET"
   as_lane git -C "$CHECKOUT" worktree prune
   as_lane git -C "$CHECKOUT" worktree add --detach "$FIBER_TREE" "$FIBER_COMMIT"
-  (cd "$FIBER_TREE" && as_lane env CARGO_TARGET_DIR="$LANE_HOME/build" FIBER_COMMIT="$FIBER_COMMIT" \
+  (cd "$FIBER_TREE" && as_lane env CARGO_TARGET_DIR="$FIBER_TARGET" FIBER_COMMIT="$FIBER_COMMIT" \
     cargo build -p main --bin fiber)
   install -d -m 755 "$OPT"
-  install -m 755 "$LANE_HOME/build/debug/fiber" "$OPT/fiber.new"
+  install -m 755 "$FIBER_TARGET/debug/fiber" "$OPT/fiber.new"
   mv -f "$OPT/fiber.new" "$OPT/fiber"
-  printf '%s\n' "$FIBER_COMMIT" > "$OPT/fiber.commit"
-  (cd "$FIBER_TREE" && as_lane env CARGO_TARGET_DIR="$LANE_HOME/build" cargo clean -q -p main)
   as_lane git -C "$CHECKOUT" worktree remove --force "$FIBER_TREE"
   as_lane git -C "$CHECKOUT" worktree prune
+  as_lane rm -rf -- "$FIBER_TARGET"
+  printf '%s\n' "$FIBER_COMMIT" > "$OPT/fiber.commit"
 }
 
 # Runs one step. A step whose check passes is skipped; otherwise its install
@@ -215,4 +222,5 @@ step toolchain toolchain_done toolchain_install
 step fetch fetch_done fetch_install
 step fiber fiber_done fiber_install
 
-# yard-check-machine 1
+# The version marker is printed last, only when every step has passed.
+echo '# yard-check-machine 1'

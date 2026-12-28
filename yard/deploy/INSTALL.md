@@ -1140,7 +1140,7 @@ A machine that runs Fiber's check needs more than an empty Ubuntu gives it. Two 
 Run as root on the machine, from a checkout of the repo (`~/...` is the checkout's place):
 
 ```sh
-sudo sh ~/yard/yard/deploy/setup-check-machine.sh <repo-url> <fiber-commit-sha>
+sudo bash ~/yard/yard/deploy/setup-check-machine.sh <repo-url> <fiber-commit-sha>
 ```
 
 The script runs these steps in order, and prints `<step> exit <code>` for each one (`(already done)` when it skipped it). It stops at the first step that fails, with that step's exit code:
@@ -1155,23 +1155,23 @@ The script runs these steps in order, and prints `<step> exit <code>` for each o
 | `checkout` | Clones the repo for `lane` |
 | `toolchain` | Installs the toolchain the repo pins, in that clone |
 | `fetch` | Runs `cargo fetch --locked` in that clone, once for each `Cargo.lock` |
-| `fiber` | Builds the older Fiber binary at the commit given, copies it to `/opt/yard-check/fiber`, owned by root, with the commit beside it, and removes the worktree and its build |
+| `fiber` | Builds the older Fiber binary at the commit given in a temporary worktree, with its own build directory under `lane`'s home. It copies the binary to `/opt/yard-check/fiber`, owned by root, then removes the worktree and that build directory, and writes the commit beside the binary last. A run that fails in the removal is not "already done" and builds again |
 
 Pins and their sources:
 
 - shellcheck 0.11.0 and cargo-nextest 0.9.152 are pinned by version, and each archive's sha256 is checked before it is unpacked. The hashes come from our own download of each archive on 2026-12-28. Neither publisher provides a checksum file, so these are not checked against a published value.
-- rustup's installer is downloaded from `static.rust-lang.org` without a pinned version or hash. This is OPEN.
+- rustup's installer is pinned to 1.29.4, and its sha256 is the publisher's own `rustup-init.sha256` for that version, checked before it runs.
 
 Environment variables named `YARD_CHECK_*` change the pins and the root path. They exist for the tests and are not for a real machine.
 
-The last line the script prints is a version marker, `# yard-check-machine 1`, so yard can tell a machine set up by an older script.
+When every step passes, the last line the script prints is a version marker, `# yard-check-machine 1`, so yard can tell a machine set up by an older script. A run that stops at a failed step prints no marker.
 
 ### Preparing one check
 
 Before each check, as `lane` (not root), on a checkout that the setup step made:
 
 ```sh
-~/yard/yard/deploy/prepare-check.sh <repo-url> refs/yard/wip/<ticket> <sha> <base-sha> <need-free-gb>
+bash ~/yard/yard/deploy/prepare-check.sh <repo-url> refs/yard/wip/<ticket> <sha> <base-sha> <need-free-gb>
 ```
 
 The script does these things, in this order:
@@ -1185,7 +1185,9 @@ The script does these things, in this order:
 
 Fiber's check needs about 31.4 GB free at its start. The empty machine has about 53 GB free.
 
-OPEN: no yard setting names these two scripts yet. The config (`docs/design/machines.md`, section 5) has no key that runs them, so they are run by hand until a setting is decided (section 5a of the same doc).
+The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
+
+The check-machine table's setting for the setup script names it: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet, so until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
 
 ## Logs
 

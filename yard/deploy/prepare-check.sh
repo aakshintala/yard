@@ -60,18 +60,35 @@ CHECKOUT=$HOME_DIR/checkout
 BUILD_DIR=$HOME_DIR/build
 export CARGO_TARGET_DIR=$BUILD_DIR
 
+# Free space in whole bytes, so the comparison is exact.
+free_bytes() {
+  "${YARD_CHECK_DF:-df}" -P -B1 "$HOME_DIR" | awk 'NR == 2 { print $4 }'
+}
+
+# The amount asked for, in whole bytes, from its decimal text (no float rounding).
+int=${NEED_GB%%.*}
+frac=
+case $NEED_GB in
+  *.*) frac=${NEED_GB#*.} ;;
+esac
+frac=${frac}000000000
+NEED_BYTES=$(( 10#${int:-0} * 1000000000 + 10#${frac:0:9} ))
+
 free_gb() {
-  "${YARD_CHECK_DF:-df}" -P -B1 "$HOME_DIR" | awk 'NR == 2 { printf "%.1f", $4 / 1000000000 }'
+  awk -v b="$(free_bytes)" 'BEGIN { printf "%.2f", b / 1000000000 }'
 }
 
 has_room() {
-  awk -v free="$(free_gb)" -v need="$NEED_GB" 'BEGIN { exit !(free + 0 >= need + 0) }'
+  [ "$(free_bytes)" -ge "$NEED_BYTES" ]
 }
 
 # Refuses before anything is removed: the wip ref must be the sha asked for.
+# The global and system git config are ignored: a leftover from an earlier
+# check (a URL rewrite, say) must not change what this query asks.
 check_origin() {
   local got
-  got=$(git ls-remote "$REPO_URL" "$WIP_REF" | awk -v ref="$WIP_REF" '$2 == ref { print $1 }')
+  got=$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git ls-remote "$REPO_URL" "$WIP_REF" \
+    | awk -v ref="$WIP_REF" '$2 == ref { print $1 }')
   [ -n "$got" ] || die "$WIP_REF is not on the origin"
   [ "$got" = "$SHA" ] || die "$WIP_REF is at $got, not $SHA; refusing"
 }
