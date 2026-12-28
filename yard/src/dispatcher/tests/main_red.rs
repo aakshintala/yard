@@ -710,6 +710,9 @@ fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
     fake.advance(Duration::from_secs(1));
     dispatcher.tick().unwrap();
     assert!(shared.lock().red.contains(&repo));
+    // A real shutdown waits for its backup before the next dispatcher starts.
+    dispatcher.finish_backup().unwrap();
+    dispatcher.settle();
     drop(dispatcher);
 
     // A restart forgets the red state in memory, not the record.
@@ -726,6 +729,9 @@ fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
     dispatcher.finish_main_reads();
     assert!(shared.lock().red.is_empty());
     assert_eq!(changes(&store), [(true, 1_000), (false, 63_000)]);
+    // Keep the test directory until the restarted dispatcher's backup ends.
+    dispatcher.finish_backup().unwrap();
+    dispatcher.settle();
 }
 
 /// parks.md P2: a red main with a ticket waiting opens `main:<repo>`,

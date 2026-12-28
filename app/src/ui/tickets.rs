@@ -703,7 +703,15 @@ fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
                 t.milestone.is_none(),
                 Act::Milestone(None),
             ));
-            for m in milestones(&list) {
+            // A finished milestone, one with no ticket that is not done, is offered only
+            // while the list shows done tickets.
+            let done = t.tab == Tab::Done || t.state == Some(Kind::Done);
+            let offered: Vec<&Ticket> = list
+                .iter()
+                .copied()
+                .filter(|x| done || state(x) != Kind::Done)
+                .collect();
+            for m in milestones(&offered) {
                 let on = t.milestone == Some(Some(m.clone()));
                 out.push(choice(m.clone(), None, on, Act::Milestone(Some(Some(m)))));
             }
