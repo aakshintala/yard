@@ -854,6 +854,15 @@ impl Conductor<'_> {
             if position == Position::Run(Step::Merge) {
                 self.ci_end(ticket, &facts, pr.as_ref(), Vec::new(), Vec::new())?;
             }
+            // Read before the merge hold covers it: a rerun is not the merge,
+            // so it goes on while the ticket is held.
+            let checks_pending = match &position {
+                Position::Wait {
+                    step: step @ (Step::WaitCi | Step::Merge),
+                    on: Wait::ChecksPending,
+                } => Some(*step),
+                _ => None,
+            };
             // The merge hold wins over every other wait at merge (D-252-1):
             // a pending check, a PR read that is stale or has no checks, or
             // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
@@ -893,15 +902,12 @@ impl Conductor<'_> {
                 continue;
             }
             // A cancelled run nothing will replace is rerun, once.
-            let position = match position {
-                Position::Wait {
-                    step: step @ (Step::WaitCi | Step::Merge),
-                    on: Wait::ChecksPending,
-                } => match self.rerun_cancelled(ticket, &facts, pr.as_ref(), step)? {
+            let position = match checks_pending {
+                Some(step) => match self.rerun_cancelled(ticket, &facts, pr.as_ref(), step)? {
                     Some(report) => Position::Park(report),
                     None => position,
                 },
-                position => position,
+                None => position,
             };
             let outcome = match position {
                 Position::Finished => Outcome::Done,

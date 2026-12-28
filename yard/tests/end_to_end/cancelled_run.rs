@@ -90,3 +90,53 @@ fn a_moved_head_or_a_newer_run_gets_no_rerun() {
     assert_eq!(world.code_host.reruns(), Vec::new());
     assert_eq!(asked(&world, ticket), 0);
 }
+
+#[test]
+fn a_cancelled_run_is_rerun_under_the_ci_verdict() {
+    let (world, ticket) = waiting();
+    show_cancelled(&world, "c1", 1);
+    let conductor = super::ci_verdict::verdict_conductor(&world);
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(world.code_host.reruns(), vec![sha("c1")]);
+
+    show_cancelled(&world, "c1", 2);
+    world
+        .code_host
+        .set_run_jobs(RunAttempt { run: 7, attempt: 2 }, &[("slow", "cancelled")]);
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    let Outcome::Park(report) = outcome else {
+        panic!("a second cancel parks: {outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+}
+
+#[test]
+fn a_merge_hold_does_not_hold_back_the_rerun() {
+    let (world, ticket) = waiting();
+    world
+        .store
+        .set_merge_hold(ticket, true, "flywheel", Some("measure first"))
+        .unwrap();
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 1),
+        )
+        .unwrap();
+    world.run(ticket);
+    show_cancelled(&world, "c1", 1);
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.code_host.reruns(), vec![sha("c1")]);
+}
