@@ -281,7 +281,6 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
 
 #[test]
 fn a_sighting_reopened_ticket_can_reclaim_its_worktree_on_the_same_worker() {
-    use crate::ports::git::Git;
     use crate::store::TicketState;
 
     let lane = Lane::new("reopened-worktree", "test -f widget.txt");
@@ -306,11 +305,29 @@ fn a_sighting_reopened_ticket_can_reclaim_its_worktree_on_the_same_worker() {
         lane.store.ticket(lane.ticket).unwrap().state,
         TicketState::Open
     );
-    // This is the Git port call the next claim makes on the retained host.
-    // The store has reopened the ticket; the worker must not retain its close.
-    let recreated = lane.git.worktree("example/widgets", lane.ticket).unwrap();
-    assert_eq!(recreated.path, worktree);
-    assert!(recreated.path.exists());
+    lane.store
+        .place_ticket(lane.ticket, "fix", "role", "D-1-1", |_| Ok(()))
+        .unwrap();
+    // Run the conductor's claim, rather than calling the git port directly:
+    // the next fix must get a new worktree after the merged close.
+    lane.pass();
+    let events = lane.events();
+    let reopened = events
+        .iter()
+        .rposition(|event| event.name == "ticket.reopened")
+        .unwrap();
+    let after = &events[reopened + 1..];
+    let claim = after.iter().find(|event| event.name == "claim.done");
+    let claim = claim.unwrap_or_else(|| panic!("no new claim: {:?}", lane.names()));
+    assert_eq!(
+        claim.payload["worktree"]["path"].as_str(),
+        worktree.to_str()
+    );
+    assert!(
+        after.iter().any(|event| event.name == "fix.done"),
+        "the reopened ticket did not reach its fix: {:?}",
+        lane.names()
+    );
 }
 
 #[test]

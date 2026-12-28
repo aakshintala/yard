@@ -43,7 +43,7 @@ pub enum TicketKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
     pub id: TicketId,
-    pub(crate) github_issue: Option<IssueNumber>,
+    pub github_issue: Option<IssueNumber>,
     pub repo: String,
     pub title: String,
     pub body: String,
@@ -1094,6 +1094,23 @@ impl Store {
             .prepare(&format!("SELECT {COLUMNS} FROM tickets ORDER BY id"))?;
         let tickets = statement
             .query_map([], ticket_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
+    /// The tickets of `repo` made at `since` or later that have a GitHub
+    /// issue and are not internal, oldest first.
+    pub fn public_issue_tickets_since(
+        &self,
+        repo: &str,
+        since: Timestamp,
+    ) -> Result<Vec<Ticket>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tickets WHERE repo = ?1 AND github_issue IS NOT NULL \
+             AND internal = 0 AND created_at >= ?2 ORDER BY id"
+        ))?;
+        let tickets = statement
+            .query_map(params![repo, since.0], ticket_from)?
             .collect::<Result<_, _>>()?;
         Ok(tickets)
     }

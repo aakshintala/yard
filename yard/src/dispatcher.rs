@@ -74,6 +74,7 @@ mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
+mod run_waits;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
@@ -101,6 +102,7 @@ mod serving;
 mod share;
 pub(crate) use share::{Queue, Share, Shares};
 mod upkeep;
+mod urgent;
 mod watch;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
@@ -177,6 +179,11 @@ pub(crate) const PLACED: &str = "placed";
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
 pub(crate) const PLACEMENT_MOVED: &str = "placement.moved";
+/// Appended by admission: `{host}` when an urgent ticket back from a
+/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
+/// next takes a lane without going over. The latest one says whose lane is
+/// the one over a host's cap, across a restart (order.md section 4).
+pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
 /// The brake needs this many merged tickets before a median means anything.
 pub(crate) const MIN_MERGED: usize = 3;
 

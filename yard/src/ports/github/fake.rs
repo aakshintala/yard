@@ -1685,6 +1685,17 @@ impl GitHub for FakeCodeHost {
         Ok(runs)
     }
 
+    fn workflow_run(&self, _repo: &str, id: i64) -> Result<Option<WorkflowRun>, PortError> {
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let runs = self.workflow_runs.borrow();
+        Ok(runs
+            .iter()
+            .find(|(_, run)| run.id == id)
+            .map(|(_, run)| run.clone()))
+    }
+
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
         Ok(self.fix_runs.borrow().0.clone())
     }

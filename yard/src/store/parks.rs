@@ -589,7 +589,7 @@ impl Store {
     }
 
     /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
-    pub(crate) fn with_forms(mut self, config: &crate::config::Config) -> Store {
+    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
         self.forms = config.pipelines.forms.clone();
         self.pipelines = Some((
             config.pipelines.clone(),

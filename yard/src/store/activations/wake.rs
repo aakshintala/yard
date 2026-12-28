@@ -62,9 +62,13 @@ impl WakeOn {
                 .map_err(|_| bad());
         }
         match Trigger::parse(written) {
-            Ok(Trigger::At(_) | Trigger::TopicClosed(_) | Trigger::MainGreen { .. }) | Err(_) => {
-                Err(bad())
-            }
+            Ok(
+                Trigger::At(_)
+                | Trigger::TopicClosed(_)
+                | Trigger::MainGreen { .. }
+                | Trigger::RunEnded { .. },
+            )
+            | Err(_) => Err(bad()),
             Ok(trigger) => Ok(WakeOn::Trigger(trigger)),
         }
     }

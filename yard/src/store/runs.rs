@@ -605,7 +605,7 @@ impl Store {
     /// Record the pipeline node a model job runs, when its kind alone does
     /// not name it: a check repair (`repair`) or a merge repair (`merge`).
     /// `yard job end` checks the job's form against that node's.
-    pub(crate) fn set_job_node(&self, job: JobId, node: &str) -> Result<(), StoreError> {
+    pub fn set_job_node(&self, job: JobId, node: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET node = ?2 WHERE id = ?1",
             params![job.0, node],

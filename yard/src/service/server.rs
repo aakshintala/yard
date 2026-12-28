@@ -708,6 +708,12 @@ impl Server {
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
                 Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
             })?;
+            // A hold refuses a run wait itself, without reading GitHub.
+            if matches!(request.command, Command::Commitment { .. }) {
+                crate::conductor::check_run_ended_add(&config, when, |repo, run| {
+                    Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
+                })?;
+            }
         }
         match &request.command {
             Command::Token { command } => {

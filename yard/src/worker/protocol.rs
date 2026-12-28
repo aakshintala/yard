@@ -20,11 +20,11 @@ pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 /// The version both sides must run: a skewed worker is refused. The package
 /// version and the commit built, or a hash of the sources when there is no
 /// git checkout (`build.rs`), so it differs between builds of different code.
-pub(crate) const VERSION: &str = env!("YARD_VERSION");
+pub const VERSION: &str = env!("YARD_VERSION");
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
-pub(crate) const BUILD: &str = match option_env!("YARD_BUILD") {
+pub const BUILD: &str = match option_env!("YARD_BUILD") {
     Some(build) => build,
     None => "unknown",
 };

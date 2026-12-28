@@ -730,6 +730,19 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// One workflow run by id, for a `run:` wait; `None` when GitHub has no
+    /// such run.
+    fn workflow_run(
+        &self,
+        _repo: &str,
+        _run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
+        }))
+    }
+
     /// One main reading shared by colour, failed-check details and alerts.
     fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
         let port = |error: ConductorError| PortError::Failed {

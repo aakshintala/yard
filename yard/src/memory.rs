@@ -20,14 +20,14 @@ pub(crate) const PASS_HISTORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 /// (`RssAnon`) and `peak` the kernel's high-water mark (`VmHWM`), which
 /// counts file pages too; on a Mac both are the footprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Own {
+pub struct Own {
     pub(crate) now_bytes: u64,
-    pub(crate) peak_bytes: u64,
+    pub peak_bytes: u64,
 }
 
 /// This process's memory, or `None` where the system does not say.
 #[cfg(target_os = "linux")]
-pub(crate) fn own() -> Option<Own> {
+pub fn own() -> Option<Own> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let bytes = |field: &str| {
         let line = status.lines().find_map(|line| line.strip_prefix(field))?;

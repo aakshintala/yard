@@ -59,7 +59,7 @@ fn kind_word(kind: TicketKind) -> &'static str {
 /// One field of a `[forms.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FormField {
+pub struct FormField {
     #[serde(default)]
     pub(crate) required: bool,
     #[serde(default)]
@@ -95,7 +95,7 @@ const READERS: &[&str] = &["pr", "reviewer", "author", "role"];
 pub struct Loaded {
     /// By name. `default` here replaces the built-in.
     pub pipelines: BTreeMap<String, &'static Pipeline>,
-    pub(crate) forms: BTreeMap<String, FormSpec>,
+    pub forms: BTreeMap<String, FormSpec>,
 }
 
 impl Loaded {
