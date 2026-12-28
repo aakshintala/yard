@@ -913,3 +913,64 @@ fn direct_counts_a_lane_share_from_the_claims_in_the_store() {
     assert_eq!(listed.value[0]["share"]["repo_lanes"], 1);
     assert_eq!(ids(direct(&["ticket", "ready"])), [id(fix), id(other)]);
 }
+
+/// console-api.md, "Running members": the show names each member of the
+/// ticket's group still to end, and none once a park holds it.
+#[test]
+fn ticket_show_names_the_running_members_of_a_group() {
+    let mut world = World::on("show-members", &testing::grouped("yard.db"));
+    world.store = Store::open_configured(&world.config, world.clock.clone()).unwrap();
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    let holder = crate::service::holder("lane-host");
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    world.store.claim(id, &holder, day).unwrap();
+    for event in [
+        conductor::Event::Claimed {
+            holder,
+            worktree: crate::ports::git::Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        },
+        conductor::Event::QuestionsAsked {
+            job: crate::types::JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        conductor::Event::Built {
+            job: crate::types::JobId(2),
+            commit: crate::types::CommitSha("a".repeat(40)),
+            node: None,
+        },
+    ] {
+        let (name, payload) = event.to_row().unwrap();
+        world.store.append_event(id, &name, &payload).unwrap();
+    }
+    let show = || {
+        world
+            .yard(&["ticket", "show", &id.to_string()])
+            .unwrap()
+            .text
+    };
+    assert!(!show().contains("\nrunning: "), "{}", show());
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    let start = |kind| {
+        let job = world.store.new_job(run, id, kind).unwrap();
+        world.store.set_job_handle(job.id, &job.key).unwrap();
+    };
+    // The check still waits for its slot while the reviews run.
+    start(crate::ports::job_runner::JobKind::Review);
+    start(crate::ports::job_runner::JobKind::Behaviour);
+    let line = "\nrunning: code review, behaviour review";
+    assert!(show().contains(line), "{}", show());
+    start(crate::ports::job_runner::JobKind::Check);
+    let line = "\nrunning: check, code review, behaviour review";
+    assert!(show().contains(line), "{}", show());
+
+    let park =
+        serde_json::json!({"step": "check", "reason": "environment", "seen": "s", "logs": []});
+    world.store.append_event(id, "parked", &park).unwrap();
+    assert!(!show().contains("\nrunning: "), "{}", show());
+}

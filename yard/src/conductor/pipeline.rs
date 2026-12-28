@@ -299,7 +299,7 @@ pub struct Node {
     pub models: Option<String>,
     /// A `park` node's reason; `None` on every other type.
     pub reason: Option<ParkReason>,
-    /// A `group` node's members, in the order they run: `check` and `review`
+    /// A `group` node's members, in the order they are shown: `check` and `review`
     /// nodes of the pipeline, by name. Empty on every other type.
     pub members: Vec<String>,
     /// The context size at which the harness compacts the session of this
@@ -651,9 +651,16 @@ impl Pipeline {
     /// role's `yard ticket place` starts the walk at the node it names in
     /// place of the first, and at the group of a member it names.
     fn walk_to(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>) {
+        let (step, node, _) = self.walk_visit(shape, facts);
+        (step, node)
+    }
+
+    /// [`Self::walk_to`], with which visit of the node, or of the member's
+    /// group, it stopped on.
+    fn walk_visit(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>, u32) {
         // The claim comes before the first node; it is not one.
         if facts.worktree.is_none() {
-            return (Step::Claim, None);
+            return (Step::Claim, None, 1);
         }
         // An answer named a node: it runs next, whether or not the walk's
         // edges would come to it.
@@ -661,7 +668,7 @@ impl Pipeline {
             && let NodeType::Job(brief) = node.kind
             && let Some(step) = brief.step()
         {
-            return (step, Some(node));
+            return (step, Some(node), 1);
         }
         let mut visits: Vec<(&str, u32)> = Vec::new();
         // The `park` nodes this walk has passed: each is released by an
@@ -675,7 +682,7 @@ impl Pipeline {
             .and_then(|name| self.group_of(name).or_else(|| self.node(name)))
             .or_else(|| self.nodes.first());
         let Some(mut at) = start else {
-            return (self.guard(facts), None);
+            return (self.guard(facts), None, 1);
         };
         loop {
             let count = match visits.iter_mut().find(|(name, _)| *name == at.name) {
@@ -693,17 +700,17 @@ impl Pipeline {
             if at.kind == NodeType::Park && at.when.is_none_or(|when| when.runs(shape)) {
                 parks += 1;
                 if facts.park_releases < parks {
-                    return (Step::Park, Some(at));
+                    return (Step::Park, Some(at), count);
                 }
             }
             let outcome = if at.kind == NodeType::Group {
                 match self.group_state(at, shape, facts, count) {
                     Ok(outcome) => outcome,
-                    Err((step, member)) => return (step, Some(member)),
+                    Err((step, member)) => return (step, Some(member), count),
                 }
             } else {
                 match self.state(at, shape, facts, count) {
-                    State::Run(step) => return (step, Some(at)),
+                    State::Run(step) => return (step, Some(at), count),
                     State::Done(outcome) => outcome,
                 }
             };
@@ -718,7 +725,7 @@ impl Pipeline {
                 (NodeType::Review(_), "approved") | (NodeType::Group, "pass")
             );
             if approved && carried {
-                return (self.guard(facts), None);
+                return (self.guard(facts), None, 1);
             }
             match at.kind {
                 NodeType::Job(_) => carried = false,
@@ -728,7 +735,7 @@ impl Pipeline {
             }
             match at.edge(outcome).and_then(|to| self.node(to)) {
                 Some(next) => at = next,
-                None => return (self.guard(facts), None),
+                None => return (self.guard(facts), None, 1),
             }
         }
     }
@@ -759,29 +766,69 @@ impl Pipeline {
     ) -> Result<&'static str, (Step, &'a Node)> {
         let mut outcome = "pass";
         for member in self.members(group) {
-            // A check passed on the head since the last fix stands however
-            // often the walk comes round: after a fix it runs again, though
-            // the fix left the head as it was. One that failed there has
-            // ended: the reviews run, then the fix takes the failure with
-            // their findings (D-1738-1).
-            if member.kind == NodeType::Check {
-                if facts.failed_here(None) {
-                    outcome = "fail";
-                    continue;
-                }
-                let passed = facts.checked.is_some() && facts.checked == facts.head;
-                match passed && !facts.check_before_fix {
-                    true => continue,
-                    false => return Err((Step::Check, member)),
-                }
-            }
-            match self.state(member, shape, facts, visit) {
+            match self.member_state(member, shape, facts, visit) {
                 State::Run(step) => return Err((step, member)),
-                State::Done("findings") => outcome = "fail",
+                State::Done("fail" | "findings") => outcome = "fail",
                 State::Done(_) => {}
             }
         }
         Ok(outcome)
+    }
+
+    /// Whether `member` of a group is done on this visit of the group.
+    fn member_state(&self, member: &Node, shape: Shape, facts: &Facts, visit: u32) -> State {
+        // A check passed on the head since the last fix stands however
+        // often the walk comes round: after a fix it runs again, though
+        // the fix left the head as it was. One that failed there has
+        // ended: the reviews run, then the fix takes the failure with
+        // their findings (D-1738-1).
+        if member.kind != NodeType::Check {
+            return self.state(member, shape, facts, visit);
+        }
+        if facts.failed_here(None) {
+            return State::Done("fail");
+        }
+        let passed = facts.checked.is_some() && facts.checked == facts.head;
+        match passed && !facts.check_before_fix {
+            true => State::Done("pass"),
+            false => State::Run(Step::Check),
+        }
+    }
+
+    /// Whether it has a `group` node.
+    pub fn has_group(&self) -> bool {
+        (self.nodes.iter()).any(|node| matches!(node.kind, NodeType::Group))
+    }
+
+    /// The members the walk waits on when it stops in a `group` node, in
+    /// `members` order, each with its step: they run side by side. Empty when
+    /// the walk stops anywhere else.
+    pub fn group_waits(&self, shape: Shape, facts: &Facts) -> Vec<(Step, &Node)> {
+        let (_, node, visit) = self.walk_visit(shape, facts);
+        let Some(group) = node.and_then(|node| self.group_of(&node.name)) else {
+            return Vec::new();
+        };
+        self.members(group)
+            .filter_map(
+                |member| match self.member_state(member, shape, facts, visit) {
+                    State::Run(step) => Some((step, member)),
+                    State::Done(_) => None,
+                },
+            )
+            .collect()
+    }
+
+    /// [`Self::group_waits`] less the members parked on the head: those a
+    /// pass has yet to run.
+    pub fn group_due(&self, shape: Shape, facts: &Facts) -> Vec<(Step, &Node)> {
+        let mut due = self.group_waits(shape, facts);
+        due.retain(|(_, node)| facts.member_park(&node.name).is_none());
+        due
+    }
+
+    /// Whether `review` left a finding that is still open.
+    pub fn left_open_finding(&self, review: &Node, facts: &Facts) -> bool {
+        !facts.open_findings.is_empty() && self.owns_findings(review, facts)
     }
 
     /// Whether `node` is done, by its type's rule.
@@ -1083,11 +1130,24 @@ impl Pipeline {
     }
 
     /// The `review` node a review job runs as now, the one its dispatch stop
-    /// is keyed under: a behaviour review (`behaviour`) or any other. It is
+    /// is keyed under: a behaviour review (`behaviour`) or any other. When
+    /// the reviews of a `group` node run side by side it is the unread one of
+    /// the job's own kind; else it is
     /// the next one unread, else the merge review when a merge resolution
     /// is unread, else the second review when it is due and not yet
     /// recorded, else the node of the job's own kind.
     pub fn reviewer_node(&self, shape: Shape, facts: &Facts, behaviour: bool) -> String {
+        let beside = self
+            .group_waits(shape, facts)
+            .into_iter()
+            .find(|(step, node)| {
+                *step == Step::Review
+                    && !self.has_read(&node.name, facts)
+                    && (node.kind == NodeType::Review(ReviewKind::Behaviour)) == behaviour
+            });
+        if let Some((_, node)) = beside {
+            return node.name.clone();
+        }
         if let Some(node) = self.review_due(shape, facts) {
             return node.name.clone();
         }
