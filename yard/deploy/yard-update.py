@@ -301,6 +301,20 @@ class GitHub:
         return data
 
 
+def mac_verdict(runs):
+    """scripts/mac_check.py's `verdict`; this helper is installed alone."""
+    newest = {}
+    for run in runs:
+        if run["name"] == "check-macos" and run["conclusion"] != "skipped":
+            suite = run["check_suite"]["id"]
+            if suite not in newest or run["id"] > newest[suite]["id"]:
+                newest[suite] = run
+    ended = [run["conclusion"] for run in newest.values()]
+    if any(end not in (None, "success", "neutral") for end in ended):
+        return False
+    return True if "success" in ended else None
+
+
 def verified_download(github, commit, target):
     commits = github.get("/commits?sha=main&per_page=50")
     require(commit in [item["sha"] for item in commits[:50]], "commit not among main's last 50")
@@ -313,9 +327,20 @@ def verified_download(github, commit, target):
     require(bool(full), "no successful yard workflow")
     checks = github.pages(f"/commits/{commit}/check-runs?filter=latest", "check_runs")
     statuses = github.pages(f"/commits/{commit}/status", "statuses")
-    require(bool(checks or statuses) and all(check["status"] == "completed" and
-            check["conclusion"] in ("success", "neutral", "skipped") for check in checks) and
+    # The timed Mac tests (yard-macos.yml) need not have finished, except for
+    # a Mac, which needs check-macos passed. A failed one refuses every host.
+    # A later run that skipped the tests must not hide it, so every run is read.
+    mac = mac_verdict(github.pages(
+        f"/commits/{commit}/check-runs?check_name=check-macos&filter=all", "check_runs"))
+    passing = ("success", "neutral", "skipped")
+    require(bool(checks or statuses) and mac is not False and all(
+            check["conclusion"] in passing if check["status"] == "completed"
+            else check.get("name") == "check-macos-due"
+            for check in checks if check.get("name") != "check-macos") and
             all(status["state"] == "success" for status in statuses), "checks not green")
+    require(target != "macos" or mac is True,
+            "check-macos has not passed on this commit: `gh workflow run yard-macos.yml "
+            "--ref main` starts it on main's newest commit")
     run = max(full, key=lambda item: item["id"])
     workflow = github.get(f'/actions/workflows/{run["workflow_id"]}')
     require(workflow["name"] == "yard" and workflow["path"] == WORKFLOW,

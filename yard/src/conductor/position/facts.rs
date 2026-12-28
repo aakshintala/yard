@@ -46,6 +46,9 @@ impl CancelledRun {
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// The parks members of a `group` node recorded (`member.parked`) since
+    /// the last unpark or placement, one per member.
+    pub member_parks: Vec<MemberPark>,
     /// The review trust counter, read with the events (identities.md, the
     /// amendment of 2026-12-06): an act that posts `yard/review` or merges
     /// reads it again under the review gate and does neither if it moved.
@@ -120,6 +123,9 @@ pub struct Facts {
     /// (`check.main_red`): once main is green it is merged in and the check
     /// runs again.
     pub check_main_red: Option<CommitSha>,
+    /// The tests and main's checks that wait is for (`check.main_red`).
+    pub main_red_tests: Vec<String>,
+    pub main_red_checks: Vec<String>,
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,
@@ -246,6 +252,10 @@ pub struct Facts {
     /// A fix was made since the findings were last judged.
     /// Never set with no `fix_base`: a verify needs one (t-1696).
     pub fix_unverified: bool,
+    /// Findings a review raised while a fix waited on its verify, not yet
+    /// sent to a fix: that verify does not judge them (pipeline.md section
+    /// 1, "Groups").
+    pub beside: Vec<FindingId>,
     /// The CI fixes among what the verify owed at `fix_base` reads. It
     /// lasts as long as that base does, and means nothing while
     /// `fix_unverified` is not set.
@@ -786,4 +796,12 @@ pub struct PlacedReview {
     /// The `review` nodes whose review began and ended after the placement,
     /// while the head they read stands.
     pub read: Vec<String>,
+}
+
+/// One `member.parked`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberPark {
+    pub node: String,
+    pub head: CommitSha,
+    pub park: ParkReport,
 }

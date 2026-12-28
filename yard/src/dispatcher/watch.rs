@@ -81,11 +81,7 @@ pub(super) fn reconcile_ticket_prs(
     mut read: impl FnMut(&str, crate::types::PrNumber) -> Option<crate::ports::github::PrState>,
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
-    for ticket in store
-        .list_tickets()?
-        .into_iter()
-        .filter(|t| t.state == TicketState::Open)
-    {
+    for ticket in store.open_tickets()? {
         let events = store.events(ticket.id)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
@@ -176,6 +172,7 @@ impl Dispatcher {
         }
         self.end_unwaited_ci();
         self.fire_main_waits();
+        self.fire_run_waits();
     }
 }
 
@@ -640,12 +637,7 @@ impl Dispatcher {
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
         let waits = self.store.open_waits()?;
-        let open: Vec<Ticket> = self
-            .store
-            .list_tickets()?
-            .into_iter()
-            .filter(|ticket| ticket.state == TicketState::Open)
-            .collect();
+        let open = self.store.open_tickets()?;
         for ticket in &open {
             let id = ticket.id;
             let events = self.store.history(id)?;

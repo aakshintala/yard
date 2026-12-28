@@ -1184,7 +1184,7 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
     );
 }
 
-/// `[tickets] title_max` (80 by default) bounds a title `ticket new`
+/// The fixed limit of 80 bounds a title `ticket new`
 /// and `ticket edit --title` take, counted in characters, not bytes.
 #[test]
 fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
@@ -1205,6 +1205,7 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
     let error = world.yard(&new).unwrap_err().to_string();
     assert!(error.contains("81 characters"), "{error}");
     assert!(error.contains("limit of 80"), "{error}");
+    assert!(!error.contains("title_max"), "{error}");
     let edit = [
         "ticket", "edit", "t-1", "--at", "1", "--title", &long, "--by", "surveyor",
     ];
@@ -1654,7 +1655,13 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         .collect();
     assert_eq!(
         events,
-        ["placed", "claim.done", "job.started", "close.requested"]
+        [
+            "placed",
+            "claim.done",
+            "questions.start_head",
+            "job.started",
+            "close.requested"
+        ]
     );
     assert!(world.git.pushed().is_empty());
     assert!(world.code_host.opened().is_empty());
@@ -2393,6 +2400,61 @@ fn a_note_mints_no_decision() {
         )
         .unwrap();
     assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
+#[test]
+fn placing_at_fix_ends_an_earlier_unfinished_check() {
+    let world = World::new("place-fix-ends-check");
+    world.new_ticket("Work", &[]);
+    let ticket = TicketId(1);
+    append_to_t1(
+        &world,
+        &Event::WorktreeMoved {
+            commit: crate::types::CommitSha("c1".to_string()),
+        },
+    );
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let check = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    world.jobs.know(&check.key);
+    world.store.set_job_handle(check.id, "job-1").unwrap();
+    let decision = world
+        .store
+        .record_decision(
+            ticket,
+            crate::store::DecisionKind::Role,
+            "Fix the head before checking it again.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    world
+        .yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "fix",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+        .unwrap();
+    assert!(
+        !world
+            .store
+            .unfinished_jobs(ticket)
+            .unwrap()
+            .iter()
+            .any(|job| job.id == check.id),
+        "obsolete check {} remains unfinished after placement at fix; stopped jobs: {:?}",
+        check.id,
+        world.jobs.stopped(),
+    );
 }
 
 #[test]
@@ -3543,4 +3605,55 @@ fn a_date_hold_ends_at_midnight_in_the_owners_zone_and_an_older_one_shows_its_ti
         shown.contains("\nheld until 2026-12-25 4:00 pm PST"),
         "{shown}"
     );
+}
+
+/// t-1964: the pass waiting on a check a placement superseded goes on to the
+/// fix. Its wait fails and the check will not stop, so it is not ended as if
+/// it had: it keeps its row, and so its slot.
+#[test]
+fn a_pass_goes_on_to_the_fix_when_a_placement_supersedes_its_check() {
+    let world = World::new("place-fix-under-check");
+    world.new_ticket("Work", &[]);
+    let ticket = TicketId(1);
+    let database = world.config.database.clone();
+    let open = move || {
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(2_000)));
+        Store::open(&database, clock).unwrap()
+    };
+    let place = open.clone();
+    world.jobs.on_start(JobKind::Check, move |_| {
+        let store = place();
+        let by = Some("flywheel");
+        let kind = crate::store::DecisionKind::Role;
+        let decision = store
+            .record_decision(ticket, kind, "Fix it first.", None, by, None)
+            .unwrap()
+            .name();
+        store
+            .place_ticket_ending_checks(ticket, "fix", "flywheel", &decision, true, |_| Ok(()))
+            .unwrap();
+    });
+    // The questions and the build are waited on, then the check's wait fails.
+    world.jobs.drop_host_after_waits(2);
+    world.jobs.fail_next_stop();
+    let unfinished = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = unfinished.clone();
+    world.jobs.on_start(JobKind::Fix, move |_| {
+        let jobs = open().unfinished_jobs(ticket).unwrap();
+        seen.lock().unwrap().extend(jobs.iter().map(|job| job.kind));
+    });
+
+    let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+    let ran = world.yard(&args).unwrap();
+
+    assert!(
+        unfinished.lock().unwrap().contains(&JobKind::Check),
+        "{}",
+        ran.text
+    );
+    let record = world.store.events(ticket).unwrap();
+    for name in ["parked", "job.retried", "check.failed"] {
+        let found = record.iter().any(|event| event.name == name);
+        assert!(!found, "{name}: {}", ran.text);
+    }
 }

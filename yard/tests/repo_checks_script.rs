@@ -186,7 +186,8 @@ fn release_macos_uses_macos_latest() {
 #[test]
 fn check_macos_job_has_50_minutes() {
     let workflow =
-        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard-macos.yml"))
+            .unwrap();
     let job = workflow.split("\n  check-macos:\n").nth(1).unwrap();
     let limit = job
         .lines()
