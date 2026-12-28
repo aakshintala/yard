@@ -33,11 +33,23 @@ pub struct WorkflowChange {
     pub before: Option<String>,
     pub after: Option<String>,
     pub permissions: bool,
+    /// Reasons the owner must review this file.
+    pub reasons: Vec<WorkflowRisk>,
 }
 
-/// What `files` say a push of their head changes. A remaining workflow
-/// requires an answer unless every job's effective permissions are explicitly
-/// at most `contents: read`. A file deleted whole requires none.
+/// A risk identified during the workflow comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowRisk {
+    Write { job: String, scope: String },
+    Secret { job: String, name: String },
+    Environment { job: String, name: String },
+    Trigger(String),
+    Default(String),
+    Unknown,
+}
+
+/// Compare workflow changes for new risks or uncertain access. Deleted files
+/// and read-only or narrowed changes do not require an owner answer.
 pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
     let mut edits = WorkflowEdits::default();
     for file in files {
@@ -46,12 +58,12 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
         }
         edits.paths.push(file.path.clone());
         // The question's comparison uses the remote file, or the base file
-        // when the remote has none; the decision itself uses only the head.
+        // when the remote has none; the decision uses the same comparison.
         let reference = file.remote.as_ref().or(file.base.as_ref());
-        let changed = file
-            .head
-            .as_ref()
-            .is_some_and(|head| needs_owner(reference.map(String::as_str), head));
+        let reasons = file.head.as_ref().map_or_else(Vec::new, |head| {
+            needs_owner(reference.map(String::as_str), head)
+        });
+        let changed = !reasons.is_empty();
         if changed {
             edits.permissions.push(file.path.clone());
         }
@@ -60,6 +72,7 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
             before: reference.cloned(),
             after: file.head.clone(),
             permissions: changed,
+            reasons,
         });
     }
     edits
@@ -97,7 +110,7 @@ type JobAccess = (
 );
 
 /// Compare each job with the same job on the base. Unknown forms fail closed.
-fn needs_owner(before: Option<&str>, after: &str) -> bool {
+fn needs_owner(before: Option<&str>, after: &str) -> Vec<WorkflowRisk> {
     let parse = |text: &str| -> Option<Yaml> {
         let mut docs = YamlLoader::load_from_str(text).ok()?;
         if docs.len() != 1 || !matches!(docs[0], Yaml::Hash(_)) {
@@ -106,12 +119,12 @@ fn needs_owner(before: Option<&str>, after: &str) -> bool {
         Some(docs.remove(0))
     };
     let Some(after) = parse(after) else {
-        return true;
+        return vec![WorkflowRisk::Unknown];
     };
     let before = match before {
         Some(text) => match parse(text) {
             Some(doc) => Some(doc),
-            None => return true,
+            None => return vec![WorkflowRisk::Unknown],
         },
         None => None,
     };
@@ -144,12 +157,12 @@ fn needs_owner(before: Option<&str>, after: &str) -> bool {
             .collect()
     };
     let Some(after_jobs) = jobs(&after) else {
-        return true;
+        return vec![WorkflowRisk::Unknown];
     };
     let before_jobs = match before.as_ref() {
         Some(doc) => match jobs(doc) {
             Some(jobs) => jobs,
-            None => return true,
+            None => return vec![WorkflowRisk::Unknown],
         },
         None => Vec::new(),
     };
@@ -160,19 +173,40 @@ fn needs_owner(before: Option<&str>, after: &str) -> bool {
         .is_some_and(|doc| triggers(doc, &mut old_triggers).is_none())
         || triggers(&after, &mut new_triggers).is_none()
     {
-        return true;
+        return vec![WorkflowRisk::Unknown];
     }
-    if !new_triggers.is_subset(&old_triggers) {
-        return true;
-    }
+    let mut reasons: Vec<WorkflowRisk> = new_triggers
+        .difference(&old_triggers)
+        .cloned()
+        .map(WorkflowRisk::Trigger)
+        .collect();
     for (name, access, risks) in after_jobs {
         let old = before_jobs.iter().find(|(n, _, _)| *n == name);
-        if risks.iter().any(|(risk, count)| {
-            *count > old.and_then(|(_, _, r)| r.get(risk)).copied().unwrap_or(0)
-        }) {
-            return true;
+        for (risk, count) in risks {
+            if count <= old.and_then(|(_, _, r)| r.get(&risk)).copied().unwrap_or(0) {
+                continue;
+            }
+            if let Some(secret) = risk.strip_prefix("secret:") {
+                reasons.push(WorkflowRisk::Secret {
+                    job: name.clone(),
+                    name: secret.to_string(),
+                });
+            } else if risk == "secrets:inherit" {
+                reasons.push(WorkflowRisk::Secret {
+                    job: name.clone(),
+                    name: "inherit".to_string(),
+                });
+            } else if let Some(environment) = risk.strip_prefix("environment:") {
+                reasons.push(WorkflowRisk::Environment {
+                    job: name.clone(),
+                    name: environment.to_string(),
+                });
+            }
         }
-        let Some(access) = access else { return true };
+        let Some(access) = access else {
+            reasons.push(WorkflowRisk::Default(name));
+            continue;
+        };
         for (scope, level) in access {
             if level == 0 || (level < 2 && scope != "id-token") {
                 continue;
@@ -183,11 +217,14 @@ fn needs_owner(before: Option<&str>, after: &str) -> bool {
                 .copied()
                 .unwrap_or(0);
             if level > previous {
-                return true;
+                reasons.push(WorkflowRisk::Write {
+                    job: name.clone(),
+                    scope,
+                });
             }
         }
     }
-    false
+    reasons
 }
 
 fn permissions(value: &Yaml) -> Option<BTreeMap<String, u8>> {
@@ -580,7 +617,7 @@ mod tests {
         let edit = edits(Some(&head), Some(&remote), Some(CI));
         assert_eq!(edit.paths.len(), 1);
         assert!(edit.permissions.is_empty());
-        // Even unchanged wider permissions require an owner answer.
+        // Unchanged wider permissions do not require another owner answer.
         let kept = remote.replace("cargo test", "cargo test --all");
         assert!(
             edits(Some(&kept), Some(&remote), Some(CI))
