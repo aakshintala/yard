@@ -34,6 +34,7 @@ mod start_failure;
 mod wake_model;
 mod warm;
 #[cfg(test)]
+pub(crate) use wake_model::next_thread_model;
 pub(crate) use warm::deny_every_tool;
 
 #[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.

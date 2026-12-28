@@ -12,8 +12,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::writes::{Refusal, parse, post_id};
+use crate::activations::next_thread_model;
 use crate::config::{Config, Model, Role};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Subject, SubjectKind};
 use crate::types::Tier;
 
 const MODELS: [&str; 4] = ["auto", "haiku", "sonnet", "opus"];
@@ -161,29 +162,26 @@ fn pick_fields(store: &Store, config: &Config, row: &mut Value) -> Result<(), St
     Ok(())
 }
 
-/// The recorded model the next run of `name` in the thread would take, as
-/// `activations/wake_model.rs` picks it for a run that needs no more.
+/// The recorded model the next run of `name` in the thread would take, by
+/// the rule that starts it.
 fn model_now(
     store: &Store,
     name: &str,
     role: &Role,
     root: i64,
 ) -> Result<Option<String>, StoreError> {
-    let normal = normal(role).map(Model::recorded);
-    if store.thread_moved(name, root)? {
-        return Ok(normal);
-    }
-    if let Some((model, cheaper)) = store.latest_thread_model(name, root)? {
-        return Ok(if cheaper { Some(model) } else { normal });
-    }
-    let Some(setting) = &role.owner_threads else {
-        return Ok(normal);
+    let Some(normal) = normal(role) else {
+        return Ok(None);
     };
-    let start = setting
-        .entries()
-        .find(|(entry, _)| *entry == setting.start)
-        .and_then(|(_, step)| step.get(Tier::Normal).first());
-    Ok(start.map(Model::recorded).or(normal))
+    let subject = Subject {
+        kind: SubjectKind::Topic,
+        id: Some(root),
+        wake: None,
+    };
+    let session = store.find_session(name, subject, None, false)?;
+    let session = session.map(|session| session.id);
+    let model = next_thread_model(store, role, name, root, session, normal)?;
+    Ok(Some(model.recorded()))
 }
 
 /// Add the pick fields and each post's `model` to `GET /api/topics/{id}`.

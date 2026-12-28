@@ -55,23 +55,4 @@ impl Store {
             .optional()?;
         Ok(model.flatten())
     }
-
-    /// The recorded model of `role`'s latest run in the owner's thread of
-    /// `root`, and whether it was a cheaper entry than the role's `model`.
-    pub fn latest_thread_model(
-        &self,
-        role: &str,
-        root: i64,
-    ) -> Result<Option<(String, bool)>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT model, coalesce(wake_model, 0) FROM activations
-                 WHERE owner_thread = ?2 AND role = ?1 AND model IS NOT NULL
-                 ORDER BY id DESC LIMIT 1",
-                params![role, root],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?)
-    }
 }

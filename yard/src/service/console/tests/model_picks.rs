@@ -7,10 +7,11 @@ use super::passkey::{Authenticator, enrolled_in};
 use super::threads::{ok, post, refused, reply};
 use super::tickets::json_of;
 use super::{World, world_at};
-use crate::store::{PostKind, moved_conversation};
+use crate::store::{PostKind, Store, moved_conversation};
 
 /// Flywheel offers Sonnet, where a new thread starts, and its own `model`.
-const SETTING: &str = "\n[roles.flywheel.owner_threads]\nstart = \"sonnet\"\n\
+const SETTING: &str = "\n[roles.flywheel.model]\nmodel = \"claude-opus-t\"\n\
+    family = \"anthropic\"\n[roles.flywheel.owner_threads]\nstart = \"sonnet\"\n\
     sonnet = { model = \"claude-sonnet-t\", effort = \"low\", family = \"anthropic\" }\n";
 
 fn world(name: &str) -> (World, Authenticator) {
@@ -62,6 +63,31 @@ fn a_pick_is_kept_per_direct_thread_and_a_half_left_out_stays() {
         json!({"text": "More.", "model": "haiku"}),
     );
     ok(&world, &phone, &path, json!({"text": "And more."}));
+    // Both posts take an effort, and a half left out of a reply stays.
+    let third = open(&world, &phone, json!({"effort": "low"}));
+    assert_eq!(
+        picks(&read(&world, third)),
+        json!(["auto", "low", "Sonnet"])
+    );
+    ok(
+        &world,
+        &phone,
+        &path,
+        json!({"text": "Again.", "effort": "medium"}),
+    );
+    assert_eq!(
+        picks(&read(&world, first)),
+        json!(["haiku", "medium", "Sonnet"])
+    );
+    // An ordinary owner topic keeps a pick as a Direct thread does.
+    let body = json!({"text": "A topic.", "tags": ["flywheel"], "model": "opus"});
+    let topic = ok(&world, &phone, "/api/topics", body)["topic"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        picks(&read(&world, topic)),
+        json!(["opus", "auto", "Sonnet"])
+    );
     let page = json_of(&world, "/api/direct/flywheel");
     let rows: Vec<Value> = page["topics"]
         .as_array()
@@ -72,10 +98,52 @@ fn a_pick_is_kept_per_direct_thread_and_a_half_left_out_stays() {
     assert_eq!(
         rows,
         [
-            json!([first, "haiku", "high"]),
-            json!([second, "auto", "auto"])
+            json!([first, "haiku", "medium"]),
+            json!([second, "auto", "auto"]),
+            json!([third, "auto", "low"])
         ]
     );
+    // The restart: the service's store connection and shared state are
+    // dropped, and the database file is opened again.
+    let World {
+        dir,
+        config,
+        store,
+        shared,
+        clock,
+        live,
+        ..
+    } = world;
+    drop((store, shared, live));
+    let store = Store::open(&config.database, clock).unwrap();
+    for (root, model, effort) in [(first, "haiku", "medium"), (topic, "opus", "auto")] {
+        let pick = store.thread_pick(root).unwrap();
+        assert_eq!(pick, (model.to_string(), effort.to_string()));
+    }
+    drop(dir);
+}
+
+#[test]
+fn model_now_is_the_roles_own_for_a_session_from_before_the_setting() {
+    let (world, phone) = world("picks-old-session");
+    let root = open(&world, &phone, json!({}));
+    assert_eq!(read(&world, root)["model_now"], "Sonnet");
+    // The thread's session, with a run from before the setting.
+    let db = rusqlite::Connection::open(world.dir.join("yard.db")).unwrap();
+    db.execute(
+        "INSERT INTO sessions (id, role, kind, key, created_at)
+         VALUES (900, 'flywheel', 'topic', 'topic:' || ?1, 1)",
+        [root],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO activations (id, role, subject_kind, state, key, queued_at, started_at,
+             session_id, end_reason)
+         VALUES (900, 'flywheel', 'topic', 'ended', 'k', 1, 1, 900, 'settled')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(read(&world, root)["model_now"], "Opus");
 }
 
 #[test]
