@@ -320,7 +320,16 @@ impl JobRunner for Gated<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.start_within(key, spec, self.queue)
+    }
+
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, bound.min(self.queue), |spec, route| {
             self.jobs.start_routed(key, spec, route)
         })
     }
@@ -382,7 +391,7 @@ impl JobRunner for Gated<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.launch(key, spec, self.queue, |spec, route| {
             self.jobs.resume_routed(key, from, spec, prompt, route)
         })
     }
@@ -543,6 +552,7 @@ impl Gated<'_> {
         &self,
         key: &str,
         spec: &JobSpec,
+        queue: Duration,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
         if let Some(repo) = (self.paused)() {
@@ -638,7 +648,7 @@ impl Gated<'_> {
             };
             match self.slots.take_refreshing_marked(
                 key,
-                self.queue,
+                queue,
                 &need,
                 &noted,
                 &mut || false,

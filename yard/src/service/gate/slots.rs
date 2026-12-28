@@ -94,6 +94,9 @@ pub(super) struct Taken {
     /// stale and is dropped (t-686).
     pub(super) reads_begun: u64,
     pub(super) reads_applied: u64,
+    /// Start of the last host-wide refresh. A deadline, not an owned lease:
+    /// another waiter can refresh even if the previous reader never returns.
+    refresh_started: Option<Instant>,
     /// How many of `queued` are merge checks ([`Need::first`]): a free slot
     /// is kept for each of them before any other build takes one.
     first_queued: usize,
@@ -1059,7 +1062,6 @@ impl BuildSlots {
     ) -> Result<u32, HeldBack> {
         let deadline = Instant::now() + bound;
         let mut need = need.clone();
-        let mut asked = Instant::now();
         let mut synced = false;
         // Read before the slots' lock is taken.
         let stops = match (&self.ledger.get(), need.ticket) {
@@ -1079,6 +1081,7 @@ impl BuildSlots {
             return Ok(number);
         }
         taken.queued += 1;
+        taken.refresh_started.get_or_insert_with(Instant::now);
         let now = taken.monotonic();
         taken.arrive(key, &need, stops, now);
         taken.waiting.insert(key.to_string(), need.clone());
@@ -1096,7 +1099,11 @@ impl BuildSlots {
             // wait, so the order follows the state as the slot frees.
             let fits = taken.fits(self.cap(), &need).is_none();
             let every = taken.refresh_every.unwrap_or(REFRESH_EVERY);
-            if asked.elapsed() >= every || (!synced && fits) {
+            let refresh_due = taken
+                .refresh_started
+                .is_none_or(|started| started.elapsed() >= every);
+            if refresh_due || (!synced && fits) {
+                taken.refresh_started = Some(Instant::now());
                 let others: Vec<(String, Need)> = taken
                     .waiting
                     .iter()
@@ -1121,7 +1128,6 @@ impl BuildSlots {
                     now.push((other, fix, mark));
                 }
                 taken = self.lock();
-                asked = Instant::now();
                 // A read begun while the slot was full is not the read at the
                 // free, even if the slot freed while it was out (t-686).
                 synced = fits;
@@ -1231,6 +1237,9 @@ impl BuildSlots {
                 .0;
         };
         taken.queued -= 1;
+        if taken.queued == 0 {
+            taken.refresh_started = None;
+        }
         taken.waiting.remove(key);
         taken.fixes.remove(key);
         if need.first {
