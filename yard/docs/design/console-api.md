@@ -1582,14 +1582,17 @@ Yard keeps state itself, so labels never carry it, and a field the dispatcher re
 
 ### Milestones
 
-A milestone is what the work is for, and it finishes when its last ticket merges. For Fiber it is a release (`v0.0.2`); for yard a milestone such as one design change's tickets, or `health`. The store, the CLI, the API and the page all call it `milestone`: the ticket's `milestone`, `--milestone`, `yard ticket milestone`, the API's `milestone`, the "Milestone" menu and "By milestone".
+A milestone is what the work is for, and it is finished when its tickets are all closed. For Fiber it is a release (`v0.0.2`); for yard a milestone such as one design change's tickets, or `health`. The store, the CLI, the API and the page all call it `milestone`: the ticket's `milestone`, `--milestone`, `yard ticket milestone`, the API's `milestone`, the "Milestone" menu and "By milestone".
 
 | Item | Rule |
 |---|---|
 | The table | `milestones` (`repo`, `name`, `rank`). The migration creates it from the names in use, ranked in the order each was first used; no migration renames the column. A repo's `[repos."<owner>/<name>"] milestones` list is read once, at the first start after the migration: its names rank first, in its order, then the other names by first use. After that only the table orders; the config still loads with the key, and `yard doctor` says it is not read |
 | A new milestone | Created the first time a ticket names it, ranked last |
 | Changing the order | `yard milestone rank <name> <n> --why <text>` moves the milestone to place `n`, counted from 1, and the ones between move by one place, so ranks stay 1 to the count with no gap and no tie. An `n` past the end is the end. Any role or admin; a lane is refused. Ranks are per repo; `--repo <owner>/<name>` is needed only when more than one repo has a milestone of that name, and is refused without it |
-| Reading the order | `yard milestone list` prints each milestone in order with its rank and its open and done ticket counts, grouped by repo; `--repo` lists one |
+| Reading the order | `yard milestone list` prints each unfinished milestone in order with its rank and its open and done ticket counts, grouped by repo, and ends with one line saying how many finished ones it left out; `--all` prints them all; `--repo` lists one |
+| Finished | A milestone with no open ticket (its tickets are all closed, or none holds it). Worked out from the tickets: no command and nothing stored. It keeps its rank, and past tickets keep their milestone. An open ticket that takes it makes it unfinished again |
+| Finished, in the menus | The Milestone menu offers no finished milestone unless the list is showing done tickets (the Done tab, or the State menu on Done) |
+| Finished, on GitHub | `yardd`'s issue sync closes the GitHub milestone of a finished one and opens it again when it is unfinished. It tells GitHub only when this changes, and once after each start, which closes those already finished. It makes no milestone to close it; one GitHub did not have is looked for again at each issue poll, since a later issue may make it there |
 | When it takes effect | At the dispatcher's next tick. A ticket already running is not stopped for one that now ranks ahead of it, as with priority (order.md section 3) |
 | The record | `milestone.ranked` {`repo`, `name`, `from`, `to`, `by`, `why`} |
 | What the order does | Urgent tickets first, by the time `urgent` was set, with a red main's marked fix ahead of them (order.md section 3); then milestone rank, no milestone last; then normal before low; then id. A ticket's milestone is the earliest-ranked among its own and those of every open ticket it blocks. No code orders by a label |

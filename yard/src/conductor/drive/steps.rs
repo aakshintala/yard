@@ -95,7 +95,7 @@ impl Conductor<'_> {
             brief,
             facts,
             self.diagnosis_report(ticket.id)?,
-            ticket.kind == TicketKind::Bug,
+            bug_ticket(ticket),
         );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
@@ -1454,6 +1454,25 @@ impl Conductor<'_> {
             return self.fix_ci_step(at, brief, failure);
         }
         let worktree = need(&facts.worktree, "a worktree")?;
+        // An existing first commit cannot be changed. Ask only while the
+        // author can still save the test first; CI judges the commit itself.
+        let brief = if bug_ticket(ticket)
+            && !matches!(
+                &facts.verdict,
+                Some(Diagnosis::Confirmed { test: Some(_), .. })
+                    | Some(Diagnosis::Confirmed {
+                        test_patch: Some(_),
+                        ..
+                    })
+            )
+            && {
+                let head = self.git.current_head(worktree)?;
+                self.git.merge_base(worktree, &head)?.as_ref() == Some(&head)
+            } {
+            with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?, true)
+        } else {
+            brief
+        };
         // A red main's fix sends only what leaves main red to a fix: a
         // pass that stopped after a review, or a mark set since, defers the
         // rest here. With nothing left, the next pass moves on.

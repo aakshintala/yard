@@ -795,6 +795,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.write_issue(repo, issue, &write)
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.code_host.set_milestones_closed(repo, closed)
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,

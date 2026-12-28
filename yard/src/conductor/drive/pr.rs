@@ -713,8 +713,8 @@ impl Conductor<'_> {
         let weakened = lines("weakened")
             .filter(|lines| !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none")));
         let (changed, check) = (lines("changed"), lines("check"));
-        // A build's reason for no test stands after a fix's handoff
-        // replaces the rest.
+        // The newest author's reason takes precedence; a build's reason
+        // otherwise stands after a fix replaces the rest of its handoff.
         let why_of = |line: &str| {
             let line = line.trim_start().trim_start_matches(['-', '*', ' ']);
             line.strip_prefix(describe::WHY_NO_TEST)
@@ -728,15 +728,17 @@ impl Conductor<'_> {
                     .collect::<Vec<_>>()
             })
             .filter(|lines| !lines.is_empty());
-        let why_no_test = self
-            .store
-            .newest_build_handoff(ticket.id)?
-            .filter(|build| {
-                self.store
-                    .configured_fields(build, "pr")
-                    .is_none_or(|fields| fields.iter().any(|name| name == "left_out"))
-            })
-            .and_then(|build| build.text("left_out").lines().find_map(why_of));
+        let why_no_test = lines("left_out")
+            .and_then(|lines| lines.iter().find_map(|line| why_of(line)))
+            .or(self
+                .store
+                .newest_build_handoff(ticket.id)?
+                .filter(|build| {
+                    self.store
+                        .configured_fields(build, "pr")
+                        .is_none_or(|fields| fields.iter().any(|name| name == "left_out"))
+                })
+                .and_then(|build| build.text("left_out").lines().find_map(why_of)));
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -937,7 +939,7 @@ impl Conductor<'_> {
             Some(Some("none")) => Start::Base,
             Some(Some(commit)) if commit != "branch" => Start::Commit(CommitSha(commit.into())),
             _ if crate::dispatcher::saved_given_up(&events) => Start::Branch,
-            _ => Start::Wip,
+            _ => kept_save(&events).map_or(Start::Wip, Start::Kept),
         };
         let branch = ticket.branch.as_deref();
         let located = self
@@ -1112,4 +1114,11 @@ impl Conductor<'_> {
         }
         Ok(true)
     }
+}
+
+/// The newest save, when the remote refused it and yardd's host keeps it.
+fn kept_save(events: &[EventRow]) -> Option<CommitSha> {
+    let saved = events.iter().rev().find(|event| event.name == WIP_SAVED)?;
+    let commit = saved.payload["commit"].as_str()?;
+    (saved.payload["kept"] == true).then(|| CommitSha(commit.into()))
 }
