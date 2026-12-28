@@ -222,6 +222,14 @@ pub(super) struct Admitted {
 }
 
 impl Admitted {
+    /// Read the admitting session's credential inside the write transaction.
+    pub(super) fn credential(&self, store: &Store) -> Result<i64, Refusal> {
+        Ok(store
+            .session(&self.session_hash)?
+            .ok_or_else(|| sign_in("sign in with your passkey"))?
+            .credential)
+    }
+
     pub(crate) fn signed(&self) -> bool {
         matches!(self.one_use, Some(OneUse::Signed(_)))
     }
