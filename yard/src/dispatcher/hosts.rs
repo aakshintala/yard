@@ -750,6 +750,9 @@ pub fn open_prs(
             limit += caps(store, config, shared, host)?.lanes;
         }
     }
+    if let Some(cap) = config.repos.get(repo).and_then(|repo| repo.open_pr_limit) {
+        limit = limit.min(cap);
+    }
     Ok(OpenPrs {
         open: store.open_ticket_prs(repo)?,
         limit,

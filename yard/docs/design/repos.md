@@ -46,10 +46,13 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 The built rules for role-owned repo settings, including groups and decision checks, are in settings.md (Repo settings). A role sets or clears most keys of its own repo alone, with a preview. The two draft keys and removals of previously added `deep_paths` entries need a ratified major post for the exact preview line; file entries cannot be dropped. Chief-set overrides are protected from roles.
 
+Yard's own repo is to set `open_pr_limit = 25` through its operating setting after this change is deployed; that live setting is not part of the checked-in config.
+
 `[repos."<owner>/<name>"]` gains the keys below. Each but `role` falls back to the global value, or to the default shown, so a config that sets none keeps the global behaviour.
 
 | Key | Default | Use |
 |---|---|---|
+| `open_pr_limit` | none | Positive cap on open ticket PRs before new tickets stop starting; the effective limit is the lower of this and the connected serving hosts' lane count. Unset uses the lane count; live changes apply at the next tick (order.md section 3) |
 | `role` | none: required | The role that owns the repo (the 12-19 ruling: one role per repo). It takes the repo's parks no fixed route or `parks` list takes (parks.md section 2) and triages its imported issues unless `[repos.<name>.import] triage` names another. Config load fails when a repo has none, or names a role that is not configured, and names the repo (D-1064-1) |
 | `pipeline` | `"default"` | The pipeline the repo's tickets run, one name or one per kind: `"fiber"` or `{ task = "fiber", bug = "default" }` (pipeline.md section 1). A pipeline's `job` node may run for some tickets only with `when`: `"bug"`, `"diagnose_first"` or `{ label = "<label>" }`, a ticket carrying the label (t-1150); config load refuses an empty label. Fiber's plan step, `plan` and `plan_verify` gated on `when = { label = "needs-plan" }`, is the worked example in pipeline.md section 1 |
 | `report` | none | `[repos.<name>.report] owner = "<role>"`, `title = "<name on the page>"`: the repo's standing report and the role that writes it, a kept setting. A role that is not configured fails config load (console-api.md, Standing reports) |
