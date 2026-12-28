@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 mod ci_ended;
 mod main_green;
 mod reminders;
+mod run_ended;
 
 pub use ci_ended::CiEnd;
 
@@ -41,6 +42,7 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
      ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
+     run:<owner>/<name>:<run id>:ended, \
      host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
      in:<n>m, in:<n>h, in:<n>d";
 
@@ -98,6 +100,8 @@ pub enum Trigger {
     /// The repo's main has passed at this commit, a prefix of its id, or a
     /// later one (`main_green.rs`).
     MainGreen { repo: String, sha: String },
+    /// The repo's workflow run with this id has ended (`run_ended.rs`).
+    RunEnded { repo: String, run: i64 },
     /// The dispatcher's tick that finds a lane or build slot free on the
     /// connected host with this name.
     HostFree(String),
@@ -150,6 +154,14 @@ impl Trigger {
                     sha: sha.to_string(),
                 }
             }
+            (Some("run"), (Some(run), Some("ended"), None))
+                if id.split('/').filter(|part| !part.is_empty()).count() == 2 =>
+            {
+                Trigger::RunEnded {
+                    repo: id.to_string(),
+                    run: run.parse().ok().filter(|run| *run > 0).ok_or_else(bad)?,
+                }
+            }
             (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
             (Some("job"), (Some("ended"), None, _)) => {
                 Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
@@ -177,6 +189,7 @@ impl Trigger {
             | Trigger::At(_)
             | Trigger::JobEnded(_)
             | Trigger::MainGreen { .. }
+            | Trigger::RunEnded { .. }
             | Trigger::HostFree(_)
             | Trigger::DeployDone => None,
         }

@@ -137,7 +137,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("needs", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::recent::open(st));
-    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    until(&mut rt, crate::ui::recent::loaded);
     settled(&mut rt);
     out.push(("recent", rt));
     out.push(("passkey", settings(&["settings-passkey-2"])));

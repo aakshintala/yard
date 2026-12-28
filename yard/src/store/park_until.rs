@@ -136,6 +136,9 @@ impl Store {
         if matches!(when, When::Shared(Trigger::MainGreen { .. })) {
             return Err(refused("only a commitment waits for main".to_string()));
         }
+        if matches!(when, When::Shared(Trigger::RunEnded { .. })) {
+            return Err(refused("only a commitment waits for a run".to_string()));
+        }
         if when.ticket() == Some(ticket) {
             return Err(refused(format!("it is on {ticket}, the ticket stopped")));
         }
@@ -634,7 +637,8 @@ impl Store {
             Trigger::TicketJobEnded(_)
             | Trigger::DeployDone
             | Trigger::CiEnded(_)
-            | Trigger::MainGreen { .. } => row.met,
+            | Trigger::MainGreen { .. }
+            | Trigger::RunEnded { .. } => row.met,
         };
         if fired {
             return Ok(Stands::Fired);

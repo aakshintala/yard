@@ -26,6 +26,18 @@ pub(super) struct Seeker {
     asked: bool,
 }
 
+/// Whether a build may displace a lower-ranked kept slot.
+fn passes_kept(need: &Need, kept: &Need) -> bool {
+    !kept.fix
+        && (need.fix
+            || (need.level == crate::types::Priority::Urgent
+                && kept.level != crate::types::Priority::Urgent)
+            || (need.first
+                && need.level != crate::types::Priority::Urgent
+                && kept.level != crate::types::Priority::Urgent
+                && !kept.first))
+}
+
 impl Taken {
     /// The slot kept now, if its time has not run out and no unclaimed run
     /// of its ticket has it.
@@ -41,12 +53,12 @@ impl Taken {
     }
 
     /// The kept slot, as a build asking `need` sees it: its ticket and
-    /// promise. `None` for the ticket's own build, and for a red main's fix
-    /// and a merge check, which may take it.
+    /// promise, absent for its own build or a higher-ranked build that may
+    /// take it.
     pub(super) fn kept_from(&self, need: &Need) -> Option<(TicketId, &Need)> {
         let kept = self.kept_now()?;
         let own = need.ticket == Some(kept.ticket);
-        let passes = need.fix || (need.first && !kept.need.fix);
+        let passes = need.fix || passes_kept(need, &kept.need);
         (!own && !passes).then_some((kept.ticket, &kept.need))
     }
 
@@ -74,7 +86,16 @@ impl Taken {
                     || (!order::goes_before(need, waits) && *since < began)
             })
             .filter(|(waits, _)| self.held(cap, waits).is_none())
-            .min_by_key(|(waits, since)| (!waits.fix, !waits.marked, *since))
+            .min_by(|(a, a_since), (b, b_since)| {
+                use std::cmp::Ordering;
+                if order::goes_before(a, b) {
+                    Ordering::Less
+                } else if order::goes_before(b, a) {
+                    Ordering::Greater
+                } else {
+                    a_since.cmp(b_since).then_with(|| a.ticket.cmp(&b.ticket))
+                }
+            })
     }
 
     /// Whether `ticket`'s job, asking `need`, has a job slot to start in.
@@ -106,8 +127,8 @@ impl Taken {
         job.is_some_and(|(job, _)| job == key)
     }
 
-    /// A red main's fix or a merge check took a slot: when it was the kept
-    /// one, none is kept any longer.
+    /// A higher-ranked build took a slot: when it was the kept one, none is
+    /// kept any longer.
     pub(super) fn displace_kept(&mut self, cap: u32) {
         let gone = self.kept_now().is_some_and(|kept| {
             matches!(
@@ -161,12 +182,12 @@ impl BuildSlots {
         }
         taken.unkeep(ticket);
         let began = taken.place_of(ticket, stops, now);
-        // A red main's fix and a merge check take the slot kept for a ticket
-        // of a lower rank, which no command of its job has claimed.
+        // A higher-ranked fix, urgent build or merge check may take the
+        // kept slot before any command claims it.
         let may = taken
             .kept
             .as_ref()
-            .is_none_or(|kept| !kept.need.fix && (need.fix || (need.first && !kept.need.first)));
+            .is_none_or(|kept| passes_kept(need, &kept.need));
         let kept = may
             && taken
                 .held_behind(self.cap(), None, need, began, now)
