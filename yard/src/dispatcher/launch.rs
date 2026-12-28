@@ -73,7 +73,15 @@ impl Dispatcher {
         let mut positions = BTreeMap::new();
         for (at, (id, host, key)) in ordered.into_iter().enumerate() {
             let ticket = self.store.ticket(id)?;
-            let movable = key.share_may_move() && !closing.contains(&id);
+            let old_slot_wait = host
+                .as_deref()
+                .map(|on| {
+                    urgent::wait_age(&self.store, &self.shared, id, on)
+                        .map(|age| age.is_some_and(|age| age >= urgent::LONG_SLOT_WAIT))
+                })
+                .transpose()?
+                .unwrap_or(false);
+            let movable = key.share_may_move() && !closing.contains(&id) && !old_slot_wait;
             places.push(shares.place(&ticket, movable, at));
             hosts.insert(id, host);
             positions.insert(id, at);
@@ -610,7 +618,39 @@ impl Dispatcher {
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
-        lane_keys(&self.store, &self.config, waiting, ready)
+        let ordered = lane_keys(&self.store, &self.config, waiting, ready)?;
+        let mut aged = Vec::with_capacity(ordered.len());
+        for (id, host, key) in ordered {
+            let age = match host.as_deref() {
+                Some(host) => urgent::wait_age(&self.store, &self.shared, id, host)?,
+                None => None,
+            }
+            .filter(|age| *age >= urgent::LONG_SLOT_WAIT);
+            aged.push((id, host, key, age));
+        }
+        // Keep fixes and urgent work ahead, then try old slot waits from the
+        // longest wait. Within every other group retain the ordinary order.
+        aged.sort_by_key(|(_, _, key, age)| {
+            let group = if !key.not_fix || key.level == Some(crate::types::Priority::Urgent) {
+                0
+            } else if age.is_some() {
+                1
+            } else {
+                2
+            };
+            (
+                group,
+                if group == 1 {
+                    age.map(std::cmp::Reverse)
+                } else {
+                    None
+                },
+            )
+        });
+        Ok(aged
+            .into_iter()
+            .map(|(id, host, key, _)| (id, host, key))
+            .collect())
     }
 
     /// Start a pass over a ticket `admit` let in, on its own thread. When
