@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::process::Output;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::harness::{REPO, Yard};
 use super::hermetic;
@@ -22,6 +22,41 @@ fn yard(home: &Yard, args: &[&str]) -> Output {
         String::from_utf8_lossy(&out.stderr)
     );
     out
+}
+
+const BUSY: &str = "a backup or push is running, so no second one was started";
+
+/// A scheduled backup may be running when the command is sent. Retry only
+/// that refusal, and fail promptly on any other error.
+fn backup_now(mut run: impl FnMut() -> Result<String, String>) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match run() {
+            Err(error) if error.contains(BUSY) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[test]
+fn backup_retries_a_busy_refusal_but_not_another_failure() {
+    let mut attempts = 0;
+    let result = backup_now(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(BUSY.into())
+        } else {
+            Ok("backup.db.zst".into())
+        }
+    });
+    assert_eq!(result.unwrap(), "backup.db.zst");
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        backup_now(|| Err("disk full".into())).unwrap_err(),
+        "disk full"
+    );
 }
 
 #[test]
@@ -86,13 +121,21 @@ fn backup_restored_to_an_empty_home_keeps_ticket_posts_and_file() {
         .as_i64()
         .expect("attached file")
         .to_string();
-    let backup = yard(&original, &["backup", "now"]);
-    let backup = String::from_utf8(backup.stdout)
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .to_string();
+    let backup = backup_now(|| {
+        let out = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .arg("--config")
+            .arg(original.root.join("yard.toml"))
+            .args(["backup", "now"])
+            .output()
+            .unwrap();
+        if out.status.success() {
+            Ok(String::from_utf8(out.stdout).unwrap())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    })
+    .expect("yard backup now");
+    let backup = backup.lines().next().unwrap().to_string();
     original.kill();
 
     let mut restored = Yard::new("backup-restored", 0, |text| text);
