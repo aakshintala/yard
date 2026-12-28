@@ -103,12 +103,10 @@ icons! {
     BOX_TICKED = "box-ticked", r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 5-6"/>"#;
     /// The handle a row is dragged by.
     GRIP = "grip", r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#;
-    /// Before General's name, and any channel named with no kind: a hash.
+    /// Before General's name: a hash.
     HASH = "hash", r#"<path d="M5 9h15M4 15h15M10 4 8 20M16 4l-2 16"/>"#;
-    /// Before a piece of work's name: a diamond.
+    /// Before every channel's name: a diamond.
     DIAMOND = "diamond", r#"<path d="M12 3 21 12 12 21 3 12Z"/>"#;
-    /// Before a stream's name: two waves.
-    WAVES = "waves", r#"<path d="M3 9c3-3 6-3 9 0s6 3 9 0"/><path d="M3 16c3-3 6-3 9 0s6 3 9 0"/>"#;
 }
 
 /// A fold's chevron, `size` points square: down while `open`, else right.

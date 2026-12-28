@@ -9,14 +9,21 @@ use crate::ports::job_runner::JobState;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::Message;
 
+pub(super) type OnPass = Box<dyn Fn(TicketId, &str, &Shared, &Store) + Send>;
+
 /// Each pass claims its ticket on the host it runs on, as the conductor's
 /// does, notes that host, and ends `Done`. A worktree removal is noted.
-struct Moves {
+pub(super) struct Moves {
     database: PathBuf,
     clock: Arc<FakeClock>,
     service: String,
     ran_on: Mutex<Vec<(TicketId, String)>>,
+    /// The ticket a build slot was kept for as each pass began, with the
+    /// pass's ticket.
+    pub(super) kept: Mutex<Vec<(TicketId, TicketId)>>,
     removed: Mutex<Vec<(String, TicketId)>>,
+    /// What a test has each pass do on its host, after the claim.
+    pub(super) on_pass: Mutex<Option<OnPass>>,
     /// Tickets whose pass takes a job slot on its host, or waits for one.
     job_cap: Mutex<Vec<TicketId>>,
     /// The jobs that got a slot, with the host.
@@ -28,11 +35,17 @@ impl Lanes for Moves {
         let host = shared.lock().on_host.get(&id).cloned();
         let host = host.unwrap_or_else(|| self.service.clone());
         self.ran_on.lock().unwrap().push((id, host.clone()));
+        if let Some((kept, _)) = shared.slots(&host).kept() {
+            self.kept.lock().unwrap().push((id, kept));
+        }
         let store = Store::open(&self.database, self.clock.clone()).unwrap();
         if !store.is_claimed(id).unwrap() {
             store
                 .claim(id, &holder(&host), Duration::from_secs(3600))
                 .unwrap();
+        }
+        if let Some(on_pass) = self.on_pass.lock().unwrap().as_ref() {
+            on_pass(id, &host, shared, &store);
         }
         // A job of a ticket that waits for a slot asks the host's real job
         // slots, as the gate does; the slot it takes stays taken.
@@ -101,22 +114,237 @@ impl Lanes for Moves {
     }
 }
 
+#[test]
+fn a_two_hour_build_slot_wait_goes_on_over_the_lane_cap() {
+    let mut rig = rig("old-slot-wait", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    rig.shared.slots(&rig.from).set_cap(1);
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    rig.advance(7200);
+    rig.filler(&rig.from);
+    rig.tick();
+    assert_eq!(rig.ran_on(id), [rig.from.clone()]);
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(id, id)));
+}
+
+fn slot_wait_rig(name: &str, capacity: u32) -> Rig {
+    slot_wait_rig_with(name, capacity, |_| {})
+}
+
+fn slot_wait_rig_with(name: &str, capacity: u32, edit: impl FnOnce(&mut Config)) -> Rig {
+    let rig = rig(name, |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = capacity;
+        host.builds = 2;
+        edit(config);
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 2,
+            },
+        )
+        .unwrap();
+    let slots = rig.shared.slots(&rig.from);
+    slots.set_cap(2);
+    slots.set_clock(rig.clock.clone());
+    rig
+}
+
+fn start_slot_wait(rig: &Rig) -> TicketId {
+    start_slot_wait_with_lease(rig, Duration::from_secs(30000))
+}
+
+fn start_slot_wait_with_lease(rig: &Rig, lease: Duration) -> TicketId {
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    id
+}
+
+#[test]
+fn a_slot_wait_before_two_hours_and_one_at_capacity_wait_for_a_lane() {
+    let mut short = slot_wait_rig("short-slot", 2);
+    let id = start_slot_wait(&short);
+    short.advance(7140);
+    short.filler(&short.from);
+    short.tick();
+    assert!(short.ran_on(id).is_empty());
+    assert_eq!(
+        short.store.open_wait(id).unwrap().unwrap().reason,
+        "lane_cap"
+    );
+
+    let mut full = slot_wait_rig("old-slot-capacity", 1);
+    let id = start_slot_wait(&full);
+    full.advance(7200);
+    full.filler(&full.from);
+    full.tick();
+    assert!(full.ran_on(id).is_empty());
+    assert_eq!(
+        full.store.open_wait(id).unwrap().unwrap().reason,
+        "lane_cap"
+    );
+}
+
+#[test]
+fn a_repeated_slot_timeout_keeps_the_first_ask_age() {
+    let mut rig = slot_wait_rig("old-slot-retry", 2);
+    let id = start_slot_wait(&rig);
+    let slots = rig.shared.slots(&rig.from);
+    slots.reserve("busy-a", None);
+    slots.reserve("busy-b", None);
+    let need = crate::service::gate::Need {
+        ticket: Some(id),
+        ..Default::default()
+    };
+    assert!(slots.take("job.slot.1", Duration::ZERO, &need).is_err());
+    rig.advance(7100);
+    let who = holder(&rig.from);
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &who,
+        lease: Duration::from_secs(30000),
+    };
+    rig.store.resume_slot_wait(held).unwrap();
+    rig.store.record_slot_wait(id, "job-again", "full").unwrap();
+    rig.store.begin_slot_wait(held).unwrap();
+    rig.advance(100);
+    slots.free_key("busy-a");
+    rig.filler(&rig.from);
+    rig.tick();
+    assert_eq!(rig.ran_on(id), [rig.from.clone()]);
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(id, id)));
+}
+
+#[test]
+fn the_longest_slot_wait_gets_the_one_over_cap_place() {
+    let mut rig = slot_wait_rig_with("old-slot-order", 3, |config| {
+        let repo = config.repos.get_mut("example/widgets").unwrap();
+        repo.share_milestones = vec!["app".to_string()];
+        repo.share_percent = 25;
+    });
+    let oldest = start_slot_wait_with_lease(&rig, Duration::from_secs(7200));
+    rig.store
+        .set_priority(oldest, crate::types::Priority::Low, "chief", None)
+        .unwrap();
+    rig.store.set_milestone(oldest, Some("one")).unwrap();
+    rig.advance(60);
+    let newer = start_slot_wait(&rig);
+    rig.store
+        .set_priority(newer, crate::types::Priority::Low, "chief", None)
+        .unwrap();
+    rig.store.set_milestone(newer, Some("app")).unwrap();
+    rig.advance(7200);
+    assert!(!rig.store.is_claimed(oldest).unwrap());
+    assert!(rig.store.is_claimed(newer).unwrap());
+    let filler = rig.filler(&rig.from);
+    rig.store.set_milestone(filler, Some("one")).unwrap();
+    *rig.lanes.on_pass.lock().unwrap() = Some(Box::new(move |id, host, _, store| {
+        if id == oldest {
+            let who = holder(host);
+            store
+                .resume_slot_wait(crate::store::Held {
+                    ticket: id,
+                    holder: &who,
+                    lease: Duration::from_secs(30000),
+                })
+                .unwrap();
+        }
+    }));
+    rig.tick();
+    assert_eq!(rig.ran_on(oldest), [rig.from.clone()]);
+    assert!(rig.ran_on(newer).is_empty());
+}
+
+#[test]
+fn urgent_waiter_precedes_old_waiter_and_shares_its_one_over_cap_place() {
+    let mut rig = slot_wait_rig("old-slot-urgent", 3);
+    let old = start_slot_wait(&rig);
+    rig.advance(7200);
+    rig.filler(&rig.from);
+    let urgent = start_slot_wait(&rig);
+    rig.store
+        .set_priority(
+            urgent,
+            crate::types::Priority::Urgent,
+            "chief",
+            Some("needed now"),
+        )
+        .unwrap();
+    *rig.lanes.on_pass.lock().unwrap() = Some(Box::new(move |id, host, _, store| {
+        if id == urgent {
+            let who = holder(host);
+            store
+                .resume_slot_wait(crate::store::Held {
+                    ticket: id,
+                    holder: &who,
+                    lease: Duration::from_secs(30000),
+                })
+                .unwrap();
+        }
+    }));
+    rig.tick();
+    assert_eq!(rig.ran_on(urgent), [rig.from.clone()]);
+    assert!(rig.ran_on(old).is_empty());
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(urgent, urgent)));
+}
+
 const WAIT: u64 = 1800;
 
-struct Rig {
+pub(super) struct Rig {
     dispatcher: Dispatcher,
-    store: Store,
+    pub(super) store: Store,
     clock: Arc<FakeClock>,
-    shared: Arc<Shared>,
-    lanes: Arc<Moves>,
+    pub(super) shared: Arc<Shared>,
+    pub(super) lanes: Arc<Moves>,
     /// The host the waiting ticket is placed on, and the other one.
-    from: String,
+    pub(super) from: String,
     to: String,
     _dir: TempDir,
 }
 
 /// Two hosts of one lane each; `edit` changes the config first.
-fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir, from) = two_hosts(name);
     let mut config = one_build_entry(config, 1);
     let to = "fit-host".to_string();
@@ -129,8 +357,10 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
         clock: clock.clone(),
         service: config.service.host.clone(),
         ran_on: Mutex::new(Vec::new()),
+        kept: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
         job_cap: Mutex::new(Vec::new()),
+        on_pass: Mutex::new(None),
         started: Mutex::new(Vec::new()),
     });
     let shared = Arc::new(Shared::new(4));
@@ -148,9 +378,24 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
+    }
+
+    /// yardd restarts: what it held in memory is gone, the record stays.
+    pub(super) fn restart(&mut self) {
+        self.shared = Arc::new(Shared::new(4));
+        let config = self.dispatcher.config.clone();
+        let lanes = self.lanes.clone();
+        let shared = self.shared.clone();
+        self.dispatcher = Dispatcher::new(config, self.clock.clone(), lanes, shared).unwrap();
+    }
+
+    /// `id`'s next pass is not due for an hour.
+    pub(super) fn not_due(&self, id: TicketId) {
+        let due = self.clock.monotonic() + Duration::from_secs(3600);
+        self.shared.lock().not_before.insert(id, due);
     }
 
     fn advance(&self, secs: u64) {
@@ -158,7 +403,7 @@ impl Rig {
     }
 
     /// A ticket claimed on `host`, holding its lane.
-    fn filler(&self, host: &str) -> TicketId {
+    pub(super) fn filler(&self, host: &str) -> TicketId {
         let id = ticket(&self.store, "filler", &[]).id;
         self.store
             .claim(id, &holder(host), Duration::from_secs(3600))
@@ -208,7 +453,7 @@ impl Rig {
             .collect()
     }
 
-    fn ran_on(&self, id: TicketId) -> Vec<String> {
+    pub(super) fn ran_on(&self, id: TicketId) -> Vec<String> {
         let ran = self.lanes.ran_on.lock().unwrap();
         ran.iter()
             .filter(|(ran, _)| *ran == id)
@@ -285,6 +530,32 @@ fn an_active_build_slot_wait_is_not_relocated_by_a_lane_wait() {
     rig.tick();
     assert_eq!(rig.moves(id).len(), 1);
     assert_eq!(rig.ran_on(id), [rig.to.clone()]);
+}
+
+/// A ticket waiting for a build slot whose host has no lane for it is held no
+/// freed slot: the next build has it at once (worker.md section 6, t-2493).
+#[test]
+fn a_freed_build_slot_passes_a_waiting_ticket_with_no_lane() {
+    let mut rig = rig("slot-wait-no-lane", |_| {});
+    let id = rig.waiting();
+    let slots = rig.shared.slots(&rig.from);
+    slots.set_cap(1);
+    slots.reserve("x", None);
+    let need = |ticket| crate::service::gate::Need {
+        ticket: Some(ticket),
+        retry_secs: 60,
+        ..Default::default()
+    };
+    assert!(!slots.keep_for(id, &need(id)));
+    slots.end_pass(id);
+    slots.free_key("x");
+    let next = || slots.take("next", Duration::ZERO, &need(TicketId(99)));
+    assert!(next().is_err(), "held for the ticket until the tick");
+    // Its next pass is not due yet, so only the lane is in its way.
+    let due = rig.clock.monotonic() + Duration::from_secs(60);
+    rig.shared.lock().not_before.insert(id, due);
+    rig.tick();
+    assert_eq!(next(), Ok(1));
 }
 
 /// Before the wait is long enough, the ticket stays.

@@ -283,10 +283,18 @@ fn session_line() -> String {
 fn a_silent_harness_is_stopped_after_the_idle_window() {
     let _serial = serial();
     let dir = fake();
-    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    std::fs::write(
+        dir.join("1.stdout"),
+        "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("1.sh"), HOLD).unwrap();
     let done = run_then_advance(&spec(&dir), Duration::from_secs(31));
     assert_eq!(done.last.ended, Ended::Idle);
+    assert_eq!(
+        done.last.in_flight,
+        Some(harness::InFlight::ModelRequest { after_tool: None })
+    );
     assert_eq!(done.status, "ERROR");
 }
 
@@ -523,6 +531,7 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     let settings = dir.join("settings.json");
     let stripped = Spec {
         startup: Some(harness::Startup {
+            one_shot: false,
             tools: Some(vec!["Bash".into()]),
             system_file: Some(system.clone()),
             settings_file: Some(settings.clone()),

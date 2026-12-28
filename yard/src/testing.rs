@@ -1,10 +1,12 @@
 //! Helpers the crate's own tests share. The ones that keep a test hermetic,
 //! its children, temp dirs and `yard` binary, are in [`hermetic`], which the
 //! integration tests include too. The tests here fail on test code that goes
-//! around them.
+//! around them. The history-cost bound and its exception list are in
+//! [`history_cost`].
 
 #[path = "testing/hermetic.rs"]
 mod hermetic;
+pub(crate) mod history_cost;
 
 pub(crate) use hermetic::*;
 

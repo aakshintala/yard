@@ -529,7 +529,8 @@ impl Store {
                 let subject = row.subject()?;
                 subject.kind == SubjectKind::Due
                     && subject.wake.is_none()
-                    && self.subject_settled(&row, subject)?
+                    && self.hand_over(row.id)?.handed_from.is_none()
+                    && self.subject_settled(&row, subject, false)?
             } else {
                 false
             };
@@ -827,12 +828,41 @@ impl Store {
         Ok(())
     }
 
+    /// Stop every running activation of a role and request one fresh run on
+    /// each still-unanswered subject after the runner has stopped it.
+    /// Joins a console press's transaction when called from one.
+    pub fn restart_role_activations(&self, role: &str) -> Result<usize, StoreError> {
+        let tx = self.join()?;
+        let rows = self.running_activations()?;
+        let mut count = 0;
+        for row in rows.into_iter().filter(|row| row.role == role) {
+            self.conn.execute(
+                "UPDATE activations SET again = CASE WHEN stop_requested_at IS NULL THEN 0 ELSE again END,
+                     stop_requested_at = COALESCE(stop_requested_at, ?2) WHERE id = ?1",
+                params![row.id, self.now().0],
+            )?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO activation_role_restarts (activation) VALUES (?1)",
+                [row.id],
+            )?;
+            count += 1;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(count)
+    }
+
     /// Ask for an activation to end (`yard activation stop`): a queued one
     /// ends `stopped` now; a running one is marked, and the engine stops its
     /// job and ends it `stopped`. An ended one is refused.
     pub fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
+        self.conn.execute(
+            "DELETE FROM activation_role_restarts WHERE activation = ?1",
+            [id],
+        )?;
         match row.state {
             ActivationState::Ended => {
                 return Err(StoreError::Activation(format!("A-{id} has already ended")));

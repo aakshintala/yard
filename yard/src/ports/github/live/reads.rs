@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A milestone as GitHub lists it.
+#[derive(Deserialize)]
+struct Milestone {
+    number: i64,
+    title: String,
+    state: Option<String>,
+}
+
 impl LiveGitHub {
     pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
@@ -394,26 +402,57 @@ impl LiveGitHub {
         ))
     }
 
-    /// The number of the repo's milestone titled `title`, open or closed;
-    /// made when there is none.
-    pub(super) fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
-        #[derive(Deserialize)]
-        struct Listed {
-            number: i64,
-            title: String,
-        }
-        let listed: Vec<Listed> = self.every_page(
+    /// The repo's milestones, open and closed.
+    fn milestones(&self, repo: &str) -> Result<Vec<Milestone>, PortError> {
+        self.every_page(
             repo,
             "/repos/{owner}/{repo}/milestones",
             &format!("/repos/{repo}/milestones?{}", query(&[("state", "all")])),
             "list the milestones",
-            |page: Vec<Listed>| page,
-        )?;
+            |page: Vec<Milestone>| page,
+        )
+    }
+
+    /// [`GitHub::set_milestones_closed`]: one list, then one PATCH for each
+    /// milestone whose state differs.
+    pub(super) fn close_milestones(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        let mut had = std::collections::BTreeSet::new();
+        for found in self.milestones(repo)? {
+            let Some(&close) = closed.get(&found.title) else {
+                continue;
+            };
+            had.insert(found.title.clone());
+            let state = if close { "closed" } else { "open" };
+            if found.state.as_deref() == Some(state) {
+                continue;
+            }
+            let number = found.number;
+            self.call(
+                App::Agents,
+                repo,
+                "PATCH",
+                "/repos/{owner}/{repo}/milestones/{milestone_number}",
+                &format!("/repos/{repo}/milestones/{number}"),
+                Some(&json!({ "state": state })),
+            )?
+            .expect_ok(&format!("set the milestone {:?} {state}", found.title))?;
+        }
+        Ok(had)
+    }
+
+    /// The number of the repo's milestone titled `title`, open or closed;
+    /// made when there is none.
+    pub(super) fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
+        let listed = self.milestones(repo)?;
         if let Some(found) = listed.into_iter().find(|listed| listed.title == title) {
             return Ok(found.number);
         }
         let what = format!("make the milestone {title:?}");
-        let made: Listed = self
+        let made: Milestone = self
             .call(
                 App::Agents,
                 repo,
@@ -528,34 +567,96 @@ impl LiveGitHub {
             // The first attempt has finished: the run is past it or failed.
             .filter(|job| job.failed(true))
         {
-            let log = self.call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
-                &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
-                None,
-            )?;
-            // A failed build cannot establish that any test in this job is
-            // flaky, even if the next attempt passes.
-            if log.ok() && crate::ports::job_runner::test_report::build_failed_output(&log.body) {
-                continue;
-            }
-            let mut names = if log.ok() {
-                self.log_tests(repo, &log.body)
-            } else {
-                Vec::new()
-            };
-            if names.is_empty() && !job.name.is_empty() {
-                names.push(format!("job:{}/{}", run.name, job.name));
-            }
-            for name in names {
+            for name in self.failed_job_names(repo, run, job)? {
                 if !tests.contains(&name) {
                     tests.push(name);
                 }
             }
         }
         Ok(())
+    }
+
+    /// What the failed `job` of `run` names: the tests its log does, or
+    /// `job:<workflow>/<job>` when it names none or cannot be had, and
+    /// nothing when its build failed.
+    fn failed_job_names(
+        &self,
+        repo: &str,
+        run: &CiRun,
+        job: &Job,
+    ) -> Result<Vec<String>, PortError> {
+        let log = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+            &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+            None,
+        )?;
+        // A failed build cannot establish that any test in this job is
+        // flaky, even if the next attempt passes.
+        if log.ok() && crate::ports::job_runner::test_report::build_failed_output(&log.body) {
+            return Ok(Vec::new());
+        }
+        let mut names = if log.ok() {
+            self.log_tests(repo, &log.body)
+        } else {
+            Vec::new()
+        };
+        if names.is_empty() && !job.name.is_empty() {
+            names.push(format!("job:{}/{}", run.name, job.name));
+        }
+        Ok(names)
+    }
+
+    /// [`super::super::GitHub::job_failures`]. An attempt before the run's
+    /// latest says how it ended only when asked for itself.
+    pub(super) fn every_job_failure(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<JobFailure>, PortError> {
+        #[derive(Deserialize)]
+        struct Attempt {
+            conclusion: Option<String>,
+        }
+        let mut found = Vec::new();
+        for run in self.ci_runs(repo, commit)? {
+            for attempt in 1..=run.run_attempt {
+                let jobs = self.jobs(repo, run.id, attempt)?;
+                let latest = attempt == run.run_attempt;
+                let ended = !latest || finished(&run.status, run.conclusion.as_deref());
+                let failed: Vec<&Job> = jobs.iter().filter(|job| job.failed(ended)).collect();
+                if failed.is_empty() {
+                    continue;
+                }
+                let conclusion = if latest {
+                    run.conclusion.clone()
+                } else {
+                    let what = format!("read attempt {attempt} of CI run {}", run.id);
+                    self.call(
+                        App::Agents,
+                        repo,
+                        "GET",
+                        "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}",
+                        &format!("/repos/{repo}/actions/runs/{}/attempts/{attempt}", run.id),
+                        None,
+                    )?
+                    .expect_ok(&what)?
+                    .json::<Attempt>(&what)?
+                    .conclusion
+                };
+                let cancelled = conclusion.as_deref() == Some("cancelled");
+                for job in failed {
+                    found.push(JobFailure {
+                        job: format!("{}/{}", run.name, job.name),
+                        names: self.failed_job_names(repo, &run, job)?,
+                        cancelled,
+                    });
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The tests a CI job log names as failed: with `repo`'s
@@ -584,30 +685,44 @@ impl LiveGitHub {
             if !wanted {
                 continue;
             }
-            for job in self.jobs(repo, run.id, run.run_attempt)? {
-                if !job.failed(done) {
-                    continue;
-                }
-                let answer = self.call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
-                    &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
-                    None,
-                )?;
-                let log = match answer.ok() {
-                    true => answer.body,
-                    false => String::new(),
-                };
-                logs.push(FailedLog {
-                    run: run.id,
-                    workflow: run.name.clone(),
-                    job: job.name,
-                    log,
-                    run_unfinished: !done,
-                });
+            logs.extend(self.run_logs(repo, run.id, run.run_attempt, &run.name, done)?);
+        }
+        Ok(logs)
+    }
+
+    /// The failed jobs' logs of one attempt of an Actions run.
+    pub(super) fn run_logs(
+        &self,
+        repo: &str,
+        run: i64,
+        attempt: u32,
+        workflow: &str,
+        done: bool,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        let mut logs = Vec::new();
+        for job in self.jobs(repo, run, attempt)? {
+            if !job.failed(done) {
+                continue;
             }
+            let answer = self.call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                None,
+            )?;
+            let log = match answer.ok() {
+                true => answer.body,
+                false => String::new(),
+            };
+            logs.push(FailedLog {
+                run,
+                workflow: workflow.to_string(),
+                job: job.name,
+                log,
+                run_unfinished: !done,
+            });
         }
         Ok(logs)
     }

@@ -138,6 +138,13 @@ fn gated_parts_follow_their_paths() {
     );
     assert_eq!(chosen(&["yard/docs/design/console-api.md"]), ["console"]);
     assert_eq!(chosen(&["yard/eval/measure.py"]), ["eval"]);
+    for path in [
+        "yard/deploy/yard-update.py",
+        "yard/deploy/setup/test_yard_setup.py",
+        "yard/deploy/INSTALL.md",
+    ] {
+        assert_eq!(chosen(&[path]), ["deploy"], "{path}");
+    }
     assert_eq!(chosen(&["app/src/main.rs"]), ["app"]);
     assert_eq!(
         chosen(&["yard/scripts/merge-check.sh"]),
@@ -186,6 +193,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
         "would run tests:",
         "console",
         "eval",
+        "deploy",
         "app",
     ] {
         assert!(
@@ -222,6 +230,13 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         text.contains("would run eval: (cd yard && python3 -m unittest discover -s eval)"),
         "{text}"
     );
+    let text = would_run(&["yard/deploy/setup/yard-setup"]);
+    for command in [
+        "would run deploy: (cd yard && python3 -m unittest discover -s deploy)",
+        "would run deploy-setup: (cd yard && python3 -m unittest discover -s deploy/setup)",
+    ] {
+        assert!(text.contains(command), "{text}");
+    }
     let text = would_run(&["Makefile"]);
     assert!(text.contains("local-check: chose all"), "{text}");
     assert!(
@@ -434,6 +449,17 @@ fn lane_check(
     std::fs::create_dir_all(root.join("yard/console")).unwrap();
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::create_dir_all(root.join("bin")).unwrap();
+    for (folder, fail) in [
+        ("deploy", name == "deploy-fail"),
+        ("deploy/setup", name == "setup-fail"),
+    ] {
+        let dir = root.join("yard").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("test_sample.py"),
+            format!("import unittest\nclass Sample(unittest.TestCase):\n def test_result(self): self.assertTrue({})\n", if fail { "False" } else { "True" }),
+        ).unwrap();
+    }
     for (ws, entries) in [("yard", yard_entries), ("app", app_entries)] {
         let dir = scripts.join("quarantine").join(ws);
         std::fs::create_dir_all(&dir).unwrap();
@@ -476,6 +502,20 @@ fn lane_check(
         String::from_utf8_lossy(&output.stderr)
     );
     (text, output.status.success())
+}
+
+/// A deploy test failure must stop the lane instead of allowing a broken script through.
+#[test]
+fn a_failing_deploy_test_fails_the_lane_check() {
+    for (name, part) in [("deploy-fail", "deploy"), ("setup-fail", "deploy-setup")] {
+        let (text, ok) = lane_check(name, &["yard/deploy/change.py"], &[], &[], &[]);
+        assert!(!ok, "{text}");
+        assert!(
+            text.contains(&format!("local-check: {part} failed")),
+            "{text}"
+        );
+        assert!(text.contains("local-check: total failed"), "{text}");
+    }
 }
 
 /// A branch that deletes or renames a quarantined test leaves its entry

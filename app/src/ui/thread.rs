@@ -119,6 +119,11 @@ pub struct Thread {
     away: bool,
     /// The newest post seen at the foot: a newer one while away shows "New messages".
     seen: u64,
+    /// The tops of the posts' view and of the posts in it, as last laid out, in window points.
+    top: f32,
+    start: f32,
+    /// The blank over a short thread's posts, held once a post is opened (`toggle`).
+    blank: Option<f32>,
     /// Long posts opened with "Show more".
     more: HashSet<u64>,
     /// In a stand-up, "What the roles wrote" is open.
@@ -291,6 +296,21 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
     find(st, id).filter(|t| t.uid == uid)
 }
 
+/// Reconciles a kept screen with a reply that completed while it was off the stack.
+pub(super) fn reconcile_kept_send(st: &State, t: &mut Thread) {
+    if !t.sending || t.unsure.is_none() || st.going.contains_key(&(t.origin.clone(), t.id)) {
+        return;
+    }
+    let key = draft_key(&t.origin, t.id);
+    let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
+    t.draft = mac_box::restore(st, &key, &kept, st.device.phone);
+    t.before = t.draft.text.clone();
+    t.picked = mention::Picks::kept(st, &key, &t.draft.text);
+    t.files = attach::restored(st, &key);
+    t.unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&t.origin, t.id));
+    t.sending = false;
+}
+
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
@@ -379,6 +399,9 @@ fn open_with(
         armed: true,
         away: false,
         seen: 0,
+        top: 0.0,
+        start: 0.0,
+        blank: None,
         more: HashSet::new(),
         roles_open: false,
         detail: HashSet::new(),
@@ -746,6 +769,9 @@ fn land(
     t.title = thread.title.clone();
     t.cards.start(&thread);
     let answered = t.cards.settle(&thread, writing);
+    if let Some(role) = thread.direct_role() {
+        mention::direct_read(t, role);
+    }
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -1486,6 +1512,36 @@ fn toggle(
     }
 }
 
+/// [`toggle`] for the rest of a long post or a card's detail, which grows downwards: once opened,
+/// the posts stop following their foot, the post holds its place, and a short thread keeps the
+/// blank over its posts (console-api.md, "Text cut short"). On close the "Show more" keyed `back`
+/// is brought into view by the least scroll and takes focus.
+fn unfold(
+    set: fn(&mut Thread) -> &mut HashSet<u64>,
+    id: u64,
+    post: u64,
+    back: Option<String>,
+) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| {
+        toggle(set, id, post)(st);
+        let Some(t) = find(st, id) else { return };
+        if set(t).contains(&post) {
+            t.blank.get_or_insert((t.start - t.top).max(0.0));
+            tx.release_stick_bottom("thread-posts");
+            tx.keep_on_screen(format!("post-{post}"));
+        } else {
+            if t.more.is_empty() && t.detail.is_empty() {
+                t.blank = None;
+            }
+            if let Some(more) = &back {
+                // The pressed button keeps focus, so asking for focus alone scrolls nothing.
+                tx.focus_when_shown(more.clone(), true);
+                tx.scroll_into_view(more.clone());
+            }
+        }
+    }
+}
+
 /// The words of a query, as search splits them: punctuation separates words.
 pub fn words(query: &str) -> Vec<&str> {
     query
@@ -1565,7 +1621,12 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             row().child(
                 Button::new(if open { "Show less" } else { "Show more" })
                     .variant(ButtonVariant::Ghost)
-                    .on_press(toggle(|t| &mut t.more, t.id, p.id))
+                    .on_press(unfold(
+                        |t| &mut t.more,
+                        t.id,
+                        p.id,
+                        Some(format!("more-{}", p.id)),
+                    ))
                     .build(k)
                     .key(format!("more-{}", p.id)),
             ),
@@ -1584,10 +1645,11 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
                     .to_owned(),
                     k,
                     |b| {
-                        b.variant(ButtonVariant::Ghost).on_press(toggle(
+                        b.variant(ButtonVariant::Ghost).on_press(unfold(
                             |t| &mut t.detail,
                             t.id,
                             p.id,
+                            None,
                         ))
                     },
                 )
@@ -1637,7 +1699,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.picture(&p.sender));
+            let picture = nav.and_then(|n| n.drawn(&p.sender));
             let drawn = mark::view(
                 nav.and_then(|n| n.mark(&p.sender)),
                 picture,
@@ -1943,12 +2005,19 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    let mut content = col()
-        .w_full()
-        .grow(1.0)
-        .justify_end()
-        .px(16.0)
-        .pb(12.0)
+    let mut content = col().w_full().grow(1.0).px(16.0).pb(12.0);
+    content = match t.blank {
+        Some(blank) => content.pt(blank),
+        None => content.justify_end(),
+    };
+    content = content
+        .child(el().key("posts-start").w_full().h(0.0).on_layout(
+            move |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                if let Some(t) = find(st, id) {
+                    t.start = y;
+                }
+            },
+        ))
         .children(t.pull_busy.then(|| {
             row().w_full().justify_center().py(8.0).child(
                 rune_kit::Spinner::new()
@@ -2005,6 +2074,11 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .always_bounce_y(true)
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .scroll_anchor()
+        .on_layout(move |st: &mut State, [_, y, _, _]: [f32; 4]| {
+            if let Some(t) = find(st, id) {
+                t.top = y;
+            }
+        })
         .on_scroll_offset(move |at: ScrollPos| scroll.set((at, laid)))
         .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
         .child(content);

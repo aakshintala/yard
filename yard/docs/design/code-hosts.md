@@ -1,6 +1,8 @@
 # Design: what yard needs from a code host
 
-Status: design. Nothing here is built. Written against `cae4c95de964`; every count below was taken there.
+Status: design. Only section 1's "An answer that never comes" is built, on today's `GitHub` trait (t-1847). Written against `cae4c95de964`; every count below was taken there.
+
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt design is not planned except section 7 step 1 (the rename, t-1834) and section 1’s “An answer that never comes” (t-1847), which remain planned.
 
 A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today. This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
 
@@ -41,7 +43,7 @@ Yard:
 1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge. The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not. That limit is a fixed number of seconds the adapter enforces, so yard has stopped waiting before the lease ends. It bounds yard's wait and not the host's work.
 2. Reads the PR, its checks and main again just before the call, and applies the review, red-main and hold rules. None of these involves the host.
 3. Reads the PR back when the answer is lost: merged gives the commit, closed is a person's act, and open means it has not merged when read. The read takes a time bound. An outcome still unknown after 10 minutes parks the ticket, as today.
-4. Moves the PR's head before it starts work on a branch whose merge was sent and never answered (not built; below).
+4. Moves the PR's head before it starts work on a branch whose merge was sent and never answered (below).
 
 A refused merge answers one of these, in place of today's status codes and matched text:
 
@@ -71,7 +73,7 @@ The harm is in work begun meanwhile. A new holder reads the PR open and starts a
 
 Sending the same merge again needs no move, since it adds nothing to the branch.
 
-**Not built**: today yard reads the PR back and goes on (`merge_readback.rs`), on GitHub too. This changes what yard does, so it is not one of the moves in section 7 and needs a ticket of its own.
+**Built** (t-1847) on today's trait, with `PortError::Unknown` for the answer. `merge.sent` is recorded before each merge call. The call's own answer settles that request and no other: `merge.done`, or `merge.answered` when it was refused or never sent. The read-back under the merge lock (`merge_readback.rs`) still comes first; a PR it reads open is a wait, and the request stays unresolved. When work that can add commits is due, `conductor/drive/move_head.rs` records `merge.head_moving`, pushes the empty commit with `Git::push_empty`, reads the PR, and records `merge.head_moved` once it is open at the new head. A pass that stops anywhere between is taken up by the next one, whichever lane runs it; pushing again finds the commit already there. A remote branch at some other commit, or gone, parks the ticket unless the PR reads merged or closed. The merge check, at the merge step, merges no main while a merge is unresolved: unless the head already holds main's head as read before the check, it moves the head first. A failed merge check that would start a repair moves the head first too, and runs again on the new head. A ticket whose merge was sent before this was built has no `merge.sent` and goes on without a move.
 
 With that rule, this is all a late merge can do:
 
@@ -154,6 +156,7 @@ The new trait is `CodeHost`, in `yard/src/ports/code_host/mod.rs`. Four rules sh
 | `write_comment(repo, thread, marker, body, mode)` | Writes the one comment carrying `marker`: `Once` never touches one that exists, `Keep` edits it to match |
 | `issues(repo, filter)` | *Optional.* Open issues, closed ones, or those changed since a cursor |
 | `issue(repo, issue)` | *Optional.* One issue, or `Gone` |
+| `set_milestones_closed(repo, closed)` | *Optional.* Closes or opens the named milestones that are not so already; makes none |
 | `create_issue(issue)` | *Optional.* Opens an issue |
 | `edit_issue(repo, issue, edit)` | *Optional.* Sets any of title, body, milestone, state with a reason, and labels to add and remove |
 
@@ -211,6 +214,7 @@ Three more come from code that stands beside the trait today:
 | `polled_issue` | Optional | `issue` |
 | `create_issue` | Optional | `create_issue` |
 | `write_issue` | Optional | `edit_issue` |
+| `set_milestones_closed` | Optional | `set_milestones_closed` |
 | `upsert_comment` | Keep | `write_comment`, mode `Keep` |
 | `add_label` | Merge | `edit_issue` |
 | `remove_label` | Merge | `edit_issue` |
@@ -436,6 +440,7 @@ Each kept operation against the public API documentation of GitLab and Forgejo. 
 | `issue` | [retrieve](https://docs.gitlab.com/api/issues/#retrieve-a-project-issue) | [get](https://codeberg.org/api/swagger#/issue/issueGetIssue). Who closed it: no equivalent |
 | `create_issue` | [create](https://docs.gitlab.com/api/issues/#create-an-issue) | [create](https://codeberg.org/api/swagger#/issue/issueCreateIssue) |
 | `edit_issue` | [update](https://docs.gitlab.com/api/issues/#update-an-issue), labels included. A close reason: no equivalent | [edit](https://codeberg.org/api/swagger#/issue/issueEditIssue), [add labels](https://codeberg.org/api/swagger#/issue/issueAddLabel), [remove one](https://codeberg.org/api/swagger#/issue/issueRemoveLabel). A close reason: no equivalent |
+| `set_milestones_closed` | [update](https://docs.gitlab.com/api/milestones/) with `state_event` | [edit](https://codeberg.org/api/swagger#/issue/issueEditMilestone) with `state` |
 | `own_login` | [current user](https://docs.gitlab.com/api/users/#retrieve-the-current-user) | [current user](https://codeberg.org/api/swagger#/user/userGetCurrent) |
 | `set_ticket` | No equivalent, and none needed: nothing is sent | No equivalent, and none needed: nothing is sent |
 | `host_token` | [project access token](https://docs.gitlab.com/api/project_access_tokens/#create-a-project-access-token): one repo, expires by the day | [access token](https://codeberg.org/api/swagger#/user/userCreateToken): limited to repos, no expiry, made with the user's own sign-in |

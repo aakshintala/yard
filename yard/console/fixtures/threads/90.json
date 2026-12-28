@@ -85,7 +85,8 @@
           ]
         }
       ],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 91,
@@ -115,16 +116,10 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     }
   ],
-  "summary": {
-    "text": null,
-    "upto": null,
-    "at": null,
-    "pending": false,
-    "error": null
-  },
   "continues": null,
   "ci_failed": null,
   "park_offer": null,
@@ -169,5 +164,8 @@
   "direct_in": null,
   "direct_role": "coordinator",
   "direct_split": false,
-  "standup": null
+  "standup": null,
+  "model_pick": null,
+  "effort_pick": null,
+  "model_now": null
 }

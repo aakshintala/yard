@@ -660,6 +660,13 @@ fn a_merge_held_ticket_is_not_a_stall() {
         Wait::Blockers("waiting for t-1".into()),
         Wait::Overlap("t-1 is ahead".into()),
         Wait::SecondReview("surveyor has not approved".into()),
+        Wait::Held(
+            Duration::from_secs(20),
+            crate::ports::HeldBy::MergeLock {
+                repo: "example/widgets".into(),
+                holder: TicketId(99),
+            },
+        ),
     ];
     for (at, wait) in waits.iter().enumerate() {
         let (mut watched, _dir) = Watched::new(&format!("watch-held-{at}"));
@@ -669,6 +676,24 @@ fn a_merge_held_ticket_is_not_a_stall() {
         assert!(!watched.open().contains(&format!("stall:{id}")), "{at}");
         assert_eq!(watched.alerts(), Vec::<String>::new(), "{at}");
     }
+    // A self-lock wait (lost lease or interrupted check) has nobody ahead
+    // being watched. Suppressing it would hide a stopped merge queue.
+    let (mut watched, _dir) = Watched::new("watch-self-merge-lock");
+    let id = green(&mut watched);
+    at_merge(
+        &watched,
+        id,
+        &Wait::Held(
+            Duration::from_secs(20),
+            crate::ports::HeldBy::MergeLock {
+                repo: "example/widgets".into(),
+                holder: id,
+            },
+        ),
+    );
+    watch_after(&mut watched, 46);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+
     let (mut watched, _dir) = Watched::new("watch-hold-at-ci");
     let id = green(&mut watched);
     watched

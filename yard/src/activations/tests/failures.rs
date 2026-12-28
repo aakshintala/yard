@@ -447,7 +447,7 @@ fn positive_or_unknown_usage_does_not_trip_the_zero_token_hold() {
 
 impl Harness {
     /// Script `n` failed activation jobs.
-    fn fail(&self, n: usize) {
+    pub(super) fn fail(&self, n: usize) {
         for _ in 0..n {
             self.jobs
                 .script(JobKind::Activation, JobState::Failed, JobOutput::None);
@@ -496,6 +496,113 @@ fn a_post_answered_before_the_failure_raises_no_alert_and_restarts_nothing() {
     assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
     assert!(h.failed_keys().is_empty());
     assert_eq!(h.rows().len(), 1);
+}
+
+#[test]
+fn an_answered_post_timeout_restarts() {
+    let control = harness("");
+    control.post("surveyor", ROLE, PostKind::Post, None);
+    control.jobs.hold(true);
+    let [first] = control.tick().try_into().unwrap();
+    control
+        .store
+        .end_activation(first, Exit::Timeout, &Ended::default())
+        .unwrap();
+    assert_eq!(
+        control
+            .rows()
+            .iter()
+            .filter(|row| row.retry_of == Some(first))
+            .count(),
+        1
+    );
+
+    let h = harness("");
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store
+        .end_activation(first, Exit::Timeout, &Ended::default())
+        .unwrap();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Timeout));
+    let retries: Vec<_> = h
+        .rows()
+        .into_iter()
+        .filter(|row| row.retry_of == Some(first))
+        .collect();
+    assert_eq!(retries.len(), 1, "answered post timeout should restart");
+    let retry = retries[0].id;
+    h.store
+        .end_activation(retry, Exit::Timeout, &Ended::default())
+        .unwrap();
+    assert_eq!(h.failed_keys().len(), 1, "a second timeout alerts");
+    assert!(h.rows().iter().all(|row| row.retry_of != Some(retry)));
+}
+
+#[test]
+fn an_answered_topic_timeout_restarts() {
+    let h = harness("");
+    let root = h.post("surveyor", "other", PostKind::Post, None);
+    h.store.subscribe_topic(root, ROLE).unwrap();
+    h.post("surveyor", "", PostKind::Post, Some(root));
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(first).subject, format!("topic:{root}"));
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store
+        .end_activation(first, Exit::Timeout, &Ended::default())
+        .unwrap();
+    assert_eq!(
+        h.rows()
+            .iter()
+            .filter(|row| row.retry_of == Some(first))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_timeout_after_declaring_settled_or_passing_does_not_restart() {
+    for pass in [false, true] {
+        let mut h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        if pass {
+            h.writing(Some(first));
+            h.store.pass_post(root, "nothing to add").unwrap();
+            h.writing(None);
+        } else {
+            h.post(ROLE, "", PostKind::Post, Some(root));
+            h.store
+                .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+                .unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Timeout));
+        assert!(
+            h.rows().iter().all(|row| row.retry_of != Some(first)),
+            "pass={pass}"
+        );
+        assert!(h.failed_keys().is_empty());
+    }
+}
+
+#[test]
+fn a_timeout_on_a_resolved_thread_does_not_restart() {
+    let h = harness("");
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
+    h.store
+        .end_activation(first, Exit::Timeout, &Ended::default())
+        .unwrap();
+    assert!(h.rows().iter().all(|row| row.retry_of != Some(first)));
 }
 
 /// D-1075-1: a ticket closed while the first activation runs gets no

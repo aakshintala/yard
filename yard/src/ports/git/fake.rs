@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, PatchCommit, Remerged, Renumber, Renumbered, Resolution, Start, Undone,
-    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, DirFile, EmptyPush, FileLines, FollowUp, Git, Located, MergeMain, MergeTree,
+    Migrations, MovedLines, OnMain, PatchCommit, Remerged, Renumber, Renumbered, Resolution, Start,
+    Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -29,6 +29,8 @@ pub struct FakeGit {
     head: RefCell<Option<CommitSha>>,
     /// Each commit's parent. `BASE` has none.
     parents: RefCell<HashMap<CommitSha, CommitSha>>,
+    /// The empty commit `push_empty` made on each head.
+    empties: RefCell<HashMap<CommitSha, CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
@@ -36,6 +38,11 @@ pub struct FakeGit {
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
+    keeps_refused: Cell<bool>,
+    /// What a refused `save_wip` says instead of GitHub's workflow refusal.
+    wip_error: RefCell<Option<String>>,
+    /// yardd's clone's kept saves: each branch and the commit it keeps.
+    kept: RefCell<Vec<(String, CommitSha)>>,
     /// A real checkout `worktree_diff` and `save_wip` read and save instead
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
@@ -299,10 +306,14 @@ impl FakeGit {
             commits: Cell::new(0),
             head: RefCell::new(None),
             parents: RefCell::new(HashMap::new()),
+            empties: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            keeps_refused: Cell::new(false),
+            wip_error: RefCell::new(None),
+            kept: RefCell::new(Vec::new()),
             real: RefCell::new(None),
             patches: RefCell::new(Vec::new()),
             patch_refused: RefCell::new(None),
@@ -483,6 +494,21 @@ impl FakeGit {
     /// Make the next `count` calls of `save_wip` fail.
     pub fn fail_next_wip_saves(&self, count: u32) {
         self.fail_wip.set(count);
+    }
+
+    /// Keep each save `save_wip` refuses from now on, as yardd's host does.
+    pub fn keep_refused_saves(&self) {
+        self.keeps_refused.set(true);
+    }
+
+    /// Make each save `fail_next_wip_saves` fails say `message`.
+    pub fn fail_wip_saves_with(&self, message: &str) {
+        *self.wip_error.borrow_mut() = Some(message.to_string());
+    }
+
+    /// The kept saves in yardd's clone: each branch and its commit.
+    pub fn kept_saves(&self) -> Vec<(String, CommitSha)> {
+        self.kept.borrow().clone()
     }
 
     /// Make the next `push` fail as GitHub refuses a push that updates the
@@ -1724,7 +1750,9 @@ impl Git for FakeGit {
             self.fail_wip.set(self.fail_wip.get() - 1);
             return Err(PortError::Failed {
                 port: "git",
-                message: "refusing to allow a GitHub App to create or update workflow".into(),
+                message: self.wip_error.borrow().clone().unwrap_or_else(|| {
+                    "refusing to allow a GitHub App to create or update workflow".into()
+                }),
             });
         }
         if let Some((git, real)) = self.real.borrow().as_ref() {
@@ -1735,6 +1763,27 @@ impl Git for FakeGit {
         let head = self.branch_head();
         self.saved.borrow_mut().push(head.clone());
         Ok(head)
+    }
+
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        match self.keeps_refused.get() {
+            true => {
+                let head = self.branch_head();
+                let mut kept = self.kept.borrow_mut();
+                kept.retain(|(branch, _)| *branch != worktree.branch);
+                kept.push((worktree.branch.clone(), head.clone()));
+                Ok(head)
+            }
+            false => Err(PortError::Failed {
+                port: "git",
+                message: format!("this git adapter cannot keep {ticket}'s save"),
+            }),
+        }
     }
 
     fn push(
@@ -1802,6 +1851,44 @@ impl Git for FakeGit {
     ) -> Result<(), PortError> {
         self.set_head(to.clone());
         Ok(())
+    }
+
+    /// The remote is at the last push here unless a test set its head.
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError> {
+        let tracked = self.tracking.borrow().get(&worktree.branch).cloned();
+        let branch = tracked.unwrap_or_else(|| worktree.branch.clone());
+        if self.missing.borrow().contains(&branch) {
+            return Err(PortError::BranchMissing {
+                port: "git",
+                message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
+        if self.fail_push.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git push failed: network error".to_string(),
+            });
+        }
+        let made = self.empties.borrow().get(on).cloned();
+        let remote = self.remote_head.borrow().clone();
+        match (made, remote) {
+            (made, Some(remote)) if remote != *on && made.as_ref() != Some(&remote) => {
+                return Ok(EmptyPush::Other(remote));
+            }
+            (Some(made), _) => return Ok(EmptyPush::Pushed(made)),
+            _ => {}
+        }
+        let commit = self.new_commit();
+        let tree = self.trees.borrow().get(on).cloned();
+        let tree = tree.unwrap_or_else(|| format!("tree-{}", on.0));
+        self.trees.borrow_mut().insert(commit.clone(), tree);
+        self.parents.borrow_mut().insert(commit.clone(), on.clone());
+        self.empties.borrow_mut().insert(on.clone(), commit.clone());
+        self.pushed.borrow_mut().push(commit.clone());
+        if self.remote_head.borrow().is_some() {
+            *self.remote_head.borrow_mut() = Some(commit.clone());
+        }
+        Ok(EmptyPush::Pushed(commit))
     }
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
@@ -2269,6 +2356,10 @@ impl Git for FakeGit {
     ) -> Result<(), PortError> {
         let mut parked = self.parked.borrow_mut();
         parked.retain(|(kept, head)| kept != branch || commit.is_some_and(|c| c != head));
+        // As `LiveGit`: a close (no `commit`) removes the kept save too.
+        if commit.is_none() {
+            self.kept.borrow_mut().retain(|(kept, _)| kept != branch);
+        }
         Ok(())
     }
 }

@@ -82,6 +82,34 @@ fn reopened_ticket_needs_a_new_push_to_pass_its_blocker() {
 }
 
 #[test]
+fn a_blocker_added_after_the_pass_began_refuses_the_next_job() {
+    use crate::ports::job_runner::JobKind;
+    let (store, _) = store();
+    let id = ticket(&store, "work", &[]).id;
+    let on = ticket(&store, "first", &[]).id;
+    let lease = Duration::from_secs(60);
+    store.claim(id, "lane", lease).unwrap();
+    let run = store.start_run(id, "lane").unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder: "lane",
+        lease,
+    };
+    store.block(id, on).unwrap();
+    assert!(matches!(
+        store.reserve_job(held, run, JobKind::Build, true),
+        Err(StoreError::Blocked { .. })
+    ));
+    assert!(matches!(
+        store.reserve_review_job(held, run, JobKind::Review, None, 0, true),
+        Err(StoreError::Blocked { .. })
+    ));
+    assert_eq!(store.unfinished_jobs(id).unwrap(), []);
+    // A close job starts whatever blocks the ticket.
+    store.reserve_job(held, run, JobKind::Check, false).unwrap();
+}
+
+#[test]
 fn returning_a_reopened_unmerged_run_withdraws_its_question() {
     use crate::store::{NewPost, PostKind};
     let (store, _) = store();

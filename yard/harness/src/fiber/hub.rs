@@ -2847,6 +2847,7 @@ impl<'a> Rest<'a> {
                 last_assistant: self.state.last_assistant.clone(),
                 files_touched: self.state.files_touched.clone(),
                 phase: self.state.phase.clone(),
+                in_flight: self.state.in_flight(),
                 session_id: self.state.session_id.clone(),
                 compactions: self.state.compactions.clone(),
                 usage: self
@@ -3091,6 +3092,7 @@ fn crash_result(
         is_error: Some(true),
         clean_exit: false,
         permission_denials: state.denial_list(),
+        denied_ending: state.denied_ending().map(Box::new),
         usage: state.observed_usage(),
         version: state.version.clone(),
         model: state.model.clone(),

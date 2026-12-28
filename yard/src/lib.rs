@@ -30,6 +30,7 @@ pub mod gauges;
 pub mod import;
 pub mod improve;
 pub mod memory;
+pub mod pages;
 pub mod ports;
 pub mod push;
 pub mod sends;
@@ -41,7 +42,6 @@ pub mod standup;
 pub mod status_note;
 pub mod store;
 pub mod subjects;
-pub mod summaries;
 pub mod sync;
 pub mod templates;
 #[cfg(test)]

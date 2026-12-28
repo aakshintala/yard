@@ -285,6 +285,32 @@ fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
     assert!(error.to_string().contains("has not ended"), "{error}");
 }
 
+/// Another build's worker may answer a result this one cannot read: a check
+/// is then lost, to run again, and never failed. Any other job's is an error.
+#[test]
+fn a_check_result_this_build_cannot_read_is_lost_and_not_failed() {
+    let unread = |id| Message::Reply {
+        id,
+        ok: serde_json::json!({"state": "from-another-build"}),
+    };
+    let remote = runner_whose_result_is(unread);
+    let check = JobHandle("t-1-check-1000-1".to_string());
+    assert_eq!(
+        remote.wait_for(&check, Duration::from_millis(50)).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        remote.result(&check).unwrap().output,
+        crate::ports::job_runner::JobOutput::lost_check()
+    );
+
+    let build = JobHandle("t-1-build-1000-1".to_string());
+    let error = remote
+        .wait_for(&build, Duration::from_millis(50))
+        .unwrap_err();
+    assert!(error.to_string().contains("a result"), "{error}");
+}
+
 /// A `RemoteJobRunner` whose worker serves a check that ended with `files`,
 /// each advertised `short` bytes longer than it is, and the dir it copies
 /// into.

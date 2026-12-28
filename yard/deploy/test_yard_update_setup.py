@@ -477,5 +477,33 @@ class UnitTests(unittest.TestCase):
                         self.assertEqual(done.returncode, 0 if printed else 1)
 
 
+def load_tests(loader, tests, pattern):
+    """Partition discovery into stable, exhaustive parts for nextest."""
+    part = os.environ.get("YARD_UPDATE_TEST_PART")
+    if part is None:
+        return tests
+    cases = []
+
+    def collect(suite):
+        for test in suite:
+            if isinstance(test, unittest.TestSuite):
+                collect(test)
+            else:
+                cases.append(test)
+
+    collect(tests)
+    cases.sort(key=lambda case: case.id())
+    declared = os.environ["YARD_UPDATE_TEST_PARTS"].split(",")
+    assert declared == [str(index) for index in range(8)], "missing update helper part"
+    parts = [cases[index::len(declared)] for index in range(len(declared))]
+    assert all(parts), "each update helper part must contain a case"
+    assert sorted(case.id() for group in parts for case in group) == [
+        case.id() for case in cases
+    ], "every discovered case must belong to exactly one part"
+    index = int(part)
+    assert 0 <= index < len(parts), "unknown update helper part"
+    return unittest.TestSuite(parts[index])
+
+
 if __name__ == "__main__":
     unittest.main()
