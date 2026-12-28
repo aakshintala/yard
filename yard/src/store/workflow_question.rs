@@ -56,7 +56,6 @@ pub(super) fn permissions_question(
             .clone()
             .unwrap_or_else(|| "Nothing is widened.".to_string()),
     );
-    let nothing_widens = widened.is_none();
     // The headline names the ticket by its id alone: its title is here.
     context.push(format!(
         "Ticket: {}",
@@ -66,7 +65,7 @@ pub(super) fn permissions_question(
         QuestionOption {
             key: APPROVE.to_string(),
             label: "Approve the push".to_string(),
-            recommended: nothing_widens,
+            recommended: false,
             body: Vec::new(),
             for_: Some(vec![
                 "The holder of the `workflows` grant pushes it, and the ticket goes on."
@@ -79,18 +78,14 @@ pub(super) fn permissions_question(
             label: "Do not approve".to_string(),
             recommended: false,
             body: Vec::new(),
-            for_: Some(vec![
-                "The workflow keeps the permissions it has now.".to_string(),
-            ]),
+            for_: Some(vec!["The workflow change is not pushed.".to_string()]),
             against: Some(vec![
                 "The ticket stays stopped until its change is reworked.".to_string(),
             ]),
         },
     ];
-    let recommendation = match nothing_widens {
-        true => "Approve: nothing is widened.".to_string(),
-        false => "Yard recommends nothing: what a workflow may do is yours to weigh.".to_string(),
-    };
+    let recommendation =
+        "Yard recommends nothing: what a workflow may do is yours to weigh.".to_string();
     QuestionBody {
         topic: repo.to_string(),
         keep_list: true,
@@ -120,7 +115,7 @@ pub(super) fn permissions_question(
 /// template's 70 characters (console-api.md, "One template for every post
 /// `yardd` writes").
 fn question_title(id: TicketId) -> String {
-    fit_template(&format!("{id}: a workflow's permissions change"))
+    fit_template(&format!("{id}: a job could write or use a secret"))
 }
 
 /// What the change widens, over every file.
@@ -574,7 +569,7 @@ mod tests {
     #[test]
     fn a_new_file_with_contents_read_shows_the_block_and_widens_contents() {
         let question = ask(None, Some(APP));
-        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert_eq!(question.title, "t-293: a job could write or use a secret");
         assert!(question.keep_list);
         let file = &question.context[0];
         assert!(file.contains(PATH), "{file}");
@@ -640,13 +635,17 @@ mod tests {
     }
 
     #[test]
-    fn a_narrowing_recommends_approve() {
+    fn a_narrowing_does_not_recommend_approval_when_other_risks_may_exist() {
         let wide = APP.replace("contents: read", "contents: write");
         let question = ask(Some(&wide), Some(APP));
         assert!(question.context[0].contains("- contents goes from write to read"));
         assert_eq!(question.context[1], "Nothing is widened.");
-        assert!(approve_recommended(&question));
-        assert_eq!(question.recommendation, "Approve: nothing is widened.");
+        assert!(!approve_recommended(&question));
+        assert!(
+            question
+                .recommendation
+                .starts_with("Yard recommends nothing")
+        );
     }
 
     #[test]
@@ -898,7 +897,7 @@ mod tests {
             &[change(None, Some(APP))],
             200,
         );
-        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert_eq!(question.title, "t-293: a job could write or use a secret");
         assert!(question.title.chars().count() <= super::super::posts::TEMPLATE_HEADLINE_CHARS);
         let ticket = question.context.last().unwrap();
         assert_eq!(ticket, &format!("Ticket: {}", long.trim()));

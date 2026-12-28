@@ -8,6 +8,8 @@
 //! resolution changes a workflow. A path absent on one side differs from one
 //! present.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::ports::git::WorkflowFile;
@@ -46,7 +48,10 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
         // The question's comparison uses the remote file, or the base file
         // when the remote has none; the decision itself uses only the head.
         let reference = file.remote.as_ref().or(file.base.as_ref());
-        let changed = file.head.as_ref().is_some_and(|head| !read_only(head));
+        let changed = file
+            .head
+            .as_ref()
+            .is_some_and(|head| needs_owner(reference.map(String::as_str), head));
         if changed {
             edits.permissions.push(file.path.clone());
         }
@@ -84,67 +89,225 @@ pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// Whether every job has explicit access no greater than contents: read.
-fn read_only(text: &str) -> bool {
-    let Ok(documents) = YamlLoader::load_from_str(text) else {
-        return false;
+/// Compare each job with the same job on the base. Unknown forms fail closed.
+fn needs_owner(before: Option<&str>, after: &str) -> bool {
+    let parse = |text: &str| -> Option<Yaml> {
+        let mut docs = YamlLoader::load_from_str(text).ok()?;
+        if docs.len() != 1 || !matches!(docs[0], Yaml::Hash(_)) {
+            return None;
+        }
+        Some(docs.remove(0))
     };
-    let [Yaml::Hash(root)] = documents.as_slice() else {
-        return false;
+    let Some(after) = parse(after) else {
+        return true;
+    };
+    let before = match before {
+        Some(text) => match parse(text) {
+            Some(doc) => Some(doc),
+            None => return true,
+        },
+        None => None,
     };
     let key = |name: &str| Yaml::String(name.to_string());
-    let valid = |value: &Yaml| match value {
-        Yaml::String(word) => matches!(word.as_str(), "read-all" | "write-all"),
-        Yaml::Hash(map) => map.iter().all(|(scope, level)| {
-            let Some(scope) = scope.as_str() else {
-                return false;
-            };
-            let Some(level) = level.as_str() else {
-                return false;
-            };
-            match scope {
-                "id-token" => matches!(level, "none" | "write"),
-                "models" => matches!(level, "none" | "read"),
-                "actions"
-                | "attestations"
-                | "checks"
-                | "contents"
-                | "deployments"
-                | "discussions"
-                | "issues"
-                | "packages"
-                | "pages"
-                | "pull-requests"
-                | "repository-projects"
-                | "security-events"
-                | "statuses" => matches!(level, "none" | "read" | "write"),
-                _ => false,
-            }
-        }),
-        _ => false,
+    let jobs = |doc: &Yaml| -> Option<
+        Vec<(
+            String,
+            Option<BTreeMap<String, u8>>,
+            BTreeMap<String, usize>,
+        )>,
+    > {
+        let root = doc.as_hash()?;
+        let top = root.get(&key("permissions"));
+        if let Some(block) = top {
+            permissions(block)?;
+        }
+        let jobs = root.get(&key("jobs"))?.as_hash()?;
+        if jobs.is_empty() {
+            return None;
+        }
+        jobs.iter()
+            .map(|(name, job)| {
+                let name = name.as_str()?.to_string();
+                let job = job.as_hash()?;
+                let access = match job.get(&key("permissions")).or(top) {
+                    Some(block) => Some(permissions(block)?),
+                    None => None,
+                };
+                let mut risks = BTreeMap::new();
+                if let Some(env) = root.get(&key("env")) {
+                    collect_risks(env, &mut risks)?;
+                }
+                collect_risks(&Yaml::Hash(job.clone()), &mut risks)?;
+                Some((name, access, risks))
+            })
+            .collect()
     };
-    let safe = |value: &Yaml| {
-        valid(value)
-            && matches!(value, Yaml::Hash(map) if map.iter().all(|(scope, level)| {
-                level.as_str() == Some("none")
-                    || (scope.as_str() == Some("contents") && level.as_str() == Some("read"))
-            }))
+    let Some(after_jobs) = jobs(&after) else {
+        return true;
     };
-    let top = root.get(&key("permissions"));
-    if top.is_some_and(|value| !valid(value)) {
-        return false;
+    let before_jobs = match before.as_ref() {
+        Some(doc) => match jobs(doc) {
+            Some(jobs) => jobs,
+            None => return true,
+        },
+        None => Vec::new(),
+    };
+    let mut old_triggers = BTreeSet::new();
+    let mut new_triggers = BTreeSet::new();
+    if before
+        .as_ref()
+        .is_some_and(|doc| triggers(doc, &mut old_triggers).is_none())
+        || triggers(&after, &mut new_triggers).is_none()
+    {
+        return true;
     }
-    let Some(Yaml::Hash(jobs)) = root.get(&key("jobs")) else {
-        return false;
-    };
-    !jobs.is_empty()
-        && jobs.iter().all(|(name, job)| {
-            if name.as_str().is_none() {
-                return false;
+    if !new_triggers.is_subset(&old_triggers) {
+        return true;
+    }
+    for (name, access, risks) in after_jobs {
+        let old = before_jobs.iter().find(|(n, _, _)| *n == name);
+        if risks.iter().any(|(risk, count)| {
+            *count > old.and_then(|(_, _, r)| r.get(risk)).copied().unwrap_or(0)
+        }) {
+            return true;
+        }
+        let Some(access) = access else { return true };
+        for (scope, level) in access {
+            if level == 0 || (level < 2 && scope != "id-token") {
+                continue;
             }
-            let Yaml::Hash(job) = job else { return false };
-            job.get(&key("permissions")).or(top).is_some_and(safe)
-        })
+            let previous = old
+                .and_then(|(_, p, _)| p.as_ref())
+                .and_then(|p| p.get(&scope))
+                .copied()
+                .unwrap_or(0);
+            if level > previous {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn permissions(value: &Yaml) -> Option<BTreeMap<String, u8>> {
+    const SCOPES: &[&str] = &[
+        "actions",
+        "attestations",
+        "checks",
+        "contents",
+        "deployments",
+        "discussions",
+        "id-token",
+        "issues",
+        "models",
+        "packages",
+        "pages",
+        "pull-requests",
+        "repository-projects",
+        "security-events",
+        "statuses",
+    ];
+    match value {
+        Yaml::String(s) if s == "read-all" || s == "write-all" => Some(
+            SCOPES
+                .iter()
+                .map(|scope| {
+                    (
+                        (*scope).to_string(),
+                        if *scope == "id-token" && s == "read-all" {
+                            0
+                        } else if *scope == "models" || s == "read-all" {
+                            1
+                        } else {
+                            2
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        Yaml::Hash(map) => map
+            .iter()
+            .map(|(scope, level)| {
+                let scope = scope.as_str()?;
+                if !SCOPES.contains(&scope) {
+                    return None;
+                }
+                let level = match level.as_str()? {
+                    "none" => 0,
+                    "read" if scope != "id-token" => 1,
+                    "write" if scope != "models" => 2,
+                    _ => return None,
+                };
+                Some((scope.to_string(), level))
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+fn collect_risks(value: &Yaml, risks: &mut BTreeMap<String, usize>) -> Option<()> {
+    match value {
+        Yaml::Hash(map) => {
+            for (key, value) in map {
+                let key = key.as_str()?;
+                if key == "environment" {
+                    *risks.entry(format!("environment:{value:?}")).or_default() += 1;
+                }
+                if key == "secrets" && value.as_str() == Some("inherit") {
+                    *risks.entry("secrets:inherit".into()).or_default() += 1;
+                }
+                collect_risks(value, risks)?;
+            }
+        }
+        Yaml::Array(values) => {
+            for value in values {
+                collect_risks(value, risks)?;
+            }
+        }
+        Yaml::String(text) => {
+            let regex = regex::Regex::new(r"(?i)secrets\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)").ok()?;
+            for capture in regex.captures_iter(text) {
+                let name = capture[1].to_ascii_uppercase();
+                if name != "GITHUB_TOKEN" {
+                    *risks.entry(format!("secret:{name}")).or_default() += 1;
+                }
+            }
+            let dynamic = regex::Regex::new(r"(?i)\bsecrets\s*(?:\[|\}\})").ok()?;
+            if dynamic.is_match(text) {
+                return None;
+            }
+        }
+        Yaml::BadValue => return None,
+        _ => {}
+    }
+    Some(())
+}
+
+fn triggers(doc: &Yaml, risks: &mut BTreeSet<String>) -> Option<()> {
+    let root = doc.as_hash()?;
+    let Some(on) = root.get(&Yaml::String("on".into())) else {
+        return Some(());
+    };
+    let mut add = |name: &str| {
+        if matches!(name, "pull_request_target" | "workflow_run") {
+            risks.insert(name.to_string());
+        }
+    };
+    match on {
+        Yaml::String(name) => add(name),
+        Yaml::Array(names) => {
+            for name in names {
+                add(name.as_str()?);
+            }
+        }
+        Yaml::Hash(map) => {
+            for name in map.keys() {
+                add(name.as_str()?);
+            }
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -214,7 +377,7 @@ mod tests {
         );
         assert_eq!(edits(Some(&job), None, Some(CI)).permissions.len(), 1);
         let inline = CI.replace("permissions:\n  contents: read", "permissions: read-all");
-        assert_eq!(edits(Some(&inline), None, Some(CI)).permissions.len(), 1);
+        assert!(edits(Some(&inline), None, Some(CI)).permissions.is_empty());
     }
 
     #[test]
@@ -259,6 +422,52 @@ mod tests {
     }
 
     #[test]
+    fn owner_is_asked_only_for_new_danger_or_uncertainty() {
+        let asks = |before: &str, after: &str| {
+            !edits(Some(after), Some(before), Some(before))
+                .permissions
+                .is_empty()
+        };
+        let base =
+            "on: push\npermissions: {contents: read}\njobs: {build: {steps: [{run: echo ok}]}}";
+        for after in [
+            base.replace("contents: read", "contents: write"),
+            base.replace("contents: read", "id-token: write"),
+            base.replace("contents: read", "write-all"),
+            base.replace("permissions: {contents: read}\n", ""),
+            base.replace("echo ok", "\"echo ${{ secrets.DEPLOY_KEY }}\""),
+            base.replace("echo ok", "\"echo ${{ secrets ['KEY'] }}\""),
+            base.replace("jobs:", "env: {TOKEN: \"${{ secrets.KEY }}\"}\njobs:"),
+            base.replace("steps:", "secrets: inherit, steps:"),
+            base.replace("steps:", "environment: production, steps:"),
+            base.replace("on: push", "on: pull_request_target"),
+            base.replace("on: push", "on: workflow_run"),
+            "jobs: [".to_string(),
+        ] {
+            assert!(asks(base, &after), "{after}");
+        }
+        for after in [
+            base.replace("contents: read", "contents: read, issues: read"),
+            base.replace("build: {", "new_job: {steps: []}, build: {"),
+            base.replace("echo ok", "\"echo ${{ secrets.GITHUB_TOKEN }}\""),
+        ] {
+            assert!(!asks(base, &after), "{after}");
+        }
+        let write = base.replace("contents: read", "contents: write");
+        assert!(!asks(&write, &base));
+        assert!(asks(
+            &write,
+            &write.replace("build: {", "new_job: {}, build: {")
+        ));
+        let secret = base.replace("echo ok", "\"echo ${{ secrets.KEY }}\"");
+        assert!(asks(
+            &secret,
+            &secret.replace("}]", "}, {run: \"echo ${{ secrets.KEY }}\"}]")
+        ));
+        assert!(edits(Some(base), None, None).permissions.is_empty());
+    }
+
+    #[test]
     fn a_push_refused_for_the_workflows_permission_is_known_and_names_its_paths() {
         let message = "git push failed: remote: refusing to allow a GitHub App to create or \
              update workflow `.github/workflows/ci.yml` without `workflows` permission";
@@ -300,10 +509,8 @@ mod tests {
             );
         }
         for block in [
-            "{issues: read}",
             "{unknown: none}",
             "{contents: write}",
-            "read-all",
             "write-all",
             "[broken]",
         ] {
@@ -319,7 +526,6 @@ mod tests {
             "jobs: {a: {runs-on: x}}",
             "jobs: [",
             "permissions: {unknown: read}\njobs: {a: {permissions: {}}}",
-            "permissions: {contents: read}\njobs: {a: {}, b: {permissions: {issues: read}}}",
         ] {
             assert_eq!(edits(Some(head), None, None).permissions.len(), 1, "{head}");
         }
@@ -364,11 +570,10 @@ mod tests {
         assert!(edit.permissions.is_empty());
         // Even unchanged wider permissions require an owner answer.
         let kept = remote.replace("cargo test", "cargo test --all");
-        assert_eq!(
+        assert!(
             edits(Some(&kept), Some(&remote), Some(CI))
                 .permissions
-                .len(),
-            1
+                .is_empty()
         );
     }
 }
