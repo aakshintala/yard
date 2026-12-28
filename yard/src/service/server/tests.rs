@@ -1372,66 +1372,64 @@ fn an_entry_write_as_admin_naming_a_role_is_held_to_that_roles_scope() {
 #[test]
 fn restart_role_command_stops_a_running_activation_and_queues_its_subject() {
     let dir = crate::testing::TempDir::new("restart-role", "command");
-    let text = crate::config::testing::own_roles(&crate::config::testing::full("yard.db"));
     let mut server = quiet_server();
-    let config = Config::parse(&text, dir.path()).unwrap();
+    let config =
+        crate::service::activation_test::activation_config(dir.path(), &dir.join("yard.db"));
     server.config = config.clone().into();
-    let mut routing = crate::store::testing::team();
-    routing.activating.insert(
-        "flywheel".into(),
-        crate::store::Activating {
-            wake_on: Vec::new(),
-            max_parallel: 4,
-            max_minutes: 60,
-            max_tokens_per_day: None,
-            improve_every_hours: 0,
-            always_max_bytes: 8000,
-        },
-    );
     let store = Store::open(&config.database, server.clock.clone())
         .unwrap()
-        .with_routing(routing);
-    let subject = crate::store::Subject::parse("improve").unwrap();
-    let run = store
-        .start_activation("flywheel", subject, "owner")
-        .unwrap();
-    store
-        .mark_running(
-            run.id,
-            &crate::store::Started {
-                key: run.job_key(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let request = Request {
+        .with_routing(config.park_routing());
+    let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+    jobs.hold(true);
+    let command = |role| Request {
         command: crate::cli::Cli::try_parse_from([
-            "yard", "--config", "c", "restart", "role", "flywheel",
+            "yard", "--config", "c", "restart", "role", role,
         ])
         .unwrap()
         .command,
         stdin: String::new(),
         token: None,
     };
-    let caller = actor::Caller {
-        actor: actor::Actor::Admin,
-        token: actor::Presented::None,
+    let respond = |role| {
+        server.respond_as(
+            &command(role),
+            Ok(actor::Caller {
+                actor: actor::Actor::Admin,
+                token: actor::Presented::None,
+            }),
+            None,
+            &mut || false,
+        )
     };
-    let response = server.respond_as(&request, Ok(caller), None, &mut || false);
-    assert!(matches!(response, Response::Ok(_)), "{response:?}");
     assert!(
-        store
-            .activation(run.id)
-            .unwrap()
-            .stop_requested_at
-            .is_some()
+        matches!(respond("nobody"), Response::Error(e) if e.contains("no role is named nobody"))
     );
-    store
-        .end_activation(run.id, crate::store::Exit::Stopped, &Default::default())
+    assert!(
+        matches!(respond("flywheel"), Response::Error(e) if e.contains("flywheel has nothing running"))
+    );
+    let subject = crate::store::Subject::parse("improve").unwrap();
+    let run = store
+        .start_activation("flywheel", subject, "owner")
         .unwrap();
-    let queued = store.startable_activations().unwrap();
-    assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].subject, "improve");
+    assert_eq!(
+        crate::activations::tick(&store, &config, &jobs).unwrap(),
+        vec![run.id]
+    );
+    let response = respond("flywheel");
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+    let next = crate::activations::tick(&store, &config, &jobs).unwrap();
+    assert_eq!(
+        store.activation(run.id).unwrap().end_reason,
+        Some(crate::store::EndReason::Stopped)
+    );
+    let [next] = next.as_slice() else {
+        panic!("{next:?}")
+    };
+    assert_eq!(store.activation(*next).unwrap().subject, "improve");
+    assert_eq!(
+        store.activation(*next).unwrap().state,
+        crate::store::ActivationState::Running
+    );
 }
 
 #[test]

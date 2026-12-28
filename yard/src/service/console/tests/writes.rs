@@ -1482,35 +1482,24 @@ fn restart_role_names_a_role_and_with_nothing_running_answers_409_and_writes_not
     assert_eq!(value["error"], "flywheel has nothing running");
     assert!(actions(&world).is_empty());
 
-    let mut routing = crate::store::testing::team();
-    routing.activating.insert(
-        "flywheel".into(),
-        crate::store::Activating {
-            wake_on: Vec::new(),
-            max_parallel: 4,
-            max_minutes: 60,
-            max_tokens_per_day: None,
-            improve_every_hours: 0,
-            always_max_bytes: 8000,
-        },
+    let config = crate::service::activation_test::activation_config(
+        world.dir.path(),
+        &world.config.database,
     );
     let store = Store::open(&world.config.database, world.clock.clone())
         .unwrap()
-        .with_routing(routing);
+        .with_routing(config.park_routing());
+    let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+    jobs.hold(true);
     let post = root(&world, "owner", "flywheel", PostKind::Post, "Please help");
     let subject = crate::store::Subject::parse(&format!("post:{post}")).unwrap();
     let run = store
         .start_activation("flywheel", subject, "owner")
         .unwrap();
-    store
-        .mark_running(
-            run.id,
-            &crate::store::Started {
-                key: run.job_key(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    assert_eq!(
+        crate::activations::tick(&store, &config, &jobs).unwrap(),
+        vec![run.id]
+    );
     let (code, value) = press(
         &world,
         &phone,
@@ -1518,19 +1507,17 @@ fn restart_role_names_a_role_and_with_nothing_running_answers_409_and_writes_not
         r#"{"role": "flywheel"}"#,
     );
     assert_eq!(code, "200", "{value}");
-    assert!(
-        store
-            .activation(run.id)
-            .unwrap()
-            .stop_requested_at
-            .is_some()
+    let next = crate::activations::tick(&store, &config, &jobs).unwrap();
+    assert_eq!(
+        store.activation(run.id).unwrap().end_reason,
+        Some(crate::store::EndReason::Stopped)
     );
-    store
-        .end_activation(run.id, crate::store::Exit::Stopped, &Default::default())
-        .unwrap();
-    let rows = store.startable_activations().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].subject, format!("post:{post}"));
+    let [next] = next.as_slice() else {
+        panic!("{next:?}")
+    };
+    let restarted = store.activation(*next).unwrap();
+    assert_eq!(restarted.subject, format!("post:{post}"));
+    assert_eq!(restarted.state, crate::store::ActivationState::Running);
     assert_eq!(actions(&world).len(), 1);
 }
 

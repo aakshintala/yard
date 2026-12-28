@@ -498,14 +498,21 @@ impl Store {
             "DELETE FROM activation_role_restarts WHERE activation = ?1",
             [id],
         )?;
-        let answered_owner: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM posts p LEFT JOIN posts parent ON parent.id = p.reply_to
-             WHERE p.activation = ?1 AND p.reply_to IS NOT NULL
-               AND (parent.sender = 'owner' OR p.addressee = 'owner'
-                    OR EXISTS(SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')))",
-            [id],
-            |row| row.get(0),
-        )?;
+        let mut answered_owner = false;
+        if role_restart {
+            for root in self.subject_roots(&row.role, subject, row.ticket)? {
+                answered_owner |= self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM posts p LEFT JOIN posts parent ON parent.id = p.reply_to
+                     WHERE p.activation = ?1 AND p.reply_to IS NOT NULL AND p.topic = ?2
+                       AND (parent.sender = 'owner' OR p.addressee = 'owner'
+                            OR EXISTS(SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')
+                            OR EXISTS(SELECT 1 FROM posts o WHERE (o.id = ?2 OR o.topic = ?2)
+                                      AND o.id < p.id AND o.sender = 'owner')))",
+                    params![id, root],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            }
+        }
         let restart_unanswered = role_restart && !answered_owner;
         // A role that runs well again ends its failed-twice alerts
         // (console-api.md, Alerts a role acts on).
@@ -562,7 +569,7 @@ impl Store {
                     None,
                     row.standup,
                 )?;
-                self.carry_owner_cause(id, next, false)?;
+                self.carry_owner_cause(id, next, true)?;
                 self.wake_ended_kept()?;
                 let row = self.activation(id)?;
                 tx.commit()?;
@@ -680,17 +687,17 @@ impl Store {
                 }
             }
         }
-        if (follow_up || hand.moves()) && (!attached || restart_unanswered) {
+        if (follow_up || hand.moves()) && !attached {
             let next = self.insert_activation(
                 &row.role,
                 subject,
                 row.ticket,
-                self.owner_post_uncapped(None, Some(id))?,
+                (restart_unanswered && row.uncapped) || self.owner_post_uncapped(None, Some(id))?,
                 YARDD,
                 None,
                 row.standup,
             )?;
-            self.carry_owner_cause(id, next, false)?;
+            self.carry_owner_cause(id, next, restart_unanswered)?;
             if hand.moves() {
                 self.set_handed_from(next, id)?;
             }
