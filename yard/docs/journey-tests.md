@@ -2,6 +2,8 @@
 
 The list, its numbers and its grades are `journeys.md`. This file says what covered each line when it was written (ticket t-2480). It was made by reading; no test was run.
 
+Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurrent console reads and backup, checks the memory limits and reads each of 34 diagnostic routes once in CI. Its ignored `console_read_timing_sweep` measures those routes at 200,000 and 400,000 events when run by hand.
+
 ## How to read it
 
 - A **start-to-finish** test starts the real `yardd`, its store, and the command line or app, with stand-ins only for GitHub and the models. Only those count in the second column. Each one named there was read, and fails when the line's harm happens in the part it names.
@@ -31,7 +33,7 @@ The list, its numbers and its grades are `journeys.md`. This file says what cove
 | 13 Notification (One) | Small only | `console/push.rs`, `yard/src/push/tests.rs`, `app ui/notify.rs` | No start-to-finish test |
 | 14 Search (One) | Small only | `console/search.rs`, `app ui/search.rs` | No start-to-finish test |
 | 15 Tidy up (One) | `live`: `each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd` (hide and show a channel) | `console/dismiss.rs`, `hidden.rs`, `seen.rs`, `threads.rs` | Nothing found (one test is enough for this grade) |
-| 16 Change a setting (One) | Small only | `console/settings.rs`, `app ui/settings.rs` | No start-to-finish test that a changed setting takes effect |
+| 16 Change a setting (One) | `yard/tests/restarts/journeys.rs` `setting_an_upload_limit_applies_now_and_after_a_restart` | `console/settings.rs`, `app ui/settings.rs` | Nothing found (one test is enough for this grade) |
 | 17 New device (One) | Small only | `app ui/enrol/tests.rs`, `app/src/client/auth.rs`, `app/tests/install.rs` | No start-to-finish test (the test for gap 2 can serve) |
 
 ## Roles and jobs, on the command line
@@ -41,7 +43,7 @@ The list, its numbers and its grades are `journeys.md`. This file says what cove
 | 18 Read board, ticket, records (Thorough) | Small only | `restarts/deploy.rs` `a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed` checks only that `yard ticket list` exits well, so it does not count. In process, `yard/src/cli/tests/board.rs` `a_reply_with_a_stale_seen_is_refused_with_the_newer_posts`, `an_activations_reply_to_an_unshown_root_is_refused`; `decisions.rs` `an_owner_answer_in_session_is_read_until_it_is_retracted`, `a_ratified_decision_is_never_listed_as_an_owners_answer`; `yard/src/cli/backup/tests.rs` `board_reads_with_posts_run_over_a_read_only_copy_without_recording_pickups` | No start-to-finish test that checks what a read says |
 | 19 Post, reply, ask (Thorough) | Small only | `cli/tests/asks.rs`: `ask_starts_the_role_and_a_root_with_fyi_alone_starts_nothing`, `a_reply_naming_nobody_is_refused_only_when_nobody_would_read_it`; `cli/tests/board.rs` as line 18 | No start-to-finish test of a post, a reply or a question to the owner |
 | 20 Decisions and notes (Thorough) | Small only | `cli/tests/decisions.rs`: `an_answer_after_another_activations_decision_is_refused_until_the_read`, `a_record_needs_its_terms_and_is_used_and_ended`, `an_owner_answer_in_session_is_read_until_it_is_retracted`. `end_to_end/adoption_and_notes.rs` as line 4 | No start-to-finish test that a recorded decision reaches the next job |
-| 21 Refused (Thorough) | Small only | Secrets out of a job's reach: `yard/tests/lane_uid.rs` `the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environment` (real users and processes, no `yardd`; skipped without `YARD_TEST_LANE_USER`). Commands by actor: `yard/src/service/authz/tests.rs` `every_row_of_the_table_for_every_column`, `the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else`. `service/tokens.rs` as line 12 | No start-to-finish test that a running job's token is refused a merge or another ticket |
+| 21 Refused (Thorough) | `restarts/job_refused.rs` `a_jobs_token_cannot_approve_a_merge_but_can_write_its_own_ticket`, `a_jobs_token_cannot_write_another_ticket_but_can_write_its_own` | Secrets out of a job's reach: `yard/tests/lane_uid.rs` `the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environment` (real users and processes, no `yardd`; skipped without `YARD_TEST_LANE_USER`). Commands by actor: `yard/src/service/authz/tests.rs` `every_row_of_the_table_for_every_column`, `the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else`. `service/tokens.rs` as line 12 | Nothing found in the tests read |
 | 22 Hand over a result (Thorough) | `restarts/passes.rs` `a_ticket_runs_from_pick_to_merge_against_the_fake_github` (stand-in model ends each job with `yard job end`); `yard/tests/yardd_fiber_end.rs` `a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api`; `restarts/pass_ends.rs` `a_build_done_with_its_files_while_yardd_is_down_is_collected_once` | A `done` followed by a timeout or kill: `yard/tests/job_end/build_end.rs` `a_build_that_records_done_and_then_times_out_goes_on`. A killed supervisor: `yard/src/worker/tests/lost_jobs.rs` `a_job_whose_supervisor_is_killed_finishes_lost_once`. Also there, not read: the rest of `yard/tests/job_end/`, `end_to_end/saved_work.rs` | Nothing found in the tests read |
 | 23 File, edit, hold, restart, rule (One each) | Small only | `cli/tests/tickets.rs`, `parks.rs`, `service/lanes.rs`, `main_hold.rs` | No start-to-finish test of any of the five |
 | 24 Reminder, wait, wake (Thorough) | `restarts/deploy.rs` as line 19 (woken by a message, after a deploy) (it would fail if the queued activation never started) | `yard/tests/wait_reconnect.rs` `a_wait_started_while_yardd_is_down_asks_again_until_it_answers` (real `yard`, stand-in server); `cli/tests/board.rs` `a_wait_returns_at_once_with_posts_already_there_and_at_a_timeout_with_none`; `yard/src/activations/tests/reminders.rs` `a_reminder_left_open_returns_alone_after_a_failed_run_and_a_restart`, `an_every_fire_is_delivered_by_a_clean_run_and_returns_after_a_failed_one` | No start-to-finish test of a reminder or a `yard wait` |
@@ -52,7 +54,7 @@ The list, its numbers and its grades are `journeys.md`. This file says what cove
 | # | Start-to-finish (all start the real `yardd`) | Odd cases: covered, where | Missing |
 |---|---|---|---|
 | 26 Set up and check (One) | `yard/tests/yardd_start.rs` `yardd_starts_and_answers_with_no_github_and_no_repo` (with `yard doctor`) | `yard/src/cli/doctor/tests.rs`, `yardd_start.rs` | Nothing found |
-| 27 Add a repo (One) | Small only | `yard/src/import.rs`, `yard/src/sync/tests.rs` | No start-to-finish test |
+| 27 Add a repo (One) | `yard/tests/restarts/journeys.rs` `adding_a_repo_imports_each_issue_once_even_when_repeated` | `yard/src/import.rs`, `yard/src/sync/tests.rs` | Nothing found (one test is enough for this grade) |
 | 28 Deploy and roll back (Thorough) | `restarts/deploy.rs` `a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed` (nothing starts during the deploy; merges go on after); `restarts/deploy_ends.rs` `a_build_that_ends_in_a_deploy_is_collected_once_when_it_is_kept`, `a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored` (the updater is a result file the test writes, and the test restores the store itself) | `yard/src/service/deploy/tests.rs`: `a_refused_install_with_another_build_running_holds_and_tells_once`, `a_new_yardd_that_never_started_lost_nothing`. `yard/src/worker/tests/deploys.rs` `a_host_that_does_not_come_back_has_the_deploy_undone_on_every_host`. `yard/src/service/server/deploy_start_tests/rollback.rs`: `rollback_records_a_rollback_to_the_build_before`, `rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age` | No start-to-finish test of a rollback: nothing puts the old build back and runs it |
 
 ## Yard, with nobody watching
@@ -74,7 +76,7 @@ Each is one test to write: a start-to-finish one on the real `yardd` for a whole
 1. **Back up, then restore onto an empty home and start** (34). Harm left open: everything is lost, and the first restore is the first try.
 2. **Enrol the app, sign in, remove the device, and be refused** (1, 12, 17). Harm: the owner is locked out, or a lost device still gets in.
 3. **Small: removing a passkey ends that device's notifications** (12). Harm: a lost device still receives what yard tells the owner. No code found that does this, so the test would fail today.
-4. **A running job's own token is refused a merge and another ticket's write** (21). Harm: a job merges or spends what it should not.
+4. **A running job's own token is refused a merge and another ticket's write** (21). Harm: a job merges or spends what it should not. Written (t-2592): `restarts/job_refused.rs`.
 5. **A new `yardd` starts on the previous release's store and reads its history** (32). Harm: history is lost, or yard cannot start.
 6. **A ticket parks on a question, waits, and goes on after the signed answer** (3). Harm: work goes ahead on words nobody gave. Written (t-2594): `restarts/signed_answer.rs`.
 7. **Pause and stop a ticket's running job; its process ends and nothing more starts** (11). Harm: something wrong keeps running and spending.
@@ -87,8 +89,8 @@ Each is one test to write: a start-to-finish one on the real `yardd` for a whole
 14. **A role reads, replies and asks the owner, and the answer comes back** (18, 19, 20). Harm: a message is lost, or a role acts on something untrue.
 15. **Edit a post and attach a file from the app, then open the file** (6, 7). Harm: words shown as sent when they were not.
 16. **File, edit, hold, restart and rule on a ticket from the command line** (23; one test per verb). Harm: work stalls or starts wrongly.
-17. **Add a repo and bring in its issues** (27). Harm: that repo cannot use yard.
-18. **Change a setting and see it take effect** (16). Harm: a change the owner made is not followed.
+17. **Add a repo and bring in its issues** (27). Covered by `restarts/journeys.rs`: manual setup and two imports. Harm: that repo cannot use yard.
+18. **Change a setting and see it take effect** (16). Covered by `restarts/journeys.rs`: the upload limit changes immediately and survives a restart. Harm: a change the owner made is not followed.
 19. **Search from the app and open an old thread** (14). Harm: the owner cannot find what was said or decided.
 20. **A post raises a notification whose link opens its thread** (13). Harm: the owner hears late or never that something needs them.
 

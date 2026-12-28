@@ -4,10 +4,14 @@
 //! make the next step refuse a dirty worktree, and saved as a wip commit it
 //! would be carried into the build that resumes from it. So nothing is saved;
 //! the stray paths are discarded and named in `worktree.reset`.
+//!
+//! The reviews of a `group` node share the worktree while they run: the
+//! discard waits for the last of them, whose reset names what all of them
+//! left.
 
 use serde_json::{Value, json};
 
-use super::{Conductor, ConductorError};
+use super::{Conductor, ConductorError, leaves_no_work};
 use crate::conductor::position::Facts;
 use crate::types::{CommitSha, JobId, TicketId};
 
@@ -16,7 +20,9 @@ use crate::types::{CommitSha, JobId, TicketId};
 /// the worktree dirty, as `git status --porcelain` reports it, so the conductor
 /// put it back at `head`, the head the job judged: tracked files reset and
 /// untracked files that are not ignored deleted, ignored ones left
-/// (`docs/design/pipeline.md` section 1, the `review` node). `paths` names the
+/// (`docs/design/pipeline.md` section 1, the `review` node). Of reviews that
+/// ran side by side in a group, only the last to end writes it, for all of
+/// them. `paths` names the
 /// first 50 stray paths, tracked and untracked, and `count` all of them.
 /// Written only when the worktree was dirty, with the job's end; nothing of
 /// such a job is saved to the wip ref. A discard that fails writes nothing and
@@ -32,13 +38,18 @@ impl Conductor<'_> {
     /// when it was given none), and record `worktree.reset` with the job's
     /// end when there was any. Called after every such job, whatever its
     /// outcome. A discard that fails fails no job: the worktree stays as the
-    /// job left it, and the next step parks on it as before.
+    /// job left it, and the next step parks on it as before. While another
+    /// such job of the ticket still runs nothing is touched: its files may be
+    /// among these, and its own end resets them all.
     pub(super) fn reset_strays(
         &self,
         ticket: TicketId,
         job: JobId,
         on: Option<&CommitSha>,
     ) -> Result<(), ConductorError> {
+        if self.others_review(ticket, job)? {
+            return Ok(());
+        }
         let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
             return Ok(());
         };
@@ -73,6 +84,19 @@ impl Conductor<'_> {
             ),
         }
         Ok(())
+    }
+
+    /// Whether a review or verify job of the ticket other than `job` has
+    /// not ended.
+    pub(super) fn others_review(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<bool, ConductorError> {
+        let unfinished = self.store.unfinished_jobs(ticket)?;
+        Ok(unfinished
+            .iter()
+            .any(|row| row.id != job && leaves_no_work(row.kind)))
     }
 }
 

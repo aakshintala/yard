@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::conductor::ConductorError;
-use crate::config::Config;
+use crate::config::{Config, HostKind, own_os};
 use crate::ports::PortError;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
@@ -375,7 +375,8 @@ fn start_refuses_a_host_it_cannot_leave_out_or_reach() {
 }
 
 /// `lane-b` is a Mac: a commit goes on it only once `check-macos` passed
-/// there, and a deploy that leaves it out does not wait.
+/// there, and a deploy that leaves it out does not wait. On a Mac yardd's own
+/// host is one too, and cannot be left out.
 #[test]
 fn start_puts_on_a_mac_only_a_commit_a_mac_has_tested() {
     let mut world = unconnected("mac-tested");
@@ -397,17 +398,35 @@ fn start_puts_on_a_mac_only_a_commit_a_mac_has_tested() {
     });
     assert!(world.server.shared.workers.insert(mac));
     world.repo.no_mac_pass.store(true, Ordering::Relaxed);
-    let said = [
-        "check-macos has not passed",
-        "does not go on lane-b",
-        "gh workflow run yard-macos.yml --repo example/widgets --ref main",
-        "--without lane-b",
-    ];
-    world.refuses(&["start"], &said);
-    world.refuses(&["start", GREEN], &said);
-    world.deploy(&["start", "--without", "lane-b"]).unwrap();
-    let first = world.store.deploy().unwrap().unwrap();
-    assert!(world.store.end_deploy(first.id, "stopped").unwrap());
+    let gh = "gh workflow run yard-macos.yml --repo example/widgets --ref main";
+    if HostKind::of(own_os()) == Some(HostKind::Mac) {
+        let said = [
+            "check-macos has not passed",
+            "does not go on lane-b, lane-host",
+            gh,
+        ];
+        world.refuses(&["start"], &said);
+        world.refuses(&["start", GREEN], &said);
+        let error = world.deploy(&["start"]).unwrap_err();
+        assert!(!error.contains("--without"), "{error}");
+        // Leaving out lane-b leaves yardd's own Mac, which has not passed.
+        let error = world.deploy(&["start", "--without", "lane-b"]).unwrap_err();
+        assert!(error.contains("does not go on lane-host"), "{error}");
+        assert!(!error.contains("lane-b"), "{error}");
+        assert!(world.store.newest_deploy().unwrap().is_none());
+    } else {
+        let said = [
+            "check-macos has not passed",
+            "does not go on lane-b",
+            gh,
+            "--without lane-b",
+        ];
+        world.refuses(&["start"], &said);
+        world.refuses(&["start", GREEN], &said);
+        world.deploy(&["start", "--without", "lane-b"]).unwrap();
+        let first = world.store.deploy().unwrap().unwrap();
+        assert!(world.store.end_deploy(first.id, "stopped").unwrap());
+    }
 
     world.repo.no_mac_pass.store(false, Ordering::Relaxed);
     let started = world.deploy(&["start"]).unwrap();

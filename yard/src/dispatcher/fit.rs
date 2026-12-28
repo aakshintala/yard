@@ -42,10 +42,7 @@ impl Dispatcher {
     /// fit.
     pub(super) fn end_fit_parks(&self) -> Result<(), StoreError> {
         let mut fits = HashMap::new();
-        for ticket in self.store.list_tickets()? {
-            if ticket.state != TicketState::Open {
-                continue;
-            }
+        for ticket in self.store.open_tickets()? {
             let events = self.store.history(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let host_fit = park.is_some_and(|park| park.payload["reason"] == "host_fit");
@@ -91,12 +88,9 @@ impl Dispatcher {
     /// connected.
     pub(super) fn read_hosts(&self) {
         let mut pinned_to: BTreeMap<String, Vec<TicketId>> = BTreeMap::new();
-        match self.store.list_tickets() {
+        match self.store.open_tickets() {
             Ok(tickets) => {
                 for ticket in tickets {
-                    if ticket.state != TicketState::Open {
-                        continue;
-                    }
                     let Ok(events) = self.store.history(ticket.id) else {
                         continue;
                     };
