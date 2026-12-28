@@ -663,14 +663,10 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(
-            ticket.id,
-            step,
-            worktree,
-            need(&facts.head, "a commit")?,
-            failures,
-            Vec::new(),
-        )? {
+        let head = need(&facts.head, "a commit")?;
+        let carry = !failures.is_empty() && self.ci_covers_merge(facts, head, true);
+        let failures = (failures, Vec::new());
+        if self.merge_main_recording(ticket.id, step, worktree, head, failures, None, carry)? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
@@ -914,6 +910,7 @@ impl Conductor<'_> {
                 true => {
                     let event = Event::MainMerged {
                         commit: head.clone(),
+                        carried: false,
                     };
                     self.append_merge(ticket.id, worktree, event, &head)?;
                 }
@@ -929,8 +926,18 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, recorded, &commit, |commit| {
-                    Event::MainMerged { commit }
+                // CI failing on the pushed head, or its failed jobs rerun
+                // with no pass since, is a merge after a CI failure.
+                let ci_failed = matches!(pr, Some(PrRead::Ready(read))
+                    if read.checks.iter().any(|check| check.state == CheckState::Failed))
+                    || facts.ci_failed_on(facts.pushed.as_ref())
+                    || (facts.rerun == facts.pushed && facts.ci_passed != facts.pushed);
+                let carry = self.ci_covers_merge(facts, recorded, ci_failed);
+                self.append_new_merge(ticket.id, worktree, recorded, &commit, |head| {
+                    Event::MainMerged {
+                        carried: carry && head == commit,
+                        commit: head,
+                    }
                 })?;
                 return Ok(());
             }
