@@ -1,7 +1,8 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
 //! Each tick it starts a backup on its own thread when one is due, fires the commitments whose
-//! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
+//! time has come, starts and collects main's CI reads (waiting only for each repo's first read),
+//! then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run (below). Between ticks it pauses `tick_secs`, or less
 //! when the [`Wake`] signal is raised (`docs/design/pipeline.md`, "Tick cadence").
 //! The tickets that may run:
@@ -243,8 +244,7 @@ pub struct Dispatcher {
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
-    last_main_read:
-        std::cell::RefCell<HashMap<String, (Duration, crate::ports::github::MainReading)>>,
+    main_reads: std::cell::RefCell<HashMap<String, main_read::ReadState>>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
@@ -338,7 +338,7 @@ impl Dispatcher {
             last_watch: None,
             log_read: Default::default(),
             last_pr_refresh: None,
-            last_main_read: std::cell::RefCell::new(HashMap::new()),
+            main_reads: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
             build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
