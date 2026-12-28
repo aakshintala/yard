@@ -31,7 +31,7 @@ use std::sync::{Mutex, OnceLock};
 mod probe;
 mod report;
 
-pub use report::send;
+pub(crate) use report::send;
 
 const PANIC: &str = "panic";
 const EXIT: &str = "exit";
@@ -40,7 +40,7 @@ const REPORT: &str = "report";
 /// The least time between two rewrites of `running` while in front, in milliseconds.
 const EVERY_MS: u64 = 10_000;
 /// The longest report sent, in bytes.
-pub const MAX_REPORT: usize = 32 * 1024;
+pub(crate) const MAX_REPORT: usize = 32 * 1024;
 /// The longest a report's text may be once escaped as JSON: under the 64 KB `yardd` takes as a
 /// write's body, with 1 KB for the id and the JSON around it. A control character is six bytes
 /// there, so `MAX_REPORT` alone does not keep a report under it.
@@ -261,7 +261,7 @@ fn record_exit(dir: &Path, quit: bool) {
 /// process ends as asked, and the next launch has nothing to report. The marker is removed here
 /// and not left to `exited`: Rune ends a quitting Mac app with `_exit`, which runs no `atexit`
 /// (t-1482).
-pub fn quitting() {
+pub(crate) fn quitting() {
     QUITTING.store(true, Ordering::SeqCst);
     if let Some(dir) = DIR.get() {
         set_front(dir, "", false);
@@ -278,7 +278,7 @@ pub fn returned() {
 
 /// The window went off screen or came back. An iPhone app is ended in the background as a
 /// matter of course, so only an end while in front is reported: `running` is kept only then.
-pub fn front(shown: bool) {
+pub(crate) fn front(shown: bool) {
     SHOWN.store(shown, Ordering::SeqCst);
     settle(DIR.get().map(PathBuf::as_path), cfg!(target_os = "ios"));
 }
@@ -286,7 +286,7 @@ pub fn front(shown: bool) {
 /// The app became active or inactive. On the iPhone the app switcher, Control Center and a system
 /// alert make it inactive without backgrounding it, and iOS can end it there, so `running` is
 /// removed as it goes inactive and written again as it becomes active (t-1704).
-pub fn focus(active: bool) {
+pub(crate) fn focus(active: bool) {
     ACTIVE.store(active, Ordering::SeqCst);
     settle(DIR.get().map(PathBuf::as_path), cfg!(target_os = "ios"));
 }
@@ -320,7 +320,7 @@ fn in_front(ios: bool, shown: bool, active: bool) -> bool {
 /// Called at each frame with the screen in front: rewrites `running` with a new reading when the
 /// app is in front and the last was `EVERY_MS` ago or more, so the next launch has the last one
 /// before a kill. The app wakes at least that often while in front, for Home's reads.
-pub fn tick(screen: &str) {
+pub(crate) fn tick(screen: &str) {
     if let Ok(mut s) = SCREEN.lock()
         && *s != screen
     {
@@ -405,7 +405,7 @@ const LEFT: [&str; 3] = [PANIC, EXIT, RUNNING];
 /// removes them. Ended at any point, the next launch goes on from there with the same report:
 /// it is first kept as collected, and becomes a waiting one only once those files are gone. An
 /// older report that cannot be finished yet does not hold up the report of a later end.
-pub fn collect(dir: &Path) {
+pub(crate) fn collect(dir: &Path) {
     report::adopt(dir);
     report::finish(dir, &LEFT);
     let left = LEFT.map(|name| report::left(dir, name));
@@ -421,7 +421,7 @@ pub fn collect(dir: &Path) {
 
 /// The text of a report on how the last launch ended, or `None` when it ended as asked. `copy`
 /// is the installed copy this launch finds (`probe::copy`).
-pub fn describe(
+pub(crate) fn describe(
     panic: Option<&str>,
     exit: Option<&str>,
     running: Option<&str>,

@@ -75,8 +75,6 @@ pub struct FakeGit {
     removed: RefCell<Vec<Worktree>>,
     /// Edit jobs' worktrees and pushes.
     jobs: jobs::Jobs,
-    /// Each ticket whose build output `clear_build` deleted, in order.
-    cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
@@ -128,8 +126,6 @@ pub struct FakeGit {
     closed_workflows: RefCell<Vec<String>>,
     /// The workflow paths a holder of `workflows` pushed to the closed ref.
     closed_held: RefCell<Vec<String>>,
-    /// Each bundle `bundle_commit` wrote: the ticket and the commit.
-    bundles: RefCell<Vec<(TicketId, CommitSha)>>,
     /// yardd's clone's parked refs: each branch and the head it keeps.
     parked: RefCell<Vec<(String, CommitSha)>>,
     /// The next `save_parked` fails, as a bundle that never arrived.
@@ -163,6 +159,12 @@ pub struct FakeGit {
     /// commit.
     commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
+    /// An ancestry read returns this error while set.
+    ancestry_error: RefCell<Option<PortError>>,
+    /// Fail this many upcoming ancestry reads.
+    fail_ancestry: Cell<u32>,
+    /// Commits whose tree reads fail.
+    unread_trees: RefCell<Vec<CommitSha>>,
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// Calls to `changed` left before the head moves, and where to.
     moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
@@ -331,7 +333,6 @@ impl FakeGit {
             renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
             jobs: jobs::Jobs::default(),
-            cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             real_merge: RefCell::new(None),
@@ -359,7 +360,6 @@ impl FakeGit {
             rebuild: RefCell::new(None),
             closed_workflows: RefCell::new(Vec::new()),
             closed_held: RefCell::new(Vec::new()),
-            bundles: RefCell::new(Vec::new()),
             parked: RefCell::new(Vec::new()),
             fail_save_parked: Cell::new(false),
             refuse_save_workflows: Cell::new(false),
@@ -371,6 +371,9 @@ impl FakeGit {
             main_unreadable: Cell::new(false),
             branch_dirs: RefCell::new(HashMap::new()),
             commit_dirs: RefCell::new(HashMap::new()),
+            ancestry_error: RefCell::new(None),
+            fail_ancestry: Cell::new(0),
+            unread_trees: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
@@ -426,12 +429,13 @@ impl FakeGit {
 
     /// Run `hook` with the branch at the start of each `push_saved`.
     #[cfg(test)]
-    pub fn on_push_saved(&self, hook: impl Fn(&str) + 'static) {
+    pub(crate) fn on_push_saved(&self, hook: impl Fn(&str) + 'static) {
         *self.on_push_saved.borrow_mut() = Some(Box::new(hook));
     }
 
     /// The head `push_saved` left on the remote branch `branch`, if any.
-    pub fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
+    #[cfg(test)]
+    pub(crate) fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
         self.branches.borrow().get(branch).cloned()
     }
 
@@ -605,11 +609,6 @@ impl FakeGit {
         self.scratch_standing.borrow().contains(&ticket)
     }
 
-    /// The tickets whose scratch checkout alone was removed, in order.
-    pub fn scratch_removals(&self) -> Vec<TicketId> {
-        self.scratch_removed.borrow().clone()
-    }
-
     /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
     pub fn on_scratch(&self, hook: impl Fn() + Send + 'static) {
         *self.on_scratch.borrow_mut() = Some(Box::new(hook));
@@ -727,11 +726,6 @@ impl FakeGit {
     /// The parked refs in yardd's clone: each branch and its head.
     pub fn parked(&self) -> Vec<(String, CommitSha)> {
         self.parked.borrow().clone()
-    }
-
-    /// Every bundle `bundle_commit` wrote, oldest first.
-    pub fn bundles(&self) -> Vec<(TicketId, CommitSha)> {
-        self.bundles.borrow().clone()
     }
 
     /// What `workflows` returns from now on: the text of each workflow file.
@@ -1011,11 +1005,6 @@ impl FakeGit {
     pub fn resolve_merge_by_hand(&self, commit: CommitSha) {
         self.by_hand.borrow_mut().push(commit.clone());
         self.merge_main_by_hand(commit);
-    }
-
-    /// Each ticket whose build output was cleared, in order.
-    pub fn cleared(&self) -> Vec<TicketId> {
-        self.cleared.borrow().clone()
     }
 
     /// Every worktree removed so far, oldest first.
@@ -2051,6 +2040,12 @@ impl Git for FakeGit {
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        if self.unread_trees.borrow().contains(commit) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "tree read failed".into(),
+            });
+        }
         self.read_on(worktree)?;
         let trees = self.trees.borrow();
         Ok(trees
@@ -2133,6 +2128,16 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        if let Some(error) = self.ancestry_error.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        if self.fail_ancestry.get() > 0 {
+            self.fail_ancestry.set(self.fail_ancestry.get() - 1);
+            return Err(PortError::Failed {
+                port: "git",
+                message: "ancestry read failed".into(),
+            });
+        }
         // A `locate_next` that is not `Here` says the recorded worktree is
         // not on this host: git cannot run in it.
         if matches!(
@@ -2186,10 +2191,9 @@ impl Git for FakeGit {
     fn clear_build(
         &self,
         _repo: &str,
-        ticket: TicketId,
+        _ticket: TicketId,
         _paths: Option<&[String]>,
     ) -> Result<Vec<super::ClearedPath>, PortError> {
-        self.cleared.borrow_mut().push(ticket);
         Ok(Vec::new())
     }
 
@@ -2323,7 +2327,6 @@ impl Git for FakeGit {
                 message: format!("{ticket} has no worktree on this host"),
             });
         }
-        self.bundles.borrow_mut().push((ticket, commit.clone()));
         Ok(format!("bundle {ticket} {}", commit.0).into_bytes())
     }
 

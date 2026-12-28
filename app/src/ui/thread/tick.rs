@@ -30,7 +30,7 @@ const GAP: f32 = 0.28;
 
 /// What the tick says: "Sent" while it is grey, and once every role has it (blue), who picked
 /// the post up and when, one line per role: the state that chooses the colour chooses the words.
-pub fn label(p: &Post) -> String {
+pub(crate) fn label(p: &Post) -> String {
     if !p.picked_up_by_all || p.picked_up.is_empty() {
         return "Sent".to_owned();
     }
@@ -42,14 +42,14 @@ pub fn label(p: &Post) -> String {
 }
 
 /// Whether the post carries a tick: the owner's own posts do.
-pub fn carries(p: &Post) -> bool {
+pub(crate) fn carries(p: &Post) -> bool {
     p.sender == "owner" && p.kind != "event"
 }
 
 /// `src` with the tick's stand-in after its last word, held to that word by a no-break space,
 /// and the stand-in; or `None` when the text ends in a block that is not text (a code block, an
 /// image, a table or a rule): then the tick goes on its own line after it ([`own_line`]).
-pub fn after_last_word(src: &str) -> Option<(String, char)> {
+pub(crate) fn after_last_word(src: &str) -> Option<(String, char)> {
     let src = src.trim_end();
     let mark = stand_in(src)?;
     // A Setext heading's underline is not text: the stand-in goes at the end of the line above.
@@ -88,7 +88,7 @@ fn ends_in_mark(blocks: &[Block], mark: char) -> bool {
 /// width along as its own padding.
 /// With `keep` false the hook has no key, so the library builds the table rows every frame
 /// (ui/tables.rs).
-pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep: bool) -> Markdown {
+pub(crate) fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep: bool) -> Markdown {
     let (thread, post, glyph, ink, said) = (t.id, p.id, k.glyph.check, ink(p, k), label(p));
     let key = (post, mark, p.picked_up_by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
     let md = md.on_inline_text(move |ctx, content| {
@@ -113,18 +113,18 @@ pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep: bool)
 }
 
 /// The tick as a bare mark, to stand in a row of its own making (a folded question's answer).
-pub fn glyph(t: &Thread, p: &Post, k: &Kit) -> El {
+pub(crate) fn glyph(t: &Thread, p: &Post, k: &Kit) -> El {
     mark(t.id, p.id, &label(p), icon(k.glyph.check, k.ty.body.size * X_HEIGHT).color(ink(p, k)))
 }
 
 /// The tick on a line of its own, at its start, after a post that ends in a block that is not
 /// text, or in an image file.
-pub fn own_line(t: &Thread, p: &Post, k: &Kit) -> El {
+pub(crate) fn own_line(t: &Thread, p: &Post, k: &Kit) -> El {
     row().w_full().child(glyph(t, p, k))
 }
 
 /// The tick's words under the post, while a long press holds them open.
-pub fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
+pub(crate) fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
     t.ticks.contains(&p.id).then(|| {
         text(label(p))
             .font(k.ty.small)
@@ -136,7 +136,7 @@ pub fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
 
 /// The words of the ticks a post draws under it: its own, and the one on an owner's answer
 /// folded into its question card, which has no post to draw them under.
-pub fn saids(t: &Thread, p: &Post, k: &Kit) -> Vec<El> {
+pub(crate) fn saids(t: &Thread, p: &Post, k: &Kit) -> Vec<El> {
     let folded = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => cards::answer_of(p, q, &thread.posts)
             .filter(|a| a.opt.is_some() && a.post.sender == "owner")

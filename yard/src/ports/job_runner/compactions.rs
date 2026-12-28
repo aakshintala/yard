@@ -11,7 +11,7 @@ use serde_json::Value;
 /// event, a turn of the model, followed. A job that `ended` has no hook
 /// still to run, so a compaction no turn followed counts too: the job ended
 /// right after it, with nothing put back unless `restore` recorded it.
-pub fn in_events(text: &str, ended: bool) -> u32 {
+pub(crate) fn in_events(text: &str, ended: bool) -> u32 {
     count(
         text,
         |event| match event["kind"].as_str() {

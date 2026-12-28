@@ -11,21 +11,22 @@ use super::{Store, StoreError, TicketState, text};
 use crate::types::{TicketId, Timestamp};
 
 /// A row of `ticket_blocks`: `(ticket, blocked_by, started_at, ended_at)`.
-pub type BlockRow = (TicketId, TicketId, Timestamp, Option<Timestamp>);
+#[cfg(test)]
+pub(crate) type BlockRow = (TicketId, TicketId, Timestamp, Option<Timestamp>);
 
 /// One blocking ticket's line of `blocked[]`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct BlockedStat {
-    pub ticket: TicketId,
-    pub title: String,
-    pub state: String,
+pub(crate) struct BlockedStat {
+    pub(crate) ticket: TicketId,
+    pub(crate) title: String,
+    pub(crate) state: String,
     /// Distinct tickets it blocked in the window.
-    pub tickets: u32,
+    pub(crate) tickets: u32,
     /// Whole seconds of its rows, each cut to the window from `blocked_from`.
-    pub total_secs: i64,
+    pub(crate) total_secs: i64,
     /// The part of `total_secs` in which it was the blocked ticket's only
     /// open blocker: an upper bound on what a new cut would win back.
-    pub sole_secs: i64,
+    pub(crate) sole_secs: i64,
 }
 
 /// The data step of `0000_baseline`: the record starts when the store does.
@@ -43,11 +44,11 @@ pub(super) fn start_record(
 
 /// `blocked[]` and `blocked_from` of `GET /api/rounds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockedReport {
-    pub blocked: Vec<BlockedStat>,
+pub(crate) struct BlockedReport {
+    pub(crate) blocked: Vec<BlockedStat>,
     /// Where the record starts for the window: the latest of the window's
     /// start, the store's start and the daily delete's cut.
-    pub blocked_from: Timestamp,
+    pub(crate) blocked_from: Timestamp,
 }
 
 impl Store {
@@ -105,7 +106,8 @@ impl Store {
     }
 
     /// Every row of `ticket_blocks`, oldest first.
-    pub fn block_rows(&self) -> Result<Vec<BlockRow>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn block_rows(&self) -> Result<Vec<BlockRow>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket, blocked_by, started_at, ended_at FROM ticket_blocks ORDER BY id",
         )?;
@@ -124,7 +126,7 @@ impl Store {
     /// The daily delete: rows that ended before `before` go, and the
     /// record's start moves forward to `before`, never back. Returns the
     /// rows deleted.
-    pub fn prune_blocks(&self, before: Timestamp) -> Result<usize, StoreError> {
+    pub(crate) fn prune_blocks(&self, before: Timestamp) -> Result<usize, StoreError> {
         self.joined(|| {
             let deleted = self.conn.execute(
                 "DELETE FROM ticket_blocks WHERE ended_at IS NOT NULL AND ended_at < ?1",
@@ -144,7 +146,7 @@ impl Store {
     /// from `blocked_from`, an open one counted to now, and the part of that
     /// time it was the blocked ticket's only open blocker. Most sole time
     /// first.
-    pub fn blocked_report(&self, since: Timestamp) -> Result<BlockedReport, StoreError> {
+    pub(crate) fn blocked_report(&self, since: Timestamp) -> Result<BlockedReport, StoreError> {
         self.blocked_report_between(since, || {})
     }
 

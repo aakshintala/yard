@@ -60,6 +60,11 @@ impl JobRunner for LiveJobRunner {
                 .ok()
                 .is_some_and(|exit| exit.is_none())
             && !super::process::alive(lock)
+            // The supervisor may have written its exit after the first read
+            // and before the liveness check observed it had ended.
+            && read(&dir.join("exit"))
+                .ok()
+                .is_some_and(|exit| exit.is_none())
     }
 
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
