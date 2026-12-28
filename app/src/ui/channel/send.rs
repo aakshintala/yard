@@ -165,7 +165,7 @@ fn send_as(st: &mut State, again: bool) {
             Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
             Some(_) => None,
         };
-        handle.update(move |st, _| sent_landed(st, &place, text, destination, since, up, sent, again));
+        handle.update(move |st, _| sent_landed(st, &place, (text, destination), since, up, sent, again));
     });
     if spawned.is_err() {
         // The box is read-only while it sends, so it still holds what was to be sent.
@@ -177,7 +177,7 @@ fn send_as(st: &mut State, again: bool) {
                 failed: None,
             };
             let no = Some(Err(WriteError::NoAnswer));
-            sent_landed(st, &place, new.text, fallback_destination, since, none, no, again);
+            sent_landed(st, &place, (new.text, fallback_destination), since, none, no, again);
         }
     }
 }
@@ -185,8 +185,7 @@ fn send_as(st: &mut State, again: bool) {
 fn sent_landed(
     st: &mut State,
     place: &Place,
-    text: String,
-    destination: Option<String>,
+    (text, destination): (String, Option<String>),
     since: i64,
     up: attach::Uploads,
     sent: Option<Result<(), WriteError>>,
