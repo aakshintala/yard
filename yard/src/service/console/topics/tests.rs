@@ -371,10 +371,25 @@ fn the_owners_post_lists_who_picked_it_up_and_whether_all_it_names_did() {
     let (store, clock) = store();
     let both = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
     let none = post(&store, OWNER, "flywheel", None, &[]).id;
+    let note = post(&store, "flywheel", "owner", None, &[]).id;
     let read = |id: i64| {
         let thread = one(&store, &ROLES, id).unwrap().unwrap();
         thread["posts"][0].clone()
     };
+    // The list's row says the same of its root.
+    let row = |id: i64| {
+        let query = Query::parse("").unwrap();
+        let page = list(&store, &ROLES, &query).unwrap();
+        let rows = page["topics"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        (
+            row["root_picked_up"].clone(),
+            row["root_picked_up_by_all"].clone(),
+        )
+    };
+    assert_eq!(row(both), (json!([]), json!(false)));
+    store.pick_up("flywheel", &[note]).unwrap();
+    assert_eq!(row(note), (json!([]), json!(false)), "a role's root");
     assert_eq!(
         (&read(none)["picked_up"], &read(none)["picked_up_by_all"]),
         (&json!([]), &json!(false))
@@ -384,6 +399,10 @@ fn the_owners_post_lists_who_picked_it_up_and_whether_all_it_names_did() {
         (&read(both)["picked_up"], &read(both)["picked_up_by_all"]),
         (&json!([{"role": "flywheel", "at": 1_000}]), &json!(false))
     );
+    assert_eq!(
+        row(both),
+        (json!([{"role": "flywheel", "at": 1_000}]), json!(false))
+    );
     let at = later(&clock);
     store.pick_up("switchyard", &[both]).unwrap();
     assert_eq!(
@@ -391,6 +410,13 @@ fn the_owners_post_lists_who_picked_it_up_and_whether_all_it_names_did() {
         json!({"role": "switchyard", "at": at})
     );
     assert_eq!(read(both)["picked_up_by_all"], true);
+    assert_eq!(
+        row(both),
+        (
+            json!([{"role": "flywheel", "at": 1_000}, {"role": "switchyard", "at": at}]),
+            json!(true)
+        )
+    );
     // A role's post lists none.
     let reply = post(&store, "flywheel", "all", Some(both), &[]).id;
     let thread = one(&store, &ROLES, both).unwrap().unwrap();
