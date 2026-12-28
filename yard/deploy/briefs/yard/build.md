@@ -13,6 +13,8 @@ Screenshots of an app screen, on the phone or the Mac, mean the PNGs the app's h
 
 End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. Write the form, and every log, patch or other scratch file, under `$TMPDIR`, never in the worktree: yard commits every file left in the worktree, and `yard job end` refuses a form inside it. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
 `done`, when the change is in place and its tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows:
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.

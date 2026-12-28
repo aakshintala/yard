@@ -532,6 +532,31 @@ fn a_whole_hand_up_takes_what_is_open_to_the_roles_model() {
 }
 
 #[test]
+fn a_failed_handed_up_shared_alert_part_does_not_alert_about_alerts() {
+    for answered in [false, true] {
+        let h = shared(&one_cheap(), 10);
+        h.jobs.hold(true);
+        h.jobs.resumable();
+        let (_, post) = alert(&h, "stall");
+        remind(&h, "other work");
+        let [cheap] = boundary(&h).try_into().unwrap();
+        h.store.hand_up_activation(cheap, "A ruling.").unwrap();
+        end(&h, cheap, true);
+        let [normal] = h.tick().try_into().unwrap();
+        if answered {
+            h.post(ROLE, "", PostKind::Post, Some(post));
+        }
+        end(&h, normal, false);
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(restart).retry_of, Some(normal));
+        h.store
+            .end_activation(restart, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert!(h.alerts().is_empty());
+    }
+}
+
+#[test]
 fn a_part_records_its_cost_and_member_count_and_shares_its_tokens() {
     let h = shared("", 10);
     h.jobs.use_usage(Usage {

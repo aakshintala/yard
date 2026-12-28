@@ -191,9 +191,11 @@ Two things keep a broken main from costing those tickets fix rounds that are not
 
 A local check whose failed tests all fail on the base too, while main is red, is main's failure by the same reasoning: the ticket waits with `main_red` with no fix job and no park, and the check runs again after main is green and merged in. A job's retry (its first run never reached a model) is judged as the first run is: a retry that ends `BLOCKED main_red` waits too.
 
+A later change (t-2675) cuts the ticket passes' own reads; its saving is not measured. A job's brief asks GitHub for main's state and the ticket's PR only when the job is about to start, once for that job, so a pass that waits for a job slot or a build slot, or adopts a running job, reads nothing for a brief. Passes that need main's state share one reading per repo and base branch for up to 60 s (contracts.md, Adapters); the merge step still reads fresh.
+
 #### Main's known failing tests
 
-The brief of every job that runs the tests (build, diagnose, fix, and the repairs of a failed check and of a conflicting merge) names main's failing tests, each by exact name with the ticket that owns it. They are read fresh from two records yard keeps when the brief is written:
+The brief of every job that runs the tests (build, diagnose, fix, and the repairs of a failed check and of a conflicting merge) names main's failing tests, each by exact name with the ticket that owns it. They are read when a job is about to start, once for that job, never by a pass that starts none; main's state in them is a reading at most 60 s old, shared between passes (t-2675). They come from two records:
 
 - each test an open `Host fails test: <name>` ticket of the repo names (the base run filed it, `host.filed`), with that ticket;
 - while main is red, each test main's head's failed CI logs name, read with the repo's `failed_test_pattern`, with the ticket marked `fixes_main`, or "no fix ticket yet".
