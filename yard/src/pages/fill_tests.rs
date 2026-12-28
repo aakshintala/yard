@@ -7,6 +7,10 @@ use crate::testing::TempDir;
 use crate::types::Timestamp;
 use std::sync::Arc;
 
+fn fill(page: &Page, store: &Store) -> serde_json::Value {
+    super::fill(page, store).unwrap()
+}
+
 fn disk() -> (TempDir, Store) {
     let dir = TempDir::new("pages", "fill");
     let store = Store::open(

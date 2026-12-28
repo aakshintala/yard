@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 type Results = BTreeMap<String, Result<QueryRows, String>>;
 
 /// Evaluate each declared query once and fill its parts, retaining errors locally.
-pub fn fill(page: &Page, store: &Store) -> Value {
+pub fn fill(page: &Page, store: &Store) -> Result<Value, String> {
     let mut results = Results::new();
     let mut bytes = 0;
     for (name, sql) in &page.queries {
@@ -28,11 +28,9 @@ pub fn fill(page: &Page, store: &Store) -> Value {
             });
         results.insert(name.clone(), result);
     }
-    let mut result = serde_json::to_value(page).expect("validated page serializes");
-    fill_parts(
-        result["parts"].as_array_mut().expect("page parts"),
-        &results,
-    );
+    let mut result = serde_json::to_value(page).map_err(|e| e.to_string())?;
+    let parts = result["parts"].as_array_mut().ok_or("page parts missing")?;
+    fill_parts(parts, &results)?;
     result["filled_at"] = json!(store.now().0);
     result["errors"] = json!(
         results
@@ -40,7 +38,7 @@ pub fn fill(page: &Page, store: &Store) -> Value {
             .filter_map(|(name, r)| r.as_ref().err().map(|e| (name, e)))
             .collect::<BTreeMap<_, _>>()
     );
-    result
+    Ok(result)
 }
 
 fn rows<'a>(results: &'a Results, name: &str) -> Result<&'a QueryRows, String> {
@@ -70,33 +68,38 @@ fn number(value: &Value) -> Result<Value, String> {
         Err("expected a finite number".into())
     }
 }
-fn field<'a>(obj: &'a Value, name: &str) -> &'a str {
-    obj[name].as_str().expect("validated source")
+fn field<'a>(obj: &'a Value, name: &str) -> Result<&'a str, String> {
+    obj[name]
+        .as_str()
+        .ok_or_else(|| format!("missing text field {name}"))
 }
 
-fn fill_parts(parts: &mut [Value], results: &Results) {
+fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
     for part in parts {
         if let Some(nested) = part.get_mut("parts").and_then(Value::as_array_mut) {
-            fill_parts(nested, results);
+            fill_parts(nested, results)?;
         }
         if let Some(items) = part.get_mut("items").and_then(Value::as_array_mut) {
             for item in items {
                 if let Some(nested) = item.get_mut("parts").and_then(Value::as_array_mut) {
-                    fill_parts(nested, results);
+                    fill_parts(nested, results)?;
                 }
             }
         }
         let kind = part["type"].as_str().unwrap_or("").to_owned();
         if kind == "stats" {
-            let items = part["items"].as_array().expect("stats").clone();
+            let items = part["items"]
+                .as_array()
+                .ok_or("stats items missing")?
+                .clone();
             let filled = items
                 .into_iter()
                 .map(|mut item| {
                     if item["value"].is_object() {
                         let source = &item["value"];
                         let result = (|| {
-                            let rows = rows(results, field(source, "query"))?;
-                            let column = col(rows, field(source, "column"))?;
+                            let rows = rows(results, field(source, "query")?)?;
+                            let column = col(rows, field(source, "column")?)?;
                             let value =
                                 rows.rows.first().ok_or("query returned no rows")?[column].clone();
                             if value.is_string() || value.is_number() {
@@ -113,13 +116,15 @@ fn fill_parts(parts: &mut [Value], results: &Results) {
             match filled {
                 Ok(items) => part["items"] = json!(items),
                 Err(e) => {
-                    part.as_object_mut().unwrap().remove("items");
+                    part.as_object_mut()
+                        .ok_or("part is not an object")?
+                        .remove("items");
                     part["error"] = json!(e);
                 }
             }
         } else if let Some(source) = part.get("from").filter(|v| v.is_object()).cloned() {
             let result = fill_source(&kind, part, &source, results);
-            let object = part.as_object_mut().unwrap();
+            let object = part.as_object_mut().ok_or("part is not an object")?;
             object.remove("from");
             match result {
                 Ok(fields) => object.extend(fields),
@@ -129,6 +134,7 @@ fn fill_parts(parts: &mut [Value], results: &Results) {
             }
         }
     }
+    Ok(())
 }
 
 fn fill_source(
@@ -137,15 +143,15 @@ fn fill_source(
     source: &Value,
     results: &Results,
 ) -> Result<serde_json::Map<String, Value>, String> {
-    let rows = rows(results, field(source, "query"))?;
+    let rows = rows(results, field(source, "query")?)?;
     let mut out = serde_json::Map::new();
     match kind {
         "bar_chart" => {
             if rows.rows.len() > 64 {
                 return Err("chart exceeds 64 points".into());
             }
-            let n = col(rows, field(source, "name"))?;
-            let v = col(rows, field(source, "value"))?;
+            let n = col(rows, field(source, "name")?)?;
+            let v = col(rows, field(source, "value")?)?;
             let bars = rows
                 .rows
                 .iter()
@@ -157,7 +163,7 @@ fn fill_source(
             if rows.rows.len() > 64 {
                 return Err("chart exceeds 64 points".into());
             }
-            let l = col(rows, field(source, "label"))?;
+            let l = col(rows, field(source, "label")?)?;
             let labels = rows
                 .rows
                 .iter()
@@ -165,26 +171,26 @@ fn fill_source(
                 .collect::<Result<Vec<_>, _>>()?;
             let series = source["series"]
                 .as_array()
-                .unwrap()
+                .ok_or("line series missing")?
                 .iter()
                 .map(|s| {
-                    let c = col(rows, field(s, "column"))?;
+                    let c = col(rows, field(s, "column")?)?;
                     let values = rows
                         .rows
                         .iter()
                         .map(|r| number(&r[c]))
                         .collect::<Result<Vec<_>, _>>()?;
-                    Ok(json!({"name":field(s,"name"),"values":values}))
+                    Ok(json!({"name":field(s,"name")?,"values":values}))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             out.insert("labels".into(), json!(labels));
             out.insert("series".into(), json!(series));
         }
         "table" => {
-            let cols = part["columns"].as_array().unwrap();
+            let cols = part["columns"].as_array().ok_or("table columns missing")?;
             let indexes = cols
                 .iter()
-                .map(|c| col(rows, field(c, "id")))
+                .map(|c| col(rows, field(c, "id")?))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut data = Vec::new();
             for row in &rows.rows {
@@ -197,7 +203,7 @@ fn fill_source(
                     if column["kind"] == "text" && !value.is_null() {
                         string(value)?;
                     }
-                    result.insert(field(column, "id").to_string(), value.clone());
+                    result.insert(field(column, "id")?.to_string(), value.clone());
                 }
                 data.push(Value::Object(result));
             }
@@ -207,8 +213,8 @@ fn fill_source(
             if rows.rows.len() > 40 {
                 return Err("timeline exceeds 40 items".into());
             }
-            let w = col(rows, field(source, "when"))?;
-            let t = col(rows, field(source, "title"))?;
+            let w = col(rows, field(source, "when")?)?;
+            let t = col(rows, field(source, "title")?)?;
             let items = rows
                 .rows
                 .iter()

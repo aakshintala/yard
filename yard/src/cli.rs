@@ -1549,7 +1549,7 @@ fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output,
         )
     })?;
     if fill {
-        let value = crate::pages::fill(&page, store);
+        let value = crate::pages::fill(&page, store).map_err(CliError::Service)?;
         let text = serde_json::to_string_pretty(&value)?;
         return Output::new(value, text);
     }
