@@ -743,6 +743,18 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
 }
 
 #[test]
+fn an_unknown_pr_with_no_checks_and_a_conflicting_base_repairs_instead_of_parking() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_against(&world, 1);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert!(world.record(ticket).iter().any(|name| name == "merge.repaired"));
+}
+
+#[test]
 fn a_pr_with_no_run_and_an_unknown_mergeable_state_parks_ci_missing_naming_it() {
     // t-596 (D-596-1): the snapshot has no UNKNOWN mergeable state, so the park
     // cannot name it, and a conflict GitHub has not yet computed reads as none.
