@@ -933,7 +933,7 @@ fn tickets_unknown_filer_is_required_and_must_name_a_role() {
     let config = crate::config::testing::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.tickets.unknown_filer, "surveyor");
     assert_eq!(config.park_routing().unknown_filer, "surveyor");
-    let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
+    let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
     assert!(full.contains(line));
     let absent = full.replacen(line, "", 1);
     let error = crate::config::testing::parse(&absent, Path::new(""))
@@ -966,28 +966,17 @@ fn tickets_unknown_filer_is_required_and_must_name_a_role() {
 }
 
 #[test]
-fn tickets_title_max_loads_and_defaults_to_80() {
+fn removed_ticket_and_wake_settings_are_unknown_keys() {
     let full = testing::full("yard.db");
-    assert!(full.contains("\ntitle_max = 80\n"));
-    let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
-    let config = Config::parse(&absent, Path::new("")).unwrap();
-    assert_eq!(config.tickets.title_max, 80);
-    let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
-    let config = Config::parse(&set, Path::new("")).unwrap();
-    assert_eq!(config.tickets.title_max, 60);
-    for bad in ["0", "1"] {
-        let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+    for (anchor, key) in [
+        ("\n[tickets]\n", "title_max = 80"),
+        ("\n[service]\n", "wake_floor_secs = 2"),
+    ] {
+        let text = full.replacen(anchor, &format!("{anchor}{key}\n"), 1);
         let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
-        assert!(error.contains("[tickets] title_max"), "{error}");
+        assert!(error.contains("unknown field"), "{error}");
+        assert!(error.contains(key.split_once(' ').unwrap().0), "{error}");
     }
-    let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
-    assert_eq!(
-        Config::parse(&two, Path::new(""))
-            .unwrap()
-            .tickets
-            .title_max,
-        2
-    );
 }
 
 #[test]
