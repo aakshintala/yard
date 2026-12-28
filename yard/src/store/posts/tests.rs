@@ -1359,7 +1359,8 @@ fn thread_list_reads_running_activations_once() {
     assert!(one_read > 0);
     use crate::service::console::topics::{self, Query};
     let roles = &["flywheel", "switchyard"];
-    let requests: [(&str, Box<dyn Fn() -> serde_json::Value>); 5] = [
+    type Request<'a> = (&'a str, Box<dyn Fn() -> serde_json::Value + 'a>);
+    let requests: [Request<'_>; 5] = [
         (
             "topics",
             Box::new(|| topics::list(&store, roles, &Query::parse("").unwrap()).unwrap()),
