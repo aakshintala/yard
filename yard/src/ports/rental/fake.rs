@@ -17,17 +17,26 @@ pub struct Fake {
 impl Fake {
     /// Simulate a create that took effect but whose response was lost.
     pub fn lose_next_make_answer(&self) {
-        self.data.lock().unwrap().lose_make_answer = true;
+        self.data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lose_make_answer = true;
     }
     pub fn set_state(&self, id: &str, state: State) {
-        if let Some((_, m)) = self.data.lock().unwrap().machines.get_mut(id) {
+        if let Some((_, m)) = self
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .machines
+            .get_mut(id)
+        {
             m.state = state;
         }
     }
     pub fn set_file(&self, path: &str, content: &str) {
         self.data
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .files
             .insert(path.into(), content.into());
     }
@@ -39,7 +48,7 @@ impl Rental for Fake {
                 "A label and idempotency key are required".into(),
             ));
         }
-        let mut d = self.data.lock().unwrap();
+        let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let found: Vec<_> = d
             .machines
             .values()
@@ -74,7 +83,7 @@ impl Rental for Fake {
         Ok(self
             .data
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .machines
             .values()
             .filter(|(l, _)| l == label)
@@ -84,7 +93,7 @@ impl Rental for Fake {
     fn read(&self, id: &str) -> Result<Machine> {
         self.data
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .machines
             .get(id)
             .map(|(_, m)| m.clone())
@@ -110,7 +119,7 @@ impl Rental for Fake {
         self.read(id)
     }
     fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
-        let mut d = self.data.lock().unwrap();
+        let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let m = &mut d.machines.get_mut(id).ok_or(Failure::Gone)?.1;
         m.deadline = Some(ttl.to_string());
         Ok(m.clone())
@@ -152,7 +161,7 @@ impl Rental for Fake {
     }
     fn start_command(&self, id: &str, _: &str, _: &str) -> Result<u64> {
         self.read(id)?;
-        let mut d = self.data.lock().unwrap();
+        let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         d.next += 1;
         let p = d.next;
         d.processes.insert(
@@ -170,7 +179,7 @@ impl Rental for Fake {
         self.read(id)?;
         self.data
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .processes
             .get(&(id.into(), p))
             .cloned()
@@ -178,7 +187,7 @@ impl Rental for Fake {
     }
     fn stop_command(&self, id: &str, p: u64) -> Result<()> {
         self.read(id)?;
-        let mut d = self.data.lock().unwrap();
+        let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let c = d.processes.get_mut(&(id.into(), p)).ok_or(Failure::Gone)?;
         c.state = CommandState::Exited;
         Ok(())
@@ -187,7 +196,7 @@ impl Rental for Fake {
         self.read(id)?;
         self.data
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .files
             .get(path)
             .cloned()
