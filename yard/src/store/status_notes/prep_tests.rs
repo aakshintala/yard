@@ -300,6 +300,49 @@ fn the_roles_own_stop_starts_none_nor_does_its_repeat() {
 }
 
 #[test]
+fn expired_owner_answer_no_longer_marks_or_excludes_a_park() {
+    use crate::store::{Life, OwnerSaid, Terms};
+
+    let (store, clock, id) = one_park();
+    let now = store.now();
+    store
+        .record_owner_said_with(
+            &OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Leave it parked",
+                recorded_by: ROLE,
+                said_at: now,
+            },
+            &Terms {
+                life: Life::Until,
+                until: Some(Timestamp(now.0 + HOUR_MS)),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(items(&store), "");
+    let activation = note_now(&store);
+    let subject = store.activation(activation).unwrap().subject;
+    let note = store
+        .status_note(subject.strip_prefix("status:").unwrap().parse().unwrap())
+        .unwrap();
+    let pack = store.status_facts(&note).unwrap();
+    assert!(
+        pack.contains("[owner's decision since: Leave it parked]"),
+        "{pack}"
+    );
+    clock.step(Timestamp(now.0 + HOUR_MS + 1));
+    let pack = store.status_facts(&note).unwrap();
+    assert!(!pack.contains("[owner's decision since:"), "{pack}");
+    assert!(
+        items(&store).contains(&format!("- Park: {id} ")),
+        "{}",
+        items(&store)
+    );
+}
+
+#[test]
 fn a_park_the_owner_chose_starts_none_and_a_journal_line_is_no_wait() {
     let (store, _) = activating();
     let id = ticket(&store, "Stopped by hand", &[]).id;

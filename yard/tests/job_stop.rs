@@ -195,6 +195,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).unwrap().outcome
     }

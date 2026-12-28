@@ -14,48 +14,48 @@ use super::{Fetch, Method, ReadError};
 
 /// One item on a shelf: a file, a ticket or a link.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Item {
-    pub id: u64,
+pub(crate) struct Item {
+    pub(crate) id: u64,
     /// `file`, `ticket` or `link`.
-    pub kind: String,
+    pub(crate) kind: String,
     /// The file's id, the ticket's id or the link's address.
     #[serde(rename = "ref")]
-    pub reference: String,
-    pub title: String,
-    pub by: String,
-    pub at: i64,
+    pub(crate) reference: String,
+    pub(crate) title: String,
+    pub(crate) by: String,
+    pub(crate) at: i64,
     /// The root of the thread it came from; none for one put from a ticket's page.
     #[serde(default)]
-    pub topic: Option<u64>,
+    pub(crate) topic: Option<u64>,
     #[serde(default)]
-    pub pinned_by: Option<String>,
+    pub(crate) pinned_by: Option<String>,
     #[serde(default)]
-    pub pinned_at: Option<i64>,
+    pub(crate) pinned_at: Option<i64>,
     /// A ticket item's state, as `GET /api/tickets` gives it.
     #[serde(default)]
-    pub state: Option<String>,
+    pub(crate) state: Option<String>,
     /// A running ticket item's lane.
     #[serde(default)]
-    pub lane: Option<String>,
+    pub(crate) lane: Option<String>,
     /// File metadata is absent on older servers.
     #[serde(default)]
-    pub file: Option<File>,
+    pub(crate) file: Option<File>,
 }
 
 /// Metadata for a file on the shelf; its id is the item's reference.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct File {
-    pub name: String,
-    pub kind: String,
-    pub size: u64,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub removed: bool,
-    pub missing: bool,
+pub(crate) struct File {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) size: u64,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) removed: bool,
+    pub(crate) missing: bool,
 }
 
 impl Item {
-    pub fn file(&self) -> Option<super::files::File> {
+    pub(crate) fn file(&self) -> Option<super::files::File> {
         let file = self.file.as_ref()?;
         Some(super::files::File {
             id: self.reference.parse().ok()?,
@@ -69,7 +69,7 @@ impl Item {
         })
     }
 
-    pub fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         match self.file.as_ref() {
             Some(f) if f.removed => format!("{} was removed", f.name),
             Some(f) if f.missing => format!("{} is missing", f.name),
@@ -80,18 +80,18 @@ impl Item {
 
 /// A channel's shelf in its three sections, each in the console's order.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Shelf {
+pub(crate) struct Shelf {
     #[serde(default)]
-    pub pinned: Vec<Item>,
+    pub(crate) pinned: Vec<Item>,
     #[serde(default)]
-    pub tickets: Vec<Item>,
+    pub(crate) tickets: Vec<Item>,
     #[serde(default)]
-    pub items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
 }
 
 /// Whose shelf it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Of {
+pub(crate) enum Of {
     Channel(Channel),
     /// The Direct shelf of the role with this id.
     Direct(String),
@@ -100,18 +100,18 @@ pub enum Of {
 /// A shelf a ticket is on: its channel's slug or its Direct shelf's role, neither for General,
 /// and its name.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Shelved {
+pub(crate) struct Shelved {
     #[serde(default)]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// Absent on older servers.
     #[serde(default)]
-    pub direct: Option<String>,
-    pub title: String,
+    pub(crate) direct: Option<String>,
+    pub(crate) title: String,
 }
 
 /// What is put on a shelf.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Put {
+pub(crate) enum Put {
     Ticket(String),
     Link { url: String, title: String },
 }
@@ -126,12 +126,17 @@ fn path(origin: &str, of: &Of) -> String {
 }
 
 /// `GET` the shelf.
-pub fn get(fetch: &dyn Fetch, origin: &str, of: &Of) -> Result<Shelf, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str, of: &Of) -> Result<Shelf, ReadError> {
     super::read(fetch, &path(origin, of))
 }
 
 /// `POST` `what` onto the shelf.
-pub fn put(fetch: &dyn Fetch, origin: &str, of: &Of, what: &Put) -> Result<Written, WriteError> {
+pub(crate) fn put(
+    fetch: &dyn Fetch,
+    origin: &str,
+    of: &Of,
+    what: &Put,
+) -> Result<Written, WriteError> {
     let body = match what {
         Put::Ticket(id) => json!({ "ticket": id }),
         Put::Link { url, title } => json!({ "url": url, "title": title }),
@@ -145,7 +150,12 @@ pub fn put(fetch: &dyn Fetch, origin: &str, of: &Of, what: &Put) -> Result<Writt
 }
 
 /// `POST /api/shelf/{id}/pin`: pins the item, or unpins it.
-pub fn pin(fetch: &dyn Fetch, origin: &str, id: u64, pinned: bool) -> Result<Written, WriteError> {
+pub(crate) fn pin(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    pinned: bool,
+) -> Result<Written, WriteError> {
     picture::write(
         fetch,
         Method::Json,
@@ -155,7 +165,7 @@ pub fn pin(fetch: &dyn Fetch, origin: &str, id: u64, pinned: bool) -> Result<Wri
 }
 
 /// `DELETE /api/shelf/{id}`.
-pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, WriteError> {
+pub(crate) fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, WriteError> {
     picture::write(
         fetch,
         Method::Delete,

@@ -4,10 +4,13 @@
 use super::lane_wait_moves::{Rig, rig};
 use super::*;
 use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::ports::job_runner::remote::Connection;
 use crate::ports::job_runner::{JobRunner, JobSpec};
 use crate::service::gate::{Gated, JobAsk, Need, Starts};
 use crate::store::{Caps, Held, Waiting};
 use crate::types::{Priority, Tier};
+use crate::worker::protocol::Message;
+use std::net::{TcpListener, TcpStream};
 
 /// A host whose worker takes `capacity` lanes and whose role cap is one,
 /// with `builds` build slots. A filler holds the one lane.
@@ -23,6 +26,40 @@ fn full_host(name: &str, capacity: u32, builds: u32) -> Rig {
     rig.shared.slots(&rig.from).set_cap(builds);
     rig.filler(&rig.from);
     rig
+}
+
+fn remote_full_host(name: &str) -> (Rig, Arc<Connection>, TcpStream) {
+    let rig = rig(name, |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.worker_token = Some(PathBuf::from("token"));
+        host.lanes = 1;
+        host.builds = 1;
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new(&rig.from, stream));
+    assert!(rig.shared.workers.insert(connection.clone()));
+    rig.shared
+        .slots(&rig.from)
+        .set_gauges(Some(crate::gauges::Gauges::default()));
+    rig.filler(&rig.from);
+    (rig, connection, peer)
+}
+
+fn report_capacity(connection: &Connection, lanes: Option<u32>, repo: String) {
+    connection.receive(Message::Capacity {
+        lanes,
+        builds: Some(1),
+        jobs: Some(2),
+        repos: vec![repo],
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+        os: None,
+        split: false,
+    });
 }
 
 fn need(ticket: TicketId) -> Need {
@@ -125,6 +162,22 @@ fn an_urgent_ticket_goes_over_the_cap_once_a_build_slot_is_its_own() {
     // Its pass started no job, so the slot is not kept past it.
     let next = slots.take("next", Duration::ZERO, &need(TicketId(99)));
     assert_eq!(next, Ok(1));
+}
+
+#[test]
+fn remote_urgent_waiter_needs_a_report_and_respects_an_explicit_ceiling() {
+    let (mut rig, connection, _peer) = remote_full_host("urgent-unlimited");
+    let urgent = rig.slot_waiter(Priority::Urgent);
+    let repo = rig.store.ticket(urgent).unwrap().repo;
+    rig.tick();
+    assert!(rig.ran_on(urgent).is_empty(), "no capacity report");
+    report_capacity(&connection, Some(1), repo.clone());
+    rig.tick();
+    assert!(rig.ran_on(urgent).is_empty(), "worker ceiling is full");
+    report_capacity(&connection, None, repo);
+    rig.tick();
+    assert_eq!(rig.ran_on(urgent), [rig.from.clone()]);
+    assert!(rig.got_slot(urgent));
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 /// One line of at most `max` bytes, newline included. A longer line is an
 /// error after `max` bytes are read, so a peer cannot make yardd buffer
 /// more. An empty string is the end of the stream.
-pub fn read_line_max(reader: &mut impl BufRead, max: u64) -> io::Result<String> {
+pub(crate) fn read_line_max(reader: &mut impl BufRead, max: u64) -> io::Result<String> {
     let mut line = String::new();
     let read = reader.take(max).read_line(&mut line)?;
     if read as u64 >= max && !line.ends_with('\n') {
@@ -22,7 +22,7 @@ pub fn read_line_max(reader: &mut impl BufRead, max: u64) -> io::Result<String> 
 }
 
 /// A socket whose read timeout can be set.
-pub trait Timeout {
+pub(crate) trait Timeout {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
 }
 
@@ -42,9 +42,9 @@ impl Timeout for UnixStream {
 /// Each read waits only for the time left, so a peer that sends a byte at a
 /// time cannot stretch a line past the deadline. `None` reads with the
 /// socket's own timeout.
-pub struct Deadline<'a, S> {
-    pub stream: &'a S,
-    pub until: Option<Instant>,
+pub(crate) struct Deadline<'a, S> {
+    pub(crate) stream: &'a S,
+    pub(crate) until: Option<Instant>,
 }
 
 impl<S: Timeout> Read for Deadline<'_, S>

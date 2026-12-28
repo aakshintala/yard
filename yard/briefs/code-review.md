@@ -11,7 +11,7 @@ The axes stay separate: code can follow every standard and build the wrong thing
 
 Read the repo's workflow doc where it has one (`docs/agents/workflow.md` points at it); its review rules win where they speak, and the review brief that follows this text wins over both. Fetch issues through the repo's issue-tracker doc (`docs/agents/issue-tracker.md`) where it has one. When anything this review needs is missing (the fixed point, the diff, the spec), report it in the review brief's form as a blocking finding naming what is missing; a review that guesses its inputs is worse than none.
 
-When earlier findings are passed in, skip to **Scoped verify**.
+Earlier findings are context for this review; do not switch to scoped verify. Continue with the review below and end only with the review form.
 
 ## Process
 

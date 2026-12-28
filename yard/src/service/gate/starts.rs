@@ -77,7 +77,7 @@ impl Starts {
 
     /// Hold `ticket`'s fence for a Stop, once no start of it is under way:
     /// one that read the record has had its job started.
-    pub fn stop(&self, ticket: TicketId) -> Stopping<'_> {
+    pub(crate) fn stop(&self, ticket: TicketId) -> Stopping<'_> {
         let mut tickets = self.lock();
         tickets.entry(ticket).or_default().waiting += 1;
         self.changed.notify_all();

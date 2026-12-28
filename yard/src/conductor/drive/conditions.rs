@@ -930,10 +930,9 @@ impl Conductor<'_> {
             .events(ticket)?
             .into_iter()
             .rev()
-            .find(|event| event.name == WIP_SAVED)
-            .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
-        if let Some(commit) = last {
-            let payload = serde_json::json!({"commit": commit, "after_job": job.0});
+            .find(|event| event.name == WIP_SAVED);
+        if let Some(mut payload) = last.map(|event| event.payload) {
+            payload["after_job"] = serde_json::json!(job.0);
             self.store
                 .append_with_next_write(ticket, WIP_SAVED, &payload);
         }
@@ -982,28 +981,37 @@ impl Conductor<'_> {
         ticket: TicketId,
         job: JobId,
     ) -> Result<(&'static str, serde_json::Value), ConductorError> {
-        let worktree = Facts::fold(&self.events(ticket)?).worktree;
-        Ok(
-            match worktree.map(|worktree| self.git.save_wip(&worktree)) {
-                Some(Ok(commit)) => (
+        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+            let error = "the ticket has no worktree recorded";
+            return Ok((
+                WIP_FAILED,
+                serde_json::json!({"error": error, "after_job": job.0}),
+            ));
+        };
+        let error = match self.git.save_wip(&worktree) {
+            Ok(commit) => {
+                return Ok((
                     WIP_SAVED,
                     serde_json::json!({"commit": commit.0, "after_job": job.0}),
-                ),
-                Some(Err(error)) => {
-                    let error = error.to_string();
-                    (
-                        WIP_FAILED,
-                        serde_json::json!({"error": error, "after_job": job.0}),
-                    )
+                ));
+            }
+            Err(error) => error.to_string(),
+        };
+        let mut failed = serde_json::json!({"error": error, "after_job": job.0});
+        // The remote takes no workflow edit from a save: yardd's host keeps
+        // it instead (parks.md section 3).
+        if crate::conductor::refused_for_workflows(&error).is_some() {
+            let repo = self.store.ticket(ticket)?.repo;
+            match self.git.keep_refused_save(&repo, ticket, &worktree) {
+                Ok(commit) => {
+                    return Ok((
+                        WIP_SAVED,
+                        serde_json::json!({"commit": commit.0, "after_job": job.0, "kept": true}),
+                    ));
                 }
-                None => {
-                    let error = "the ticket has no worktree recorded";
-                    (
-                        WIP_FAILED,
-                        serde_json::json!({"error": error, "after_job": job.0}),
-                    )
-                }
-            },
-        )
+                Err(keep) => failed["kept_error"] = serde_json::json!(keep.to_string()),
+            }
+        }
+        Ok((WIP_FAILED, failed))
     }
 }

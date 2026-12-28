@@ -8,7 +8,7 @@ impl Store {
     /// body is `line`, one plain line saying what the press did. It starts
     /// no thread: it is a record of the press, as an `action` post was
     /// before t-695.
-    pub fn action_post(
+    pub(crate) fn action_post(
         &self,
         by: &str,
         ticket: Option<TicketId>,
@@ -56,7 +56,7 @@ impl Store {
     /// t-695 may stand: a question inside a thread, say. For the tests of
     /// such old rows.
     #[cfg(test)]
-    pub fn insert_old_post(&self, new: &NewPost) -> Result<Post, StoreError> {
+    pub(crate) fn insert_old_post(&self, new: &NewPost) -> Result<Post, StoreError> {
         let topic = match new.reply_to {
             Some(id) => Some(self.post(id)?.topic.unwrap_or(id)),
             None => None,
@@ -89,14 +89,17 @@ impl Store {
 
     /// The store with `redactor` run over every post's body
     /// before it is stored.
-    pub fn with_redactor(mut self, redactor: Known) -> Store {
+    pub(crate) fn with_redactor(mut self, redactor: Known) -> Store {
         self.redactor = Some(redactor);
         self
     }
 
     /// The store with the GitHub tokens in `tokens` removed from every post
     /// too: those yardd holds now, which no config file names.
-    pub fn with_held_tokens(mut self, tokens: crate::ports::github::live::TokenCache) -> Store {
+    pub(crate) fn with_held_tokens(
+        mut self,
+        tokens: crate::ports::github::live::TokenCache,
+    ) -> Store {
         self.held = Some(tokens);
         self
     }
@@ -105,18 +108,18 @@ impl Store {
     /// set where yardd writes for a caller whose token is an activation's
     /// (D-170-1, 1). A post another writer makes in the same call, such as
     /// a `due` post from `yardd`, is not stamped.
-    pub fn with_activation(mut self, id: i64, role: &str) -> Store {
+    pub(crate) fn with_activation(mut self, id: i64, role: &str) -> Store {
         self.activation = Some((id, role.to_string()));
         self
     }
 
     /// The activation whose token this request carries, when one does.
-    pub fn caller_activation(&self) -> Option<i64> {
+    pub(crate) fn caller_activation(&self) -> Option<i64> {
         self.activation.as_ref().map(|(id, _)| *id)
     }
 
     /// The role of that activation.
-    pub fn activation_role(&self) -> Option<&str> {
+    pub(crate) fn activation_role(&self) -> Option<&str> {
         self.activation.as_ref().map(|(_, role)| role.as_str())
     }
 
@@ -139,7 +142,7 @@ impl Store {
 
     /// The store with its caller named: set where yardd serves a call, to
     /// the name the actor resolves to, for the pick-ups the call makes.
-    pub fn with_caller(mut self, name: &str) -> Store {
+    pub(crate) fn with_caller(mut self, name: &str) -> Store {
         self.caller = Some(name.to_string());
         self
     }
@@ -518,7 +521,7 @@ impl Store {
     /// The activations `post` starts: [`post_activations`] under this store's
     /// routing, with those of its thread's subscribers, as they are now,
     /// that the post concerns ([`Store::post_concerns`]).
-    pub fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
+    pub(crate) fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
         let thread = match post.topic {
             Some(root) => Some(root),
             None => self.is_root(post)?.then_some(post.id),
@@ -553,7 +556,7 @@ impl Store {
     /// written ([`PostActivation::Unbudgeted`], kept in `unstarted_posts`) and
     /// that it has not written after in the same topic: `trouble[]` on
     /// `GET /api/system`. A role with none is left out.
-    pub fn unstarted(&self) -> Result<Vec<Unstarted>, StoreError> {
+    pub(crate) fn unstarted(&self) -> Result<Vec<Unstarted>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT p.at FROM unstarted_posts u JOIN posts p ON p.id = u.post
              WHERE u.role = ?1
@@ -584,7 +587,7 @@ impl Store {
     /// and the role has written no post in any thread and run no command
     /// since it (t-832). `since` is the oldest such post's time. Oldest
     /// first, then by name; a role with none so old is left out.
-    pub fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
+    pub(crate) fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
         let cut = self.now().0 - i64::from(minutes) * 60_000;
         let mut silent = Vec::new();
         for role in roles {
@@ -633,7 +636,7 @@ impl Store {
     /// The posts of a subject, newest first (`docs/design/roles.md`,
     /// section 10, After a compaction): each post on `ticket` or in a topic
     /// opened on it, and each post of the topic rooted at `topic`.
-    pub fn subject_posts(
+    pub(crate) fn subject_posts(
         &self,
         ticket: Option<TicketId>,
         topic: Option<i64>,
@@ -663,7 +666,7 @@ impl Store {
     }
 
     /// The newest post's id; 0 on an empty board.
-    pub fn last_post_id(&self) -> Result<i64, StoreError> {
+    pub(crate) fn last_post_id(&self) -> Result<i64, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT COALESCE(MAX(id), 0) FROM posts", [], |row| {
@@ -686,7 +689,7 @@ impl Store {
     /// question to `owner` written with no lane's token, and unless the card
     /// passes every rule of the format. Its strings go through the redactor
     /// as a body does; the text form is derived from what is stored.
-    pub fn put_card(&self, post: Post, file: &str) -> Result<Post, StoreError> {
+    pub(crate) fn put_card(&self, post: Post, file: &str) -> Result<Post, StoreError> {
         let refuse = |why: String| Err(StoreError::Board(format!("--card: {why}")));
         let by_lane = self
             .caller
@@ -735,7 +738,11 @@ impl Store {
 
     /// Put `answer`, the `card_answer` of the owner's press, on answer
     /// `post` just written, in the caller's transaction.
-    pub fn put_card_answer(&self, post: i64, answer: serde_json::Value) -> Result<(), StoreError> {
+    pub(crate) fn put_card_answer(
+        &self,
+        post: i64,
+        answer: serde_json::Value,
+    ) -> Result<(), StoreError> {
         let answer = self.redacted_strings(answer);
         self.conn.execute(
             "UPDATE posts SET card_answer = ?2 WHERE id = ?1",

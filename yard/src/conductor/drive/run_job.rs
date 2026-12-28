@@ -1,7 +1,9 @@
 //! Running one job, its retries and handoffs.
 
 use super::conditions::blockers_wait;
+use super::pr::BriefTexts;
 use super::*;
+use crate::ports::job_runner::Fill;
 
 impl Conductor<'_> {
     /// Lays a save a reroot kept aside over the worktree of an author job.
@@ -570,6 +572,22 @@ impl Conductor<'_> {
             && state == JobState::Succeeded
             && handoff_park.is_none()
             && self.store.handoff(job)?.is_none();
+        if self.ends_through_tool(spec)
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none()
+            && let JobOutput::DeniedEnding {
+                command, reason, ..
+            } = &result.output
+        {
+            result.output = JobOutput::Blocked(Blocked {
+                kind: BlockedKind::Denied,
+                text: "the harness reviewer refused the job's ending command".into(),
+                command: Some(command.clone()),
+                cwd: None,
+                refused: Some(reason.clone()),
+                reading: None,
+            });
+        }
         let state = match no_result {
             true => JobState::Failed,
             false => state,
@@ -951,6 +969,7 @@ impl Conductor<'_> {
             };
             let reading = match &result.output {
                 JobOutput::Reading { reading } => Some(reading.clone()),
+                JobOutput::DeniedEnding { reading, .. } => reading.clone(),
                 _ => None,
             };
             // What the job was started with: a pass that takes it up after a
@@ -1508,12 +1527,12 @@ impl Conductor<'_> {
             }
         }
         let spec = retry_spec.as_ref().unwrap_or(spec);
+        let texts = std::cell::OnceCell::new();
         if let Some(from) = &spec.lane.resume {
-            let news = spec.lane.news.clone().unwrap_or_default();
-            match self
-                .jobs
-                .resume(&job.key, &JobHandle(from.clone()), spec, &news)
-            {
+            match self.start_reading_brief(&texts, |fill| {
+                self.jobs
+                    .resume_filled(&job.key, &JobHandle(from.clone()), spec, fill)
+            })? {
                 Ok(handle) => {
                     if lane {
                         self.lane_prompted(spec, &job.key, &handle, false)?;
@@ -1539,7 +1558,7 @@ impl Conductor<'_> {
                 },
                 ..spec.clone()
             };
-            let handle = self.start_fresh(step, spec, job, now)?;
+            let handle = self.start_fresh(step, spec, job, now, &texts)?;
             let why = if self.last_retried_for(spec, CUT, Some(job.id))? {
                 "cut"
             } else {
@@ -1551,12 +1570,37 @@ impl Conductor<'_> {
             }
             return Ok((handle, true));
         }
-        let handle = self.start_fresh(step, spec, job, now)?;
+        let handle = self.start_fresh(step, spec, job, now, &texts)?;
         // The first job of a lane's session, or one that replaces it.
         if spec.lane.restore.is_some() && !spec.lane.fresh {
             self.lane_prompted(spec, &job.key, &handle, true)?;
         }
         Ok((handle, true))
+    }
+
+    /// Run `start`, a start or a resume, with the fill of the brief's slots.
+    /// A read that failed reaches the caller as its own error, not as the
+    /// start's.
+    fn start_reading_brief(
+        &self,
+        texts: &std::cell::OnceCell<BriefTexts>,
+        start: impl FnOnce(&Fill) -> Result<JobHandle, PortError>,
+    ) -> Result<Result<JobHandle, PortError>, ConductorError> {
+        let failed = std::cell::RefCell::new(None);
+        let started = start(&|spec: &mut JobSpec| {
+            self.fill_brief(spec, texts).map_err(|error| {
+                let message = error.to_string();
+                *failed.borrow_mut() = Some(error);
+                PortError::Failed {
+                    port: "yardd",
+                    message,
+                }
+            })
+        });
+        match failed.into_inner() {
+            Some(error) => Err(error),
+            None => Ok(started),
+        }
     }
 
     /// Start `job` fresh. A start whose version is gone for good fails the
@@ -1570,11 +1614,12 @@ impl Conductor<'_> {
         spec: &JobSpec,
         job: &Job,
         now: bool,
+        texts: &std::cell::OnceCell<BriefTexts>,
     ) -> Result<JobHandle, Halt> {
-        let started = match now {
-            true => self.jobs.start_within(&job.key, spec, Duration::ZERO),
-            false => self.jobs.start(&job.key, spec),
-        };
+        let bound = now.then_some(Duration::ZERO);
+        let started = self.start_reading_brief(texts, |fill| {
+            self.jobs.start_filled(&job.key, spec, bound, fill)
+        })?;
         match started {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
             Err(PortError::Failed { port, message }) if port != "yardd" => {

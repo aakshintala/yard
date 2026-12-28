@@ -16,7 +16,7 @@ use crate::types::PrNumber;
 
 impl Store {
     /// The last verdict posted on `pr` of `repo`, with the head it was on.
-    pub fn hand_verdict(
+    pub(crate) fn hand_verdict(
         &self,
         repo: &str,
         pr: PrNumber,
@@ -36,7 +36,7 @@ impl Store {
     }
 
     /// Keep `payload`, posted on `head`, as `pr`'s last verdict.
-    pub fn record_hand_verdict(
+    pub(crate) fn record_hand_verdict(
         &self,
         repo: &str,
         pr: PrNumber,
@@ -53,7 +53,11 @@ impl Store {
     }
 
     /// Forget the verdicts of `repo`'s PRs not in `open`.
-    pub fn forget_hand_verdicts(&self, repo: &str, open: &[PrNumber]) -> Result<(), StoreError> {
+    pub(crate) fn forget_hand_verdicts(
+        &self,
+        repo: &str,
+        open: &[PrNumber],
+    ) -> Result<(), StoreError> {
         let kept: Vec<i64> = open.iter().map(|pr| pr.0).collect();
         let kept = serde_json::to_string(&kept)?;
         self.conn.execute(
@@ -66,7 +70,7 @@ impl Store {
 
     /// Whether `branch` of `repo` is an open ticket's: the branch it was
     /// imported with, or `yard/t-<id>`. Its PR's verdict is the ticket's.
-    pub fn ticket_branch(&self, repo: &str, branch: &str) -> Result<bool, StoreError> {
+    pub(crate) fn ticket_branch(&self, repo: &str, branch: &str) -> Result<bool, StoreError> {
         let found: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND state = 'open'
              AND (branch = ?2 OR 'yard/t-' || id = ?2))",
