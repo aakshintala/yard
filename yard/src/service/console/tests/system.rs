@@ -1675,4 +1675,15 @@ fn a_stalled_dispatcher_shows_on_api_system_and_the_nav_until_a_tick_ends() {
     );
     drop(running);
     assert_eq!(shown(), fine);
+
+    // With trouble open too: paused, then stalled, then trouble.
+    world
+        .store
+        .condition_set("worker:far-host", &[], Some("down"))
+        .unwrap();
+    assert_eq!(shown().1, json!("trouble"));
+    world.clock.advance(Duration::from_secs(300));
+    assert_eq!(shown().1, json!("stalled"));
+    world.shared.lock().paused = true;
+    assert_eq!(shown().1, json!("paused"));
 }

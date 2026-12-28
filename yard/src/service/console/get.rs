@@ -280,7 +280,10 @@ impl Console {
                         .is_some();
                 self.read("/api/nav", |store| {
                     let mut nav = topics::nav(store, &roles, &jobs, paused)?;
-                    if stalled {
+                    // Paused, then stalled, then trouble (D-2603-2).
+                    if paused {
+                        nav["system"]["state"] = "paused".into();
+                    } else if stalled {
                         nav["system"]["state"] = "stalled".into();
                     }
                     Ok(Some(super::picks::nav(&config, nav)))

@@ -17,13 +17,23 @@ fn shown(body: &str) -> (Vec<String>, Arc<Fake>, Runtime<State>) {
     (texts(&rt), fake, rt)
 }
 
+/// Whether the status sentence is led by the bad mark, whose own name is "Down".
+fn bad_status_mark(rt: &Runtime<State>) -> bool {
+    let [_, top, _, height] = rect(rt, "system-status");
+    crate::ui_tests::on_screen(rt).iter().any(|e| {
+        let [_, y, _, h] = e.rect;
+        e.accessible_name.as_deref() == Some("Down") && y >= top && y + h <= top + height
+    })
+}
+
 fn has_text(all: &[String], wanted: &str) -> bool {
     all.iter().any(|t| t == wanted)
 }
 
 #[test]
 fn a_stall_with_no_check_running_says_yard_stopped_starting_work() {
-    let (all, ..) = shown(&stalled(SYSTEM, None));
+    let (all, _, rt) = shown(&stalled(SYSTEM, None));
+    assert!(bad_status_mark(&rt), "the sentence's mark");
     let says = "Yard has stopped starting work. Its last check for work finished 2 Dec 12:00.";
     assert!(has_text(&all, says), "{all:?}");
     assert!(has_text(&all, "stalled"), "{all:?}");
@@ -31,7 +41,8 @@ fn a_stall_with_no_check_running_says_yard_stopped_starting_work() {
 
 #[test]
 fn a_stall_with_a_check_running_names_its_step_and_says_nothing_stopped() {
-    let (all, ..) = shown(&stalled(SYSTEM, Some("reading main's CI")));
+    let (all, _, rt) = shown(&stalled(SYSTEM, Some("reading main's CI")));
+    assert!(bad_status_mark(&rt), "the sentence's mark");
     let says = "Yard's last full check for work finished 2 Dec 12:00. \
                 The one running now is at: reading main's CI.";
     assert!(has_text(&all, says), "{all:?}");

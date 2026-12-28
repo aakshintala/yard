@@ -181,24 +181,18 @@ impl TickProgress {
 
     /// The tick running at `now`, a monotonic reading, once it is long.
     pub(crate) fn long(&self, now: Duration) -> Option<LongTick> {
-        let running = self.running();
-        let running = running.as_ref()?;
-        let ran = now.saturating_sub(running.started);
-        (ran >= Duration::from_secs(LONG_TICK_MINUTES * 60)).then_some(LongTick {
-            ran,
-            step: running.step,
-        })
+        self.running().as_ref()?.long(now)
     }
 
     /// The stall at `now`, a monotonic reading: with a tick running, once
     /// it is long; with none, once the last ended 5 minutes ago, or twice
     /// `tick_secs` when that is longer. The caller leaves out a paused yard.
     pub(crate) fn stalled(&self, now: Duration, tick_secs: u64) -> Option<Stalled> {
-        let long = self.long(now);
+        // Held to the end, so the tick judged long is the one `since` is for.
         let running = self.running();
         let (ended, since) = (*self.ended.lock().unwrap_or_else(PoisonError::into_inner))?;
         let step = match running.as_ref() {
-            Some(_) => Some(long?.step),
+            Some(running) => Some(running.long(now)?.step),
             None => {
                 let limit = (LONG_TICK_MINUTES * 60).max(tick_secs.saturating_mul(2));
                 if now.saturating_sub(ended) < Duration::from_secs(limit) {
@@ -272,6 +266,15 @@ impl Drop for TickRunning<'_> {
 }
 
 impl Running {
+    /// This tick at `now`, once it is long.
+    fn long(&self, now: Duration) -> Option<LongTick> {
+        let ran = now.saturating_sub(self.started);
+        (ran >= Duration::from_secs(LONG_TICK_MINUTES * 60)).then_some(LongTick {
+            ran,
+            step: self.step,
+        })
+    }
+
     /// The current step ended at `now`, at processor time `cpu`.
     fn close(&mut self, now: Duration, cpu: Duration) {
         let wall = now.saturating_sub(self.step_started);

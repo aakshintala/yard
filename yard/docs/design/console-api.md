@@ -232,7 +232,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture", "small"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null`; `small` is that of its close-up (Pictures), or `null` | role_marks, else derived; role_names; pictures; small_pictures |
 | `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and has written a post or still has a row in pictures, role_names or role_marks. `owner`, `admin`, `yardd`, `lane`, a ticket's own sender (`t-<n>`) and a lane (`lane-t-<n>`) are no roles, whatever they post. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | posts.sender; role_marks, else derived; role_names; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
-| `system.state` | `running`, `paused`, `trouble`, `stalled` | The dot beside System: `stalled` while `GET /api/system`'s `stalled` is not null (never while paused), else `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
+| `system.state` | `running`, `paused`, `trouble`, `stalled` | The dot beside System: `paused` while paused, else `stalled` while `GET /api/system`'s `stalled` is not null, else `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `running` | memory, `yardd`'s open alerts, conditions |
 
 #### A role's state
 
