@@ -234,9 +234,43 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     );
     let pushes = store.backup_pushes(&destinations).unwrap();
     assert!(!pushes.last().unwrap().ok, "file copy should fail");
+    assert_eq!(
+        std::fs::read(to.join("files/new-attachment")).unwrap(),
+        b"blocker"
+    );
     for sub in ["daily", "weekly"] {
         assert_eq!(names(&to.join(sub)), [format!("yard-{SUNDAY}.db.zst")]);
     }
+}
+
+#[test]
+fn directory_at_attachment_name_fails_without_publishing_database() {
+    let dir = TempDir::new("backup-push", "directory-blocks-file");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(local.join("files")).unwrap();
+    std::fs::create_dir_all(to.join("files/attachment")).unwrap();
+    std::fs::write(local.join("files/attachment"), b"attachment").unwrap();
+    let written = copy(&local, THURSDAY, b"database");
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    push(
+        &store,
+        &destinations,
+        &written,
+        &local.join("files"),
+        Timestamp(THURSDAY),
+        LIMITS,
+    );
+    assert!(
+        !store
+            .backup_pushes(&destinations)
+            .unwrap()
+            .last()
+            .unwrap()
+            .ok
+    );
+    assert!(to.join("files/attachment").is_dir());
+    assert!(names(&to.join("daily")).is_empty());
 }
 
 #[test]
