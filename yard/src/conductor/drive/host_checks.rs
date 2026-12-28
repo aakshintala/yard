@@ -57,6 +57,7 @@ impl Conductor<'_> {
         run: RunId,
         facts: &Facts,
         step: Step,
+        pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
         let host_checks = self.settings().host_checks();
         if host_checks.is_empty() {
@@ -67,10 +68,27 @@ impl Conductor<'_> {
         // The pushed head's own diff, not the worktree's: the worktree may
         // have moved off what was pushed, and the check judges the push.
         let changed = self.git.pushed_paths(worktree, &pushed.0)?;
-        let due: Vec<&HostCheck> = host_checks
-            .iter()
-            .filter(|check| check.applies(&self.host, &changed))
-            .collect();
+        let running = self.store.unfinished_job(ticket.id, JobKind::Check)?;
+        let mut due = Vec::new();
+        for check in &host_checks {
+            if !check.applies(&self.host, &changed) {
+                continue;
+            }
+            let adopting = if let Some(job) = &running {
+                job.handle.is_some()
+                    && job.commit.as_ref() == Some(pushed)
+                    && self.store.job_host(&job.key)?.as_deref() == Some(check.host.as_str())
+            } else {
+                false
+            };
+            let ready = check.after.as_ref().is_none_or(|name| {
+                matches!(pr, Some(PrRead::Ready(snapshot)) if snapshot.head == *pushed
+                    && snapshot.checks.iter().find(|ci| ci.name == *name).is_some_and(|ci| ci.state == CheckState::Passed))
+            });
+            if step != Step::WaitCi || adopting || ready {
+                due.push(check);
+            }
+        }
         if due.is_empty() {
             return Ok(());
         }
@@ -565,6 +583,7 @@ mod tests {
             host: "mac".into(),
             paths: Vec::new(),
             command: "cargo test".into(),
+            after: None,
         }
     }
 

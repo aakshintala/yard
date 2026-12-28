@@ -113,6 +113,9 @@ check_tests = "cargo test -- --exact"
 # parks ci_failed. Default none. Yard's own repo checks app changes on the
 # Mac: the app (the Rune pin, app/Cargo.toml, included) and the lockfile.
 #   host_checks = [{ name = "macos", host = "mac", paths = ["app/**", "app/Cargo.toml", "Cargo.lock"], command = 'cd app && cargo check --locked --target aarch64-apple-ios && cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"' }]
+# Optional per host check, for example: { name = "macos", host = "mac", paths = ["app/**"], command = "make check", after = "app" }.
+# `after` waits for that CI check at wait_ci; merge still runs a missing host check.
+# An older yardd refuses `after`; set it only after deploying the new yardd.
 # host_checks = []
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.

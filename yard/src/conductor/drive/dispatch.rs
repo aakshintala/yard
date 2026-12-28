@@ -336,7 +336,7 @@ impl Conductor<'_> {
                 }
                 // A host check the head's diff calls for has passed on its
                 // host before the merge (repos.md section 2, t-917).
-                self.host_checks(ticket, run, facts, Step::Merge)?;
+                self.host_checks(ticket, run, facts, Step::Merge, None)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.code_host.for_ticket(ticket.id);
