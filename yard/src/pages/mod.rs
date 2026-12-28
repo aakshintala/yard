@@ -224,51 +224,8 @@ pub struct Refusal {
     pub reason: String,
 }
 
-/// Render the validated page without executing or printing its SQL.
-pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
-    fn render(value: &serde_json::Value, lines: &mut Vec<String>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(query) = map.get("query").and_then(|v| v.as_str()) {
-                    lines.push(format!("Filled by query: {query}"));
-                }
-                for (key, value) in map {
-                    if key == "query" || key == "type" {
-                        continue;
-                    }
-                    if value.is_object() || value.is_array() {
-                        render(value, lines);
-                    } else if !value.is_null() {
-                        let text = value
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| value.to_string());
-                        lines.push(format!("{key}: {text}"));
-                    }
-                }
-            }
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    render(value, lines);
-                }
-            }
-            _ => lines.push(
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string()),
-            ),
-        }
-    }
-    let mut lines = vec![page.title.clone()];
-    if let Some(note) = &page.note {
-        lines.push(note.clone());
-    }
-    for part in &page.parts {
-        render(&serde_json::to_value(part)?, &mut lines);
-    }
-    Ok(lines.join("\n"))
-}
+mod text;
+pub use text::plain_text;
 
 /// Parse and validate a page without evaluating its queries.
 pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
@@ -654,6 +611,15 @@ mod tests {
             assert!(text.contains(expected), "{text}");
         }
         assert!(!text.contains("SELECT"));
+    }
+    #[test]
+    fn table_cells_named_query_and_type_are_not_query_sources() {
+        let input = br#"{"v":1,"title":"Report","parts":[{"type":"fold","id":"f","title":"Nested","parts":[{"type":"table","id":"t","columns":[{"id":"type","title":"Type"},{"id":"query","title":"Query"}],"rows":[{"type":"alpha","query":"words"},{"type":12,"query":23},{"type":true,"query":false}]}]}]}"#;
+        let text = plain_text(&parse(input).unwrap()).unwrap();
+        for expected in ["alpha | words", "12 | 23", "true | false"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("Filled by query:"), "{text}");
     }
     #[test]
     fn shared_examples() {
