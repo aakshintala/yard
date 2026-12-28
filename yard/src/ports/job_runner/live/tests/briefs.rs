@@ -539,6 +539,19 @@ fn the_diagnose_brief_requires_a_reproduction_that_runs_current_code() {
 fn the_review_brief_checks_the_named_tests_against_the_diff() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review.md");
     let brief = fs::read_to_string(path).unwrap();
+    for name in ["review.md", "review-behaviour.md", "review-merge.md"] {
+        let text = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .join(name),
+        )
+        .unwrap();
+        assert!(!text.contains("local check has already passed"), "{name}");
+        assert!(
+            text.contains("Don't lint, which the local check does before the push"),
+            "{name}"
+        );
+    }
     assert!(brief.contains(
         "The author's `check` names the tests it ran: read each against the diff. A claim for which no test, at any layer, would fail if the claim were false is a `test_gap` finding, unless its failure would only be annoying or look slightly off; something untrue shown is never in that group."
     ));
