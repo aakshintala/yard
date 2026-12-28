@@ -89,6 +89,13 @@ pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
+/// One job's name, effective permissions (or repository default), and uses.
+type JobAccess = (
+    String,
+    Option<BTreeMap<String, u8>>,
+    BTreeMap<String, usize>,
+);
+
 /// Compare each job with the same job on the base. Unknown forms fail closed.
 fn needs_owner(before: Option<&str>, after: &str) -> bool {
     let parse = |text: &str| -> Option<Yaml> {
@@ -109,13 +116,7 @@ fn needs_owner(before: Option<&str>, after: &str) -> bool {
         None => None,
     };
     let key = |name: &str| Yaml::String(name.to_string());
-    let jobs = |doc: &Yaml| -> Option<
-        Vec<(
-            String,
-            Option<BTreeMap<String, u8>>,
-            BTreeMap<String, usize>,
-        )>,
-    > {
+    let jobs = |doc: &Yaml| -> Option<Vec<JobAccess>> {
         let root = doc.as_hash()?;
         let top = root.get(&key("permissions"));
         if let Some(block) = top {
@@ -454,7 +455,7 @@ mod tests {
             assert!(!asks(base, &after), "{after}");
         }
         let write = base.replace("contents: read", "contents: write");
-        assert!(!asks(&write, &base));
+        assert!(!asks(&write, base));
         assert!(asks(
             &write,
             &write.replace("build: {", "new_job: {}, build: {")
