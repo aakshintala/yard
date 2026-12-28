@@ -24,9 +24,12 @@ pub struct PlacedRouter {
     pub edits: Option<EditRoute>,
 }
 
+/// Whether a job key is an edit job's.
+pub type IsEdit = Box<dyn Fn(&str) -> Result<bool, PortError>>;
+
 /// The runner of edit jobs, and whether a key is an edit job's.
 pub struct EditRoute {
-    pub is_edit: Box<dyn Fn(&str) -> Result<bool, PortError>>,
+    pub is_edit: IsEdit,
     pub runner: Box<dyn JobRunner>,
 }
 
