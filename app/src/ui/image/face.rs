@@ -73,17 +73,19 @@ pub(super) fn want(st: &mut State, origin: &str, face: &Face) {
         if let Some(old) = &failed {
             cache.evict(old.id());
         }
-        Some(cache.fetch_keyed_scaled(key, FULL_SIDE as f32, 1.0, move |_| {
-            pictures::load(&*fetch, &origin, dir.as_deref(), &role, &hash, false)
-                .map(|b| {
-                    let b: Arc<[u8]> = Arc::from(b);
-                    if let Ok(mut slot) = slot.lock() {
-                        *slot = Some(Arc::clone(&b));
-                    }
-                    b
-                })
-                .map_err(|e| ImageError(format!("{e:?}")))
-        }))
+        Some(
+            cache.fetch_keyed_scaled(key, FULL_SIDE as f32, 1.0, move |_| {
+                pictures::load(&*fetch, &origin, dir.as_deref(), &role, &hash, false)
+                    .map(|b| {
+                        let b: Arc<[u8]> = Arc::from(b);
+                        if let Ok(mut slot) = slot.lock() {
+                            *slot = Some(Arc::clone(&b));
+                        }
+                        b
+                    })
+                    .map_err(|e| ImageError(format!("{e:?}")))
+            }),
+        )
     });
     SHOWN.with(|s| *s.borrow_mut() = image.map(|i| (at, i, bytes)));
 }
@@ -91,9 +93,10 @@ pub(super) fn want(st: &mut State, origin: &str, face: &Face) {
 /// The full picture's pixels once decoded, and whether reading it failed.
 pub(super) fn full(origin: &str, face: &Face) -> (Option<Pixels>, bool) {
     SHOWN.with(|s| match &*s.borrow() {
-        Some(((o, h), image, _)) if o == origin && *h == face.hash => {
-            (image.size().map(|_| image.pixels().clone()), image.error().is_some())
-        }
+        Some(((o, h), image, _)) if o == origin && *h == face.hash => (
+            image.size().map(|_| image.pixels().clone()),
+            image.error().is_some(),
+        ),
         _ => (None, false),
     })
 }
@@ -101,7 +104,9 @@ pub(super) fn full(origin: &str, face: &Face) -> (Option<Pixels>, bool) {
 /// The picture's original bytes, once it is decoded.
 pub(super) fn bytes(origin: &str, face: &Face) -> Option<Arc<[u8]>> {
     SHOWN.with(|s| match &*s.borrow() {
-        Some(((o, h), image, bytes)) if o == origin && *h == face.hash && image.size().is_some() => {
+        Some(((o, h), image, bytes))
+            if o == origin && *h == face.hash && image.size().is_some() =>
+        {
             bytes.lock().ok()?.clone()
         }
         _ => None,
@@ -121,7 +126,10 @@ pub fn open(st: &mut State, role: &str, drawn: &str) {
     };
     want(st, &origin, &face);
     crate::ui::places::cover(st);
-    crate::ui::push(st, Screen::Image(Image::of_face(origin, home::name(role), face)));
+    crate::ui::push(
+        st,
+        Screen::Image(Image::of_face(origin, home::name(role), face)),
+    );
 }
 
 /// The drawn hash of `role`'s picture when there is one to open: it has one and it is drawn.
@@ -168,7 +176,9 @@ pub fn action(row: El, role: &str, hash: Option<&str>) -> El {
         return row;
     };
     let (role, hash) = (role.to_owned(), hash.to_owned());
-    row.a11y_action("view-picture", "View picture", move |st: &mut State, _| open(st, &role, &hash))
+    row.a11y_action("view-picture", "View picture", move |st: &mut State, _| {
+        open(st, &role, &hash)
+    })
 }
 
 /// The name Share gives the picture's file: its title, with the ending its bytes call for.
