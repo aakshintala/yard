@@ -86,22 +86,33 @@ fn a_ticket_followed_to_its_merge_shows_its_state_and_the_stores_cost() {
     let mut app = app_at(http, &origin, PHONE, true);
     app.update(|st, _| ui::ticket::open_runs(st, ticket.clone()));
 
-    // The build is held: the ticket runs, and only the questions job has a cost.
-    redrawn(&mut app, "the running ticket", |rt| {
-        shows(rt, "Building on lane-host") && shows(rt, "$0.25 so far")
-    });
-    assert!(!shows(&app, "Merged"), "{:?}", texts(&app));
+    // Each step is held until the app has shown it, with the cost of the jobs ended by then.
+    // Both reviews read "In review": the cost tells them apart.
+    for (state, cost, release) in [
+        ("Question pass", None, "go"),
+        ("Building", Some("$0.25"), "go"),
+        ("Checking locally", Some("$0.50"), "go"),
+        ("In review", Some("$0.50"), "go"),
+        ("In review", Some("$0.75"), "go"),
+        ("Waiting on CI", Some("$1.00"), "ci"),
+    ] {
+        let state = format!("{state} on lane-host");
+        let cost = cost.map(|c| format!("{c} so far"));
+        redrawn(&mut app, &format!("{state}, {cost:?}"), |rt| {
+            shows(rt, &state)
+                && match &cost {
+                    Some(cost) => shows(rt, cost),
+                    None => !shows(rt, "so far"),
+                }
+        });
+        writeln!(rig.child.stdin.as_mut().unwrap(), "{release}").unwrap();
+    }
 
-    rig.child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"go\n")
-        .unwrap();
     let [standing, cost] = <[String; 2]>::try_from(rig.line()).unwrap();
     // Four model jobs at 0.25 each: questions, build, review and the behaviour review.
     assert_eq!((standing.as_str(), cost.as_str()), ("merged", "1.00"));
     redrawn(&mut app, "the merged ticket", |rt| {
-        shows(rt, "after 1 review round.") && shows(rt, &format!("${cost} in all"))
+        let merged = |t: &String| t.starts_with("Merged ") && t.ends_with("after 1 review round.");
+        texts(rt).iter().any(merged) && shows(rt, &format!("${cost} in all"))
     });
 }

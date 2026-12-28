@@ -79,7 +79,7 @@ fn commits(state: &State, request: &Request) -> Answer {
     (200, Value::Array(listed))
 }
 
-/// The one passing `ci` run, on its first page.
+/// The one `ci` run, on its first page: passed, unless it is still going.
 fn check_runs(state: &State, sha: &str, request: &Request) -> Value {
     let first = request.query.get("page").is_none_or(|page| page == "1");
     let runs: Vec<Value> = first
@@ -88,8 +88,8 @@ fn check_runs(state: &State, sha: &str, request: &Request) -> Value {
                 "id": run_id(state, sha),
                 "name": CI,
                 "head_sha": sha,
-                "status": "completed",
-                "conclusion": "success",
+                "status": if state.ci_running { "in_progress" } else { "completed" },
+                "conclusion": (!state.ci_running).then_some("success"),
                 "app": { "slug": "github-actions" },
             })
         })

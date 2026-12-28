@@ -55,6 +55,8 @@ pub struct State {
     /// The issues filed, as GitHub lists them.
     issues: Vec<Value>,
     milestones: Vec<Value>,
+    /// Whether the `ci` run of every commit is still going.
+    pub ci_running: bool,
     /// Every request, as `<METHOD> <path> -> <status>`.
     seen: Vec<String>,
 }
@@ -93,6 +95,7 @@ impl GitHub {
             labels: BTreeMap::new(),
             issues: Vec::new(),
             milestones: Vec::new(),
+            ci_running: false,
             seen: Vec::new(),
         }));
         let serving = state.clone();
