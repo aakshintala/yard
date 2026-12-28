@@ -246,6 +246,7 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
                 host: "check-host".into(),
                 paths: vec![Glob::parse("platform/**").unwrap()],
                 command: "check-platform".into(),
+                after: None,
             }];
             conductor.others = Some(&host);
         } else {
