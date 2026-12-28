@@ -2,6 +2,79 @@
 
 use super::*;
 
+impl LiveGit {
+    /// Keep the first inspected tip across retries, including a lost reply.
+    /// A later tip must never become the implicit target of another delete.
+    fn delete_remote_ref(
+        &self,
+        clone: &Path,
+        repo: &Path,
+        ticket: TicketId,
+        kind: &str,
+        reference: &str,
+    ) -> Result<(), PortError> {
+        let dir = self.clones.join(".yard-deletes").join(repo);
+        let guard = dir.join(format!("{ticket}-{kind}"));
+        let io_error =
+            |error: std::io::Error| failed(format!("delete guard for {reference}: {error}"));
+        let read_remote = || -> Result<Option<String>, PortError> {
+            let listed = self.git(clone, &["ls-remote", REMOTE, reference])?;
+            Ok(listed
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .find(|(_, name)| *name == reference)
+                .map(|(sha, _)| sha.to_string()))
+        };
+        let Some(current) = read_remote()? else {
+            match fs::remove_file(&guard) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(error)),
+            }
+            return Ok(());
+        };
+        fs::create_dir_all(&dir).map_err(io_error)?;
+        let record = format!("{reference}\n{current}\n");
+        match OpenOptions::new().write(true).create_new(true).open(&guard) {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(record.as_bytes()).map_err(io_error)?;
+                file.sync_all().map_err(io_error)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        let recorded = fs::read_to_string(&guard).map_err(io_error)?;
+        let mut lines = recorded.lines();
+        let old_ref = lines.next();
+        let old = lines.next();
+        if old_ref != Some(reference) || old.is_none() {
+            return Err(failed(format!("invalid delete guard for {reference}")));
+        }
+        let old = old.unwrap();
+        let moved = |sha: &str| PortError::HeadMoved {
+            port: "git",
+            message: format!("{reference} moved to {sha}; it was not deleted"),
+        };
+        if old != current {
+            return Err(moved(&current));
+        }
+        let lease = format!("--force-with-lease={reference}:{old}");
+        let refspec = format!(":{reference}");
+        if let Err(error) = self.git(clone, &["push", "--quiet", &lease, REMOTE, &refspec]) {
+            return match read_remote()? {
+                None => {
+                    fs::remove_file(&guard).map_err(io_error)?;
+                    Ok(())
+                }
+                Some(now) if now != old => Err(moved(&now)),
+                Some(_) => Err(error),
+            };
+        }
+        Ok(())
+    }
+}
+
 impl Git for LiveGit {
     fn park_bundle(
         &self,
@@ -1746,32 +1819,12 @@ impl Git for LiveGit {
             Some(branch) => branch.to_string(),
             None => self.upstream(&clone, &local)?,
         };
-        // `--delete` fails on a ref the remote does not have, so look first.
         let reference = format!("refs/heads/{branch}");
-        let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
-        if !listed.is_empty()
-            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &branch])
-        {
-            // Another actor may delete the branch after the look above. The
-            // push is then refused for a ref the remote no longer has: gone is
-            // what was asked, so only a ref still there is a failure.
-            if !self
-                .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
-                .is_empty()
-            {
-                return Err(error);
-            }
-        }
-        // The work saved after each job goes with the branch. It is named
-        // for the ticket's own branch, as `save_wip` names it, not for the
-        // imported one deleted above.
+        self.delete_remote_ref(&clone, &relative, ticket, "branch", &reference)?;
+        // The work saved after each job belongs to the ticket's own branch,
+        // even when the remote branch was imported.
         let saved = wip_ref(&local);
-        if !self.git(&clone, &["ls-remote", REMOTE, &saved])?.is_empty()
-            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &saved])
-            && !self.git(&clone, &["ls-remote", REMOTE, &saved])?.is_empty()
-        {
-            return Err(error);
-        }
+        self.delete_remote_ref(&clone, &relative, ticket, "wip", &saved)?;
         Ok(branch)
     }
 
@@ -1830,16 +1883,7 @@ impl Git for LiveGit {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let _clone = self.lock_clone(&relative)?;
-        let reference = closed_ref(ticket);
-        let listed = |git: &LiveGit| git.git(&clone, &["ls-remote", REMOTE, &reference]);
-        if !listed(self)?.is_empty()
-            && let Err(error) =
-                self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &reference])
-            && !listed(self)?.is_empty()
-        {
-            return Err(error);
-        }
-        Ok(())
+        self.delete_remote_ref(&clone, &relative, ticket, "closed", &closed_ref(ticket))
     }
 
     fn push_saved(

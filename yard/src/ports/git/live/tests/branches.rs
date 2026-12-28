@@ -430,6 +430,69 @@ fn a_branch_advanced_after_inspection_is_kept() {
     );
     assert!(result.is_err(), "close unexpectedly succeeded: {result:?}");
     assert_eq!(sandbox.remote_head("yard/t-7"), new_head);
+    let error = sandbox
+        .git
+        .delete_branch(REPO, TICKET, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("yard/t-7") && error.contains(&new_head),
+        "{error}"
+    );
+    assert_eq!(sandbox.remote_head("yard/t-7"), new_head);
+}
+
+#[test]
+fn saved_refs_advanced_after_inspection_survive_cleanup_and_retry() {
+    for (reference, closed) in [
+        ("refs/yard/wip/yard/t-7", false),
+        ("refs/yard/closed/t-7", true),
+    ] {
+        let sandbox = Sandbox::new();
+        let remote = sandbox.root.join("remote.git");
+        let old = sandbox.remote_head("main");
+        sandbox.run(&remote, &["update-ref", reference, &old]);
+        sandbox.push_to_main("other", "new", "new work\n");
+        let new_head = sandbox.remote_head("main");
+        let upload = sandbox.root.join("upload-pack");
+        let marker = sandbox.root.join("advance-once");
+        fs::write(&marker, "").unwrap();
+        fs::write(&upload, format!("#!/bin/sh\ngit-upload-pack \"$@\"\nif test -f '{}'; then rm '{}'; git --git-dir='{}' update-ref '{}' {}; fi\n", marker.display(), marker.display(), remote.display(), reference, new_head)).unwrap();
+        fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        sandbox.run(
+            &clone,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                upload.to_str().unwrap(),
+            ],
+        );
+        let delete = || {
+            if closed {
+                sandbox.git.delete_closed(REPO, TICKET)
+            } else {
+                sandbox.git.delete_branch(REPO, TICKET, None).map(|_| ())
+            }
+        };
+        // WIP is inspected after the branch, so advance on the second lookup.
+        if !closed {
+            // The hook fires on every lookup; arm it only for the WIP lookup.
+            fs::write(&upload, format!("#!/bin/sh\ngit-upload-pack \"$@\"\nif test -f '{}'; then if test -f '{}'; then rm '{}'; git --git-dir='{}' update-ref '{}' {}; else touch '{}'; fi; fi\n", marker.display(), sandbox.root.join("seen").display(), marker.display(), remote.display(), reference, new_head, sandbox.root.join("seen").display())).unwrap();
+        }
+        let error = delete().unwrap_err().to_string();
+        assert!(
+            error.contains(reference) && error.contains(&new_head),
+            "{error}"
+        );
+        assert_eq!(sandbox.run(&remote, &["rev-parse", reference]), new_head);
+        let error = delete().unwrap_err().to_string();
+        assert!(
+            error.contains(reference) && error.contains(&new_head),
+            "{error}"
+        );
+        assert_eq!(sandbox.run(&remote, &["rev-parse", reference]), new_head);
+    }
 }
 
 #[test]
