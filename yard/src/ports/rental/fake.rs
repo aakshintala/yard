@@ -104,6 +104,7 @@ impl Rental for Fake {
         match m.state {
             State::Stopping => Err(Failure::Busy(None)),
             State::Stopped => {
+                remaining(deadline)?;
                 self.set_state(id, State::Starting);
                 self.set_deadline(id, deadline)
             }
@@ -119,6 +120,8 @@ impl Rental for Fake {
         self.read(id)
     }
     fn set_deadline(&self, id: &str, ttl: u64) -> Result<Machine> {
+        self.read(id)?;
+        remaining(ttl)?;
         let mut d = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let m = &mut d.machines.get_mut(id).ok_or(Failure::Gone)?.1;
         m.deadline = Some(ttl.to_string());

@@ -14,6 +14,17 @@ pub enum Failure {
 }
 pub type Result<T> = std::result::Result<T, Failure>;
 
+fn remaining(deadline: u64) -> Result<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Failure::NoAnswer)?
+        .as_secs();
+    deadline
+        .checked_sub(now)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Failure::Refused("Deadline has passed".into()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Starting,

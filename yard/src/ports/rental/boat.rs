@@ -135,16 +135,6 @@ impl Boat {
 fn segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
-fn remaining(deadline: u64) -> Result<u64> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| Failure::NoAnswer)?
-        .as_secs();
-    deadline
-        .checked_sub(now)
-        .filter(|n| *n > 0)
-        .ok_or_else(|| Failure::Refused("Deadline has passed".into()))
-}
 fn multiplier(size: &str) -> Result<f64> {
     match size {
         "small" => Ok(0.5),

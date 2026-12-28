@@ -24,7 +24,7 @@ fn request() -> Make {
             + 120,
     }
 }
-fn shared(port: &dyn Rental) {
+fn shared(port: &dyn Rental, finish_stop: impl Fn(&str)) {
     let m = port.make(&request()).unwrap();
     assert_eq!(port.make(&request()).unwrap().id, m.id);
     assert_eq!(port.find("unique").unwrap().len(), 1);
@@ -53,7 +53,33 @@ fn shared(port: &dyn Rental) {
     port.stop_command(&m.id, process).unwrap();
     assert_eq!(port.read_file(&m.id, "/tmp/result").unwrap(), "result");
     assert_eq!(port.stop(&m.id).unwrap().state, State::Stopping);
-    assert!(matches!(port.start(&m.id, 120), Err(Failure::Busy(_))));
+    let deadline = request().deadline;
+    assert!(matches!(port.start(&m.id, deadline), Err(Failure::Busy(_))));
+    finish_stop(&m.id);
+    assert!(matches!(port.start(&m.id, 120), Err(Failure::Refused(_))));
+    assert_eq!(port.read(&m.id).unwrap().state, State::Stopped);
+    assert!(matches!(
+        port.set_deadline(&m.id, 120),
+        Err(Failure::Refused(_))
+    ));
+    let updated = port.set_deadline(&m.id, deadline).unwrap();
+    let first: u64 = updated.deadline.unwrap().parse().unwrap();
+    assert!((deadline - 2..=deadline + 1).contains(&first));
+    let repeated: u64 = port
+        .set_deadline(&m.id, deadline)
+        .unwrap()
+        .deadline
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        repeated <= first + 1,
+        "a retry must not extend the deadline"
+    );
+    let resumed = port.start(&m.id, deadline).unwrap();
+    assert_eq!(resumed.state, State::Starting);
+    let actual: u64 = resumed.deadline.unwrap().parse().unwrap();
+    assert!((deadline - 2..=deadline + 1).contains(&actual));
 }
 #[test]
 fn fake_contract() {
@@ -61,7 +87,7 @@ fn fake_contract() {
     fake.set_file("/tmp/result", "result");
     fake.lose_next_make_answer();
     assert_eq!(fake.make(&request()), Err(Failure::NoAnswer));
-    shared(&fake);
+    shared(&fake, |id| fake.set_state(id, State::Stopped));
 }
 
 #[test]
@@ -71,6 +97,8 @@ fn boat_contract_and_failures() {
     listener.set_nonblocking(true).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let flag = done.clone();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let server_stopped = stopped.clone();
     let server = thread::spawn(move || {
         let mut made = false;
         let mut stopping = false;
@@ -118,7 +146,9 @@ fn boat_contract_and_failures() {
                 }
                 bytes.extend_from_slice(&buf[..n]);
             }
-            let state = if stopping {
+            let state = if server_stopped.load(Ordering::SeqCst) {
+                "archived"
+            } else if stopping {
                 "archiving"
             } else {
                 "provisioning"
@@ -196,6 +226,32 @@ fn boat_contract_and_failures() {
                 (200, serde_json::json!({"dollars":0.0,"seconds":1200}))
             } else if line.starts_with("GET /sandboxes/bx_23456789/files?") {
                 (200, serde_json::json!({"content":"result"}))
+            } else if line.starts_with("PATCH /sandboxes/bx_23456789 ")
+                || line.starts_with("POST /sandboxes/bx_23456789/resume")
+            {
+                let request: serde_json::Value =
+                    serde_json::from_slice(&bytes[header_end..]).unwrap();
+                let ttl = request["ttlSeconds"].as_u64().unwrap();
+                assert!(
+                    (1..=120).contains(&ttl),
+                    "expected remaining seconds, not an epoch timestamp"
+                );
+                let deadline = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    + ttl;
+                let state = if line.starts_with("POST ") {
+                    server_stopped.store(false, Ordering::SeqCst);
+                    stopping = false;
+                    "provisioning"
+                } else {
+                    state
+                };
+                (
+                    200,
+                    serde_json::json!({"sandbox":{"id":"bx_23456789","state":state,"archiveAfter":deadline.to_string()}}),
+                )
             } else if line.starts_with("POST /sandboxes/bx_23456789/stop") {
                 let request: serde_json::Value =
                     serde_json::from_slice(&bytes[header_end..]).unwrap();
@@ -229,7 +285,7 @@ fn boat_contract_and_failures() {
     std::fs::write(&key_path, "boat_test_secret").unwrap();
     let boat = Boat::with_base(key_path.clone(), format!("http://{addr}"));
     assert_eq!(boat.make(&request()), Err(Failure::NoAnswer));
-    shared(&boat);
+    shared(&boat, |_| stopped.store(true, Ordering::SeqCst));
     assert!(matches!(boat.read("limited"), Err(Failure::Busy(_))));
     assert_eq!(boat.read("stopping"), Err(Failure::Busy(None)));
     assert_eq!(boat.read("mystery").unwrap().state, State::Unknown);
@@ -243,6 +299,7 @@ fn boat_contract_and_failures() {
     assert!(matches!(boat.make(&duplicate), Err(Failure::Refused(_))));
     std::fs::write(&key_path, "boat_refused_secret").unwrap();
     let err = boat.limits().unwrap_err();
+    assert!(matches!(err, Failure::Refused(_)));
     assert!(!format!("{err:?}").contains("boat_refused_secret"));
     done.store(true, Ordering::SeqCst);
     server.join().unwrap();
