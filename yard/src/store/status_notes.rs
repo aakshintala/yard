@@ -513,19 +513,21 @@ impl Store {
         if reason == "stopped" && matches!(stopped_by.as_deref(), Some(OWNER | "admin")) {
             marks.push_str(" [stopped by the owner]");
         }
-        let decided: Option<i64> = self
+        let decided: Vec<i64> = self
             .conn
-            .query_row(
+            .prepare(
                 "SELECT n FROM decisions
                  WHERE ticket_id = ?1 AND kind IN ('owner', 'owner_session')
                    AND retracted_at IS NULL AND after_seq >= ?2
-                 ORDER BY id DESC LIMIT 1",
-                params![ticket.0, seq],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(n) = decided {
+                 ORDER BY id DESC",
+            )?
+            .query_map(params![ticket.0, seq], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for n in decided {
             let decision = self.decision_named(&format!("D-{}-{n}", ticket.0))?;
+            if !self.owner_answer_holds(&decision)? {
+                continue;
+            }
             let recorder = decision.recorded_by.as_deref().unwrap_or_default();
             let said = if self.recorder_only(&decision)? && recorder != role {
                 format!("{}, for {recorder} only", decision.name())
@@ -534,6 +536,7 @@ impl Store {
                 one_line(first, LINE_MAX)
             };
             marks.push_str(&format!(" [owner's decision since: {said}]"));
+            break;
         }
         Ok(marks)
     }

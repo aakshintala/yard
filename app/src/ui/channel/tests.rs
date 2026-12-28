@@ -45,14 +45,24 @@ fn fail_seek(st: &mut State) {
     c.older = true;
     c.reach.set(Some([30.0, 100.0]));
     let (place, round) = (c.place.clone(), c.round);
-    landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+    landed(
+        st,
+        &place,
+        Some(6),
+        round,
+        Err(ReadError::NoAnswer),
+        Proof::default(),
+    );
 }
 
 #[test]
 fn seek_retries_on_the_frame_clock_with_bounded_requests() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");
-    fake.fail_reads("/api/topics?work=identities&state=any&order=started&before=6", Some(500));
+    fake.fail_reads(
+        "/api/topics?work=identities&state=any&order=started&before=6",
+        Some(500),
+    );
     rt.update(|st, _| {
         let reach = find(st).unwrap().reach.get();
         fail_seek(st);
@@ -61,10 +71,14 @@ fn seek_retries_on_the_frame_clock_with_bounded_requests() {
     });
     for (n, wait) in [1.0, 2.0, 10.0, 10.0].into_iter().enumerate() {
         let (due, now) = read(&mut rt, |st| {
-            let c = st.screens.iter().find_map(|(_, s)| match s {
-                Screen::Channel(c) => Some(c),
-                _ => None,
-            }).unwrap();
+            let c = st
+                .screens
+                .iter()
+                .find_map(|(_, s)| match s {
+                    Screen::Channel(c) => Some(c),
+                    _ => None,
+                })
+                .unwrap();
             (c.seek_due.unwrap(), st.clock)
         });
         assert!(due - now <= wait + 0.00001 && due - now > wait - 0.2);
@@ -76,7 +90,9 @@ fn seek_retries_on_the_frame_clock_with_bounded_requests() {
         rt.frame(0.02);
         assert!(channel(&mut rt, |c| c.older), "retry {n} at deadline");
         // Let the real fake response land before issuing another read.
-        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older && c.seek_fails == (n + 2) as u32)));
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older && c.seek_fails == (n + 2) as u32))
+        });
     }
 }
 
@@ -95,7 +111,14 @@ fn failed_seek_deadlines_are_one_three_thirteen_and_twenty_three_seconds() {
             st.clock = start + elapsed;
             let c = find(st).unwrap();
             let (place, round) = (c.place.clone(), c.round);
-            landed(st, &place, Some(6), round, Err(ReadError::NoAnswer), Proof::default());
+            landed(
+                st,
+                &place,
+                Some(6),
+                round,
+                Err(ReadError::NoAnswer),
+                Proof::default(),
+            );
             assert_eq!(find(st).unwrap().seek_due, Some(start + next));
         }
     });
@@ -112,12 +135,22 @@ fn scrolling_cancels_seek_and_manual_top_reads_without_waiting() {
         find(st).unwrap().reach.set(Some([50.0, 100.0]));
         unread::seek(st, tx);
         let c = find(st).unwrap();
-        assert_eq!((c.seek, c.seek_due, c.seek_fails, c.seek_reach), (None, None, 0, None));
+        assert_eq!(
+            (c.seek, c.seek_due, c.seek_fails, c.seek_reach),
+            (None, None, 0, None)
+        );
         c.reach.set(Some([0.0, 100.0]));
         top_shown(st);
-        assert!(find(st).unwrap().older, "manual top read starts immediately");
+        assert!(
+            find(st).unwrap().older,
+            "manual top read starts immediately"
+        );
     });
-    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older)));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if !c.older))
+    });
 }
 
 #[test]
@@ -129,9 +162,16 @@ fn mark_all_clears_every_seek_retry_field() {
         find(st).unwrap().seek_fails = 3;
         unread::read_all(st);
         let c = find(st).unwrap();
-        assert_eq!((c.seek, c.seek_due, c.seek_fails, c.seek_reach), (None, None, 0, None));
+        assert_eq!(
+            (c.seek, c.seek_due, c.seek_fails, c.seek_reach),
+            (None, None, 0, None)
+        );
     });
-    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.all.is_none())));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.all.is_none()))
+    });
     rt.update(|st, _| {
         fail_seek(st);
         let now = st.clock;
@@ -145,20 +185,39 @@ fn hidden_channel_waits_and_rail_channel_keeps_polling() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, "channel-identities");
         rt.update(|st, _| {
-            if size == PHONE { fail_seek(st); }
+            if size == PHONE {
+                fail_seek(st);
+            }
             crate::ui::thread::open(st, KEPT.into(), 1, "Thread".into());
         });
         rt.frame(0.1);
-        let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics?work=identities&state=any&order=started")).count();
+        let reads = |fake: &Fake| {
+            fake.asked()
+                .iter()
+                .filter(|u| u.ends_with("/api/topics?work=identities&state=any&order=started"))
+                .count()
+        };
         let before = channel(&mut rt, |c| c.round);
         let asked = reads(&fake);
         if size == PHONE {
-            assert_eq!(channel(&mut rt, |c| (c.seek, c.seek_due, c.seek_fails, c.seek_reach)), (None, None, 0, None));
+            assert_eq!(
+                channel(&mut rt, |c| (
+                    c.seek,
+                    c.seek_due,
+                    c.seek_fails,
+                    c.seek_reach
+                )),
+                (None, None, 0, None)
+            );
         }
         for _ in 0..3 {
             rt.frame(10.1);
             if size == MAC {
-                until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none())));
+                until(&mut rt, |st| {
+                    st.screens
+                        .iter()
+                        .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+                });
             }
         }
         if size == PHONE {
@@ -167,7 +226,11 @@ fn hidden_channel_waits_and_rail_channel_keeps_polling() {
             rt.update(|st, _| crate::ui::back(st));
             rt.frame(0.1);
             assert_eq!(channel(&mut rt, |c| c.round), before + 1);
-            until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none())));
+            until(&mut rt, |st| {
+                st.screens
+                    .iter()
+                    .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+            });
             assert_eq!(reads(&fake), asked + 1);
         } else {
             assert_eq!(channel(&mut rt, |c| c.round), before + 3);
@@ -1364,6 +1427,125 @@ fn settled(st: &State) -> bool {
     st.screens
         .iter()
         .any(|(_, s)| matches!(s, Screen::Channel(c) if !c.sending && !c.checking()))
+}
+
+#[test]
+fn lost_answer_for_picked_channel_checks_the_destination() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
+    stored["work"] = "identities".into();
+    let body = json!({ "topics": [stored] }).to_string();
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?work=identities&state=any&order=started",
+        crate::fixtures::topics::page(&body, "work=identities"),
+    );
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["work"], "identities");
+    assert_eq!(posts[0]["text"], "#identities hi");
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored destination post was not found");
+}
+
+#[test]
+fn lost_answer_for_general_checks_general() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let mut stored = started(501, "#general @surveyor hi", AFTER_THE_SEND);
+    stored["work"] = Value::Null;
+    stored["subscribers"] = json!(["owner", "triage", "surveyor"]);
+    let body = json!({"topics": [stored]}).to_string();
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#gen");
+    crate::ui_tests::tap(&mut rt, "choice-general");
+    rt.frame(1.0 / 60.0);
+    pick_role(&mut rt, "sur", "surveyor");
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    assert_eq!(sent(&fake).len(), 1);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+}
+
+#[test]
+fn picked_destination_survives_a_changed_draft_and_restart() {
+    let fake = Arc::new(Fake::console());
+    let dir = std::env::temp_dir().join(format!("yard-unsure-destination-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("prefs.json");
+    let mut prefs = rune::prefs::Prefs::at(&file);
+    prefs.set("origin", KEPT).unwrap();
+    serve_eval(&fake, vec![]);
+    let mut rt = runtime(&fake, prefs, PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let destination = "/api/topics?work=identities&state=any&order=started";
+    let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
+    stored["work"] = "identities".into();
+    let body = json!({ "topics": [stored] }).to_string();
+    fake.after_write("POST /api/topics", destination, crate::fixtures::topics::page(&body, "work=identities"));
+    fake.hold_reads(destination);
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_some());
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    press(&mut rt, Key::End);
+    typed(&mut rt, " #eval");
+    crate::ui_tests::tap(&mut rt, "choice-eval");
+    rt.frame(1.0 / 60.0);
+    let edited = channel(&mut rt, |c| c.draft.text().to_owned());
+    assert_eq!(channel(&mut rt, |c| c.draft.new_thread().work), Some("eval".into()));
+    drop(rt);
+    fake.release_reads();
+    let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| ready(st) && settled(st));
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), edited);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    assert_eq!(sent(&fake).len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn older_uncertain_send_without_destination_recovers_on_the_open_page() {
+    let fake = Arc::new(Fake::console());
+    serve_eval(&fake, vec![started(500, "hi", AFTER_THE_SEND)]);
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    rt.update(|st, _| {
+        crate::prefs::set(&mut st.prefs, "unsure:draft:work:eval", &json!({"text":"hi", "since":1})).unwrap();
+    });
+    crate::ui_tests::tap(&mut rt, "back");
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| ready(st) && settled(st));
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    assert!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_none()));
 }
 
 #[test]

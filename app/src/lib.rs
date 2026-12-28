@@ -34,4 +34,6 @@ mod qa;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
+mod showcase_tests;
+#[cfg(test)]
 pub(crate) mod ui_tests;
