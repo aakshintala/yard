@@ -335,7 +335,7 @@ impl Store {
                         .collect();
                     return Ok((!open.is_empty()).then(|| {
                         format!(
-                            "still open: {}: unpark, answer or close each stopped ticket, \
+                            "still open: {}: unpark, answer, close or write a yard note on each stopped ticket, \
                              reply to each alert, and mark each reminder done or drop it \
                              with yard commitment",
                             open.join(", ")

@@ -742,11 +742,19 @@ be 15 minutes more for each full brief.
 **The run** treats each member on its own: a reminder is closed with `done` or
 `drop`, an alert or role ask is answered in its own thread with `--reply-to`, a stopped ticket is unparked,
 answered, moved or closed, or left with the reason written on it, and what it decides about a
-ticket is written on that ticket. A session is never resumed or restarted. After
-a compaction the part is put back whole.
+ticket is written on that ticket. A stopped ticket is handled for this sweep once its
+current taker writes a `yard note` on it after the current stop began. A note by
+another role or from before that stop does not count; a new stop needs a new note.
+The ticket stays parked and visible in status and parked lists, and a note is no
+wait for the status note's preparation run (The status note, below). A session is
+never resumed or restarted. After a compaction the part is put back whole.
 
 **What a run leaves.** A run that ends other than clean returns every open member
-to the next boundary. After a clean run, a member still open returns once; a
+to the next boundary. A stopped ticket handled by its taker's note is no longer
+open for the sweep, so a clean run need not return it or hand it to the normal
+model. `--settled` accepts it when nothing else is open; its refusal names a
+note as a way to handle a stop. `--waiting-on <ticket>` remains for park
+activations only. After a clean run, a member still open returns once; a
 second clean run that leaves it starts nothing more. An alert then stays open and
 follows its own time to the owner; a reminder stays `fired`, for the 24-hour
 missed rule; a stopped ticket stays parked and follows the stale and 24-hour rules
@@ -906,7 +914,7 @@ The preparation run (t-1772, D-1772-1). The note's own run may only read and pos
 - A park is left alone, and starts nothing, when:
   - its own `park` activation is queued or running: that one has the ticket, its repeats too;
   - the role made it by its own stop, which starts no run of it (parks.md section 2, A role's own stop);
-  - its line in the pack is marked, "stopped by the owner" or with an owner's decision recorded after it began;
+  - its line in the pack is marked, "stopped by the owner" or with an owner's decision that holds and was recorded after it began;
   - a wait on it is pending: a stop's `--until` trigger, an open question to the owner on the ticket, or an open commitment of the role (`open`, or `fired` and not yet done) about the ticket or triggered by it. The park counts again when the wait ends, or when the ticket parks anew: a question or commitment made before the last release does not hold a later park. A journal line is no wait, and neither is a run's declared `--waiting-on`.
   - For the last three, a repeated stop is left out with its park; a repeated failure is still listed, since its cause can be found while the park waits.
 - Its brief is the role's ordinary one with that list as its subject, and its rights are the role's ordinary ones. The ask: act on each park or leave it, find and fix the cause of each repeat, and leave one journal line on each ticket (section 10, the journal's Write rule). It posts nothing to the owner except a question only they can answer. It counts against `max_tokens_per_day` like any other run.
@@ -920,12 +928,12 @@ The facts pack. `yardd` assembles it from the store when the brief is built, so 
 | Header | The repo, the time, and when the last note started (or that this is the first) |
 | Owed to the owner (cards and parks) | Parks the owner takes, with their park line, and each question or alert waiting on the owner (console-api.md, Needs you), with its body in one line: a question's title, context, options and recommendation, up to 800 bytes about one of the repo's tickets or from its role about none |
 | Merge holds | Each held ticket, who held it, since when and why |
-| Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause; marked "stopped by the owner" when it is a `stopped` park whose stop the owner or admin made, not a role or `yardd`; and, when an owner's decision on its ticket was recorded after the park began, with that decision's first line, or, for a record for another recorder only, its id and recorder and none of its words (D-1452-1) |
+| Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause; marked "stopped by the owner" when it is a `stopped` park whose stop the owner or admin made, not a role or `yardd`; and, when an owner's decision on its ticket that still holds was recorded after the park began, with that decision's first line, or, for a record for another recorder only, its id and recorder and none of its words (D-1452-1). An answer that is pending, used, expired, ended, replaced or retracted does not mark it (identities.md section 4a) |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
 | Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count and the reason of each of its newest 3 stops or failures, or "no reason recorded"; a repeated park or spend stop carries the marks of a parked ticket's line, read at its newest park of that reason. A `wip.failed` whose error is GitHub's refusal of a workflow change (`refused_for_workflows`) is left out of the count and the reasons, since the ticket goes on with it (parks.md section 3); any other `wip.failed` gives git's cause, the text after its first ` failed: `, not the push command |
 | Cost | "As expected: leave cost out of the note.", with no figures, unless cost is news (below). Then, for the last 24 hours and as a daily average of the 7 days before: spend, tickets merged, spend per merged ticket and fix rounds per merged ticket, then spend by kind of job and by model for both periods, the largest increase first; a period with no merges says nothing merged |
 | Merged since the last note | Each ticket of the repo merged since the last settled note (or the last 7 days, for the first), with its summary, or its title when it has none; the `visible` ones are marked and come first. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
-| Running now | Each running ticket with its title, step, time in that step and count of failed rounds, and each round's step and reason: the failed tests or checks (for a local check that names no test, the compiler errors, format diffs, lints and scans its log names), or the first line of each of that round's findings, or "no reason recorded" |
+| Running now | Each running ticket with its title, step derived from its repo's configured pipeline, time in that step and count of failed rounds, and each round's step and reason: the failed tests or checks (for a local check that names no test, the compiler errors, format diffs, lints and scans its log names), or the first line of each of that round's findings, or "no reason recorded" |
 | What the role did since the last note | The role's unparks, answers, settled findings, merge holds set and lifted, closes and tickets filed, with their ruling or summary, then its journal lines about the repo's tickets |
 | Milestones | One line per milestone with an open ticket, in rank order: open and done; then the open tickets with no milestone |
 
@@ -935,7 +943,7 @@ The limit is 24,000 bytes. When the pack would pass it, merged tickets without `
 
 When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the note writes about cost only then, giving the reason from the pack or saying the cause is not known:
 
-- Both against the daily average of the 7 days before: the last 24 hours' spend is at least 25% higher, and its spend per merged ticket is at least 25% higher. Spend alone would report a busy day; spend per merged ticket alone would report a quiet one. Spend counts the repo's jobs; a merge is a ticket's `merge.done` event, each ticket once; a fix round is a `fix.done` event of a ticket merged in the period.
+- Both against the daily average of the 7 days before: the last 24 hours' spend is at least 25% higher, and its spend per merged ticket is at least 25% higher. Spend alone would report a busy day; spend per merged ticket alone would report a quiet one. Spend counts the repo's jobs, including helpers attributed to it by `slot_repo`; a merge is a ticket's `merge.done` event, each ticket once; a fix round is a `fix.done` event of a ticket merged in the period.
 - With no merges in the last 24 hours, spend at least 25% higher is enough. With no merges in the 7 days before, or a first job less than 7 days old, there is nothing to compare with and it is not news.
 - A note runs every few hours over the same 24, so when the last settled note was started under 24 hours ago and the same rule, worked out as of its start, was already true, it is not news again.
 - Every note is judged as of its start, even when its pack is built later. A job's cost is recorded when it ends, so a job still running at a note's start counts as $0 for that note, also when a later note works the rule out again. A rise that shows only once such a job ends is therefore news to the next note.
@@ -1174,6 +1182,8 @@ Keeping the fixed part cached (t-2267). A role with `keep_cache_warm_minutes` ha
 The cached block. On Claude Code the fixed part (parts 1 to 3 and the authority file) is not in the first prompt: it is the session's appended system prompt, so a breakpoint falls at its end and the next activation of the role, on any subject, reads it from the cache. The first prompt is the rest of the brief. Measured on a lane: with the fixed part in the prompt, every activation wrote about 9,100 tokens of it to the cache again; in the system prompt, a second subject wrote 2,732 tokens in all. A resume keeps the system prompt its session started with. Another harness gets the fixed part first in its prompt, as before. The launch, the material it leaves out, and why the default cache lifetime is 1 hour are in harness.md, "An activation's launch".
 
 The store tables. Part 1 lists the tables and columns roles query most, and that a topic is its first post's id, so an activation writes its `yard query` without first reading the schema: in one measured coordinator activation, 4 of 11 calls went to learning it (t-1164). The list is in the cached block, so it costs a cache read, not a write. A column it names that a migration renames or drops is changed there in the same PR.
+
+Methods. Three short files say how a role does work it does often: `grilling.md` (questioning a plan with the owner), `codebase-design.md` (deciding the shape of code) and `splitting-work.md` (turning a plan into tickets). Part 1 names them and when each applies, and a role reads one by path only when it starts that work, so every other session pays for those lines alone. The path, filled at `{{methods}}`, is the briefs directory, and like the path in `{{cards}}` it is not counted in part 1's budget. Their sources are in `briefs/methods/`, each linked into `briefs/`: an install and its update helper take `briefs/*.md` only. Where a method disagrees with the authority file or part 1, those win.
 
 Brief layout and budgets. Each part is cut to its budget when rendered, whatever the store holds. Config load fails when the budgets sum to more than `brief_max_bytes` (section 1).
 
