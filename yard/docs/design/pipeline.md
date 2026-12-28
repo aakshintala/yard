@@ -606,6 +606,10 @@ Picks of a repo share a built runner policy while the config in force is the sam
 
 ## 8. The watch
 
+### Merge lock turns
+
+Merge-lock order belongs to the ticket's merge visit, not a pass or claim generation (t-2722; contracts.md, the merge step). Pass retries and replacement claims keep the first-wait order. A waiter with an expired lane claim is skipped until it reclaims a lane, without losing its original position among eligible waiters; it cannot block healthy lanes while capped or disconnected. An interrupted pass with an unread merge check keeps its current turn while it has a live lane claim; later waiters do not move it to the back of the queue. A recovering check uses the exact temporary merge commit when its head and base still match. A ticket with no running job waiting on another ticket's `merge_lock` raises no stall alert: the ticket ahead is watched on its own. A self-lock wait, as after lock loss or an interrupted check, is still judged for a stall because no other ticket accounts for its quiet.
+
 Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes to the role `[alerts]` names for its key. Unset, `stall` and `churn` go to the role of the ticket's repo, and `idle` to the chief of staff, or with no chief to the role `[tickets] unknown_filer` names (D-1598-1, D-1708-1; roles.md section 9, "The coordinator's watch duties").
 
 | Condition | Holds while | Key |
