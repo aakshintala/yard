@@ -1552,6 +1552,13 @@ impl Conductor<'_> {
             Some(section) => format!("{brief}\n\n{section}"),
             None => brief,
         };
+        let brief = match failed_check {
+            Some(failure) => match self.host_failure_note(ticket.id, failure)? {
+                Some(note) => format!("{brief}\n\n{note}"),
+                None => brief,
+            },
+            None => brief,
+        };
         let round = facts.fixes + 1;
         let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
         let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);

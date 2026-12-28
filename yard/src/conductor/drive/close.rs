@@ -1,6 +1,7 @@
 //! After a merge or a close: saving the worktree and stopping jobs; a failed job.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Finish a merged ticket, or one asked to close with no merge, in
@@ -49,6 +50,7 @@ impl Conductor<'_> {
         // a PR merged by hand makes the ticket merged, not abandoned. With no
         // close request and no `merge.done`, the PR read merged: by hand, or
         // by a pass that died before it recorded the merge.
+        let _reading = reading("conductor::after_merge");
         let mut seen = match pr {
             Some(pr) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?),
             _ => None,

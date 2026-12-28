@@ -18,6 +18,7 @@
 
 use super::merge_stall::Histories;
 use super::*;
+use crate::ports::github::reader::reading;
 use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
 /// Minutes with no activity before a running job or open PR is stalled.
@@ -161,6 +162,7 @@ impl Dispatcher {
                 }
                 _ => {}
             }
+            let _reading = reading("dispatcher::refresh_ticket_prs");
             match self.lanes.ticket_pr_state(repo, pr) {
                 Ok(state) => state,
                 Err(error) => {
