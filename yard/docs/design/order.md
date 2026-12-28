@@ -159,6 +159,41 @@ the live calm hour after deployment; the lane does not read allowance counts.
 
 The t-2396 follow-up found that forecast omitted per-ticket verdict reads of main's run lists. For the local two-PR fixture with two cancelled newer commits, the newest commit's list was requested five times before and once after the change. If that exact workload repeats once per minute with one page per list, this one commit saves 240 list requests per hour; an older cancelled commit, once warm, is listed six rather than 60 times per hour. This is not a production-hour measurement: caller-level counts, the number of waiting PRs, pagination and the distribution of cancelled commits are unknown. The merge and main-colour reads still need current checks, statuses and unfinished-run conclusions; those routes save zero from this change. The verdict still lists each PR head's runs and main's commit history, and those requests are not included in the saving. A calm-hour total and the amount above or below 1,487 remain unmeasured until a role reads `yard status` after deployment.
 
+### Conditional REST reads (t-2799)
+
+Repeated REST GETs still reach GitHub on every read, including the reads
+before a merge. A process-shared cache sends the previous 200 answer's ETag
+as `If-None-Match`; a 304 returns its saved body and last-page link metadata.
+The call log keeps the wire status (304) and that response's allowance headers.
+The key is the token plus the full URL and query. Renewal or dropping a token
+also drops its answers; the token's 50-minute life is unchanged.
+
+The LRU holds at most 2 MiB of answer bodies, validators, keys and entry
+accounting, small against yardd's memory limit; an oversized answer is not
+kept. Only 200s with ETags qualify. Writes, GraphQL, tokens, job logs and
+artifacts are not conditional. Answers containing null `mergeable` are not
+kept: it is UNVERIFIED whether GitHub changes their ETag when its background
+calculation finishes. A 304 without a saved answer fails rather than exposing
+an empty answer. There is no time-based reuse. The saved-request forecasts
+above are distinct from the charged-read saving here, which is unmeasured
+until deployment.
+
+After deployment, this read-only query counts hourly conditional confirmations,
+charged installation REST reads (non-304 responses), and requests without an
+answer separately. Non-304 counts are a conservative proxy for charges, not
+a reconstruction of GitHub's allowance accounting:
+
+```sql
+SELECT (at / 3600000) * 3600000 AS hour_ms,
+       sum(status = 304) AS unchanged_304,
+       sum(status IS NOT NULL AND status <> 304) AS charged_reads,
+       sum(status IS NULL) AS no_answer
+FROM github_calls
+WHERE at >= (unixepoch('now') - 86400) * 1000
+  AND method = 'GET' AND installation_token = 1
+GROUP BY hour_ms ORDER BY hour_ms;
+```
+
 ### Whether a red main holds merges
 
 `[repos."<owner>/<name>"] red_main_holds_merges` is a bool, default `true`. With `true`, a red main holds every merge of its repo but a `fixes_main` ticket's.
@@ -341,7 +376,7 @@ low_labels = ["after-0.1.0", "future-candidate"]
 fixes_main_labels = ["red-main"]
 ```
 
-An issue with a `low_labels` label is imported `low`. An issue with a `fixes_main_labels` label is imported with the mark of section 4. Everything else is `normal`. Each is written by its normal event, `ticket.priority` or `ticket.fixes_main`, with `by` = `import` and `why` naming the label, such as `label red-main`; `import` is not a role and holds no authority. Of several matching labels, the first in byte order is named. A `why` is cut to 200 bytes, so a long label name cannot make the store refuse the ticket. The issue poll (move.md section 5) applies the same mapping when it makes a ticket from an issue that arrives after the import: `import::poll` makes a ticket for each open issue that has none, through the import's own planning and writing, so the mapping is applied at creation and never to a ticket that exists. Labels are read once, when the ticket is made: a label added or removed later does not change the ticket, and a role changes priority or the mark from then on. A second import run does not change a priority a role or the owner has set since. The dry run prints each ticket's priority and mark. No label imports as `urgent`: a kind label such as `bug` would put a third of the open tickets on the top level. Priority is not published to the issue.
+An issue with a `low_labels` label is imported `low`. An issue with a `fixes_main_labels` label is imported with the mark of section 4. Everything else is `normal`. Each is written by its normal event, `ticket.priority` or `ticket.fixes_main`, with `by` = `import` and `why` naming the label, such as `label red-main`; `import` is not a role and holds no authority. Of several matching labels, the first in byte order is named. A `why` is cut to 200 bytes, so a long label name cannot make the store refuse the ticket. The issue poll (move.md section 5) applies the same mapping when it makes a ticket from an issue that arrives after the import: it makes a ticket for each open issue that has none, through the import's own planning (`import::polled_ticket`), so the mapping is applied at creation and never to a ticket that exists. Labels are read once, when the ticket is made: a label added or removed later does not change the ticket, and a role changes priority or the mark from then on. A second import run does not change a priority a role or the owner has set since. The dry run prints each ticket's priority and mark. No label imports as `urgent`: a kind label such as `bug` would put a third of the open tickets on the top level. Priority is not published to the issue.
 
 A later milestone's tickets are not imported as `low`: the milestone key of section 3 already starts them after the current release's, and a stored `low` would go stale the day that release ships.
 

@@ -148,7 +148,9 @@ A prompt is yard's text, then the owner's messages in order, each whole and unch
 
 Every harness yard drives runs through the layer. A `[harness.<name>]` that names a harness yard has no driver for, or sets `via`, fails config load. Yard has no `[jobs] delegate`, no `worker.toml` `delegate`, no `doctor` check for it, and a tools version is a commit alone (worker.md section 9). A job directory that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
-Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt start with the brief `every-job.md` (repos.md (A repo's own briefs)), before the job's own brief and `ending.md`'s lines where it gets them, and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). The brief `host-cpu.md`, which follows it in the same prompt, lists what takes a build slot, what runs directly and what a job does not run, and forbids loading the host's CPU on purpose, since other lanes build and test on it: no busy loop, stress tool or `nproc`-wide spawn; a flake that needs load is reproduced inside `yard slot run` with a higher `RUST_TEST_THREADS` or repeated runs, so its build slot counts it (t-979). `yard slot run` does not refuse such commands: it runs arbitrary commands and cannot see a build it did not start, so the brief is the guard. A repo's own briefs may replace `every-job.md` but not `host-cpu.md`, which is read from `[jobs] briefs` alone, so the rule reaches every lane. Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness. The section leads the prompt because it is the same for every job, so prompts share it as a cached prefix; `ending.md`'s rules, the text before its heading `## Ending this job`, follow the section and come before the brief, since they are the same for every job; its facts and commands name the job's key and come last (t-1079).
+Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt start with the brief `every-job.md` (repos.md (A repo's own briefs)), before the job's own brief and `ending.md`'s lines where it gets them, and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). The brief `host-cpu.md`, which follows it in the same prompt, lists what takes a build slot, what runs directly and what a job does not run, and forbids loading the host's CPU on purpose, since other lanes build and test on it: no busy loop, stress tool or `nproc`-wide spawn; a flake that needs load is reproduced inside `yard slot run` with a higher `RUST_TEST_THREADS` or repeated runs, so its build slot counts it (t-979). The host CPU brief permits a listed command when the ticket, job brief or repo's own docs ask for it, or when repairing its failure; Yard's code-writing jobs use that exception for their pre-end lint (`repos.md`, t-2765).
+
+`yard slot run` does not refuse such commands: it runs arbitrary commands and cannot see a build it did not start, so the brief is the guard. A repo's own briefs may replace `every-job.md` but not `host-cpu.md`, which is read from `[jobs] briefs` alone, so the rule reaches every lane. Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness. The section leads the prompt because it is the same for every job, so prompts share it as a cached prefix; `ending.md`'s rules, the text before its heading `## Ending this job`, follow the section and come before the brief, since they are the same for every job; its facts and commands name the job's key and come last (t-1079).
 
 A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`. An activation's `TMPDIR` (roles.md section 7) reaches Fiber the same way, at a session's start only: a resumed session keeps the path it was started with, which the resuming activation makes a symlink to its own directory.
 
@@ -399,6 +401,18 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 ## What a role needs from its tool
 
+**Machine extension — decided, not built (t-2809):**
+[role-machines.md](role-machines.md), section 7, applies these capabilities and
+t-1818's config/doctor checks in the selected machine's actual role account.
+A program or login on yardd's host proves nothing about another machine.
+Preflight and the version activation check are keyed by host, role account,
+harness version and policy revision. Missing login, protected policy or a
+required safety check holds that placement; it never selects another account,
+login, harness or machine silently. Moves start fresh, copy no login or saved
+conversation, and retain store memory. The worker routes lifecycle and message
+calls to the role-account runner; harness drivers remain machine-independent.
+See that design's final section for implementation order and blockers.
+
 A role may run on any of six tools: Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
 The driver declarations and activation start checks are built (t-1817); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
@@ -632,6 +646,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | identities.md section 3, "yardd's host (a Mac)" | Which tools can log in for a role there without a Keychain |
 | eval.md section 12 | The activation check, and the drivers that join the canary (When a tool updates) |
 | spec.md, the list of tools; contracts.md Harnesses | The six tools, and the check of a role's tool (How config names a tool, and what it refuses) |
+| roles.md section 7; identities.md section 3; worker.md, Role machines | Remote role placement is decided, not built; role-machines.md owns target-account preflight, route-bound relay and fresh conversations on moves |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, The owner's words | Which owner posts are messages of their own (section 1, The owner's messages), their frame (section 2, How it arrives) and what they bind |

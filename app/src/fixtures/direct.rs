@@ -1,6 +1,6 @@
 //! `GET /api/direct/{role}`.
 
-pub const DIRECT: &[(&str, &str)] = &[
+pub(crate) const DIRECT: &[(&str, &str)] = &[
     ("coordinator", fixture!("direct/coordinator.json")),
     ("design", fixture!("direct/design.json")),
     ("flywheel", fixture!("direct/flywheel.json")),
@@ -8,7 +8,7 @@ pub const DIRECT: &[(&str, &str)] = &[
     ("switchyard", fixture!("direct/switchyard.json")),
 ];
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     let role = path.strip_prefix("/api/direct/")?;
     DIRECT
         .iter()

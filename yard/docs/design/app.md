@@ -245,6 +245,7 @@ This changes tables only. A code block that scrolls sideways, with its lines who
 - Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request and is a required check; it ends early only when nothing under `app/`, `yard/`, or its workflow changed, since its tests build the server from `yard/`.
+- App CI caches the dependencies of both workspaces, with a separate target-only cache for the live tests' `app/target/yard-live` target; it never cleans the app's Cargo downloads. Only main saves the caches. Before saving the live target, CI removes the workspace's own build products and keeps third-party dependencies. The nextest setup builds under the live target's lock, and each live test checks the server's freshness under that lock before taking its own copy; a cache hit does not skip that check. CI reports the nextest duration and live target size so its cost can be compared with the 10 GB cache limit.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
 
 ## Platforms
@@ -689,6 +690,18 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 - Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
 - Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
 - Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row, an image's as its thumbnail.
+
+## Role machines
+
+Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
+lists every placement surface for Mac and iPhone: role sheets/settings,
+thread/Direct details, activation/session history, System running members,
+activity and delivery errors. Show selected machine separately from actual
+session machine, with waiting, unreachable and stop-pending states. Owner/admin
+placement and move controls must show the fresh-session/no-file-transfer warning
+and cannot imply an unreachable process has stopped. The placement-controls
+ticket supplies API fields, fixtures and view changes before remote placement
+is enabled. Current local sessions and screens are unchanged by this design.
 
 ## Role names
 

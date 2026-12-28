@@ -20,35 +20,35 @@ use super::{Store, StoreError, SubjectKind};
 use crate::types::{TicketId, Timestamp};
 
 /// The most bytes a line may hold.
-pub const JOURNAL_TEXT_MAX: usize = 400;
+pub(crate) const JOURNAL_TEXT_MAX: usize = 400;
 
 /// A `journal` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct JournalLine {
-    pub id: i64,
-    pub role: String,
+pub(crate) struct JournalLine {
+    pub(crate) id: i64,
+    pub(crate) role: String,
     /// None for a line the chief wrote outside any activation.
-    pub activation: Option<i64>,
+    pub(crate) activation: Option<i64>,
     /// The session it was written on: `ticket:<id>`, `topic:<root>`,
     /// `post:<id>` or `activation:<id>`; None with no activation.
-    pub session_id: Option<String>,
-    pub ticket: Option<TicketId>,
-    pub topic: Option<i64>,
-    pub text: String,
-    pub at: Timestamp,
+    pub(crate) session_id: Option<String>,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) topic: Option<i64>,
+    pub(crate) text: String,
+    pub(crate) at: Timestamp,
     /// The line that closed this one; None while it is open.
-    pub closed_by: Option<i64>,
+    pub(crate) closed_by: Option<i64>,
 }
 
 impl JournalLine {
     /// `J-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("J-{}", self.id)
     }
 
     /// ` A-<n> <session>`, what leads to the line's source; empty for a
     /// line written outside any activation.
-    pub fn source(&self) -> String {
+    pub(crate) fn source(&self) -> String {
         match (self.activation, &self.session_id) {
             (Some(activation), Some(session)) => format!(" A-{activation} {session}"),
             _ => String::new(),
@@ -58,14 +58,14 @@ impl JournalLine {
 
 /// What `yard journal list` reads.
 #[derive(Debug, Clone, Default)]
-pub struct JournalFilter {
-    pub role: Option<String>,
-    pub ticket: Option<TicketId>,
-    pub session: Option<String>,
+pub(crate) struct JournalFilter {
+    pub(crate) role: Option<String>,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) session: Option<String>,
     /// Lines written at or after this time.
-    pub since: Option<Timestamp>,
+    pub(crate) since: Option<Timestamp>,
     /// Closed lines too.
-    pub all: bool,
+    pub(crate) all: bool,
 }
 
 const COLUMNS: &str = "id, role, activation, session_id, ticket, topic, text, at, closed_by";
@@ -87,7 +87,11 @@ fn row_line(row: &Row<'_>) -> rusqlite::Result<JournalLine> {
 /// The session a subject's activations share, by the table of section 10,
 /// when it has one beyond the activation itself: the ticket, else the
 /// topic, else the post.
-pub fn session_of(ticket: Option<TicketId>, kind: SubjectKind, id: Option<i64>) -> Option<String> {
+pub(crate) fn session_of(
+    ticket: Option<TicketId>,
+    kind: SubjectKind,
+    id: Option<i64>,
+) -> Option<String> {
     match (ticket, kind, id) {
         (Some(ticket), _, _) => Some(format!("ticket:{}", ticket.0)),
         (None, SubjectKind::Topic, Some(id)) => Some(format!("topic:{id}")),
@@ -131,7 +135,11 @@ impl Store {
     /// nothing, for any other caller with no activation, on a blank text or
     /// one over [`JOURNAL_TEXT_MAX`] bytes, and when `closes` names a line
     /// that does not exist, is another role's or is already closed.
-    pub fn add_journal(&self, text: &str, closes: Option<i64>) -> Result<JournalLine, StoreError> {
+    pub(crate) fn add_journal(
+        &self,
+        text: &str,
+        closes: Option<i64>,
+    ) -> Result<JournalLine, StoreError> {
         let chief = self
             .chief
             .as_ref()
@@ -244,7 +252,7 @@ impl Store {
     }
 
     /// One line, open or closed, held to the caller's reach.
-    pub fn journal_line(&self, id: i64) -> Result<JournalLine, StoreError> {
+    pub(crate) fn journal_line(&self, id: i64) -> Result<JournalLine, StoreError> {
         let line = self.journal_row(id)?.ok_or(StoreError::NoJournalLine(id))?;
         match self.journal_reader() {
             Some(reader) if reader != line.role => Err(StoreError::Journal(format!(
@@ -258,7 +266,10 @@ impl Store {
     /// The lines `filter` names, newest first; open ones only unless
     /// `filter.all`. A role's caller reads only its own: a filter naming
     /// another role is refused, and one naming none reads the caller's.
-    pub fn journal_lines(&self, filter: &JournalFilter) -> Result<Vec<JournalLine>, StoreError> {
+    pub(crate) fn journal_lines(
+        &self,
+        filter: &JournalFilter,
+    ) -> Result<Vec<JournalLine>, StoreError> {
         let role = match (self.journal_reader(), &filter.role) {
             (Some(reader), Some(named)) if reader != named => {
                 return Err(StoreError::Journal(format!(
@@ -295,7 +306,7 @@ impl Store {
     /// The role's open lines, newest first: what a brief's journal part
     /// draws on. Held to the caller's reach like `journal_lines`: a role's
     /// brief preview of another role is refused, not shown its lines.
-    pub fn open_journal(&self, role: &str) -> Result<Vec<JournalLine>, StoreError> {
+    pub(crate) fn open_journal(&self, role: &str) -> Result<Vec<JournalLine>, StoreError> {
         if let Some(reader) = self.journal_reader()
             && reader != role
         {

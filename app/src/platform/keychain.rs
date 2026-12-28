@@ -22,7 +22,7 @@ const NOT_FOUND: i32 = -25300;
 
 /// The Keychain as the key's [`Store`]. The item goes to the app's default access
 /// group, the first of its `keychain-access-groups`, which the app and the extension share.
-pub struct Keychain;
+pub(crate) struct Keychain;
 
 impl Keychain {
     fn options() -> PasswordOptions {
