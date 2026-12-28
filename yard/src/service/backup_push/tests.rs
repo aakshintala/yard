@@ -211,13 +211,27 @@ fn failed_file_copy_does_not_publish_the_new_database() {
     let (store, _) = crate::store::testing::store();
     let destinations = [path(&to)];
     let first = copy(&local, SUNDAY, b"previous");
-    push(&store, &destinations, &first, &local.join("files"), Timestamp(SUNDAY), LIMITS);
+    push(
+        &store,
+        &destinations,
+        &first,
+        &local.join("files"),
+        Timestamp(SUNDAY),
+        LIMITS,
+    );
     let next = SUNDAY + 7 * DAY;
     std::fs::create_dir_all(local.join("files/new-attachment")).unwrap();
     std::fs::write(local.join("files/new-attachment/content"), b"attachment").unwrap();
     std::fs::write(to.join("files/new-attachment"), b"blocker").unwrap();
     let second = copy(&local, next, b"new");
-    push(&store, &destinations, &second, &local.join("files"), Timestamp(next), LIMITS);
+    push(
+        &store,
+        &destinations,
+        &second,
+        &local.join("files"),
+        Timestamp(next),
+        LIMITS,
+    );
     let pushes = store.backup_pushes(&destinations).unwrap();
     assert!(!pushes.last().unwrap().ok, "file copy should fail");
     for sub in ["daily", "weekly"] {
