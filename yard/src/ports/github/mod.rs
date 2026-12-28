@@ -457,6 +457,17 @@ pub struct Reruns {
     pub tests: Vec<String>,
 }
 
+/// One failed job of one attempt of a CI run, for the flake policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    /// `<workflow>/<job>`, the name after `job:`.
+    pub job: String,
+    /// The failed tests its log names, or `job:<workflow>/<job>`.
+    pub names: Vec<String>,
+    /// That attempt of the run was cancelled.
+    pub cancelled: bool,
+}
+
 /// A failed CI job and its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedLog {
@@ -784,6 +795,13 @@ pub trait GitHub {
             port: "github",
             operation: "failed_runs",
         })
+    }
+
+    /// Every failed job of every attempt of each Actions run on `commit`,
+    /// with what it names and whether that attempt was cancelled. Only a
+    /// read. A host that cannot say answers none.
+    fn job_failures(&self, _repo: &str, _commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        Ok(Vec::new())
     }
 
     /// Rerun the failed jobs of each of `runs` on `commit` at whatever
@@ -1429,6 +1447,10 @@ impl GitHub for ForTicket<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.scoped(|github| github.job_failures(repo, commit))
     }
 
     fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
