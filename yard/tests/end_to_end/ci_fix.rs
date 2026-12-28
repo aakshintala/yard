@@ -183,6 +183,31 @@ fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
 }
 
 #[test]
+fn a_failure_in_another_repo_does_not_stop_the_fix() {
+    let world = World::new().parking_ci();
+    let other = world.store.new_ticket(&NewTicket {
+        github_issue: None,
+        repo: "other-repo".to_string(),
+        title: "Other repo failure".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    }).unwrap().id;
+    world.append(other, &Event::RerunRequested {
+        checks: Vec::new(),
+        commit: sha("z1"),
+        tests: vec![TEST.to_string()],
+        runs: Vec::new(),
+    });
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(fixes(&world).len(), 1);
+}
+
+#[test]
 fn a_test_that_failed_on_an_unrelated_head_within_six_hours_parks_with_the_shared_list() {
     let world = World::new().parking_ci();
     let a = failed_elsewhere(&world, "z1");
