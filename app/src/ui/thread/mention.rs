@@ -14,7 +14,7 @@ use crate::ui::{State, home, links, rich};
 
 /// An open list: where the `@` that opened it stands, and the row marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Mention {
+pub(crate) struct Mention {
     at: usize,
     marked: Mark,
 }

@@ -9,15 +9,15 @@ use crate::types::Timestamp;
 
 /// A stored pause: who paused, why and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pause {
-    pub by: String,
-    pub reason: Option<String>,
-    pub since: Timestamp,
+pub(crate) struct Pause {
+    pub(crate) by: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) since: Timestamp,
 }
 
 impl Store {
     /// Store `pause`, replacing any pause stored before.
-    pub fn set_pause(&self, pause: &Pause) -> Result<(), StoreError> {
+    pub(crate) fn set_pause(&self, pause: &Pause) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO pause (id, paused_by, reason, since) VALUES (1, ?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET paused_by = ?1, reason = ?2, since = ?3",
@@ -27,13 +27,13 @@ impl Store {
     }
 
     /// Forget the stored pause, if there is one.
-    pub fn clear_pause(&self) -> Result<(), StoreError> {
+    pub(crate) fn clear_pause(&self) -> Result<(), StoreError> {
         self.conn.execute("DELETE FROM pause", [])?;
         Ok(())
     }
 
     /// The stored pause, or `None` when launching is not paused.
-    pub fn pause(&self) -> Result<Option<Pause>, StoreError> {
+    pub(crate) fn pause(&self) -> Result<Option<Pause>, StoreError> {
         let pause = self
             .conn
             .query_row(
@@ -52,7 +52,7 @@ impl Store {
     }
 
     /// Store `pause` for `repo`, replacing any pause of that repo.
-    pub fn set_repo_pause(&self, repo: &str, pause: &Pause) -> Result<(), StoreError> {
+    pub(crate) fn set_repo_pause(&self, repo: &str, pause: &Pause) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO repo_pauses (repo, paused_by, reason, since) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (repo) DO UPDATE SET paused_by = ?2, reason = ?3, since = ?4",
@@ -62,14 +62,16 @@ impl Store {
     }
 
     /// Forget `repo`'s stored pause, if it has one.
-    pub fn clear_repo_pause(&self, repo: &str) -> Result<(), StoreError> {
+    pub(crate) fn clear_repo_pause(&self, repo: &str) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM repo_pauses WHERE repo = ?1", params![repo])?;
         Ok(())
     }
 
     /// Each paused repo with its stored pause, by repo name.
-    pub fn repo_pauses(&self) -> Result<std::collections::BTreeMap<String, Pause>, StoreError> {
+    pub(crate) fn repo_pauses(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Pause>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, paused_by, reason, since FROM repo_pauses")?;

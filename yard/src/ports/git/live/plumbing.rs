@@ -26,7 +26,7 @@ impl LiveGit {
     /// never reads it: it has the config it was started with.
     /// A test's environment is the lane's it runs in, whose `YARD_CONFIG`
     /// names the live `yardd`: under test there is none (t-905).
-    pub fn credential_config_from_env() -> Option<PathBuf> {
+    pub(crate) fn credential_config_from_env() -> Option<PathBuf> {
         if cfg!(test) {
             return None;
         }
@@ -41,7 +41,7 @@ impl LiveGit {
     /// keeps no credential of its own can still take a commit merged since
     /// its last fetch. What a tools deploy reads before it lists the tree
     /// (`docs/design/worker.md`, section 9).
-    pub fn have_commit(&self, repo: &str, commit: &str) -> Result<(), PortError> {
+    pub(crate) fn have_commit(&self, repo: &str, commit: &str) -> Result<(), PortError> {
         if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(failed(format!("{commit:?} is not a commit")));
         }
@@ -62,7 +62,7 @@ impl LiveGit {
     /// Whether yard's git config carries both `user.name` and `user.email`,
     /// which a commit in a worktree needs: those come only from the host's
     /// global or system git config, not from any clone's own.
-    pub fn check_host_identity(&self) -> Result<(), PortError> {
+    pub(crate) fn check_host_identity(&self) -> Result<(), PortError> {
         for key in ["name", "email"] {
             if !self.identity.iter().any(|(have, _)| *have == key) {
                 return Err(failed(format!(
@@ -111,7 +111,10 @@ impl LiveGit {
     }
 
     /// Write the same isolated configuration at a job-specific path.
-    pub fn env_at(&self, file: &Path) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
+    pub(crate) fn env_at(
+        &self,
+        file: &Path,
+    ) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
         write_global_config(file, &self.credential_helper(), &self.identity)
             .map_err(|error| failed(format!("{}: {error}", file.display())))?;
         let mut env = vec![
@@ -521,7 +524,7 @@ impl LiveGit {
     /// of a check that holds no slot. Nothing is fetched. Holds the clone's
     /// lock. A `checkout` already there is kept: whoever got the lock first
     /// made it.
-    pub fn add_base_worktree(
+    pub(crate) fn add_base_worktree(
         &self,
         lane: &Path,
         checkout: &Path,
@@ -548,7 +551,7 @@ impl LiveGit {
     /// change only where content did. Returns once the head is read and is
     /// the commit `rev` names; any step that fails, or another head, is an
     /// error. Nothing is fetched. Holds the clone's lock.
-    pub fn ready_slot_checkout(
+    pub(crate) fn ready_slot_checkout(
         &self,
         lane: &Path,
         checkout: &Path,
@@ -593,7 +596,7 @@ impl LiveGit {
     /// Whether the lane at `lane` lacks the head of `base` as last fetched: the
     /// branch is behind it, so a failed check may be main's fix not yet merged
     /// in. Nothing is fetched, as for [`LiveGit::ready_slot_checkout`].
-    pub fn lacks_base(&self, lane: &Path, base: &str) -> Result<bool, PortError> {
+    pub(crate) fn lacks_base(&self, lane: &Path, base: &str) -> Result<bool, PortError> {
         let rev = format!("refs/remotes/{REMOTE}/{base}");
         self.contains(lane, &rev, "HEAD").map(|held| !held)
     }
@@ -601,7 +604,11 @@ impl LiveGit {
     /// Remove the worktree at `checkout`, made by [`LiveGit::add_base_worktree`]
     /// from the lane at `lane`, and prune the clone's list of worktrees. A
     /// `checkout` already gone is no error. Holds the clone's lock.
-    pub fn remove_base_worktree(&self, lane: &Path, checkout: &Path) -> Result<(), PortError> {
+    pub(crate) fn remove_base_worktree(
+        &self,
+        lane: &Path,
+        checkout: &Path,
+    ) -> Result<(), PortError> {
         let _clone = self.lock_clone_at(lane)?;
         if checkout.exists() {
             let checkout = path_text(checkout)?;

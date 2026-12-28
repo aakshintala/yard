@@ -37,15 +37,15 @@ pub(super) fn review_worker_counts(store: &Store) -> Result<bool, StoreError> {
 /// One command's checks, with what it was given.
 pub(super) struct Checks<'a> {
     /// `start` or `rollback`, which each refusal opens with.
-    pub command: &'static str,
-    pub config: &'a Config,
-    pub store: &'a Store,
-    pub shared: &'a Shared,
-    pub lanes: &'a dyn Lanes,
+    pub(crate) command: &'static str,
+    pub(crate) config: &'a Config,
+    pub(crate) store: &'a Store,
+    pub(crate) shared: &'a Shared,
+    pub(crate) lanes: &'a dyn Lanes,
     /// The hosts to leave out.
-    pub without: &'a [String],
+    pub(crate) without: &'a [String],
     /// Whether the hand step for changed units is done.
-    pub units_by_hand: bool,
+    pub(crate) units_by_hand: bool,
 }
 
 /// How a deploy is recorded: [`Store::begin_deploy_without`] or

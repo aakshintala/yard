@@ -133,7 +133,7 @@ pub(in crate::ports::job_runner) struct Reaper(Arc<Mutex<bool>>);
 impl Reaper {
     /// Reaping holds the handle's spawn lock so a retry cannot start with
     /// a pid that this pass mistakes for an orphan.
-    pub fn start(dir: PathBuf, harness: harness::Handle) -> Reaper {
+    pub(crate) fn start(dir: PathBuf, harness: harness::Handle) -> Reaper {
         let over = Arc::new(Mutex::new(false));
         let shared = Arc::clone(&over);
         thread::spawn(move || {
@@ -164,7 +164,7 @@ impl Reaper {
 
     /// No pass runs once this returns, so a command started after it keeps
     /// its status for whoever waits for it.
-    pub fn stop(self) {
+    pub(crate) fn stop(self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 }

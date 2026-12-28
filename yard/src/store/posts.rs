@@ -43,7 +43,7 @@ pub enum PostKind {
 impl PostKind {
     /// The word the kind is written as: the same word it has in JSON and in
     /// the table.
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             PostKind::Question => "question",
             PostKind::Answer => "answer",
@@ -66,11 +66,11 @@ impl PostKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Post {
     /// One before the first edit, then raised by each successful edit.
-    pub revision: i64,
+    pub(crate) revision: i64,
     /// Whether this post has a text edit in its history.
-    pub edited: bool,
+    pub(crate) edited: bool,
     pub id: i64,
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
     pub sender: String,
     /// A name, `all` for everyone, or empty on a role's root that names
     /// roles with `--fyi` alone.
@@ -88,15 +88,15 @@ pub struct Post {
     pub topic: Option<i64>,
     /// The names the post tagged: each is subscribed to its thread.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
+    pub(crate) tags: Vec<String>,
     /// The roles `--fyi` named: each is subscribed and sent the post, and
     /// the post starts no run of them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub fyi: Vec<String>,
+    pub(crate) fyi: Vec<String>,
     /// A decision's reach, document and what it replaces; none on posts of
     /// other kinds. In JSON its fields sit beside the post's.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub decision: Option<super::reach::Reach>,
+    pub(crate) decision: Option<super::reach::Reach>,
     /// What `yardd` puts under "Show the detail", apart from the text it
     /// composes: a park's `seen`, commands, log names. None on every post
     /// but `yardd`'s, and on posts from before the column.
@@ -109,13 +109,13 @@ pub struct Post {
     pub card_text: Option<String>,
     /// On the owner's answer by a card's button: `source`, `values`,
     /// `changed` and `signed`. None on every other post.
-    pub card_answer: Option<serde_json::Value>,
+    pub(crate) card_answer: Option<serde_json::Value>,
     /// A post from `yardd` to one role that only tells it to take a turn:
     /// a stand-up's ask of its chair, a due promise, a reaction's notice.
     /// Its writer sets it; the owner's reads count it nowhere and `yard
     /// read` still gives it (console-api.md, Turn messages).
     #[serde(skip)]
-    pub turn: bool,
+    pub(crate) turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +147,7 @@ pub struct PostFilter<'a> {
 #[serde(deny_unknown_fields)]
 pub struct QuestionBody {
     /// A short label: the repo, or a few words.
-    pub topic: String,
+    pub(crate) topic: String,
     /// It asks approval for a keep-list matter.
     pub keep_list: bool,
     /// The question in one sentence.
@@ -156,7 +156,7 @@ pub struct QuestionBody {
     pub context: Vec<String>,
     pub options: Vec<QuestionOption>,
     /// The recommendation and why.
-    pub recommendation: String,
+    pub(crate) recommendation: String,
     /// The whole change the question is about, file by file, drawn under
     /// "The whole change" (console-api.md Amendment 14). Most questions
     /// carry none.
@@ -171,26 +171,26 @@ pub struct QuestionBody {
 pub struct QuestionDiff {
     pub path: String,
     pub text: String,
-    pub shown: usize,
+    pub(crate) shown: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuestionOption {
     /// `A`, `B`, …
-    pub key: String,
-    pub label: String,
+    pub(crate) key: String,
+    pub(crate) label: String,
     pub recommended: bool,
     /// The option argued in prose, one string a paragraph (console-api.md
     /// Amendment 20). A new option carries it, or `for` and `against`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub body: Vec<String>,
+    pub(crate) body: Vec<String>,
     /// Arguments for and against: the older form, still read for the
     /// questions stored with it.
     #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
-    pub for_: Option<Vec<String>>,
+    pub(crate) for_: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub against: Option<Vec<String>>,
+    pub(crate) against: Option<Vec<String>>,
 }
 
 impl QuestionBody {
@@ -211,7 +211,7 @@ impl QuestionBody {
     /// The body of a new question post: [`QuestionBody::parse`], then each
     /// option's `body`, if given, holds a paragraph (an empty list is not
     /// an absent one), then [`QuestionBody::check_options`].
-    pub fn parse_new(body: &str) -> Result<QuestionBody, String> {
+    pub(crate) fn parse_new(body: &str) -> Result<QuestionBody, String> {
         let question = QuestionBody::parse(body)?;
         let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
         let raw = value["options"].as_array().into_iter().flatten();
@@ -233,7 +233,7 @@ impl QuestionBody {
     /// Whether a new question's options are each written in one form: a
     /// `body` of at least one paragraph, or both `for` and `against`, never
     /// both forms. Stored questions are read whatever they hold.
-    pub fn check_options(&self) -> Result<(), String> {
+    pub(crate) fn check_options(&self) -> Result<(), String> {
         for option in &self.options {
             let key = &option.key;
             let argued = option.for_.is_some() && option.against.is_some();
@@ -259,7 +259,7 @@ impl QuestionBody {
 /// A root post and every post in its topic after it, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Topic {
-    pub root: Post,
+    pub(crate) root: Post,
     pub replies: Vec<Post>,
     /// Whether the thread is unsettled: its root question has no answer
     /// and `yardd` has not resolved it. Threads never close (console-api.md,
@@ -267,31 +267,31 @@ pub struct Topic {
     pub open: bool,
     /// The thread's subscribers in the order they subscribed, ties broken
     /// by name (console-api.md, The board, Subscriptions).
-    pub subscribers: Vec<String>,
+    pub(crate) subscribers: Vec<String>,
     /// When each of [`Topic::subscribers`] subscribed, in the same order.
     #[serde(skip)]
-    pub subscribed_at: Vec<Timestamp>,
+    pub(crate) subscribed_at: Vec<Timestamp>,
     /// The title a rename stored on the root, if any. Read [`Topic::title`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stored_title: Option<String>,
+    pub(crate) stored_title: Option<String>,
     /// The current title of the root's ticket, for the console's line naming
     /// it: `None` for a thread with no ticket, or one the store has no row for.
     #[serde(skip)]
-    pub ticket_title: Option<String>,
+    pub(crate) ticket_title: Option<String>,
     /// Whether `yardd` resolved the alert at its root: an `event` from it
     /// with detail [`RESOLVED_DETAIL`]. Kept here, so a reader that drops
     /// the thread's events still knows it.
     #[serde(skip)]
-    pub resolved: bool,
+    pub(crate) resolved: bool,
     /// Whether the owner dismissed the alert at its root: an `event` from
     /// `owner` with detail [`DISMISSED_DETAIL`].
     #[serde(skip)]
-    pub dismissed: bool,
+    pub(crate) dismissed: bool,
     /// The post that settled the thread when it is settled: its last answer
     /// to the root or `yardd`'s resolving `event`. Kept here, so a reader
     /// that drops the thread's events still has it.
     #[serde(skip)]
-    pub settled_by: Option<Post>,
+    pub(crate) settled_by: Option<Post>,
 }
 
 impl Topic {
@@ -325,7 +325,7 @@ impl Topic {
 
     /// The thread's title: the one a rename stored, else the root's
     /// headline ([`Post::headline`]).
-    pub fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         if let Some(title) = &self.stored_title {
             return title.clone();
         }
@@ -335,7 +335,7 @@ impl Topic {
     /// The post the owner reads the thread as starting with: its root, or,
     /// when that is a turn message, the first reply that is neither one nor
     /// an `event` (console-api.md, Turn messages). With none, the root.
-    pub fn shown_root(&self) -> &Post {
+    pub(crate) fn shown_root(&self) -> &Post {
         std::iter::once(&self.root)
             .chain(&self.replies)
             .find(|post| !post.turn && post.kind != PostKind::Event)
@@ -344,7 +344,7 @@ impl Topic {
 
     /// The title the owner reads: [`Topic::title`], from
     /// [`Topic::shown_root`] when no rename stored one.
-    pub fn shown_title(&self) -> String {
+    pub(crate) fn shown_title(&self) -> String {
         match &self.stored_title {
             Some(title) => title.clone(),
             None => self.shown_root().headline(),
@@ -359,7 +359,7 @@ impl Topic {
     }
 
     /// Whether `question`, the root or one inside the topic, has an answer.
-    pub fn is_answered(&self, question: &Post) -> bool {
+    pub(crate) fn is_answered(&self, question: &Post) -> bool {
         self.replies.iter().any(|answer| {
             answer.kind == PostKind::Answer
                 && answered_by(answer, &self.root, &self.replies) == question.id
@@ -367,13 +367,13 @@ impl Topic {
     }
 
     /// Whether `name` is subscribed to the thread.
-    pub fn is_subscribed(&self, name: &str) -> bool {
+    pub(crate) fn is_subscribed(&self, name: &str) -> bool {
         self.subscribers.iter().any(|subscriber| subscriber == name)
     }
 
     /// The subscribers other than `name`, comma-separated in the order
     /// they subscribed; `-` when there are none.
-    pub fn others(&self, name: &str) -> String {
+    pub(crate) fn others(&self, name: &str) -> String {
         let others: Vec<&str> = self
             .subscribers
             .iter()
@@ -397,7 +397,7 @@ impl Topic {
     /// not written after: one addressed to it or tagging it, by another
     /// (console-api.md, System, "A silent role"). `None` when there is none,
     /// and on a closed thread.
-    pub fn waiting_on(&self, name: &str) -> Option<&Post> {
+    pub(crate) fn waiting_on(&self, name: &str) -> Option<&Post> {
         self.waiting_after(name, |_| false)
     }
 
@@ -405,7 +405,11 @@ impl Topic {
     /// oldest post sent to `name` that is not cleared. A silent role's
     /// check clears every post older than the role's last act anywhere
     /// (t-832).
-    pub fn waiting_after(&self, name: &str, cleared: impl Fn(&Post) -> bool) -> Option<&Post> {
+    pub(crate) fn waiting_after(
+        &self,
+        name: &str,
+        cleared: impl Fn(&Post) -> bool,
+    ) -> Option<&Post> {
         if !self.open {
             return None;
         }
@@ -425,7 +429,7 @@ impl Topic {
     /// closed thread. A park is in Needs you by
     /// [`Store::parks`], not by a thread: a park thread of old is not
     /// counted twice.
-    pub fn needs(&self, name: &str) -> Option<&Post> {
+    pub(crate) fn needs(&self, name: &str) -> Option<&Post> {
         if !self.open {
             return None;
         }
@@ -444,7 +448,7 @@ impl Topic {
     /// The roles subscribed to the thread when post `id` was written: whose
     /// pick-up counts (console-api.md, "Whose pick-up counts"). Empty for an
     /// id not in the thread. The owner and the post's writer are left out.
-    pub fn subscribed_at_post(&self, id: i64) -> Vec<String> {
+    pub(crate) fn subscribed_at_post(&self, id: i64) -> Vec<String> {
         let Some(post) = std::iter::once(&self.root)
             .chain(&self.replies)
             .find(|post| post.id == id)
@@ -464,7 +468,7 @@ impl Topic {
     /// Whether the thread holds a post `name` has not read: one after its
     /// own last post, neither its own nor an `event` (`yard read
     /// --open-topics` lists these first).
-    pub fn unread_by(&self, name: &str) -> bool {
+    pub(crate) fn unread_by(&self, name: &str) -> bool {
         let last = self
             .said()
             .filter(|post| post.sender == name)
@@ -480,7 +484,7 @@ impl Topic {
     /// ([`Topic::waiting_on`]), and another is subscribed to read it
     /// (roles.md section 3, `waiting`). A later post to everyone that tags
     /// no one asks `name` nothing, so it still waits.
-    pub fn waits_on_other(&self, name: &str) -> bool {
+    pub(crate) fn waits_on_other(&self, name: &str) -> bool {
         self.open
             && self.said().any(|post| post.sender == name)
             && self.waiting_on(name).is_none()
@@ -489,7 +493,7 @@ impl Topic {
 }
 
 /// The longest title a rename stores, in bytes after trimming.
-pub const TITLE_MAX: usize = 120;
+pub(crate) const TITLE_MAX: usize = 120;
 
 /// A thread title trimmed, or why it is refused: empty, over
 /// [`TITLE_MAX`] bytes, or more than one line.
@@ -597,7 +601,7 @@ pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
 
 impl Post {
     /// The addressee as a line of text shows it: `-` when it is to nobody.
-    pub fn addressee_shown(&self) -> &str {
+    pub(crate) fn addressee_shown(&self) -> &str {
         match self.addressee.as_str() {
             "" => "-",
             name => name,
@@ -629,7 +633,7 @@ impl Post {
     /// The body a brief shows. A topic of outside comments is text from
     /// outside the team, which never enters a brief: its headline and where
     /// to read it stand in for it.
-    pub fn brief_body(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn brief_body(&self) -> std::borrow::Cow<'_, str> {
         let headline = first_line(&self.body);
         let outside = self.sender == super::commitments::YARDD
             && self.kind == PostKind::Post
@@ -774,7 +778,7 @@ pub fn headed(headline: &str, body: &str) -> String {
 
 /// [`headed`] for a post `sender` writes: `yardd`'s headline is held to the
 /// 70-character template, a role's or the owner's to 140 bytes (D-1157-1).
-pub fn headed_by(sender: &str, headline: &str, body: &str) -> String {
+pub(crate) fn headed_by(sender: &str, headline: &str, body: &str) -> String {
     match sender == super::commitments::YARDD {
         true => headed(headline, body),
         false => headed_fitted(fit_headline(headline), body),
@@ -954,19 +958,19 @@ pub fn post_activations(
 /// count: the role has written nothing in the post's topic since.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unstarted {
-    pub role: String,
-    pub count: usize,
+    pub(crate) role: String,
+    pub(crate) count: usize,
     /// When the first of them was written.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
 }
 
 /// A role with a post sent to it unanswered longer than `[console]
 /// silent_minutes`: `silent[]` on `GET /api/system`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Silent {
-    pub role: String,
+    pub(crate) role: String,
     /// When the oldest such post was written.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
 }
 
 /// The first line of `yardd`'s alert to the owner that `repo`'s main is
@@ -985,7 +989,11 @@ impl Store {
     /// When `repo`'s main is green: write "Main is green again; <held>
     /// merges were held" into `yardd`'s unresolved red-main thread for it,
     /// and resolve its alert. Does nothing when no such thread is open.
-    pub fn close_red_main(&self, repo: &str, held: usize) -> Result<Option<Post>, StoreError> {
+    pub(crate) fn close_red_main(
+        &self,
+        repo: &str,
+        held: usize,
+    ) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         // A title past the template's 70 characters is cut in the body and
         // opens the detail whole.

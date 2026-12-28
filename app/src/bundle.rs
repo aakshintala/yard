@@ -11,12 +11,12 @@ pub struct Info {
     pub commit: Option<String>,
     /// The console's host the app's associated domain names, the only one its passkeys sign in
     /// to; `None` in a build that is not installed (app.md, Sign-in).
-    pub console_host: Option<String>,
+    pub(crate) console_host: Option<String>,
 }
 
 impl Info {
     /// A build with no bundle: the crate's version and no commit.
-    pub fn unbundled() -> Info {
+    pub(crate) fn unbundled() -> Info {
         Info {
             version: env!("CARGO_PKG_VERSION").into(),
             commit: None,
@@ -38,7 +38,7 @@ fn info_path() -> Option<PathBuf> {
 }
 
 /// The bundle's `Info.plist`, or the crate's version with no commit when there is none.
-pub fn embedded() -> Info {
+pub(crate) fn embedded() -> Info {
     info_path()
         .and_then(|p| std::fs::read(p).ok())
         .map_or_else(Info::unbundled, |bytes| read(&bytes))
@@ -55,7 +55,7 @@ fn string_of(text: &str, key: &str) -> Option<String> {
 }
 
 /// The version and commit in an XML `Info.plist`.
-pub fn read(bytes: &[u8]) -> Info {
+pub(crate) fn read(bytes: &[u8]) -> Info {
     let text = String::from_utf8_lossy(bytes);
     Info {
         version: string_of(&text, "CFBundleShortVersionString")

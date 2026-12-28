@@ -20,7 +20,7 @@ const SIZES_WAIT: Duration = Duration::from_millis(1500);
 /// one is going. A read walks directories of tens of GB, and on a worker host
 /// asks the worker's runner, so `yard status` never waits long for one.
 #[derive(Default)]
-pub struct SlotSizes {
+pub(crate) struct SlotSizes {
     hosts: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Reading>>>,
 }
 
@@ -41,7 +41,7 @@ struct ReadState {
 /// process's disk for a host that runs in it, from the worker's runner for
 /// one that does not; empty for a worker that is not connected or does not
 /// answer. A reading older than a minute is read again in the background.
-pub fn slot_dirs(config: &Config, shared: &Shared, host: &str) -> Vec<SlotDirSize> {
+pub(crate) fn slot_dirs(config: &Config, shared: &Shared, host: &str) -> Vec<SlotDirSize> {
     let read: Box<dyn FnOnce() -> Vec<SlotDirSize> + Send> = if config.remote(host) {
         let Some(connection) = shared.workers.get(host) else {
             return Vec::new();

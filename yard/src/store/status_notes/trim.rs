@@ -33,22 +33,22 @@ pub(super) enum Why {
 #[derive(Debug, Clone)]
 pub(super) struct Reason {
     /// Orders reasons for the cut: the oldest goes first.
-    pub at: (i64, i64),
-    pub text: String,
+    pub(crate) at: (i64, i64),
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct Line {
-    pub kind: Kind,
+    pub(crate) kind: Kind,
     /// Orders lines for the cut: the oldest goes first.
-    pub at: (i64, i64),
-    pub text: String,
+    pub(crate) at: (i64, i64),
+    pub(crate) text: String,
     /// Indented under the line, each left out on its own.
-    pub reasons: Vec<Reason>,
+    pub(crate) reasons: Vec<Reason>,
 }
 
 impl Line {
-    pub fn new(kind: Kind, text: String) -> Line {
+    pub(crate) fn new(kind: Kind, text: String) -> Line {
         Line {
             kind,
             at: (0, 0),
@@ -69,7 +69,7 @@ pub(super) struct Section {
 }
 
 impl Section {
-    pub fn new(title: impl Into<String>, why: Why, lines: Vec<Line>) -> Section {
+    pub(crate) fn new(title: impl Into<String>, why: Why, lines: Vec<Line>) -> Section {
         Section {
             title: title.into(),
             why,
@@ -80,7 +80,7 @@ impl Section {
     }
 
     /// A section of lines that are only cut as other sections' are.
-    pub fn plain(title: impl Into<String>, lines: Vec<String>) -> Section {
+    pub(crate) fn plain(title: impl Into<String>, lines: Vec<String>) -> Section {
         let lines = lines
             .into_iter()
             .map(|text| Line::new(Kind::Other, text))

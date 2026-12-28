@@ -14,18 +14,18 @@ use std::sync::{Condvar, Mutex, PoisonError};
 
 /// The days left at which the worker rotates its token: yardd's
 /// [`crate::service::workers::WARN_DAYS`].
-pub const ROTATE_DAYS: i64 = crate::service::workers::WARN_DAYS;
+pub(crate) const ROTATE_DAYS: i64 = crate::service::workers::WARN_DAYS;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Whether a token expiring at `expires_at` (ms since the epoch) is due a
 /// rotate at `now`.
-pub fn due(expires_at: i64, now: i64) -> bool {
+pub(crate) fn due(expires_at: i64, now: i64) -> bool {
     expires_at - now < ROTATE_DAYS * DAY_MS
 }
 
 /// The file a rotate writes the new token to before it registers with it.
-pub fn next_path(token_file: &Path) -> PathBuf {
+pub(crate) fn next_path(token_file: &Path) -> PathBuf {
     let mut name = token_file.file_name().unwrap_or_default().to_os_string();
     name.push(".next");
     token_file.with_file_name(name)
@@ -33,13 +33,13 @@ pub fn next_path(token_file: &Path) -> PathBuf {
 
 /// The trimmed token in `path`, or `None` when it cannot be read or is
 /// empty.
-pub fn read_token(path: &Path) -> Option<String> {
+pub(crate) fn read_token(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
     Some(text.trim().to_string()).filter(|token| !token.is_empty())
 }
 
 /// The directory `token_file` is in.
-pub fn dir_of(token_file: &Path) -> &Path {
+pub(crate) fn dir_of(token_file: &Path) -> &Path {
     token_file
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -48,7 +48,7 @@ pub fn dir_of(token_file: &Path) -> &Path {
 
 /// What the worker says as it starts when it cannot rotate: the directory
 /// of its `token_file` is not its to write.
-pub fn cannot_rotate(token_file: &Path) -> Option<String> {
+pub(crate) fn cannot_rotate(token_file: &Path) -> Option<String> {
     let dir = dir_of(token_file);
     let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
         return Some(format!(
@@ -67,13 +67,14 @@ pub fn cannot_rotate(token_file: &Path) -> Option<String> {
 }
 
 /// Sync `dir`, so a rename or a new file in it survives a crash.
-pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
 /// Write `token` to `<token_file>.next` with `token_file`'s mode (0600 when
 /// it has none), and sync the file and its directory.
-pub fn write_next(token_file: &Path, token: &str) -> std::io::Result<()> {
+#[cfg(test)]
+pub(crate) fn write_next(token_file: &Path, token: &str) -> std::io::Result<()> {
     write_next_with(token_file, token, |_| Ok(()))
 }
 
@@ -86,7 +87,7 @@ pub fn write_next(token_file: &Path, token: &str) -> std::io::Result<()> {
 /// the installed layout where `token_file` is mode 0400. The new file is
 /// owner-writable until it holds the whole token, and takes the token file's
 /// mode last.
-pub fn write_next_with(
+pub(crate) fn write_next_with(
     token_file: &Path,
     token: &str,
     step: impl Fn(&str) -> std::io::Result<()>,
@@ -117,7 +118,7 @@ pub fn write_next_with(
 /// registered with it and renamed it: a push waits for the rotate and then
 /// takes the new token, and a rotate waits for the pushes in flight.
 #[derive(Default)]
-pub struct TokenGate {
+pub(crate) struct TokenGate {
     /// Pushes holding the gate, whether a rotate holds it, and how many
     /// callers wait for it.
     state: Mutex<(u32, bool, u32)>,
@@ -125,7 +126,7 @@ pub struct TokenGate {
 }
 
 /// One push's hold on the gate, given up when dropped.
-pub struct Holding<'a>(&'a TokenGate);
+pub(crate) struct Holding<'a>(&'a TokenGate);
 
 impl Drop for Holding<'_> {
     fn drop(&mut self) {
@@ -141,7 +142,7 @@ impl TokenGate {
     }
 
     /// Hold the gate for a push, once no rotate holds it.
-    pub fn hold(&self) -> Holding<'_> {
+    pub(crate) fn hold(&self) -> Holding<'_> {
         let mut state = self.lock();
         while state.1 {
             state.2 += 1;
@@ -157,7 +158,7 @@ impl TokenGate {
 
     /// Take the gate for a rotate, once no push holds it. Taking it again
     /// while a rotate holds it returns at once.
-    pub fn begin(&self) {
+    pub(crate) fn begin(&self) {
         let mut state = self.lock();
         while state.0 > 0 {
             state.2 += 1;
@@ -171,20 +172,21 @@ impl TokenGate {
     }
 
     /// Give the gate up after a rotate, whether it held it or not.
-    pub fn end(&self) {
+    pub(crate) fn end(&self) {
         let mut state = self.lock();
         state.1 = false;
         self.changed.notify_all();
     }
 
     /// Whether a rotate holds the gate.
-    pub fn rotating(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn rotating(&self) -> bool {
         self.lock().1
     }
 
     /// How many callers wait for the gate now.
     #[cfg(test)]
-    pub fn waiting(&self) -> u32 {
+    pub(crate) fn waiting(&self) -> u32 {
         self.lock().2
     }
 }
