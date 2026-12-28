@@ -1368,14 +1368,6 @@ impl Config {
             }
         }
         config.limits.check().map_err(serde::de::Error::custom)?;
-        // A fallback title is a word and `…`, so a limit under 2 cannot hold
-        // one (`docs/design/descriptions.md`, section 7).
-        if config.tickets.title_max < 2 {
-            return Err(serde::de::Error::custom(format!(
-                "[tickets] title_max is {}: it is at least 2",
-                config.tickets.title_max
-            )));
-        }
         Ok(config)
     }
 

@@ -20,7 +20,7 @@ A ticket's body opens with two short parts, before `## Done when`. The parts are
 
 | Part | What it holds | Limit |
 |---|---|---|
-| Title | The outcome as a sentence a user of the system would say: "A parked ticket shows who must act". A design document's code may follow in brackets: "(parks P1)" | One line, at most `[tickets] title_max` characters (section 6) |
+| Title | The outcome as a sentence a user of the system would say: "A parked ticket shows who must act". A design document's code may follow in brackets: "(parks P1)" | One line, at most 80 characters (section 6) |
 | Summary | Not in the body: the `--summary` field. What the change does for the owner or the team, in plain English with no code names, file names or ticket jargon: "The app tells you when a review finds a bug in a merged change" | One line, at most 140 bytes |
 | Visible | Not in the body: the `--visible` field, yes or no, default no. Yes when the owner will notice the change: the app's behaviour, what they spend, an alert they get, something they must do | |
 | `## Problem` | What goes wrong today, in words a reader who has not seen the code follows, with one concrete case | About 3 sentences, at most 600 characters |
@@ -88,7 +88,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | `## What changed` | The newest author handoff's `changed` (pipeline.md, section 3): at most 5 lines, each one change in plain words. The newest `done` handoff from a build, fix or check repair replaces the one before; nothing is appended, so the text cannot describe an earlier round's code |
 | `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |
-| `## Why no test` | The `Why no test:` lines of the newest build handoff's `left_out`, which "Left out" does not repeat (review-rounds.md, section 2e). Absent when there are none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
+| `## Why no test` | The first `Why no test:` line of the newest author handoff's `left_out`, or of the newest build handoff's `left_out` if the author gives none. "Left out" does not repeat it (review-rounds.md, section 2e). Absent when there is none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
 | `## Weakened tests` | The same handoff's `weakened`: each test deleted, skipped or made to assert less. Absent when it is `none` |
 | `## Done when` | The ticket's |
 | `## Decisions` | The ticket's role decisions, each with its id and who made it |
@@ -169,10 +169,10 @@ A title must fit a row of the Tickets list (console-api.md). Without a limit, a 
 
 | Item | Rule |
 |---|---|
-| The limit | `[tickets] title_max` (default 80), counted in Unicode characters (scalar values); `…` counts as one. A value under 2 fails the config load, since a cut title is a word and `…`. A title with a control character, such as a carriage return, is not one line and is treated as too long |
+| The limit | 80 Unicode characters (scalar values); `…` counts as one. A title with a control character, such as a carriage return, is not one line and is treated as too long |
 | `yard ticket create`, `yard ticket edit --title` | Refuse a longer title, saying the limit and the length. This is a length, not a judgement of the text, so section 3's reason for not refusing a body does not apply: no heading can pass it while saying nothing |
 | `yard import` | Does not refuse: the issue exists on GitHub already. A longer title is kept. When the question pass runs on such a ticket, the conductor, not the job, compares the title's length with the limit and sends the filer the note of section 3 naming the title as too long, in the same post when a part is also missing. The question pass's block does not change |
-| A finding yardd files | The `yard-verify` block gains `titles`, which its parser accepts: `{"<finding id>": "<title>"}` for each finding in `preexisting`, and `{"elsewhere:<index>": "<title>"}` for each `elsewhere` string, counted from 0 in the order given. Each title is at most `title_max`, the outcome as section 2 says. yardd files under that title, with the finding's text first in the body. A `titles` key naming no finding in `preexisting` and no `elsewhere` index is ignored and recorded as a warning on the job. A missing, empty or too-long title is not a failed job, and yardd falls back: when the text starts with `<path>:<line>` (a run of non-space characters without `:`, a colon, digits), `Review finding in <path>` if that fits; otherwise the text's first words, cut before the word that would pass `title_max - 1` and ended with `…` |
+| A finding yardd files | The `yard-verify` block gains `titles`, which its parser accepts: `{"<finding id>": "<title>"}` for each finding in `preexisting`, and `{"elsewhere:<index>": "<title>"}` for each `elsewhere` string, counted from 0 in the order given. Each title is at most 80 characters, the outcome as section 2 says. yardd files under that title, with the finding's text first in the body. A `titles` key naming no finding in `preexisting` and no `elsewhere` index is ignored and recorded as a warning on the job. A missing, empty or too-long title is not a failed job, and yardd falls back: when the text starts with `<path>:<line>` (a run of non-space characters without `:`, a colon, digits), `Review finding in <path>` if that fits; otherwise the text's first words, cut before the word that would pass 79 characters and ended with `…` |
 | The Tickets list | Wraps a title in full and never cuts it. The limit is what keeps a row to one or two lines; a cut in the list would hide the problem where it is made |
 
 ## 7. Editing a ticket
