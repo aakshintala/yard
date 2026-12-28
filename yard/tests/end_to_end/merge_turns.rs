@@ -123,7 +123,56 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
 #[test]
 fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
     use yard::conductor::OtherHosts;
+    use yard::ports::job_runner::{Fill, Pick};
     use yard::service::gate::{BuildSlots, Gated, Starts};
+
+    struct Nonblocking<'a> {
+        inner: &'a dyn JobRunner,
+        asked: Cell<bool>,
+    }
+    impl JobRunner for Nonblocking<'_> {
+        fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+            self.inner.pick(spec)
+        }
+        fn check_command(&self) -> Option<Vec<String>> {
+            self.inner.check_command()
+        }
+        fn reads_result(&self, kind: JobKind) -> bool {
+            self.inner.reads_result(kind)
+        }
+        fn start(&self, _key: &str, _spec: &JobSpec) -> Result<JobHandle, PortError> {
+            panic!("merge checks must supply a nonblocking slot bound")
+        }
+        fn start_filled(
+            &self,
+            key: &str,
+            spec: &JobSpec,
+            bound: Option<Duration>,
+            fill: &Fill,
+        ) -> Result<JobHandle, PortError> {
+            assert_eq!(bound, Some(Duration::ZERO));
+            self.asked.set(true);
+            self.inner.start_filled(key, spec, bound, fill)
+        }
+        fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+            self.inner.find(key)
+        }
+        fn stop(&self, key: &str) -> Result<(), PortError> {
+            self.inner.stop(key)
+        }
+        fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+            self.inner.wait(job)
+        }
+        fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+            self.inner.result(job)
+        }
+        fn slot(&self, key: &str) -> Option<u32> {
+            self.inner.slot(key)
+        }
+        fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+            self.inner.keep_slot(host, spec)
+        }
+    }
 
     struct Host<'a> {
         git: &'a dyn Git,
@@ -181,9 +230,13 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
         };
         checkout(&world, first);
         let host_git = FakeGit::new();
+        let nonblocking = Nonblocking {
+            inner: &jobs,
+            asked: Cell::new(false),
+        };
         let host = Host {
             git: &host_git,
-            jobs: &jobs,
+            jobs: &nonblocking,
         };
         let mut conductor = merge_checked(&world);
         if host_check {
@@ -196,14 +249,10 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
             }];
             conductor.others = Some(&host);
         } else {
-            conductor.jobs = &jobs;
+            conductor.jobs = &nonblocking;
         }
-        let began = std::time::Instant::now();
         let outcome = conductor.run(first).unwrap().outcome;
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "merge held the turn while waiting for a build slot"
-        );
+        assert!(nonblocking.asked.get());
         assert!(
             matches!(
                 outcome,

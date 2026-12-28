@@ -71,7 +71,19 @@ impl Store {
             && !self.is_held_at(waiter.ticket, now)?
             && self.merge_hold(waiter.ticket)?.is_none()
             && self.open_blockers(waiter.ticket)?.is_empty()
-            && !self.stopped_by_owner(waiter.ticket)?)
+            && !self.stopped_by_owner(waiter.ticket)?
+            && !self.merge_waiting_on_overlap(waiter.ticket)?)
+    }
+
+    /// The latest overlap event decides whether another merge must go first.
+    fn merge_waiting_on_overlap(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT name = 'merge.overlap_wait' FROM events
+             WHERE ticket_id = ?1 AND name IN ('merge.overlap_wait', 'merge.overlap_done')
+             ORDER BY seq DESC LIMIT 1), 0)",
+            [ticket.0],
+            |row| row.get(0),
+        )?)
     }
 
     fn new_merge_waiter(
@@ -617,7 +629,8 @@ impl Store {
                     && !self.is_held_at(id, now)?
                     && self.merge_hold(id)?.is_none()
                     && self.open_blockers(id)?.is_empty()
-                    && !self.stopped_by_owner(id)? =>
+                    && !self.stopped_by_owner(id)?
+                    && !self.merge_waiting_on_overlap(id)? =>
             {
                 Some(id.0)
             }
@@ -658,11 +671,12 @@ impl Store {
             return Ok(Some(first));
         }
         let caller = self.new_merge_waiter(ticket, now)?;
-        if (caller.had_claim
+        if ((caller.had_claim
             || queue
                 .iter()
                 .any(|waiter| waiter.ticket == ticket && waiter.had_claim))
-            && !self.is_claimed(ticket)?
+            && !self.is_claimed(ticket)?)
+            || self.merge_waiting_on_overlap(ticket)?
         {
             if !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(caller);
