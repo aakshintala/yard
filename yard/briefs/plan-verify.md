@@ -12,10 +12,14 @@ A plan with findings goes back to the planner with them, and you verify its revi
 
 End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
 - `done`, when the plan holds: the form is `{}`, with no `findings`.
-- `findings`, when it does not: `findings`, a list, one string per finding.
+- `findings`, when it does not: `findings`, a list, one nonblank JSON string per finding.
 - `question`, when you cannot judge without an answer no doc gives: `question`, `kind` (`design`, `process` or `tools`) and `checked`.
 - `blocked`, when you cannot go on: `blocked`, an object with `kind` (`environment`, `denied` or `other`) and `details`, and `summary`, one line of at most 80 bytes.
+
+With `question` or `blocked`, also give `summary`: one nonblank line of at most 80 bytes saying what stopped you. For `blocked.kind` `denied`, also give `command`, `cwd`, and `refused`, each a nonblank string: the exact command, its working directory, and the refusal line verbatim. Do not retry the refused operation another way.
 
 For example:
 
