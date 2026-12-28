@@ -16,7 +16,7 @@ use yard::config::Config;
 use yard::ports::clock::SystemClock;
 use yard::service::actor::{self, Kind};
 use yard::service::owner::sha256_hex;
-use yard::store::{NewToken, Pause, Store};
+use yard::store::{NewToken, Store};
 use yard::types::Timestamp;
 
 const DAY_MS: i64 = 86_400_000;
@@ -28,11 +28,7 @@ fn main() {
     {
         let store = open(Path::new(dir));
         store
-            .set_pause(&Pause {
-                by: "owner".into(),
-                reason: Some("Changed while down".into()),
-                since: store.now(),
-            })
+            .pause_as_owner("Changed while down")
             .expect("the pause is stored");
         return;
     }
