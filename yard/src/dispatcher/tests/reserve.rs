@@ -263,5 +263,38 @@ fn cross_repo_milestone_fairness_repro() {
     rig.gate.open(a);
     rig.gate.open(b);
     rig.gate.open(c);
-    assert!(started.contains(&c), "unranked repo must get a lane; started {started:?}");
+    assert!(
+        started.contains(&c),
+        "unranked repo must get a lane; started {started:?}"
+    );
+}
+
+#[test]
+fn a_repo_with_an_existing_lane_yields_the_next_to_another_repo() {
+    let mut rig = rig("cross-repo-held", 0, |_| {});
+    let held = rig.ticket_of("held", HELD);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [held]);
+    let ranked = rig.ticket_of("ranked", HELD);
+    rig.store.set_milestone(ranked, Some("first")).unwrap();
+    let other = rig.ticket_of("other", OTHER);
+    let started = rig.dispatcher.tick().unwrap();
+    rig.gate.open(held);
+    rig.gate.open(ranked);
+    rig.gate.open(other);
+    assert_eq!(started, [other]);
+}
+
+#[test]
+fn a_single_repo_keeps_its_milestone_order() {
+    let mut rig = rig("single-repo-milestone", 0, |_| {});
+    let unranked = rig.ticket_of("unranked", HELD);
+    let first = rig.ticket_of("first", HELD);
+    let second = rig.ticket_of("second", HELD);
+    rig.store.set_milestone(first, Some("first")).unwrap();
+    rig.store.set_milestone(second, Some("first")).unwrap();
+    let started = rig.dispatcher.tick().unwrap();
+    rig.gate.open(unranked);
+    rig.gate.open(first);
+    rig.gate.open(second);
+    assert_eq!(started, [first, second]);
 }
