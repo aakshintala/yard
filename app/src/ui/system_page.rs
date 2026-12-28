@@ -9,7 +9,7 @@ use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::System;
-use super::system_fuel::{Runway, fuel, runway};
+use super::system_fuel::fuel;
 use super::system_glance::at_a_glance;
 use super::system_machines::machines;
 use super::system_tabs::Tab;
@@ -285,6 +285,19 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     // row: its role and waiting tickets are added to the row's line and, for a row that opens
     // nothing of its own, its first ticket opens. A row about a machine opens Machines.
     for c in &sys.conditions {
+        let eligible = if let Some(repo) = c.name.strip_prefix("main:") {
+            !repo.is_empty()
+        } else if let Some(host) = c.name.strip_prefix("host:") {
+            match host.split_once(':') {
+                None => !host.is_empty(),
+                Some((name, suffix)) => !name.is_empty() && matches!(suffix, "disk" | "memory"),
+            }
+        } else {
+            false
+        };
+        if !eligible {
+            continue;
+        }
         let mut line = format!("{} has it", home::name(&c.role));
         if !c.tickets.is_empty() {
             line += &format!("; {} wait on it", c.tickets.join(", "));
@@ -399,59 +412,6 @@ fn stopped(sys: &client::System) -> Option<Row> {
 pub(super) fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
     out.extend(stopped(sys));
-    let mut quota: Vec<&client::Quota> = sys.quota.iter().collect();
-    // Not Fuel's order: what is projected left at reset, then what is left, then the raw name,
-    // which is the limit's identity.
-    quota.sort_by_key(|q| (q.at_reset.is_none(), q.at_reset, q.left, &q.name));
-    for q in quota {
-        if let Runway::RunsOut { at, early, .. } = runway(q, now) {
-            out.push(Row {
-                mark: Mark::Watch,
-                says: format!(
-                    "{} runs out {}, {} before it resets",
-                    q.full_name(),
-                    day_part(at),
-                    if early == 0 {
-                        "less than a day".to_owned()
-                    } else {
-                        format!("{early} days")
-                    }
-                ),
-                line: "Work goes to the other subscriptions first.".into(),
-                opens: Opens::Section("system-fuel"),
-            });
-        }
-    }
-    for h in &sys.hosts {
-        if h.connected && h.lanes > 0 && h.lanes_busy >= h.lanes && h.waiting.lanes > 0 {
-            let waits: Vec<&str> = sys
-                .waiting
-                .iter()
-                .filter(|w| {
-                    w.kind == "ready"
-                        && w.why.as_ref().is_some_and(|y| {
-                            y.reason == "lane_cap" && y.host.as_deref() == Some(h.name.as_str())
-                        })
-                })
-                .map(|w| w.ticket.as_str())
-                .collect();
-            out.push(Row {
-                mark: Mark::Watch,
-                says: format!(
-                    "All {} lanes on {} are taken; {} wait for one",
-                    h.lanes,
-                    h.name,
-                    tickets(h.waiting.lanes)
-                ),
-                line: if waits.is_empty() {
-                    "They start as lanes free.".into()
-                } else {
-                    format!("{} wait for a lane.", waits.join(", "))
-                },
-                opens: Opens::Section("system-machines"),
-            });
-        }
-    }
     out.sort_by_key(|r| r.mark);
     out
 }

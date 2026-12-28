@@ -87,6 +87,8 @@ pub(super) struct Rig {
     _dir: TempDir,
 }
 
+mod attribution;
+
 const START: Timestamp = Timestamp(1_000_000);
 
 fn rig(name: &str, lanes: u32) -> Rig {
