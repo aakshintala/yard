@@ -381,7 +381,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 
 The owner's model and effort preference for one owner thread (roles.md section 10, "Owner threads"). It is stored and reported only: no pick changes how a run is chosen yet.
 
-- A model pick is `auto`, `haiku`, `sonnet` or `opus`; an effort pick is `auto`, `low`, `medium` or `high`. Both are `auto` until set, are kept per thread root, apart from each other, in `thread_picks`, and so survive a restart. In Direct the thread is the message's, so each message's pick is its own.
+- A model pick is `auto`, `haiku`, `sonnet` or `opus`; an effort pick is `auto`, `low`, `medium` or `high`. Both are `auto` until set, are kept per thread root, apart from each other, in `thread_picks`, and so survive a restart. In Direct the thread is the message's, so each message's pick is its own. A thread that continues another has its own pick, `auto` until set.
 - `POST /api/topics` and `POST /api/topics/{id}/reply` take `model` and `effort`, both optional; one left out keeps what is stored. `POST /api/topics/{id}/model` changes them without a post and takes one or both; `{id}` is any post in the thread. Its auth is a reply's.
 - 400, with nothing written, for an unknown value, for `/model` with neither field, and for a pick on a thread the owner did not start or on a standing topic itself.
 - `posts[].model`, in the thread read, is `Haiku`, `Sonnet` or `Opus` for a role's post, from the model recorded for the activation that wrote it; a model of none of these names is given by its id. Null when none is stored.

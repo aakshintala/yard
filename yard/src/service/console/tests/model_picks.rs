@@ -124,6 +124,35 @@ fn a_pick_is_kept_per_direct_thread_and_a_half_left_out_stays() {
 }
 
 #[test]
+fn a_thread_that_continues_another_has_its_own_pick() {
+    let (world, phone) = world("picks-continued");
+    let first = open(&world, &phone, json!({"model": "opus"}));
+    let second = open(
+        &world,
+        &phone,
+        json!({"continues": first, "model": "haiku"}),
+    );
+    assert_eq!(
+        picks(&read(&world, first)),
+        json!(["opus", "auto", "Sonnet"])
+    );
+    assert_eq!(
+        picks(&read(&world, second)),
+        json!(["haiku", "auto", "Sonnet"])
+    );
+    let path = format!("/api/topics/{second}/model");
+    ok(&world, &phone, &path, json!({"effort": "high"}));
+    assert_eq!(
+        picks(&read(&world, first)),
+        json!(["opus", "auto", "Sonnet"])
+    );
+    assert_eq!(
+        picks(&read(&world, second)),
+        json!(["haiku", "high", "Sonnet"])
+    );
+}
+
+#[test]
 fn model_now_is_the_roles_own_for_a_session_from_before_the_setting() {
     let (world, phone) = world("picks-old-session");
     let root = open(&world, &phone, json!({}));
