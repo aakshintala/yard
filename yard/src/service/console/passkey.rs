@@ -369,6 +369,7 @@ impl Console {
                 // Mark all read: many `seen` writes at once.
                 | Target::SeenIn(_)
                 | Target::Title(_)
+                | Target::Model(_)
                 | Target::Picture
                 | Target::Files
                 | Target::File(_)

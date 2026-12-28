@@ -184,7 +184,7 @@ pub(super) fn open_from_thread(st: &mut State, role: &str) {
 fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
     let origin = st.kept()?;
     let (mark, picture) = home::nav(st).map_or((None, None), |n| {
-        (n.mark(role).cloned(), n.picture(role).map(str::to_owned))
+        (n.mark(role).cloned(), n.drawn(role).map(str::to_owned))
     });
     let sheet = Screen::Sheet(Sheet {
         role: role.to_owned(),

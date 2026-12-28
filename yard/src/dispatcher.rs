@@ -1,7 +1,8 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
 //! Each tick it starts a backup on its own thread when one is due, fires the commitments whose
-//! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
+//! time has come, starts and collects main's CI reads (waiting only for each repo's first read),
+//! then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run (below). Between ticks it pauses `tick_secs`, or less
 //! when the [`Wake`] signal is raised (`docs/design/pipeline.md`, "Tick cadence").
 //! The tickets that may run:
@@ -195,6 +196,9 @@ pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// A full host's slot numbers, holder keys and recorded start times.
 type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
 
+/// Successful ticket stop targets, independent of the candidate host.
+type StopTargets = HashMap<TicketId, Option<(JobKind, String)>>;
+
 pub struct Dispatcher {
     /// The config file in force, which a reload replaces.
     live: crate::config::Live,
@@ -240,8 +244,7 @@ pub struct Dispatcher {
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
-    last_main_read:
-        std::cell::RefCell<HashMap<String, (Duration, crate::ports::github::MainReading)>>,
+    main_reads: std::cell::RefCell<HashMap<String, main_read::ReadState>>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
@@ -274,6 +277,10 @@ pub struct Dispatcher {
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
+    /// Successful stop targets shared by every host read in this tick.
+    stop_targets: std::cell::RefCell<Option<StopTargets>>,
+    #[cfg(test)]
+    stop_target_reads: std::cell::Cell<usize>,
     /// What the last sample of this process read (`own_samples`).
     own: own_samples::Sampler,
 }
@@ -331,7 +338,7 @@ impl Dispatcher {
             last_watch: None,
             log_read: Default::default(),
             last_pr_refresh: None,
-            last_main_read: std::cell::RefCell::new(HashMap::new()),
+            main_reads: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
             build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
@@ -345,6 +352,9 @@ impl Dispatcher {
             check_sweep_failed: BTreeSet::new(),
             update: crate::service::deploy::Watch::new(crate::service::deploy::result_file()),
             started_at,
+            stop_targets: Default::default(),
+            #[cfg(test)]
+            stop_target_reads: Default::default(),
             own: own_samples::Sampler::default(),
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -548,8 +558,10 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for. Its
     /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        *self.stop_targets.get_mut() = Some(HashMap::new());
         self.store.keep_histories();
         let launched = self.run_tick();
+        *self.stop_targets.get_mut() = None;
         let too_large = self.store.drop_histories();
         if too_large > 0 {
             (self.unplaced_log)(&format!(

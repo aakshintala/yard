@@ -592,11 +592,8 @@ impl Store {
 
     pub fn ticket(&self, id: TicketId) -> Result<Ticket, StoreError> {
         self.conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM tickets WHERE id = ?1"),
-                [id.0],
-                ticket_from,
-            )
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM tickets WHERE id = ?1"))?
+            .query_row([id.0], ticket_from)
             .optional()?
             .ok_or(StoreError::NoTicket(id))
     }

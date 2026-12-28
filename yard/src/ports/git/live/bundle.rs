@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{LiveGit, REMOTE, failed, repo_path};
 use crate::ports::PortError;
-use crate::ports::git::{Git, Worktree, parked_ref};
+use crate::ports::git::{Git, Worktree, kept_ref, parked_ref};
 use crate::types::{CommitSha, TicketId};
 
 mod jobs;
@@ -545,6 +545,28 @@ impl LiveGit {
         branch: &str,
         bundled: &Bundled,
     ) -> Result<PathBuf, PortError> {
+        self.receive_as(repo, ticket, &parked_ref(branch), bundled)
+    }
+
+    /// [`LiveGit::receive_parked`] for [`Git::keep_refused_save`]: the ref is
+    /// [`kept_ref`] of `branch`.
+    pub fn receive_kept(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+        bundled: &Bundled,
+    ) -> Result<PathBuf, PortError> {
+        self.receive_as(repo, ticket, &kept_ref(branch), bundled)
+    }
+
+    fn receive_as(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        name: &str,
+        bundled: &Bundled,
+    ) -> Result<PathBuf, PortError> {
         let relative = repo_path(repo)?;
         let _clone = self.lock_clone(&relative)?;
         let clone = self.clones.join(&relative);
@@ -562,10 +584,85 @@ impl LiveGit {
                 )));
             }
         }
-        let set = self.git(&clone, &["update-ref", &parked_ref(branch), commit]);
+        let set = self.git(&clone, &["update-ref", name, commit]);
         let _ = self.git(&clone, &["update-ref", "-d", &incoming_ref(ticket)]);
         set?;
         Ok(clone)
+    }
+
+    /// Whether yardd keeps `commit` as [`kept_ref`] of `branch`.
+    pub fn keeps(&self, repo: &str, branch: &str, commit: &CommitSha) -> Result<bool, PortError> {
+        let clone = self.clones.join(repo_path(repo)?);
+        let name = kept_ref(branch);
+        Ok(clone.exists()
+            && self.exists(&clone, &name)?
+            && self.git(&clone, &["rev-parse", &name])? == commit.0)
+    }
+
+    /// The kept save `commit` as yardd sends it to a lane host: a bundle of
+    /// [`bundle_ref`] of `ticket`, leaving out what the base branch holds.
+    pub fn bundle_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<String, PortError> {
+        // A smaller bundle when it works, and a whole one when not.
+        let _ = self.refresh_base(repo);
+        let relative = repo_path(repo)?;
+        let _clone = self.lock_clone(&relative)?;
+        let clone = self.clones.join(&relative);
+        let base = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let thin = self.exists(&clone, &base)? && !self.contains(&clone, &commit.0, &base)?;
+        let dir = self.clones.join(".bundles");
+        fs::create_dir_all(&dir).map_err(|error| failed(format!("{}: {error}", dir.display())))?;
+        let file = dir.join(format!("{ticket}-{}-kept.bundle", std::process::id()));
+        let name = bundle_ref(ticket);
+        self.git(&clone, &["update-ref", &name, &commit.0])?;
+        let text = super::path_text(&file)?;
+        let mut args = vec!["bundle", "create", "--quiet", text, name.as_str()];
+        if thin {
+            args.extend(["--not", base.as_str()]);
+        }
+        let written = self.git(&clone, &args);
+        let deleted = self.git(&clone, &["update-ref", "-d", &name]);
+        let read = written.and(deleted).and_then(|_| {
+            fs::read(&file).map_err(|error| failed(format!("{}: {error}", file.display())))
+        });
+        let _ = fs::remove_file(&file);
+        Ok(STANDARD.encode(read?))
+    }
+
+    /// The runner's half of a start from a kept save: take `commit` into the
+    /// lane's clone as [`kept_ref`] of the ticket's branch, from the remote's
+    /// heads or from `bundle`. `false` when it needs a bundle.
+    pub fn receive_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+        bundle: Option<&str>,
+    ) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let _clone = self.lock_clone(&relative)?;
+        let clone = self.clones.join(&relative);
+        if !is_sha(&commit.0) {
+            return Err(failed(format!("{repo}: {} is no commit", commit.0)));
+        }
+        if !self.exists(&clone, &commit.0)? {
+            let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
+            self.git(&clone, &["fetch", "--quiet", REMOTE, &heads])?;
+            if let Some(data) = bundle {
+                self.fetch_bundle(&clone, ticket, &commit.0, data)?;
+                let _ = self.git(&clone, &["update-ref", "-d", &incoming_ref(ticket)]);
+            }
+            if !self.exists(&clone, &commit.0)? {
+                return Ok(false);
+            }
+        }
+        let name = kept_ref(&format!("yard/{ticket}"));
+        self.git(&clone, &["update-ref", &name, &commit.0])?;
+        Ok(true)
     }
 
     /// Fetch the remote's heads into yardd's own clone of `repo` (a bare one
@@ -599,6 +696,11 @@ impl LiveGit {
             return Ok(());
         }
         let _clone = self.lock_clone(&relative)?;
+        // A close (no `commit`) removes the kept save too.
+        let kept = kept_ref(branch);
+        if commit.is_none() && self.exists(&clone, &kept)? {
+            self.git(&clone, &["update-ref", "-d", &kept])?;
+        }
         let name = parked_ref(branch);
         if !self.exists(&clone, &name)? {
             return Ok(());

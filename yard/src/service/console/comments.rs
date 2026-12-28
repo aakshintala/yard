@@ -5,6 +5,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::picks::Pick;
 use super::writes::{self, By, Refusal};
 use crate::store::{NewPost, OWNER, PostKind, Store};
 use crate::types::TicketId;
@@ -53,8 +54,17 @@ pub(super) fn write(
                     Some(_) => Vec::new(),
                     None => vec![role.to_string()],
                 };
-                let (post, answered) =
-                    writes::send_reply(store, by, root, new, &tags, &[], seen, None)?;
+                let (post, answered) = writes::send_reply(
+                    store,
+                    by,
+                    root,
+                    new,
+                    &tags,
+                    &[],
+                    seen,
+                    None,
+                    &Pick::default(),
+                )?;
                 Ok((root, post, answered))
             }
             None => {

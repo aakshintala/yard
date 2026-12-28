@@ -19,9 +19,21 @@ impl Lanes for SlowMain {
     }
 
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        if self.panics {
+            return Ok(BaseCi::Red);
+        }
         self.fake.advance(Duration::from_secs(2));
-        assert!(!self.panics, "a step that panics");
         Ok(BaseCi::Green)
+    }
+
+    fn main_run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &crate::dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        self.fake.advance(Duration::from_secs(2));
+        panic!("a step that panics");
     }
 
     fn adopt(

@@ -55,6 +55,7 @@ mod find;
 mod form_path;
 mod guide;
 mod job_end;
+pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;
@@ -497,7 +498,10 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Job { command } => {
             matches!(
                 command,
-                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+                JobCommand::Show { .. }
+                    | JobCommand::Log { .. }
+                    | JobCommand::Wait { .. }
+                    | JobCommand::Output { .. }
             )
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
@@ -710,6 +714,14 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Job {
+            command:
+                JobCommand::Log {
+                    job,
+                    out: Some(out),
+                    ..
+                },
+        } => return job_log::write_out(*job, out, &mut ask),
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -1752,8 +1764,21 @@ pub fn execute_store_on(
             by.as_deref(),
         ),
         Command::Role {
-            command: RoleCommand::Picture { file, clear, by },
-        } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+            command:
+                RoleCommand::Picture {
+                    file,
+                    clear,
+                    small,
+                    by,
+                },
+        } => role_picture(
+            store,
+            config,
+            file.as_deref(),
+            (*clear, *small),
+            by.as_deref(),
+            stdin,
+        ),
         Command::Role {
             command: RoleCommand::Name { text, clear, by },
         } => roles::role_name(store, config, text.as_deref(), *clear, by.as_deref()),
@@ -2045,8 +2070,8 @@ pub fn execute_store_on(
             Output::new(ranked, text)
         }
         Command::Milestone {
-            command: MilestoneCommand::List { repo },
-        } => milestones_direct(store, config, repo.as_deref()),
+            command: MilestoneCommand::List { repo, all },
+        } => milestones_direct(store, config, repo.as_deref(), *all),
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -2067,11 +2092,12 @@ fn milestones_direct(
     store: &Store,
     config: &Config,
     repo: Option<&str>,
+    all: bool,
 ) -> Result<Output, CliError> {
     let none = BTreeSet::new();
     let config = crate::settings::in_force(config, store)?;
     let shares = Shares::count(store, &config, &none, &none)?;
-    milestones_shared(store, repo, &shares)
+    milestones_shared(store, repo, &shares, all)
 }
 
 /// `ticket ready` and `milestone list`, which read a repo's lane share, over
@@ -2088,8 +2114,8 @@ pub fn share_read(
             command: TicketCommand::Ready,
         } => tickets::ready_shared(store, config, shares),
         Command::Milestone {
-            command: MilestoneCommand::List { repo },
-        } => milestones_shared(store, repo.as_deref(), &shares),
+            command: MilestoneCommand::List { repo, all },
+        } => milestones_shared(store, repo.as_deref(), &shares, *all),
         _ => Err(not_this_command(command)),
     }
 }

@@ -9,6 +9,41 @@ use crate::service::gate::{Need, takes_a_job};
 use crate::store::REVIEW_WORKER;
 use crate::types::Priority;
 
+/// An active build-slot wait is eligible for the shared over-cap allowance
+/// after this long, measured from its first unserved ask.
+pub(super) const LONG_SLOT_WAIT: Duration = Duration::from_secs(2 * 3600);
+
+/// The active wait's age, keeping its first ask across job retries. After a
+/// yardd restart the in-memory place is gone, so use the persisted wait.
+pub(super) fn wait_age(
+    store: &Store,
+    shared: &Shared,
+    ticket: TicketId,
+    host: &str,
+) -> Result<Option<Duration>, StoreError> {
+    let Some(wait) = store.slot_wait(ticket)? else {
+        return Ok(None);
+    };
+    let Some(since) = wait.since_ms else {
+        return Ok(None);
+    };
+    let slot_host = match store
+        .jobs(ticket)?
+        .into_iter()
+        .find(|job| job.key == wait.job)
+    {
+        Some(job) if store.job_to_review_worker(job.id)? => REVIEW_WORKER,
+        _ => host,
+    };
+    let fallback = Duration::from_millis(store.now().0.saturating_sub(since).max(0) as u64);
+    Ok(Some(
+        shared
+            .slots(slot_host)
+            .ticket_wait_age(ticket)
+            .unwrap_or(fallback),
+    ))
+}
+
 /// Whether `ticket`, placed on `host`, may take a lane there that the cap or
 /// another repo's hold refuses it: it is urgent and in an active build-slot
 /// wait, the host is under its worker's `capacity` and its repo under its
@@ -29,12 +64,14 @@ pub(super) fn may_go(
     else {
         return Ok(None);
     };
-    if store.effective_priority(ticket.id)?.level != Priority::Urgent {
+    if store.effective_priority(ticket.id)?.level != Priority::Urgent
+        && wait_age(store, shared, ticket.id, host)?.is_none_or(|age| age < LONG_SLOT_WAIT)
+    {
         return Ok(None);
     }
     let here = || in_flight.iter().filter(|(on, _)| on == host);
     let used = here().filter(|(_, other)| other.id != ticket.id).count();
-    let most = capacity(config, shared, host).unwrap_or(lanes) as usize;
+    let within_worker = capacity(config, shared, host).is_none_or(|most| used < most as usize);
     let ceiling = config.repos.get(&ticket.repo).and_then(|repo| repo.lanes);
     let at_ceiling = ceiling.is_some_and(|most| {
         here()
@@ -49,7 +86,7 @@ pub(super) fn may_go(
             another_over |= over.is_some_and(|event| event["host"] == host);
         }
     }
-    Ok((used < most && !at_ceiling && !another_over).then_some(wait.job))
+    Ok((within_worker && !at_ceiling && !another_over).then_some(wait.job))
 }
 
 /// What the build slots of its host say to a ticket [`may_go`] let by.

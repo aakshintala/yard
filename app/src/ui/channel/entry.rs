@@ -31,7 +31,7 @@ pub(super) fn hm(at: i64) -> String {
 pub(in crate::ui) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
     mark::view(
         nav.and_then(|n| n.mark(who)),
-        nav.and_then(|n| n.picture(who)),
+        nav.and_then(|n| n.drawn(who)),
         who,
         size,
         false,
@@ -379,7 +379,7 @@ pub(super) fn entry_with(
         .child(crate::ui::image::face::button(
             mark_of(nav, &from, 28.0, k),
             &from,
-            nav.and_then(|n| n.picture(&from)),
+            nav.and_then(|n| n.drawn(&from)),
             28.0,
         ))
         .child(body);

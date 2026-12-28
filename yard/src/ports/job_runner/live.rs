@@ -1033,8 +1033,10 @@ static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
 /// waits on the check again.
 pub const BASE_WAIT: &str = "base-wait";
 
+#[derive(Clone)]
 pub struct LiveJobRunner {
-    config: LiveConfig,
+    config: Arc<LiveConfig>,
+    test_threads: u32,
     /// Adds and removes the base run's worktrees under the clone's lock.
     git: LiveGit,
     /// The lane token each launched check was given, by key, so its base run
@@ -1330,6 +1332,7 @@ pub use outputs::OutputLimits;
 mod pick;
 mod process;
 mod record;
+pub(crate) use record::job_log;
 mod runner;
 mod test_phase;
 mod worktree_build;

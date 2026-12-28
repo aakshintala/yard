@@ -315,13 +315,12 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 
 /// The question pass runs after every claim and usually finds nothing, so its
 /// brief, as `prepare` assembles it, stays short around the ticket: under 600
-/// words for a `task`, which gets the stop rules of `questions-task.md` and the
-/// description check again, and under 250 for a `bug` or `sweep`. The
-/// description check (`docs/design/descriptions.md`, section 3) is about 90 of
-/// them. The `## How to end` section, the form every author brief ends with, is
-/// counted on its own: under 400 words (t-2296 raised it from 325 for the
-/// refused-command rule, about 76 words), about 45 of them the `estimate` and
-/// `split` fields.
+/// words for a `task`, which gets the stop rules of `questions-task.md`, and
+/// under 250 for a `bug` or `sweep`. The description check
+/// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
+/// `## How to end` section, the form every author brief ends with, is counted
+/// on its own: under 500 words (t-2296 raised it from 325 to 400 for the
+/// refused-command rule; t-2738 raised it for the form's limits and types).
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
@@ -344,7 +343,7 @@ fn the_question_brief_is_short() {
             .expect("the ticket line comes last");
         assert!(ticket.trim().is_empty(), "{kind:?}: {ticket}");
         let words = end.split_whitespace().count();
-        assert!(words < 400, "{kind:?}: how to end: {words} words");
+        assert!(words < 500, "{kind:?}: how to end: {words} words");
     }
 }
 
@@ -385,7 +384,7 @@ fn task_question_brief_carries_design_to_build() {
         "unless the ticket itself says its design must be agreed first",
         "whether to split a fix from the test, fake, helper or check it changes",
         "The ticket says its design must be agreed first. Quote that line.",
-        "name the behaviour and its owning document in the form's `state` for the build",
+        "put the behaviour and its owning document in the form's optional `state`",
     ] {
         assert!(task.contains(text), "missing {text}: {task}");
     }
@@ -686,7 +685,7 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
 /// five briefs that can meet a refusal carry the same rule under their
 /// `denied` bullet, and name where the job says what it went on without: the
 /// branch's `left_out` for a build or fix, `traps` for a diagnosis or merge.
-/// A question's form has no such field, so the questions brief names none.
+/// A question's form does not ask where to record a refusal it went on without.
 #[test]
 fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -714,7 +713,7 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
         assert!(brief.contains(rule), "{name}");
         if says.is_empty() {
             assert!(
-                !brief.contains("`left_out`") && !brief.contains("`traps`"),
+                !brief.contains("`left_out`") && !brief.contains("name it in `traps`"),
                 "{name}"
             );
         } else {
