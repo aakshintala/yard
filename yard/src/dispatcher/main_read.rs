@@ -1,30 +1,144 @@
 //! Reading main's CI for each repo and keeping its colour in the store.
 
 use super::*;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+pub(super) struct ReadState {
+    branch: String,
+    last_start: Option<Duration>,
+    reading: Option<crate::ports::github::MainReading>,
+    pending: Option<Receiver<crate::ports::github::MainReading>>,
+    first: bool,
+}
 
 impl Dispatcher {
+    /// Wait for fake reads in tests that exercise the effects of an answer.
+    #[cfg(test)]
+    pub(super) fn finish_main_reads(&self) {
+        let mut pending = false;
+        for state in self.main_reads.borrow_mut().values_mut() {
+            if state.pending.is_some() {
+                state.first = true;
+                pending = true;
+            }
+        }
+        if pending {
+            self.read_main();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_first_main_reads(&self) {
+        for state in self.main_reads.borrow_mut().values_mut() {
+            state.last_start = None;
+            state.pending = None;
+            state.first = true;
+        }
+    }
+
+    /// Wait for one fake read without applying it, so the next tick takes it.
+    #[cfg(test)]
+    pub(super) fn await_main_read(&self, repo: &str) {
+        let mut states = self.main_reads.borrow_mut();
+        let state = states.get_mut(repo).expect("configured repo");
+        if let Some(pending) = state.pending.take() {
+            let result = pending.recv();
+            let (send, recv) = mpsc::channel();
+            if let Ok(reading) = result {
+                let _ = send.send(reading);
+            }
+            state.pending = Some(recv);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_main_read(&self, repo: &str) {
+        let pending = {
+            let mut states = self.main_reads.borrow_mut();
+            let state = states.get_mut(repo).expect("configured repo");
+            if state.pending.is_some() {
+                state.first = true;
+                true
+            } else {
+                false
+            }
+        };
+        if pending {
+            self.read_main();
+        }
+    }
+
     /// Mark each repo whose main is red, and record each change between red
     /// and green in the store. A repo whose CI is pending or cannot be read
     /// keeps what it had.
     pub(super) fn read_main(&self) {
-        for repo in self.config.repos.keys() {
+        let mut states = self.main_reads.borrow_mut();
+        states.retain(|repo, _| self.config.repos.contains_key(repo));
+        // Start every due read before waiting for any first read.
+        for (repo, settings) in &self.config.repos {
+            let state = states.entry(repo.clone()).or_insert_with(|| ReadState {
+                branch: settings.base_branch.clone(),
+                last_start: None,
+                reading: None,
+                pending: None,
+                first: true,
+            });
+            if state.branch != settings.base_branch {
+                state.branch = settings.base_branch.clone();
+                state.last_start = None;
+                state.pending = None;
+                state.reading = None;
+                // The repo has already had its startup barrier.
+                state.first = false;
+            }
             let now = self.clock.monotonic();
-            let cached = self
-                .last_main_read
-                .borrow()
-                .get(repo)
-                .cloned()
-                .filter(|(last, _)| now < *last + Duration::from_secs(60));
-            let fresh = cached.is_none();
-            let reading = match cached {
-                Some((_, reading)) => reading,
-                None => {
-                    let reading = self.lanes.main_reading(repo);
-                    self.last_main_read
-                        .borrow_mut()
-                        .insert(repo.clone(), (now, reading.clone()));
-                    reading
+            if state.pending.is_none()
+                && state
+                    .last_start
+                    .is_none_or(|last| now >= last + Duration::from_secs(60))
+            {
+                state.last_start = Some(now);
+                let lanes = self.lanes.clone();
+                let name = repo.clone();
+                let (send, recv) = mpsc::channel();
+                match std::thread::Builder::new()
+                    .name("main-ci".into())
+                    .spawn(move || {
+                        let _ = send.send(lanes.main_reading(&name));
+                    }) {
+                    Ok(_) => state.pending = Some(recv),
+                    Err(error) => {
+                        eprintln!("yardd: starting main read of {repo}: {error}");
+                        state.first = false;
+                    }
                 }
+            }
+        }
+        for (repo, state) in states.iter_mut() {
+            let mut fresh = false;
+            if let Some(pending) = &state.pending {
+                let result = if state.first {
+                    pending.recv().map_err(|_| TryRecvError::Disconnected)
+                } else {
+                    pending.try_recv()
+                };
+                match result {
+                    Ok(reading) => {
+                        state.reading = Some(reading);
+                        state.pending = None;
+                        state.first = false;
+                        fresh = true;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        eprintln!("yardd: main read of {repo} ended without an answer");
+                        state.pending = None;
+                        state.first = false;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            let Some(reading) = state.reading.clone() else {
+                continue;
             };
             self.alert_finished_main(repo, &reading.finished);
             let ci = reading.ci.clone();
