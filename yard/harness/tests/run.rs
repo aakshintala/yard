@@ -423,6 +423,8 @@ fn a_missing_program_is_an_error() {
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "ERROR");
     let error = done.last.error.unwrap();
+    let start = format!("cannot start {} in {}", s.program, s.cwd.display());
+    assert!(error.contains(&start), "{error}");
     let program = format!("the program {} was refused", s.program);
     assert!(error.contains(&program), "{error}");
     assert!(error.contains(&format!("as user {}", user())), "{error}");
@@ -446,6 +448,8 @@ fn a_start_folder_that_cannot_be_entered_is_named_with_the_user() {
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     std::fs::set_permissions(&locked, mode(0o755)).unwrap();
     let error = done.last.error.unwrap();
+    let start = format!("cannot start {} in {}", s.program, locked.display());
+    assert!(error.contains(&start), "{error}");
     let folder = format!("the start folder {} was refused", locked.display());
     assert!(error.contains(&folder), "{error}");
     assert!(error.contains(&format!("as user {}", user())), "{error}");
