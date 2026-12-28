@@ -432,6 +432,8 @@ Why: the full list was 721 KB and up to 3.7 s, nearly all of it closed tickets w
 
 An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
 
+For a fix in flight, the position says "fixing 1 review finding" or "fixing 2 review findings" when findings are open; otherwise it says "fixing failed CI" when a CI failure is recorded on the head, or "fixing" with neither. It never reports zero findings. The ticket page, system page and status note use the same words; the host is added as before, and past steps do not change.
+
 The app's open count on the Tickets row is the tickets the open list gives, those with `group` `null` included. The app keeps the last count while the read fails.
 
 Priority is shown in two places, both only while `priority_effective` is `urgent`: the "urgent" chip on a Tickets row ("The Tickets place" under "Tickets") and the Priority row in the ticket page's Details ("The ticket page"). The chip's tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
