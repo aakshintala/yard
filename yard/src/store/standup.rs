@@ -1963,7 +1963,7 @@ impl Store {
 
     /// The cost recorded by the nearest run from `run` back along its
     /// session's resumes, as `yard activation cost` reads it.
-    fn cost_before(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
+    pub(super) fn cost_before(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
         while let Some(id) = run {
             let (cost, resumed, earlier): (Option<f64>, bool, Option<i64>) = self.conn.query_row(
                 "SELECT cost_usd, resumed, resumes FROM activations WHERE id = ?1",

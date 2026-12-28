@@ -24,21 +24,27 @@ impl Store {
         let mut by_role: BTreeMap<String, (u64, f64, u64)> = BTreeMap::new();
         let mut starters: BTreeMap<String, (u64, f64, u64)> = BTreeMap::new();
         let mut statement = self.conn.prepare(&format!(
-            "SELECT a.id, a.role, a.subject_kind, a.subject_id, a.cost_usd
+            "SELECT a.role, a.subject_kind, a.subject_id, a.cost_usd,
+                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes
              FROM activations a WHERE a.state = 'ended' AND a.ended_at >= ?1
-             AND a.ended_at <= ?2 AND {EMPTY} ORDER BY a.ended_at, a.id"
+             AND a.ended_at < ?2 AND {EMPTY} ORDER BY a.ended_at, a.id"
         ))?;
         let rows = statement.query_map(params![now.0 - DAY, now.0], |r| {
             Ok((
-                r.get::<_, i64>(0)?,
+                r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<f64>>(4)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<f64>>(3)?,
+                r.get::<_, bool>(4)?,
+                r.get::<_, Option<i64>>(5)?,
             ))
         })?;
         for row in rows {
-            let (_id, role, kind, subject, cost) = row?;
+            let (role, kind, subject, cost, cumulative, resumes) = row?;
+            let cost = match (cost, cumulative) {
+                (Some(value), true) => Some(value - self.cost_before(resumes)?),
+                (cost, _) => cost,
+            };
             add(by_role.entry(role.clone()).or_default(), cost, 1.0);
             let subject = subject.unwrap_or_default();
             let names = match kind.as_str() {

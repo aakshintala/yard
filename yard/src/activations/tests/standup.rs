@@ -200,9 +200,35 @@ fn standup_reports_empty_sessions_for_both_roles_but_not_a_post() {
         "INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat, fires) VALUES (9001, 'flywheel', 'every:1h', 'review', 'open', 0, 'flywheel', 1, 3)",
         [],
     );
+    crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd, cost_per_session, resumed, resumes)
+        SELECT role, subject_kind, subject_id, 'ended', 'settled', queued_at, started_at, ended_at, 4.5, 1, 1, id FROM activations WHERE id = ?1", [fly.id]);
+    for (kind, subject, cost) in [
+        ("topic", "101", 10.0),
+        ("topic", "102", 9.0),
+        ("topic", "103", 8.0),
+        ("topic", "104", 1.0),
+        ("due", "9001", 20.0),
+    ] {
+        crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd)
+            SELECT role, ?2, ?3, 'ended', 'settled', queued_at, started_at, ended_at, ?4 FROM activations WHERE id = ?1", rusqlite::params![fly.id, kind, subject, cost]);
+    }
+    crate::store::testing::execute(
+        &h.store,
+        "INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat, fires) VALUES (9002, 'flywheel', 'every:1h', 'review', 'open', 0, 'flywheel', 1, 3)",
+        [],
+    );
     for age in [10_000_000_001_i64, 10_000_000_002, 10_000_000_003] {
         crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at)
             SELECT role, 'due', '9001', 'ended', 'settled', queued_at - ?2, started_at - ?2, ended_at - ?2 FROM activations WHERE id = ?1", rusqlite::params![fly.id, age]);
+        crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at)
+            SELECT role, 'due', '9002', 'ended', 'settled', queued_at - ?2, started_at - ?2, ended_at - ?2 FROM activations WHERE id = ?1", rusqlite::params![fly.id, age]);
+        if age == 10_000_000_002 {
+            crate::store::testing::execute(
+                &h.store,
+                "INSERT INTO writes (kind, ref, op, activation, at) SELECT 'post', 1, 'new', MAX(id), 0 FROM activations",
+                [],
+            );
+        }
     }
     let (fly_run, sur_run) = improve_runs(&h);
     propose(&mut h, fly_run, ROLE, "chair's fact");
@@ -212,9 +238,27 @@ fn standup_reports_empty_sessions_for_both_roles_but_not_a_post() {
     h.jobs.hold(true);
     h.tick();
     let body = root(&h).body;
-    assert!(body.contains("flywheel: 2 sessions, $1.50"), "{body}");
-    assert!(body.contains("surveyor: 2 sessions, $2.00"), "{body}");
+    assert!(body.contains("flywheel: 7 sessions, $52.50"), "{body}");
+    assert!(body.contains("surveyor: 1 sessions, $2.00"), "{body}");
+    let top = body
+        .split("Top starters by cost:\n")
+        .nth(1)
+        .unwrap()
+        .split("Commitments with")
+        .next()
+        .unwrap();
+    assert_eq!(
+        top.lines().collect::<Vec<_>>(),
+        vec![
+            "- commitment C-9001: 1 sessions, $20.00",
+            "- thread P-101: 1 sessions, $10.00",
+            "- thread P-102: 1 sessions, $9.00",
+            "- thread P-103: 1 sessions, $8.00",
+            "- posting role owner: 3 sessions, $6.50",
+        ]
+    );
     assert!(body.contains("- C-9001 (flywheel)"), "{body}");
+    assert!(!body.contains("- C-9002 (flywheel)"), "{body}");
 }
 
 #[test]
