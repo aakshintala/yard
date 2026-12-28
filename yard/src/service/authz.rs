@@ -1106,8 +1106,14 @@ pub fn owner_token_may(command: &Command) -> bool {
         ),
         Command::Pipeline { command } => !matches!(command, PipelineCommand::Check { .. }),
         Command::Events(_)
-        | Command::Status(StatusArgs { note: None, .. })
-        | Command::Card(_)
+        | Command::Status(StatusArgs {
+            note: None,
+            role: None,
+            ..
+        })
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Check { .. },
+        })
         | Command::Waits(_)
         | Command::Stats { .. }
         | Command::Flake { .. }
