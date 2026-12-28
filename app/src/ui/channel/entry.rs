@@ -608,36 +608,51 @@ mod tests {
         ))
         .unwrap()["topics"][0]["root_files"]
             .clone();
-        let fake = Arc::new(Fake::console());
-        serve_rows(
-            &fake,
-            &[(801, &|row| {
-                row["root_text"] = "The start".into();
-                row["root_more"] = true.into();
-                row["root_files"] = image.clone();
-            })],
-        );
-        let mut thread: Value =
-            serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
-        thread["id"] = 801.into();
-        thread["posts"][0]["id"] = 801.into();
-        thread["posts"][0]["text"] = "The start\n\nand a second paragraph".into();
-        fake.serve("/api/topics/801", thread.to_string());
-        let mut rt = opened(&fake, PHONE, "channel-eval");
-        assert!(texts(&rt).iter().any(|w| w.starts_with("The…")), "{:?}", texts(&rt));
-        assert!(inside(&rt, "tick-801", "body-801"));
-        rt.click("more-801");
-        until(&mut rt, |st| {
-            st.screens.iter().any(|(_, s)| {
-                matches!(s, Screen::Channel(c) if c.whole.get(&801).is_some_and(Option::is_some))
-            })
-        });
-        rt.frame(1.0 / 60.0);
-        // The whole text ends above the image, and the tick follows the image.
-        assert!(!inside(&rt, "tick-801", "body-801"));
-        let file = format!("file-{}", image[0]["id"]);
-        let file = element(&rt, &file).unwrap().rect;
-        assert!(element(&rt, "tick-801").unwrap().rect[1] >= file[1] + file[3]);
+        for files in [Value::Null, image] {
+            let fake = Arc::new(Fake::console());
+            serve_rows(
+                &fake,
+                &[(801, &|row| {
+                    row["root_text"] = "The start".into();
+                    row["root_more"] = true.into();
+                    if !files.is_null() {
+                        row["root_files"] = files.clone();
+                    }
+                })],
+            );
+            let mut thread: Value =
+                serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+            thread["id"] = 801.into();
+            thread["posts"][0]["id"] = 801.into();
+            thread["posts"][0]["text"] = "The start\n\nand a second paragraph".into();
+            fake.serve("/api/topics/801", thread.to_string());
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            assert!(texts(&rt).iter().any(|w| w.starts_with("The…")), "{:?}", texts(&rt));
+            assert!(inside(&rt, "tick-801", "body-801"));
+            // How far down its body the tick stands.
+            let down = |rt: &Runtime<State>| {
+                element(rt, "tick-801").unwrap().rect[1] - element(rt, "body-801").unwrap().rect[1]
+            };
+            let cut = down(&rt);
+            rt.click("more-801");
+            until(&mut rt, |st| {
+                st.screens.iter().any(|(_, s)| {
+                    matches!(s, Screen::Channel(c) if c.whole.get(&801).is_some_and(Option::is_some))
+                })
+            });
+            rt.frame(1.0 / 60.0);
+            if files.is_null() {
+                // The tick ends the second paragraph.
+                assert!(inside(&rt, "tick-801", "body-801"));
+                assert!(down(&rt) > cut);
+            } else {
+                // The whole text ends above the image, and the tick follows the image.
+                assert!(!inside(&rt, "tick-801", "body-801"));
+                let file = format!("file-{}", files[0]["id"]);
+                let file = element(&rt, &file).unwrap().rect;
+                assert!(element(&rt, "tick-801").unwrap().rect[1] >= file[1] + file[3]);
+            }
+        }
     }
 
     #[test]
