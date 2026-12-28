@@ -197,6 +197,19 @@ mod tests {
                     let _ = clone.accept();
                 });
                 drop(listener);
+                // A forked child can briefly retain the listener after the original is dropped.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    match UnixStream::connect(&socket) {
+                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                            break;
+                        }
+                        Err(error) => panic!("unexpected socket error: {error}"),
+                        Ok(stream) => drop(stream),
+                    }
+                    assert!(std::time::Instant::now() < deadline, "listener stayed open");
+                    thread::sleep(Duration::from_millis(10));
+                }
                 Some(held)
             } else {
                 None
