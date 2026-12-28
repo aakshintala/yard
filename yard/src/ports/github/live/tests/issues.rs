@@ -346,6 +346,31 @@ fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_
 }
 
 #[test]
+fn one_workflow_run_is_read_by_its_id_and_a_deleted_one_is_none() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs/9",
+            200,
+            r#"{"id": 9, "status": "completed", "conclusion": "cancelled",
+                "created_at": "2026-12-09T02:00:00Z",
+                "html_url": "https://github.com/example/widgets/actions/runs/9"}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/8",
+            404,
+            r#"{"message": "Not Found"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "workflow-run");
+    let run = h.code_host.workflow_run(REPO, 9).unwrap().unwrap();
+    assert_eq!(run.conclusion.as_deref(), Some("cancelled"));
+    assert_eq!(run.url, "https://github.com/example/widgets/actions/runs/9");
+    assert_eq!(h.code_host.workflow_run(REPO, 8).unwrap(), None);
+}
+
+#[test]
 fn an_import_does_not_ask_for_comments_once_per_closed_issue() {
     const CLOSED: usize = 300;
     let stub = Stub::serve(|line| {

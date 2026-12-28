@@ -270,6 +270,7 @@ Trigger forms. Each names something `yardd` already records.
 | `ticket:<id>:job_ended` | The end of the next job on the ticket |
 | `ticket:<id>:ci_ended` | The end of CI on the ticket's current head: the draft checks while its PR is a draft, else the required checks (CI ending on a head, below) |
 | `main:<owner>/<name>:green:<sha>` | main passing at that commit or a later one on that repo (main passing at a commit, below) |
+| `run:<owner>/<name>:<run id>:ended` | The end of that workflow run (a workflow run ending, below) |
 | `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
 | `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
 | `at:<YYYY-MM-DDTHH:MM>`, `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. Without `Z` it is read in the owner's time zone (`[console] time_zone`), with `Z` in UTC; either way it is stored as `at:…Z` and printed in the zone (contracts.md, Printed times). A time skipped when the clocks go forward is refused; one that occurs twice means the first. For a real deadline only, with `--no-event` (below) |
@@ -319,6 +320,10 @@ With no head pushed yet the add is accepted, and waits for the first one; it is 
 #### Main passing at a commit
 
 `main:<owner>/<name>:green:<sha>` wakes a role once main has passed at `<sha>` or a later commit of main (t-1581). `<sha>` is 7 to 40 lowercase hex digits. A commit passes when every push run listed on it has finished and each of the repo's `main_checks` (its `required_checks` when that is empty; repos.md section 4) is there and passed. A check that is missing leaves the commit not passed, since its workflow may not have started, so a repo that names a check which never runs on main never passes for this trigger. With both lists empty there is no name to look for, and the checks listed decide. A failed run does not count, so a wait stays open through it and fires on the next pass. On its PR refresh the dispatcher reads main back to `<sha>`, however far main has moved, so a pass while `yardd` was down is still found, and the `due` post's event line says "main passed at <sha>". `yard park --until` and `wake_on` do not take this trigger; a merge hold's `--until` takes it (move.md, Merge holds).
+
+#### A workflow run ending
+
+`run:<owner>/<name>:<run id>:ended` wakes a role once, when that run of a repo in yard's config ends (t-2188), so a role that started a run by hand does not guess a time. The `due` post's event line gives the run's conclusion (such as success, failure or cancelled) and its link. `add` is refused for a run that has ended, naming its conclusion, and for one that cannot be read. On its PR refresh the dispatcher reads the run; if it was deleted or can't be read, the role is told so and the wait ends. A rate limit or a GitHub outage is not that: the wait stays open. A rerun started before the read is waited for, since the run's newest attempt is what is read. `yard park --until`, a merge hold's `--until` and `wake_on` do not take this trigger: a hold would clear on a failed run.
 
 `add` is refused, saying why, when the repo is not configured, when the commit is not on main, or when main has passed at it or after it already, so the role acts now instead. If a force push takes `<sha>` off main after the add, no commit of the new history is at or after it: the wait stays open and does not fire unless main holds `<sha>` again, and the role drops it and adds one on a commit of the new history.
 

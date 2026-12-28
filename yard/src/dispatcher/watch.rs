@@ -172,6 +172,7 @@ impl Dispatcher {
         }
         self.end_unwaited_ci();
         self.fire_main_waits();
+        self.fire_run_waits();
     }
 }
 
