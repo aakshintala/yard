@@ -529,7 +529,7 @@ impl Store {
                 let subject = row.subject()?;
                 subject.kind == SubjectKind::Due
                     && subject.wake.is_none()
-                    && self.subject_settled(&row, subject)?
+                    && self.subject_settled(&row, subject, false)?
             } else {
                 false
             };
