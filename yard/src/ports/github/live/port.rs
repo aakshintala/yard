@@ -101,6 +101,20 @@ impl ListedRun {
 }
 
 impl GitHub for LiveGitHub {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        Some((&self.cache.0.main_state, &self.config.base_branch))
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        self.read_base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         Some(&self.cache.0.main_verdict_runs)
     }
@@ -368,6 +382,7 @@ impl GitHub for LiveGitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         #[derive(Deserialize)]
         struct Merged {
             sha: String,
@@ -554,6 +569,7 @@ impl GitHub for LiveGitHub {
     /// rerun (403, 404 or 422), or no run to rerun, is [`Rerun::Refused`]:
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         let runs = self.ci_runs(repo, commit)?;
         for run in &runs {
             if run.run_attempt == 1
@@ -626,6 +642,10 @@ impl GitHub for LiveGitHub {
         Ok(found)
     }
 
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.every_job_failure(repo, commit)
+    }
+
     /// Lists the Actions runs on `commit`, every page. While a run that has
     /// not completed has a failed job at its latest attempt, answers
     /// [`FailedRuns::NotDone`]; otherwise each failed run at its latest
@@ -665,6 +685,7 @@ impl GitHub for LiveGitHub {
         commit: &CommitSha,
         runs: &[RunAttempt],
     ) -> Result<Rerun, PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         let listed = self.ci_runs(repo, commit)?;
         let mut requested = Vec::new();
         let mut tests: Vec<String> = Vec::new();
@@ -816,6 +837,14 @@ impl GitHub for LiveGitHub {
             .expect_ok(&what)?
             .json(&what)?;
         Ok(read.polled())
+    }
+
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.close_milestones(repo, closed)
     }
 
     fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
@@ -1263,6 +1292,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         self.act_on_run(repo, run, "rerun")
     }
 

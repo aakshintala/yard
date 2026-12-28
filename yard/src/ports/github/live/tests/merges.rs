@@ -63,6 +63,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     let (git, jobs) = (FakeGit::new(), FakeJobRunner::new());
     let passes = crate::testing::TempDir::new("gh-passes", "conductor");
     let conductor = Conductor {
+        told_main_red: Default::default(),
         fresh: None,
         hosts: None,
         others: None,

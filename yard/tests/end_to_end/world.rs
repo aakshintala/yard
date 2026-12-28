@@ -193,6 +193,7 @@ impl World {
             repo: REPO.to_string(),
             config: Arc::new(config),
             retake: None,
+            told_main_red: Default::default(),
         }
     }
 

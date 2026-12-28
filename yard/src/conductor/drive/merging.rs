@@ -237,15 +237,27 @@ impl Conductor<'_> {
     ) -> Result<bool, Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         // A merge of main a pass made for an earlier merge check and died
-        // before dropping is dropped: main is merged again as it stands now.
-        // Any other commit is someone's, which the reviews must see.
+        // before dropping is dropped, unless its unread job still judges the
+        // exact pushed head and current base. Any other commit is someone's,
+        // which the reviews must see.
         let current = self.git.current_head(worktree)?;
+        let resuming = if &current != pushed {
+            let unfinished = self.store.unfinished_job(ticket.id, JobKind::Check)?;
+            let parents = self.git.parents(worktree, &current)?;
+            unfinished.is_some_and(|job| job.commit.as_ref() == Some(&current))
+                && parents.first() == Some(pushed)
+                && parents.get(1) == base
+        } else {
+            false
+        };
         if &current != pushed {
             if !self.git.is_main_merge(worktree, &current, pushed)? {
                 self.append(ticket.id, &Event::WorktreeMoved { commit: current })?;
                 return Ok(false);
             }
-            self.git.reset(worktree, pushed)?;
+            if !resuming {
+                self.git.reset(worktree, pushed)?;
+            }
         }
         // A quarantine entry the branch adds or changes names an open
         // ticket other than this one (t-1228), before any merge is made.
@@ -262,9 +274,15 @@ impl Conductor<'_> {
         if !holds_base && self.move_head_first(ticket.id, facts, worktree, pushed)? {
             return Ok(false);
         }
-        let merged = match holds_base {
-            true => MergeMain::UpToDate,
-            false => self.git.merge_main(worktree)?,
+        let merged = if resuming {
+            // Keep the exact commit the unread check judged, not a newly
+            // timestamped merge of the same parents that would discard it.
+            MergeMain::Merged(current)
+        } else {
+            match holds_base {
+                true => MergeMain::UpToDate,
+                false => self.git.merge_main(worktree)?,
+            }
         };
         let (commit, base) = match merged {
             MergeMain::UpToDate => (pushed.clone(), None),
@@ -305,7 +323,13 @@ impl Conductor<'_> {
             true => None,
             false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,
         };
+        // A receipt can precede the transaction that commits the job's end.
+        // Always collect an unfinished job instead of leaving it unread.
         if let Some(key) = &receipt
+            && self
+                .store
+                .unfinished_job(ticket.id, JobKind::Check)?
+                .is_none()
             && self.store.receipt(key, self.receipt_window())?.is_some()
         {
             if base.is_some() {

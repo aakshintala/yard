@@ -505,6 +505,20 @@ impl Redacting<'_> {
 }
 
 impl GitHub for Redacting<'_> {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        self.code_host.main_state_cache()
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        self.code_host.base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         self.code_host.main_run_cache()
     }
@@ -626,6 +640,14 @@ impl GitHub for Redacting<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.code_host.past_reruns(repo, commit)
+    }
+
+    fn job_failures(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<crate::ports::github::JobFailure>, PortError> {
+        self.code_host.job_failures(repo, commit)
     }
 
     fn failed_runs(
@@ -771,6 +793,14 @@ impl GitHub for Redacting<'_> {
             ..write.clone()
         };
         self.code_host.write_issue(repo, issue, &write)
+    }
+
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.code_host.set_milestones_closed(repo, closed)
     }
 
     fn upsert_comment(

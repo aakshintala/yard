@@ -164,6 +164,11 @@ impl Conductor<'_> {
             (None, None) => format!("yard/{}", ticket.id),
         };
         self.git.delete_parked(&ticket.repo, &branch, None)?;
+        // A kept save is under the ticket's own branch, an imported ticket's too.
+        if ticket.branch.is_some() {
+            let own = format!("yard/{}", ticket.id);
+            self.git.delete_parked(&ticket.repo, &own, None)?;
+        }
         self.git
             .delete_parked(&ticket.repo, &closed_parked(ticket.id), None)?;
         // Closing, the event and the release are one transaction: a closed
