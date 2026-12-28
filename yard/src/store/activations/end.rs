@@ -607,6 +607,15 @@ impl Store {
                         && before.is_none());
                 }
             };
+            // A shared part can contain alerts even after they were answered;
+            // inspect its frozen membership before returning anything to a sweep.
+            let has_alert = handed_failure
+                && subject.wake == Some(Wake::Sweep)
+                && self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM role_batch_members WHERE batch = ?1 AND kind = 'alert' AND handed = 0)",
+                    [subject.id],
+                    |row| row.get::<_, bool>(0),
+                )?;
             if second_try && handed_failure {
                 if reminders {
                     self.end_reminder_run(subject, reason)?;
@@ -618,6 +627,7 @@ impl Store {
                 // A failure alert's own activation alerts no one, however
                 // it ends twice, and restarts no more (D-1075-1, 4).
                 true if subject.kind == SubjectKind::Alerts
+                    || has_alert
                     || self.subject_is_alert(subject)? => {}
                 true => self.failed_twice(&row, subject, reason, writes.as_deref())?,
                 false => {
