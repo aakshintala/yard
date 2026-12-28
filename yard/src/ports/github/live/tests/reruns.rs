@@ -372,6 +372,50 @@ fn past_reruns_reads_the_runs_past_their_first_attempt_and_asks_for_nothing() {
     assert!(posts(&stub).is_empty());
 }
 
+/// An attempt the run has moved past says whether it was cancelled only
+/// when asked for itself.
+#[test]
+fn job_failures_marks_the_jobs_of_a_cancelled_attempt() {
+    let jobs = |attempt: u32, conclusion: &str| {
+        reply(
+            &format!(
+                "GET /repos/example/widgets/actions/runs/1/attempts/{attempt}/jobs\
+                 ?per_page=100&page=1"
+            ),
+            200,
+            &format!(
+                r#"{{"jobs": [{{"id": 11, "name": "CI", "status": "completed",
+                    "conclusion": {conclusion}}}]}}"#
+            ),
+        )
+    };
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 2, "completed", SUCCESS)]),
+        jobs(1, FAILURE),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1",
+            200,
+            r#"{"conclusion": "cancelled"}"#,
+        ),
+        reply("GET /repos/example/widgets/actions/jobs/11/logs", 404, "{}"),
+        jobs(2, SUCCESS),
+    ]);
+    let h = harness(&stub, "job-failures");
+    let found = h
+        .code_host
+        .job_failures(REPO, &CommitSha("c1".to_string()))
+        .unwrap();
+    // The run entry here has no workflow name.
+    let failure = JobFailure {
+        job: "/CI".to_string(),
+        names: vec!["job:/CI".to_string()],
+        cancelled: true,
+    };
+    assert_eq!(found, [failure]);
+}
+
 #[test]
 fn a_failed_actions_check_carries_its_run_and_attempt() {
     let runs = r#"{"total_count": 3, "check_runs": [

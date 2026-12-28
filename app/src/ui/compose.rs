@@ -151,7 +151,7 @@ pub struct Names {
     pub roles: Vec<String>,
     /// The roles' display names.
     pub display: Display,
-    /// Current channels: pieces of work, then streams, each `(slug, name)`.
+    /// Current channels in the nav's order, each `(slug, name)`.
     pub channels: Vec<(String, String)>,
     /// Hidden channels and finished pieces of work, listed only once letters are typed.
     pub hidden: Vec<(String, String)>,
@@ -167,13 +167,11 @@ impl Names {
         }
         let mut channels = Vec::new();
         let mut hidden = Vec::new();
-        for kind in ["work", "stream"] {
-            for w in nav.works.iter().filter(|w| w.kind == kind) {
-                let pair = (w.slug.clone(), w.name.clone());
-                match w.hidden {
-                    true => hidden.push(pair),
-                    false => channels.push(pair),
-                }
+        for w in &nav.works {
+            let pair = (w.slug.clone(), w.name.clone());
+            match w.hidden {
+                true => hidden.push(pair),
+                false => channels.push(pair),
             }
         }
         Names {

@@ -665,6 +665,11 @@ impl Conductor<'_> {
             .or(self
                 .store
                 .newest_build_handoff(ticket.id)?
+                .filter(|build| {
+                    self.store
+                        .configured_fields(build, "pr")
+                        .is_none_or(|fields| fields.iter().any(|name| name == "left_out"))
+                })
                 .and_then(|build| build.text("left_out").lines().find_map(why_of)));
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions

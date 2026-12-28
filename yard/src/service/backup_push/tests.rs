@@ -204,6 +204,42 @@ fn daily_and_weekly_are_pruned_across_endings_but_files_never() {
 }
 
 #[test]
+fn failed_file_copy_does_not_publish_the_new_database() {
+    let dir = TempDir::new("backup-push", "files-fail-before-db");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(local.join("files")).unwrap();
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    let first = copy(&local, SUNDAY, b"previous");
+    push(
+        &store,
+        &destinations,
+        &first,
+        &local.join("files"),
+        Timestamp(SUNDAY),
+        LIMITS,
+    );
+    let next = SUNDAY + 7 * DAY;
+    std::fs::create_dir_all(local.join("files/new-attachment")).unwrap();
+    std::fs::write(local.join("files/new-attachment/content"), b"attachment").unwrap();
+    std::fs::write(to.join("files/new-attachment"), b"blocker").unwrap();
+    let second = copy(&local, next, b"new");
+    push(
+        &store,
+        &destinations,
+        &second,
+        &local.join("files"),
+        Timestamp(next),
+        LIMITS,
+    );
+    let pushes = store.backup_pushes(&destinations).unwrap();
+    assert!(!pushes.last().unwrap().ok, "file copy should fail");
+    for sub in ["daily", "weekly"] {
+        assert_eq!(names(&to.join(sub)), [format!("yard-{SUNDAY}.db.zst")]);
+    }
+}
+
+#[test]
 fn only_post_files_the_destination_lacks_are_copied() {
     let dir = TempDir::new("backup-push", "files");
     let (local, to) = (dir.join("local"), dir.join("away"));
