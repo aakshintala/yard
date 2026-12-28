@@ -835,6 +835,14 @@ impl GitHub for LiveGitHub {
         Ok(read.polled())
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.close_milestones(repo, closed)
+    }
+
     fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
         #[derive(Deserialize)]
         struct Created {
