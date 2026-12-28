@@ -160,6 +160,76 @@ fn a_signed_answer_gets_a_fresh_challenge_after_each_update_refusal() {
 }
 
 #[test]
+fn signed_actions_unpark_and_resume_wait_with_fresh_challenges_and_keep_confirm_replies() {
+    use crate::client::{settings, system, ticket};
+    for path in [
+        "/api/actions/stop-lane",
+        "/api/actions/restart-workers",
+        "/api/actions/restart-role",
+        "/api/tickets/t-1/unpark",
+        "/api/actions/resume",
+    ] {
+        for refusal in [DEPLOYING, LEGACY] {
+            let fake = Fake::console();
+            let terminal = if path.ends_with("unpark") || path.ends_with("resume") {
+                (409, r#"{"error":"confirm","detail":["Still blocked"]}"#)
+            } else {
+                (200, r#"{"ok":true,"text":"Done"}"#)
+            };
+            fake.answer_each(path, &[(409, refusal), terminal]);
+            let notices = Mutex::new(Vec::new());
+            let pauses = Mutex::new(Vec::new());
+            let pause = |delay| {
+                pauses.lock().unwrap().push(delay);
+                true
+            };
+            let changed = |on| notices.lock().unwrap().push(on);
+            {
+                let fetch = Waiting::new(&fake, &pause, &changed);
+                let passkey = Passkeys::signing();
+                match path {
+                    "/api/tickets/t-1/unpark" => assert_eq!(
+                        ticket::unpark(&fetch, &passkey, ORIGIN, "t-1", "Keep note", false),
+                        Ok(ticket::Unparked::Confirm(vec!["Still blocked".into()]))
+                    ),
+                    "/api/actions/resume" => assert_eq!(
+                        system::resume(&fetch, &passkey, ORIGIN, false),
+                        Ok(system::Resumed::Confirm(vec!["Still blocked".into()]))
+                    ),
+                    _ => {
+                        let action = match path {
+                            "/api/actions/stop-lane" => settings::Stop::StopLane {
+                                ticket: "t-1".into(),
+                                why: "Keep note".into(),
+                            },
+                            "/api/actions/restart-workers" => settings::Stop::RestartWorkers,
+                            _ => settings::Stop::RestartRole("chief".into()),
+                        };
+                        assert_eq!(
+                            settings::stop(&fetch, &passkey, ORIGIN, &action),
+                            Ok("Done".into())
+                        );
+                    }
+                }
+            }
+            assert_eq!(*pauses.lock().unwrap(), [Duration::from_secs(1)]);
+            assert_eq!(*notices.lock().unwrap(), [true, false]);
+            assert_eq!(fake.challenges().len(), 2);
+            let writes = fake.written();
+            assert_eq!(writes.len(), 2);
+            assert_eq!(writes[0].2, writes[1].2);
+            assert_eq!(
+                fake.headers(),
+                [
+                    (format!("{ORIGIN}{path}"), "X-Yard-Challenge: c-1".into()),
+                    (format!("{ORIGIN}{path}"), "X-Yard-Challenge: c-2".into())
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn a_refused_upload_retains_its_bytes_and_a_closed_app_stops_retrying() {
     let fake = Fake::console();
     fake.answer_uploads(Some((409, DEPLOYING)));

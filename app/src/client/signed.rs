@@ -31,6 +31,18 @@ pub fn write(
     path: &str,
     body: &[u8],
 ) -> Result<Written, WriteError> {
+    write_answer(fetch, passkey, origin, path, body).and_then(read_reply)
+}
+
+/// Send a signed write with fresh challenges after explicit update refusals, leaving
+/// endpoint-specific replies (such as a request to confirm) for the caller to interpret.
+pub(super) fn write_answer(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Answer, WriteError> {
     let mut attempt = 0;
     loop {
         let (name, value) =
@@ -44,7 +56,7 @@ pub fn write(
             )
             .map_err(|NoAnswer| WriteError::NoAnswer)?;
         if !super::updating::refused(&answer) || !fetch.wait_updating(attempt) {
-            return read_reply(answer);
+            return Ok(answer);
         }
         attempt = attempt.saturating_add(1);
     }
