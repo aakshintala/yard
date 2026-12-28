@@ -169,14 +169,15 @@ reuses the pass's own read, where it read the pull request and its checks a
 second time. Every pass still reads before it decides a merge, so a waiting
 ticket is still read once every `wait_secs`.
 
-The pass was found to be the largest caller on 28 December, from the record,
-since the running yard named no caller yet. Of about 1,750 such reads in an
-hour, the once-a-minute refresh made almost none: it reads only a pull
-request missing from the open list, and no open ticket had one recorded as
-closed. Waits for CI to end covered four tickets, at most 240 reads. No
-rerun after a fix was recorded, and the steps that run once per pull request
-or merge happen tens of times an hour. The rest, more than 1,000, are the
-conductor's passes. This is a bound, not a per-caller count.
+The pass was found to be the largest caller on 28 December, from one hour of
+the records of every ticket and commitment, those that closed or merged in
+that hour included, since the running yard named no caller yet. `yard status`
+counted 1,811 such reads. The once-a-minute refresh reads again only a pull
+request recorded as closed on an open ticket, and no ticket had one in the
+hour. The waits for CI to end that were open at any time in the hour add up
+to about 200 reads. Opening, merging and merging main happened some tens of
+times. The rest, about 1,500, are the conductor's passes. This is worked out
+from the records, not counted per caller.
 
 ### Whether a red main holds merges
 
