@@ -1,12 +1,15 @@
 //! A table drawn from Markdown in a window under 900 points (app.md, Tables):
 //! its columns wrap to fit the text's width, first down to the library's floor and then down to
 //! [`TABLE_MIN_COLUMN_NARROW`], and past that it scrolls sideways. Every place that builds
-//! Markdown builds it through [`build`] or [`build_styled`].
+//! Markdown builds it through [`build`] or [`build_styled`], which also put the Copy button on its
+//! code blocks ([`code`]).
 
 use std::cell::Cell;
 
 use rune::{El, el, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle};
+
+use super::code::{self, Doc};
 
 /// The narrowest a column with a longer word is drawn, in points at the default text size.
 const TABLE_MIN_COLUMN_NARROW: f32 = 80.0;
@@ -35,19 +38,31 @@ pub(super) fn fitted(source: &str) -> bool {
 }
 
 /// `md`, the Markdown of `source`, built in the kit's style.
-pub(super) fn build(md: Markdown, source: &str, k: &Kit) -> El {
-    drawn(md, source, None, false, k)
+pub(super) fn build(md: Markdown, source: &str, doc: Doc, k: &Kit) -> El {
+    drawn(code::framed(md, source, doc, k), source, None, false, k)
 }
 
 /// `md`, the Markdown of `source`, built in `style`.
-pub(super) fn build_styled(md: Markdown, source: &str, style: MarkdownStyle, k: &Kit) -> El {
-    drawn(md, source, Some(style), false, k)
+pub(super) fn build_styled(
+    md: Markdown,
+    source: &str,
+    style: MarkdownStyle,
+    doc: Doc,
+    k: &Kit,
+) -> El {
+    drawn(
+        code::framed(md, source, doc, k),
+        source,
+        Some(style),
+        false,
+        k,
+    )
 }
 
 /// [`build`] for `md` that has its own text hook, which must then have no key while
 /// [`fitted`] is true: this leaves it in place.
-pub(super) fn build_hooked(md: Markdown, source: &str, k: &Kit) -> El {
-    drawn(md, source, None, true, k)
+pub(super) fn build_hooked(md: Markdown, source: &str, doc: Doc, k: &Kit) -> El {
+    drawn(code::framed(md, source, doc, k), source, None, true, k)
 }
 
 fn drawn(md: Markdown, source: &str, style: Option<MarkdownStyle>, hooked: bool, k: &Kit) -> El {

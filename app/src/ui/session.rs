@@ -344,8 +344,8 @@ fn number(meta: &Value, name: &str) -> Option<u64> {
 }
 
 /// Text as a post draws it: `shown` is already linked.
-fn drawn(shown: &str, k: &Kit) -> El {
-    el().w_full().min_w(0.0).child(super::theme::select_tree(super::tables::build(links::drawn(shown), shown, k), k))
+fn drawn(shown: &str, id: String, k: &Kit) -> El {
+    el().w_full().min_w(0.0).child(super::theme::select_tree(super::tables::build(links::drawn(shown), shown, super::code::Doc::new(id), k), k))
 }
 
 /// The first line of instructions that has words, without a heading's marks.
@@ -399,10 +399,10 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
             let open = s.opened.contains(&e.n);
             out = out.child(fold(s, e, open, k));
             if open {
-                out = out.child(drawn(shown, k));
+                out = out.child(drawn(shown, format!("run-{}-{}", s.run, e.n), k));
             }
         }
-        "said" => out = out.child(head).child(drawn(shown, k)),
+        "said" => out = out.child(head).child(drawn(shown, format!("run-{}-{}", s.run, e.n), k)),
         "tool" => out = out.child(command::view(s, e, s.opened.contains(&e.n), k)),
         "compacted" => {
             let mut words = "Context compacted".to_owned();

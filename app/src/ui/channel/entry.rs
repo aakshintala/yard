@@ -307,7 +307,7 @@ pub(super) fn entry_with(
             } else {
                 r.root_text.clone()
             };
-            super::direct::markdown_text(&excerpt, None, at, nav, k)
+            super::direct::markdown_text(&excerpt, None, at, r.root_more, nav, k)
         }
     });
     let root_is_foot = alone && !r.root_more && !r.root_edited && files.is_none();

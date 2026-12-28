@@ -1593,7 +1593,12 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     } else {
         super::tables::build
     };
-    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
+    let doc = super::code::Doc::new(format!("post-{}", p.id));
+    let doc = match cut(&p.text) {
+        Some(_) if !open => doc.cut_from(&p.text),
+        _ => doc,
+    };
+    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, doc, k), k);
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
